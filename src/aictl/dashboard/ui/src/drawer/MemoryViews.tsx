@@ -9,7 +9,7 @@ import { CodeView } from '../ui/CodeView'
 import { PanelState } from '../ui/PanelState'
 import { Table } from '../ui/Table'
 import type { Field } from '../ui/tableModel'
-import { openAgent, path, Resource, rowId, type TabProps } from './shared'
+import { fileDetail, openAgent, path, Resource, rowId, type TabProps } from './shared'
 import styles from './drawer.module.css'
 
 export type MemoryChange = NonNullable<DetailAgent['memory_changes']>[number]
@@ -115,7 +115,7 @@ export function MemoryChanges(props: { tab: TabProps; boxes: Boxes; rows?: Detai
   const fields: Field<MemoryChange>[] = [
     { id: 'ts', label: 'Time', read: row => row.ts, format: value => stamp(Number(value), true) },
     { id: 'path', label: 'File', read: row => shortName(row.path), hint: row => row.path,
-      action: { label: row => `Open ${row.path}`, run: row => props.tab.shell.open({ type: 'file', path: row.path, record: props.tab.entry.id }) } },
+      action: { label: row => `Open ${row.path}`, run: row => props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id)) } },
     { id: 'mechanism', label: 'Memory', read: row => known(row.mechanism, MECHANISMS), hint: row => row.mechanism || undefined },
     { id: 'operation', label: 'Operation', read: row => row.operation || NOT_REPORTED, hint: row => row.tool_name || undefined },
     { id: 'actor', label: 'Who', read: row => actorLabel(row.actor) },

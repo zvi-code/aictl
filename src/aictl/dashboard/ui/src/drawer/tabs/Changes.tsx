@@ -1,6 +1,6 @@
 import { createBoxes, HiddenBoxes } from '../../ui/Box'
 import { MemoryChanges } from '../MemoryViews'
-import { Resource, Rows, Section, Stats, type TabProps } from '../shared'
+import { fileDetail, Resource, Rows, Section, Stats, type TabProps } from '../shared'
 
 export default function Changes(props: TabProps) {
   const boxes = createBoxes('aictl-pref-changes-boxes')
@@ -16,7 +16,7 @@ export default function Changes(props: TabProps) {
         { label: 'Recorded added lines', value: lines('lines_added') }, { label: 'Recorded removed lines', value: lines('lines_removed') }]} />
       <Rows label="Changed files" rows={data().files} identity={['path']}
         columns={[['path', 'Path', 'path'], 'lines_added', 'lines_removed', 'edits']} actionColumn="path"
-        action={{ label: row => `Open ${row.path}`, run: row => props.shell.open({ type: 'file', path: row.path, record: props.entry.id }) }} />
+        action={{ label: row => `Open ${row.path}`, run: row => props.shell.open(fileDetail(props.shell.ctx, row.path, props.entry.id)) }} />
     </Section>
     <MemoryChanges tab={props} boxes={boxes} rows={data().memory_changes} />
     <Section title="Test runs"><Rows label="Test runs" rows={data().tests} identity={['ts', 'command']}

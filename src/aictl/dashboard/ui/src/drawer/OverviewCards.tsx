@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailAgent, DetailSessionCommits } from '../data/contract.gen'
 import { fmtBytes, fmtN } from '../design/format'
 import { Meter } from '../ui/Meter'
-import { labelOf, number, records, Resource, Rows, Section, sessionPath, Stats, text, type TabProps } from './shared'
+import { fileDetail, labelOf, number, records, Resource, Rows, Section, sessionPath, Stats, text, type TabProps } from './shared'
 import styles from './drawer.module.css'
 
 type Props = { data: DetailAgent; tab: TabProps }
@@ -90,7 +90,7 @@ export function OutputsCard(props: Props) {
       action={{ label: row => row.kind === 'Changed' || (row.viewable && local())
         ? `Open ${row.name}` : `Inspect ${row.name} in Artifacts`,
       run: row => {
-        if (row.kind === 'Changed') props.tab.shell.open({ type: 'file', path: row.path, record: props.tab.entry.id })
+        if (row.kind === 'Changed') props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id))
         else if (row.viewable && local()) props.tab.shell.open({ type: 'file', path: row.path })
         else props.tab.shell.changeTab('artifacts')
       } }} />
@@ -126,9 +126,9 @@ export function InstructionsCard(props: Props) {
     <Rows label="Observed instruction loads" rows={visible()} identity={['path']}
       columns={[[ 'name', 'File' ], [ 'how', 'Load method' ], [ 'ts', 'First observed', 'time' ]]}
       empty="No instruction load was recorded."
-      action={props.tab.shell.ctx.scope() === 'local' ? {
-        label: row => `Open ${row.name}`, run: row => props.tab.shell.open({ type: 'file', path: row.path, line: 1 }),
-      } : undefined} />
+      actionColumn="name" action={{
+        label: row => `Open ${row.name}`, run: row => props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id, 1)),
+      }} />
     <div class={styles.bar}><button type="button" class={styles.button} onClick={() => props.tab.shell.changeTab('instructions')}>
       Open Instructions
     </button></div>

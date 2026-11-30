@@ -3,7 +3,7 @@ import type { JSX } from '@solidjs/web'
 import type { BoardAgentRow, DetailAgent, TopicRuntimeAgent } from '../data/contract.gen'
 import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, stampSec } from '../design/format'
 import { States } from '../panels/kinds/States'
-import type { DetailResource, PanelContext, Read, Row } from '../panels/types'
+import type { Detail, DetailResource, PanelContext, Read, Row } from '../panels/types'
 import type { DrawerEntry, DrawerProps } from '../shell/drawerTypes'
 import { Chart } from '../ui/Chart'
 import { PanelState } from '../ui/PanelState'
@@ -38,6 +38,24 @@ export type TabProps = {
   session: Accessor<string | undefined>
   /** The session's recorded status is ended, failed or stopped: a read of it is settled (see DetailOptions). */
   ended?: Accessor<boolean>
+}
+
+/** The node of a node-qualified record, `["node","id"]`; undefined for an id of this node's own. */
+export function recordNode(id: string | undefined): string | undefined {
+  if (!id?.startsWith('[')) return undefined
+  try {
+    const value: unknown = JSON.parse(id)
+    return Array.isArray(value) && typeof value[0] === 'string' ? value[0] : undefined
+  } catch { return undefined }
+}
+
+/**
+ * A file named by a session's tab, as a detail that opens in every scope. Outside This node the file drawer reads the
+ * file of one node, named by its record `["node","path"]`: the node of the session that names it.
+ */
+export function fileDetail(ctx: PanelContext, path: string, session: string | undefined, line?: number): Detail {
+  const node = ctx.scope() === 'local' ? undefined : recordNode(session) ?? (ctx.scope() === 'node' ? ctx.nodeId() ?? undefined : undefined)
+  return { type: 'file', path, ...(line ? { line } : {}), ...(node ? { record: JSON.stringify([node, path]) } : {}) }
 }
 
 export function path(ctx: PanelContext, route: string, values: Record<string, string | number | boolean | null | undefined> = {}) {

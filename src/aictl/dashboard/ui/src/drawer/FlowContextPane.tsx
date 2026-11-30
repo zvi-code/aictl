@@ -7,7 +7,7 @@ import type { DrawerProps } from '../shell/drawerTypes'
 import { clearDrawer, drawerPatch, nextAddress } from '../shell/viewState'
 import { Icon } from '../ui/Icon'
 import { contextFacts, FLOW_CONTEXT_PREF, type ContextFacts, type McpRead } from './flowContextModel'
-import { path } from './shared'
+import { fileDetail, path } from './shared'
 import styles from './flowContext.module.css'
 
 export type FlowContextPaneProps = {
@@ -92,7 +92,6 @@ export function FlowContextPane(props: FlowContextPaneProps) {
       : path(ctx, '/api/board/session/records', { session_id, part: 'mcp' })
   }))
   const facts = createMemo(() => contextFacts(detail()?.data, props.events, mcp()?.data))
-  const local = () => ctx.scope() === 'local'
   const loadedNote = (loaded: number) => loaded ? ` · ${fmtN(loaded)} in the loaded steps` : ''
 
   return <div class={styles.frame}>
@@ -116,7 +115,7 @@ export function FlowContextPane(props: FlowContextPaneProps) {
           <List kind="files" title="Instruction files" rows={facts().files}
             counts={`${fmtN(facts().files.length)} loaded${facts().filesInScope != null ? ` of ${fmtN(facts().filesInScope)} in scope` : ''}`}
             empty="No instruction file load is recorded for this session." row={file => <>
-              <Name href={detailHref(local() ? { type: 'file', path: file.path, line: 1 } : { type: 'file', path: file.path })}
+              <Name href={detailHref(fileDetail(ctx, file.path, props.agentId, 1))}
                 title={`${file.path}${file.how ? `\nLoaded by ${file.how}` : ''}${file.ts ? ` at ${stamp(file.ts, true)}` : ''}${file.observed ? '' : '\nCounted in the context breakdown'}`}>
                 {file.name}</Name>
               <span class={styles.meta}>{file.scope}</span>
