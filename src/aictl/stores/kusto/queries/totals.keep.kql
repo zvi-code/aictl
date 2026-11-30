@@ -1,0 +1,83 @@
+declare query_parameters(requested_node:string, row_limit:long);
+// The totals of one node's session hours that changed since its last run, and its new watermark
+// (stores/kusto/session_totals.py). One query reads one snapshot of the store: the watermark it returns covers
+// every row the totals were computed from.
+// Stored times are UTC datetimes and flags bools; this view returns them as epoch seconds and bools.
+// How far before the watermark the next run looks again: rows committed after a run's snapshot with an earlier
+// ingestion time (session_totals.py).
+let margin = 5m;
+// session_totals has no tombstone: its keys are filtered on any column and reduced as every current view is.
+let session_totals_current_rows = session_totals_current
+    | where node_id == requested_node and fact == 'watermark';
+let session_totals_crossed = session_totals_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+let watermark = toscalar(union (session_totals_current_rows | where dedup_key !in (session_totals_crossed)),
+        (session_totals_current_rows | where dedup_key in (session_totals_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+    | summarize max(computed_at));
+// Before the first run every row counts: one comparison either way, so old extents are skipped.
+let since = iff(isnull(watermark), datetime(1970-01-01), watermark - margin);
+// The session hours of the rows ingested since then. The time of a row can move into the next hour between its
+// versions (stores/kusto/current.py), so the hour either side is recomputed too.
+let ingested = materialize(union requests, tool_invocations, session_prompts
+    | where ingestion_time() > since
+    | where node_id == requested_node
+    | summarize newest=max(ingestion_time()) by session_id, h=bin(ts, 1h));
+let newest = toscalar(ingested | summarize max(newest));
+let hours = materialize(ingested
+    | extend d=dynamic([-1, 0, 1]) | mv-expand d to typeof(int)
+    | distinct session_id, event_hour=h + d * 1h);
+// Lists, not tables: a list reaches the stored rows of the current views, a table does not (measured 1.5 s and 2.4 s).
+let changed_sessions = toscalar(hours | summarize make_set(session_id));
+let first_hour = toscalar(hours | summarize min(event_hour));
+let last_hour = toscalar(hours | summarize max(event_hour));
+// Their keys are read in every hour they can sit in: one more either side. A filter on session_id and event_hour
+// keeps each tombstone with its row: both are in every tombstone's scope (session_prompts takes none).
+let requests_current_rows = requests_current
+    | where node_id == requested_node and session_id in (changed_sessions)
+        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h;
+let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+let requests_rows = union (requests_current_rows | where dedup_key !in (requests_crossed)),
+        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+    | where not(coalesce(_deleted, false));
+let tool_invocations_current_rows = tool_invocations_current
+    | where node_id == requested_node and session_id in (changed_sessions)
+        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h;
+let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+let tool_invocations_rows = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
+        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+    | where not(coalesce(_deleted, false));
+let session_prompts_current_rows = session_prompts_current
+    | where node_id == requested_node and session_id in (changed_sessions)
+        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h;
+let session_prompts_crossed = session_prompts_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+let session_prompts_rows = union (session_prompts_current_rows | where dedup_key !in (session_prompts_crossed)),
+        (session_prompts_current_rows | where dedup_key in (session_prompts_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key);
+let groups = union
+    (requests_rows
+        | summarize calls=count(), errors=countif(is_error), input_tokens=sum(coalesce(input_tokens, long(0))),
+            output_tokens=sum(coalesce(output_tokens, long(0))), cache_read_tokens=sum(coalesce(cache_read_tokens, long(0))),
+            cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))), cost_usd=sum(cost_usd),
+            first_ts=min(ts), last_ts=max(ts)
+            by session_id, agent_id, model, cost_known=isnotnull(cost_usd), event_hour=bin(ts, 1h)
+        // A sum of no stored cost is 0 in Kusto: the calls without one have none.
+        | extend fact='requests', cost_usd=iff(cost_known, cost_usd, real(null))),
+    (tool_invocations_rows
+        | summarize calls=count(), errors=countif(is_error), first_ts=min(ts), last_ts=max(ts)
+            by session_id, agent_id, event_hour=bin(ts, 1h)
+        | extend fact='tools', model='', cost_known=false),
+    (session_prompts_rows
+        | summarize calls=count(), first_ts=min(ts), last_ts=max(ts) by session_id, agent_id, event_hour=bin(ts, 1h)
+        | extend fact='prompts', model='', cost_known=false, errors=long(0))
+    | join kind=leftsemi hours on session_id, event_hour
+    // Each recomputed hour gets a row of its own, so an hour whose rows were all deleted is recomputed to nothing.
+    | union (hours | extend fact='hour', agent_id='', model='', cost_known=false, calls=long(0), errors=long(0));
+union
+    (groups | extend dedup_key=strcat_delim('|', session_id, format_datetime(event_hour, 'yyyy-MM-dd HH'), fact, agent_id, model,
+        iff(cost_known, 'cost', 'no cost'))),
+    (print session_id='', event_hour=bin(newest, 1h), fact='watermark', agent_id='', model='', cost_known=false, calls=long(0),
+        errors=long(0), dedup_key='watermark'
+        | where isnotnull(newest))
+| extend ts=(event_hour - datetime(1970-01-01)) / 1s, computed_at=(newest - datetime(1970-01-01)) / 1s,
+    first_ts=(first_ts - datetime(1970-01-01)) / 1s, last_ts=(last_ts - datetime(1970-01-01)) / 1s, ['project']=''
+| project dedup_key, ts, session_id, agent_id, model, fact, cost_known, calls, errors, input_tokens, output_tokens,
+    cache_read_tokens, cache_creation_tokens, cost_usd, first_ts, last_ts, computed_at, ['project']
+| take row_limit

@@ -35,6 +35,8 @@ _BYPASS = re.compile(r"\b(?:table|materialized_view|database|cluster)\s*\(", re.
 _TEXT = re.compile(r"""(?P<quoted>\['[A-Za-z_][A-Za-z_0-9]*'\])|@?"(?:\\.|[^"\\])*"|@?'(?:\\.|[^'\\])*'|//[^\n]*""")
 _IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z_0-9]*\b")
 _PROTOCOL = 1
+# The ingestion time of every seeded row, as views read ingestion_time() (_query_with_facts).
+INGESTED_AT = "datetime(2026-06-01 12:00:00)"
 _STORE_IDS = count()
 
 # These are the defaults that the retired SQL schema gave its fact writers.
@@ -165,6 +167,9 @@ def _query_with_facts(facts, text, packed, bind):
     currents = sorted(names & current_names())
     tables = sorted((names & TABLES.keys()) | {name.removesuffix(CURRENT_SUFFIX) for name in currents})
     prefix = "".join(facts.inline(table, packed, bind) for table in tables)
+    # Inline rows carry no ingestion time: a view reads every seeded row as ingested at INGESTED_AT.
+    if "ingestion_time()" in code:
+        text = text.replace("ingestion_time()", INGESTED_AT)
     for name in currents:
         table = name.removesuffix(CURRENT_SUFFIX)
         prefix += f"let {name} = {current_view_query(table, table, TABLES[table].key)};\n"

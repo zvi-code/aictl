@@ -59,6 +59,12 @@ _VIEWS = {
         "row_type node_id table t mode rows_per_s bytes_per_s requests_per_s failures rows_dropped queue_depth nodes "
         "rows bytes requests peak_rows_per_s last_at",
     ),
+    # A node's session totals of the hours that changed since its last run (stores/kusto/session_totals.py).
+    "totals.keep": (
+        "requested_node",
+        "dedup_key ts session_id agent_id model fact cost_known calls errors input_tokens output_tokens cache_read_tokens "
+        "cache_creation_tokens cost_usd first_ts last_ts computed_at project",
+    ),
     "nodes.reports": (f"{_TIME} report_mode include_unreported", "node_id captured_at"),
     "runtime.processes": ("all_nodes requested_node restrict_tools requested_tools", "row_type node_id session_id pid tool role joined_at total"),
     "runtime.resources": (f"{_WINDOW} restrict_tools requested_tools", "tool b cpu mem"),
@@ -512,7 +518,7 @@ _PARAMETER_TYPES = {
 _MAX_ROWS = 20_000
 # Each page of these views runs the whole query again, so one large page costs much less
 # than many small ones.
-_VIEW_MAX_ROWS = {"tools.activity_rows": 100_000}
+_VIEW_MAX_ROWS = {"tools.activity_rows": 100_000, "totals.keep": 400_000}
 # Insights read months of rows: a short lifetime lets the screen and its retries share one answer.
 _INSIGHT_TTL_S = 120.0
 # The Insights screen asks for every card at once. Run together the cards starve a small cluster and time out, so at

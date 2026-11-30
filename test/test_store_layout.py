@@ -248,9 +248,11 @@ def test_layout_1_shared_tables_need_a_reset():
 
 
 def test_a_node_of_the_previous_layout_is_reset_never_converted(monkeypatch):
-    monkeypatch.setattr(L, "LAYOUT_VERSION", V - 1)
-    monkeypatch.setattr(L, "COMPATIBLE_SINCE", V - 1)
-    monkeypatch.setattr(L, "CHANGES", L.CHANGES[:-1])
+    # The layout before the newest change that breaks compatibility.
+    broken = max(change.version for change in L.CHANGES if change.breaks)
+    monkeypatch.setattr(L, "LAYOUT_VERSION", broken - 1)
+    monkeypatch.setattr(L, "COMPATIBLE_SINCE", broken - 1)
+    monkeypatch.setattr(L, "CHANGES", tuple(change for change in L.CHANGES if change.version < broken))
     fake = started("node-a")
     monkeypatch.undo()
     before = len(fake.changes)

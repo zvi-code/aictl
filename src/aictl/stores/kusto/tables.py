@@ -50,7 +50,7 @@ SESSION_HISTORY_TABLES = frozenset(
         "turn_request_links", "skill_uses", "file_write_events", "session_folders", "session_artifacts", "session_sources",
         "session_loaded_files",
         "session_context_items", "context_lists", "session_processes", "session_commits", "session_attribution",
-        "otel_trace_sessions", "session_turns", "session_files", "session_outcomes",
+        "otel_trace_sessions", "session_turns", "session_files", "session_outcomes", "session_totals",
     }
 )
 
@@ -1044,6 +1044,34 @@ _DEFINED = (
             (("trace_id", "string"), ("session_id", "string"), ("project", "string"),
              ("node_id", "string"), ("_v", "datetime")),
             ("project", "node_id", "trace_id"),
+            "streaming",
+        ),
+        # The totals of a node's sessions per hour, agent, model and fact, kept by the node (session_totals.py).
+        # dedup_key names the group with its hour; ts is the start of the hour.
+        "session_totals": Table(
+            (
+                ("dedup_key", "string"),
+                ("ts", "datetime"),
+                ("session_id", "string"),
+                ("agent_id", "string"),
+                ("model", "string"),
+                ("fact", "string"),
+                ("cost_known", "bool"),
+                ("calls", "long"),
+                ("errors", "long"),
+                ("input_tokens", "long"),
+                ("output_tokens", "long"),
+                ("cache_read_tokens", "long"),
+                ("cache_creation_tokens", "long"),
+                ("cost_usd", "real"),
+                ("first_ts", "datetime"),
+                ("last_ts", "datetime"),
+                ("computed_at", "datetime"),
+                ("project", "string"),
+                ("node_id", "string"),
+                ("_v", "datetime"),
+            ),
+            ("project", "node_id", "dedup_key"),
             "streaming",
         ),
         "session_attribution": Table(

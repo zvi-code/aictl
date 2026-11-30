@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 7. The definitions live in the code:
+data layout 8. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 7`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 8`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
@@ -31,6 +31,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 5 | no | | session_digests: keyed by agent too (agent_id, "" for the main agent), so a subagent's compaction summary and todo lists are kept; one row per version (a todo list per list sent, task_change per TaskCreate or TaskUpdate call); a text over large_payload_bytes keeps a preview and its whole text in file_blobs under text_hash (365 days by default, was 24 hours in text_payloads, where two sessions' summaries could overwrite each other); event_key links a summary to its context_events row, whose summary_kind and summary_seq link back. A Claude Code todo_list row of seq 0 written before is the last list seen. file_write_events: agent_id, prompt_id, turn_index, mechanism, actor, lines_added, lines_removed, before/after hash, bytes and source of each memory change; Copilot store_memory and vote_memory and the VS Code memory tool are rows under copilot-memory:// and vscode-memory:// paths; a Claude Code hook row and its transcript row share one key. Rows written before have these columns empty. context_events: kinds rewind_point, checkpoint, truncation, memory_recall, instruction_update, tool_baseline, context_reset and context_query, with checkpoint_no, message_id, files_count, lines, dropped and preserved counts, path, tool_call_id, turn, content_hash and detail; a Claude Code compaction is keyed by its session too (a fork that rewrote the line's session id owns it as well; a transcript imported again stores its compactions once more under the new key). file_history: rows for the files of each rewind point, with session_id, source_event_id (the rewind point's message id), origin, mechanism, version, state and line counts. context_events kinds config.* (session_start, session_resume, model_change, mode_change, permissions_change, managed_override, feature_flags, assignment_context, subagent_configured, context_changed, launch_flags): the settings a session ran under, with the reported fields in detail; sessions written before have none. |
 | 6 | yes | | requests and tool_invocations: each node table has a materialized view of the current row of each key per hour of the row's time (requests_current__&lt;node key&gt;, tool_invocations_current__&lt;node key&gt;), read through the functions `requests_current` and `tool_invocations_current` (see [Current views](#current-views)); the requests views read them. A tombstone carries the time of the row it deletes, and the writers refuse one without it. A node of an older layout has no such view, and a tombstone it stored before November 2026 carries only the key, which a current view cannot place in time: such a node is reset. |
 | 7 | yes | | Every column has the Kusto type of what it holds: each point in time is a UTC `datetime` (`ts`, `started_at`, `ended_at`, `mtime`, the `*_at` columns and others were `real` epoch seconds), each flag a `bool` (`is_error`, `completed`, `is_sidechain`, `estimated`, `removed`, `truncated` and others were `long` 0/1), the JSON details that views read as a structure `dynamic` (`events.detail`, `events_text.detail`, `context_events.detail`, `file_write_events.detail`, `data_quality_status.detail`, `metrics.tags`, `system_snapshots.node_health_counters` were JSON text), and `OTELPayloads.ChunkNo` and `ChunkCount` `long`. `tool_invocations` gains `is_test_run`, `test_label`, `failed` and `is_edit`, what the board's Testing, Errors and Loops panels read of a call, set at ingest; `session_prompts`, `skill_uses` and `file_write_events` get a current view each. `agents_text` and `session_turns` get a tombstone column `_deleted`. New columns: `requests.api_call_id`, `session_steps.prompt_id`, `turn_request_links.prompt_id`, `session_prompts.prompt_id`, `skill_uses.tool_call_id` and `prompt_id`, `session_commits.basis`, `source_event_id`, `agent_id` and `prompt_id`, `sessions.merged_into` (set on tombstones only); the `request_id` column of `tool_invocations` (`long`, always 0) is dropped. A column cannot change its type in place: a node of layout 6 or older is reset. The tables that nothing wrote or read back are removed: `tool_invocation_coverage`, `tool_invocation_sizes`, `files_text`, `projects`, and the `*_observations` and `*_observations_text` tables of an older aictl, `file_history_text` and `processes`; a reset drops their node tables and stored functions, and nothing creates them again. One data point is one row: `session_step_text`, `events_text`, `hook_calls_text` and `memory_snapshots_text` are gone; their text is `session_steps.text`, `events.full_detail`, `hook_calls.command`, `output` and `full_payload`, and `memory_snapshots.content`, null while text is not kept. |
+| 8 | no | | `session_totals`: each node keeps the totals of its sessions per hour, agent, model and fact, with a current view `session_totals_current`, so views read them instead of reducing every row (stores/kusto/session_totals.py). Views compute live the hours of a node that keeps no totals, so a node of layout 7 needs no reset. |
 
 ### The `schema_version` registry
 
@@ -277,7 +278,7 @@ changes one. The defaults:
 
 | class | default | tables |
 |---|---|---|
-| `history` | 365d | `agents`, `agents_text`, `context_events`, `context_lists`, `file_write_events`, `otel_trace_sessions`, `requests`, `session_artifacts`, `session_attribution`, `session_commits`, `session_context_items`, `session_files`, `session_folders`, `session_loaded_files`, `session_outcomes`, `session_processes`, `session_sources`, `session_steps`, `session_turns`, `session_usage`, `sessions`, `skill_uses`, `tool_invocations`, `tool_invocations_text`, `turn_request_links` |
+| `history` | 365d | `agents`, `agents_text`, `context_events`, `context_lists`, `file_write_events`, `otel_trace_sessions`, `requests`, `session_artifacts`, `session_attribution`, `session_commits`, `session_context_items`, `session_files`, `session_folders`, `session_loaded_files`, `session_outcomes`, `session_processes`, `session_sources`, `session_steps`, `session_totals`, `session_turns`, `session_usage`, `sessions`, `skill_uses`, `tool_invocations`, `tool_invocations_text`, `turn_request_links` |
 | `prompt` | 365d | `session_prompts` |
 | `thinking` | 365d | `session_thinking` |
 | `message` | 365d | `copilot_session_messages`, `cursor_session_messages`, `vscode_chat_messages` |
@@ -414,6 +415,8 @@ type on both sides, and that every link column of a table is listed here or belo
 | `session_commits` | `session_id`, `agent_id` | `agents.session_id`, `agents.agent_id` | N:1 |
 | `session_commits` | `session_id`, `prompt_id` | `session_turns.session_id`, `session_turns.prompt_id` | N:1 |
 | `session_processes` | `session_id` | `sessions.session_id` | N:1 |
+| `session_totals` | `session_id` | `sessions.session_id` | N:1 |
+| `session_totals` | `session_id`, `agent_id` | `agents.session_id`, `agents.agent_id` | N:1 |
 | `skill_uses` | `session_id` | `sessions.session_id` | N:1 |
 | `skill_uses` | `session_id`, `agent_id` | `agents.session_id`, `agents.agent_id` | N:1 |
 | `skill_uses` | `session_id`, `tool_call_id` | `tool_invocations.session_id`, `tool_invocations.source_event_id` | 1:1 |
@@ -1406,6 +1409,44 @@ One row per use of a skill.
 | `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 | `rowid` | long | Legacy alias set by the writer: a number from the SHA-256 of the key values other than `project`. The same for every version of a row |
 | `_deleted` | bool | Always false: this table takes no delete rows. Kept for older readers |
+
+### session_totals
+
+The totals of a node's sessions per hour, agent, model and fact, kept by the node's daemon so a view reads them
+instead of reducing every row. A run recomputes the hours whose rows the node ingested since its last run; every row
+of one recomputed session hour has the same `computed_at`, and a reader keeps, per session hour, the rows of the latest
+one. A `watermark` row records how far the totals reach. See `stores/kusto/session_totals.py`.
+
+- Key: `project`, `node_id`, `dedup_key`
+- Version column: `_v`
+- Tombstone column: none
+- Ingestion: `streaming`
+- Retention class: `history` (default 365d)
+- Written by: `stores/kusto/session_totals.py` (`TotalsKeeper`), from the view `totals.keep`
+- Current view: `session_totals_current` (see [Current views](#current-views))
+
+| column | type | meaning |
+|---|---|---|
+| `dedup_key` | string | The group: session, hour, fact, agent, model and whether the cost is known. The node's watermark row has `watermark` |
+| `ts` | datetime | Start of the hour of the group's rows, UTC; for the watermark row the hour of the run |
+| `session_id` | string | The session; "" for the watermark row |
+| `agent_id` | string | The subagent; "" for the main agent and for an `hour` row |
+| `model` | string | The model of `requests` rows; "" for other facts |
+| `fact` | string | `requests`, `tools` (tool calls) or `prompts`; `hour` marks a recomputed session hour; `watermark` |
+| `cost_known` | bool | For `requests`: whether the calls carry a stored cost |
+| `calls` | long | The number of current rows in the group |
+| `errors` | long | Rows with `is_error` set |
+| `input_tokens` | long | Sum over `requests` rows |
+| `output_tokens` | long | Sum over `requests` rows |
+| `cache_read_tokens` | long | Sum over `requests` rows |
+| `cache_creation_tokens` | long | Sum over `requests` rows |
+| `cost_usd` | real | Sum of the stored cost of `requests` rows, USD |
+| `first_ts` | datetime | Time of the group's first row, UTC |
+| `last_ts` | datetime | Time of the group's last row, UTC |
+| `computed_at` | datetime | The node's latest ingestion time (UTC) the run saw. For the watermark row: how far the totals reach |
+| `project` | string | Part of the key. Always "" |
+| `node_id` | string | Part of the key. The node that wrote the row. Set by the writer |
+| `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 
 ### context_events
 

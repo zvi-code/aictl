@@ -28,12 +28,12 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 7
+LAYOUT_VERSION = 8
 COMPATIBLE_SINCE = 7
 # The layout that gave each node its own tables. The database record carries it.
 NODE_TABLES_SINCE = 3
 # sha256 of the table definitions, see fingerprint(). A guard test compares it.
-FINGERPRINT = "43222dba5e8f271fcc39ac564ec3ec32cc334b3b51c1bcafabba891a2f2d7ca8"
+FINGERPRINT = "4ec6a83de117f02bc8668661d3a8a76f1b56452d260a86776eaf1ee0aae716ec"
 
 
 @dataclass(frozen=True)
@@ -131,6 +131,13 @@ CHANGES: tuple[Change, ...] = (
         "and memory_snapshots_text are gone, their text is session_steps.text, events.full_detail, "
         "hook_calls.command, output and full_payload, and memory_snapshots.content, null while text is not kept.",
         breaks=True,
+    ),
+    Change(
+        8,
+        "session_totals: each node keeps the totals of its sessions per hour, agent, model and fact, with a current "
+        "view session_totals_current, so views read them instead of reducing every row (session_totals.py). Views "
+        "compute live the hours of a node that keeps no totals, so a node of layout 7 needs no reset.",
+        breaks=False,
     ),
 )
 

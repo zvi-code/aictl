@@ -331,6 +331,8 @@ def test_session_drawer_convergence_loads_in_the_all_nodes_scope():
 NODELESS_VIEWS = {
     "analytics.requests", "analytics.profiles", "hooks.activity", "agents.stored", "events.page", "events.lm_usage",
     "requests.records", "sequence.event_log", "files.recent_writes", "insights.tool_sessions", "insights.model_sessions",
+    # One node's own totals, read by that node to write them; the writer sets node_id.
+    "totals.keep",
 }
 
 

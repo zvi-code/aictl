@@ -1,5 +1,5 @@
 {
- "fingerprint": "43222dba5e8f271fcc39ac564ec3ec32cc334b3b51c1bcafabba891a2f2d7ca8",
+ "fingerprint": "4ec6a83de117f02bc8668661d3a8a76f1b56452d260a86776eaf1ee0aae716ec",
  "tables": {
   "OTELLogs": [
    [
@@ -3321,6 +3321,88 @@
    [
     "tool",
     "string"
+   ],
+   [
+    "project",
+    "string"
+   ],
+   [
+    "node_id",
+    "string"
+   ],
+   [
+    "_v",
+    "datetime"
+   ]
+  ],
+  "session_totals": [
+   [
+    "dedup_key",
+    "string"
+   ],
+   [
+    "ts",
+    "datetime"
+   ],
+   [
+    "session_id",
+    "string"
+   ],
+   [
+    "agent_id",
+    "string"
+   ],
+   [
+    "model",
+    "string"
+   ],
+   [
+    "fact",
+    "string"
+   ],
+   [
+    "cost_known",
+    "bool"
+   ],
+   [
+    "calls",
+    "long"
+   ],
+   [
+    "errors",
+    "long"
+   ],
+   [
+    "input_tokens",
+    "long"
+   ],
+   [
+    "output_tokens",
+    "long"
+   ],
+   [
+    "cache_read_tokens",
+    "long"
+   ],
+   [
+    "cache_creation_tokens",
+    "long"
+   ],
+   [
+    "cost_usd",
+    "real"
+   ],
+   [
+    "first_ts",
+    "datetime"
+   ],
+   [
+    "last_ts",
+    "datetime"
+   ],
+   [
+    "computed_at",
+    "datetime"
    ],
    [
     "project",

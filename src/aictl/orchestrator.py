@@ -1010,6 +1010,12 @@ def start_server(
         from .index_breakdown import Publisher
 
         server.index_publisher = Publisher(server, writer).start()
+        # Views read this node's sessions from their kept totals (stores/kusto/session_totals.py).
+        reader = getattr(store.history_store, "reader", None)
+        if reader is not None and getattr(writer, "node_id", None):
+            from .stores.kusto.session_totals import TotalsKeeper
+
+            server.totals_keeper = TotalsKeeper(reader, writer).start()
     server.node_status = _start_node_status(store, lambda: server.ingesters, lambda: server.otel_receiver)
 
     url = f"http://{host}:{port}"
