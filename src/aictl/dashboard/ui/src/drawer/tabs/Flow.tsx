@@ -24,6 +24,7 @@ import {
 import { agentPath, labelOf, openAgent, Resource, type TabProps } from '../shared'
 import { kustoLink, saveFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
+import { FlowContextPane } from '../FlowContextPane'
 import { flowStatus } from '../sessionSpan'
 import styles from '../flow.module.css'
 
@@ -446,6 +447,7 @@ export default function Flow(props: TabProps) {
         <Show when={pages.problem()}><p class={styles.problem} role="alert">Could not load older events: {pages.problem()}</p></Show>
         <Show when={missing()}><p class={styles.notice} role="status">No event matches this reference.</p></Show>
         <Show when={mode() === 'diagram' && rows().length}><p class={styles.dCaption} data-diagram-caption>{DIAGRAM_CAPTION}</p></Show>
+        <FlowContextPane shell={props.shell} agentId={props.entry.id} session={props.session()} events={model().events} ready={read()?.data != null}>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
           <Show when={mode() !== 'timeline' && rows().length} fallback={
             <StepList rows={rows()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
@@ -464,6 +466,7 @@ export default function Flow(props: TabProps) {
                 <ThinkingBlocks ctx={props.shell.ctx} session={session()} call={call} />}</Show>} />
           }</Show>
         </div>
+        </FlowContextPane>
         </Box>
       </>}</Resource>
     </div>
