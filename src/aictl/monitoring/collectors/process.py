@@ -521,6 +521,11 @@ SESSION_REPOS_SCAN_S = 5.0
 ROOT_REPOS_SCAN_S = 30.0
 # Each watched folder costs an OS watch handle (and a thread on Windows).
 MAX_WATCHED_FOLDERS = 512
+# The same watched folder losing events again is said at most this often, with how many times it did.
+LOST_EVENTS_LINE_EVERY_S = 600.0
+# watchdog's own loggers that write one line for every loss (7.1.1 and later; aictl says it once, in _WatchHandler._lost).
+_WATCHDOG_LOSS_LOGGERS = ("watchdog.observers.read_directory_changes", "watchdog.observers.inotify_c",
+                          "watchdog.observers.fsevents")
 
 
 def _outermost_paths(paths: list[Path]) -> list[Path]:
@@ -627,7 +632,8 @@ class WatchdogFileCollector(BaseCollector):
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[dict] = asyncio.Queue()
         handler = _WatchHandler(loop=loop, queue=queue, config=config, tracker=tracker)
-        observer = Observer()
+        _quiet_watchdog_loss_lines()
+        observer = _new_observer(Observer)
         observer.start()
         watches: dict[str, object] = {}
         last_status: list[tuple[str, str] | None] = [None]
@@ -743,6 +749,39 @@ class WatchdogFileCollector(BaseCollector):
                 worker.join(timeout=2.0)
 
 
+def _new_observer(observer_class, windows: bool = IS_WINDOWS):
+    """The watchdog observer; on Windows one that is not told when a file was only read.
+
+    Windows reports a changed last-access time as a change of the file. Reading is no change, and
+    aictl's own readers and every build would fill the watcher's buffer with those reports.
+    """
+    if windows:
+        try:
+            from watchdog.observers import winapi
+
+            return observer_class(notify_filter=winapi.WATCHDOG_FILE_NOTIFY_FLAGS & ~winapi.FILE_NOTIFY_CHANGE_LAST_ACCESS)
+        except (ImportError, AttributeError, TypeError):  # a watchdog before 7.1.1 takes no notify filter
+            pass
+    return observer_class()
+
+
+class _LossLines(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "events were lost" not in str(record.msg)
+
+
+def _quiet_watchdog_loss_lines() -> None:
+    """Drop watchdog's line for each loss of events, when it also reports the loss to the handler."""
+    try:
+        from watchdog.events import EventsLostEvent  # noqa: F401 - 7.1.1 and later
+    except ImportError:
+        return  # an older watchdog only writes the line: it stays
+    for name in _WATCHDOG_LOSS_LOGGERS:
+        logger = logging.getLogger(name)
+        if not any(isinstance(f, _LossLines) for f in logger.filters):
+            logger.addFilter(_LossLines())
+
+
 def _covered(path: Path, watches: dict[str, object]) -> bool:
     """True when *path* is one of the watched folders (keys of *watches*) or under one."""
     key = path_key(str(path))
@@ -766,6 +805,9 @@ class _WatchHandler:  # pragma: no cover - exercised through watchdog integratio
             def on_deleted(inner_self, event) -> None:
                 self._emit("deleted", event)
 
+            def on_events_lost(inner_self, event) -> None:  # watchdog 7.1.1 and later
+                self._lost(str(event.src_path))
+
         self._delegate = Handler()
         self._loop = loop
         self._queue = queue
@@ -773,6 +815,7 @@ class _WatchHandler:  # pragma: no cover - exercised through watchdog integratio
         self._tracker = tracker
         self._size_cache: dict[str, int] = {}
         self._last_change: dict[str, float] = {}
+        self._lost_seen: dict[str, tuple[int, float | None]] = {}  # folder -> (losses not said yet, time of the last line)
         self._ignored_names = frozenset(config.ignored_dir_names)
         # Tool homes: a repository around one (a home folder kept in git) does not take its files.
         self._tool_homes = tuple(
@@ -800,6 +843,27 @@ class _WatchHandler:  # pragma: no cover - exercised through watchdog integratio
             path, tool_hint, self._tool_home(path), created=event_type == "created", is_dir=event.is_directory
         )
         return verdict != "outside"
+
+    def _lost(self, folder: str) -> None:
+        """The OS dropped events under the watched *folder*: more files changed at once than its buffer holds.
+
+        Which files changed is not known, so each repository there is read again in full (git status).
+        Said once, then at most every LOST_EVENTS_LINE_EVERY_S for the same folder: a build loses events
+        many times a minute.
+        """
+        repos = self._tracker.note_lost(folder)
+        now = time.monotonic()
+        count, said_at = self._lost_seen.get(folder, (0, None))
+        count += 1
+        if said_at is not None and now - said_at < LOST_EVENTS_LINE_EVERY_S:
+            self._lost_seen[folder] = (count, said_at)
+            return
+        self._lost_seen[folder] = (0, now)
+        times = "" if said_at is None else f" {count} times in the last {int((now - said_at) // 60)} min"
+        after = (f"aictl reads the git status of {repos} {'repository' if repos == 1 else 'repositories'} there again in full"
+                 if repos else "the session readers read these files on their own schedule")
+        log.warning("Files under %s changed faster than the system reports them%s: some change reports were lost; %s.",
+                    folder, times, after)
 
     def _emit(self, event_type: str, event, path_override: str | None = None) -> None:
         if event.is_directory and event_type == "modified":

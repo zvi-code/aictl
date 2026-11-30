@@ -123,6 +123,7 @@ class RepoState:
     pending: dict[str, _Event] = field(default_factory=dict)
     tool_sigs: dict[str, tuple[int, str | None, int | None]] = field(default_factory=dict)  # ignored tool files
     overflow: bool = False
+    lost_at: float | None = None  # wall time the OS last dropped events here; None when it did not
     meta: bool = False
     refresh_ignored: bool = False
     first_at: float | None = None
@@ -457,6 +458,28 @@ class RepoChangeTracker:
                     return "outside"
                 cur = parent
 
+    def note_lost(self, folder: str | Path) -> int:
+        """The OS dropped events under the watched *folder*: read every repository there again in full.
+
+        Returns how many repositories that is: those whose work tree or git folder is *folder*,
+        is under it, or holds it.
+        """
+        key = path_key(os.path.normpath(str(folder)))
+
+        def related(other: str) -> bool:
+            return other == key or other.startswith(key.rstrip("\\/") + os.sep) or key.startswith(other.rstrip("\\/") + os.sep)
+
+        count = 0
+        with self._lock:
+            for repo in self._by_top.values():
+                if repo.failed or not (related(repo.key) or related(path_key(str(repo.git_dir)))):
+                    continue
+                repo.overflow = repo.meta = True
+                repo.lost_at = self._wall()
+                self._touch(repo)
+                count += 1
+        return count
+
     def _note_meta(self, repo: RepoState, rel: str) -> str:
         if rel.endswith(".lock"):
             return "dropped"
@@ -552,6 +575,7 @@ class RepoChangeTracker:
         with self._lock:
             pending, repo.pending = repo.pending, {}
             overflow, repo.overflow = repo.overflow, False
+            lost_at, repo.lost_at = repo.lost_at, None
             meta, repo.meta = repo.meta, False
             refresh, repo.refresh_ignored = repo.refresh_ignored, False
             repo.first_at = repo.last_at = None
@@ -598,6 +622,12 @@ class RepoChangeTracker:
                         keys.add(k)
                         break
                     i = k.find("/", i + 1)
+        if lost_at is not None:
+            # The OS dropped events: a path whose status or content differs counts as having one, at that time.
+            events = dict(events)
+            for k in {*entries, *before}:
+                if k not in events:
+                    events[k] = (entries[k][0] if k in entries else repo.dirty[k][0], lost_at, None, False)
         reports = self._compare(repo, keys, entries, moved_from, events, suppress=bool(moves))
         reports += self._ignored_tool_files(repo, events, entries, before)
         if len(pending) >= IGNORED_REFRESH_PENDING and not any(k in entries or k in before for k in pending):

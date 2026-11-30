@@ -265,3 +265,72 @@ def test_many_tool_files_stay_within_the_limit_and_the_total(monkeypatch):
     clock[0] += 1.1
     sampler.record("/w/next.o", 1, 1, None)
     assert sum(value for _, value, _ in emitted) == process.MAX_TOOL_FILE_SAMPLES_PER_S + 101
+
+
+def test_lost_events_are_said_once_per_folder_and_then_counted(tmp_path, caplog, monkeypatch):
+    # A build loses events many times a minute: one line, then at most one per LOST_EVENTS_LINE_EVERY_S.
+    handler, _put = _handler(tmp_path)
+    lost = []
+    handler._tracker = SimpleNamespace(note_lost=lambda folder: lost.append(folder) or 2)
+    clock = [1000.0]
+    monkeypatch.setattr(process.time, "monotonic", lambda: clock[0])
+    folder = str(tmp_path / "repo")
+    with caplog.at_level(logging.WARNING, logger=process.__name__):
+        for _ in range(3):
+            handler._lost(folder)
+        clock[0] += process.LOST_EVENTS_LINE_EVERY_S
+        handler._delegate.on_events_lost(SimpleNamespace(src_path=folder))
+        handler._lost(str(tmp_path / "home"))
+    assert lost == [folder] * 4 + [str(tmp_path / "home")]  # every loss is made up for by a full read
+    lines = [r.getMessage() for r in caplog.records]
+    assert len(lines) == 3
+    assert "some change reports were lost; aictl reads the git status of 2 repositories there again in full" in lines[0]
+    assert "3 times in the last 10 min" in lines[1]
+    assert lines[2].startswith(f"Files under {tmp_path / 'home'} changed faster")
+
+
+def test_the_watcher_on_windows_is_not_told_when_a_file_was_only_read(monkeypatch):
+    import sys
+    import types
+
+    made = []
+
+    class Observer:
+        def __init__(self, **options):
+            made.append(options)
+
+    winapi = types.SimpleNamespace(WATCHDOG_FILE_NOTIFY_FLAGS=0x17F, FILE_NOTIFY_CHANGE_LAST_ACCESS=0x020)
+    monkeypatch.setitem(sys.modules, "watchdog.observers.winapi", winapi)
+    import watchdog.observers
+
+    monkeypatch.setattr(watchdog.observers, "winapi", winapi, raising=False)
+    process._new_observer(Observer, windows=True)
+    process._new_observer(Observer, windows=False)
+    assert made == [{"notify_filter": 0x15F}, {}]
+
+    class Older:  # a watchdog before 7.1.1 takes no notify filter
+        def __init__(self):
+            made.append("older")
+
+    process._new_observer(Older, windows=True)
+    assert made[-1] == "older"
+
+
+def test_the_library_line_for_each_loss_is_dropped_when_the_handler_is_told(monkeypatch):
+    import sys
+
+    name = process._WATCHDOG_LOSS_LOGGERS[0]
+    logger = logging.getLogger(name)
+    monkeypatch.setattr(logger, "filters", [])
+    record = logging.LogRecord(name, logging.WARNING, "", 0,
+                               "Some file system events were lost due to a buffer overflow while watching %s", ("x",), None)
+    other = logging.LogRecord(name, logging.WARNING, "", 0, "Cannot watch %s", ("x",), None)
+    events = sys.modules["watchdog.events"]
+    monkeypatch.delattr(events, "EventsLostEvent", raising=False)
+    process._quiet_watchdog_loss_lines()  # an older watchdog only writes the line: it stays
+    assert logger.filter(record)
+    monkeypatch.setattr(events, "EventsLostEvent", type("EventsLostEvent", (), {}), raising=False)
+    process._quiet_watchdog_loss_lines()
+    process._quiet_watchdog_loss_lines()
+    assert len(logger.filters) == 1
+    assert not logger.filter(record) and logger.filter(other)

@@ -227,3 +227,18 @@ def test_a_repository_change_is_given_to_the_one_session_in_that_repository(tmp_
     assert len(correlator.sessions) == 2
     event = change()
     assert (event["tool"], event["detail"]["session_id"]) == ("unknown", "")
+
+
+@needs_git
+def test_lost_events_under_a_watched_folder_are_made_up_for_by_a_full_read(repo):
+    # The OS dropped the reports of a burst of changes: which files changed is not known.
+    tracker = _ready(repo)
+    (repo / "a.txt").write_bytes(b"changed with no event\n")
+    assert tracker.drain(force=True) == []  # no event came: nothing is read
+    assert tracker.note_lost(str(repo)) == 1
+    assert _changes(tracker.drain(force=True)) == [("a.txt", "modified", ".M")]
+    assert tracker.drain(force=True) == []  # and once only
+    # A folder that holds the repository, and one inside it, count; another folder does not.
+    assert tracker.note_lost(str(repo.parent)) == 1
+    assert tracker.note_lost(str(repo / "src")) == 1
+    assert tracker.note_lost(str(repo.parent / "elsewhere")) == 0
