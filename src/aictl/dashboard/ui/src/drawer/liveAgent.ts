@@ -25,8 +25,20 @@ export function agentView(tab?: string): View {
   return tab === 'transcript' ? 'transcript' : tab === 'flow' || tab === 'timeline' || tab === 'kql' || !tab ? 'flow' : 'detail'
 }
 
+// The last streamed answer of each watched view: a tab that changes the watch reads the stream again from a new
+// snapshot, and a view that was shown before shows its answer, as being read again, until the snapshot has it.
+// A few views of the sessions last open; all of them go when no session is watched.
+export const KEPT_VIEWS = 6
+const streamed = new Map<string, unknown>()
+function keepStreamed(key: string, value: unknown) {
+  streamed.delete(key)
+  streamed.set(key, value)
+  for (const old of streamed.keys()) if (streamed.size > KEPT_VIEWS) streamed.delete(old)
+}
+
 export function selectAgentWatch(client: LiveClient, agentId?: string, tab?: string) {
   const next = agentId ? `${agentView(tab)}:${agentId}` : ''
+  if (!next) streamed.clear()
   if (next === watch) return
   watch = next
   client.resync()
@@ -48,9 +60,14 @@ export function watchedDetail<V extends View>(
   const read = ctx.detail<Views[V]>(createMemo(() => useRead() ? endpoint() : undefined))
   return Object.assign(createMemo((): DetailState<Views[V]> | undefined => {
     if (useRead()) return read()
-    const data = received()
-    if (data?.value != null) return { status: ctx.client.status.connected ? 'ready' : 'stale', data: data.value as Views[V], error: null }
+    const data = received(), key = `${view}:${id()}`
+    if (data?.value != null) {
+      keepStreamed(key, data.value)
+      return { status: ctx.client.status.connected ? 'ready' : 'stale', data: data.value as Views[V], error: null }
+    }
     if (data != null) return { status: 'error', data: undefined, error: `HTTP ${data.status}` }
+    const before = streamed.get(key) as Views[V] | undefined
+    if (before != null) return { status: ctx.client.status.error ? 'stale' : 'refreshing', data: before, error: null }
     return { status: 'loading', data: undefined, error: null }
   }), { retry: () => { if (useRead()) read.retry(); else ctx.client.resync() }, streaming: () => !useRead() })
 }

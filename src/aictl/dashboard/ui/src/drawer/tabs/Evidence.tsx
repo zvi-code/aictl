@@ -63,7 +63,7 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
         </>}</Resource>
       </>}>
         <button type="button" class={styles.button} onClick={() => setStep(undefined)}>Back to source steps</button>
-        <Resource read={detail}>{data => <Show when={data().rows.find(row => row.step_key === step())}
+        <Resource read={detail} part>{data => <Show when={data().rows.find(row => row.step_key === step())}
           fallback={<PanelState state="empty" message="The selected step is not available." />}>{row => <>
           <Stats items={[{ label: 'Input', value: row().input_tokens, unit: 'tokens' },
             { label: 'Output', value: row().output_tokens, unit: 'tokens' }, { label: 'Duration', value: row().duration_ms, unit: 'ms' }]} />

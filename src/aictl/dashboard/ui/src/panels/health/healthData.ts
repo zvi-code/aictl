@@ -131,7 +131,7 @@ export function healthData(ctx: PanelContext) {
   const range = createMemo(() => seriesWindow(now(), WINDOW_S))
   const windowView = <T extends DetailNodes>(view: TrendView, confirm: (value: DetailNodes | undefined, scope: 'local' | 'node' | 'fleet', nodeId: string | null) => boolean) => {
     const where = createMemo(() => seriesPath(ctx.scope(), ctx.nodeId(), range().since, range().until, view))
-    const resource = untrack(() => ctx.detail<DetailNodes>(where))
+    const resource = untrack(() => ctx.detail<DetailNodes>(where, undefined, { movingWindow: true }))
     return Object.assign(createMemo(() => {
       const value = resource()?.data
       return confirm(value, ctx.scope(), ctx.nodeId()) ? value as T : undefined

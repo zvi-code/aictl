@@ -27,7 +27,7 @@ export default function Team(props: TabProps) {
     </Section>}</Resource>
     <Show when={ctx.scope() === 'local' && props.session()} fallback={<PanelState state="unavailable"
       message="Live task status is not available from this source." />}>
-      <Resource read={team}>{data => {
+      <Resource read={team} part>{data => {
       const observed = () => {
         const reply = data()
         return 'agents' in reply ? reply : undefined

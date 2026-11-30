@@ -18,7 +18,7 @@ export function ThinkingBlocks(props: { ctx: PanelContext; session: string; call
   const wanted = () => reportsThinking(props.call) || opened()
   const read = ctx.detail<DetailThinking>(createMemo(() =>
     wanted() ? path(ctx, '/api/board/thinking', thinkingQuery(props.session, props.call)) : undefined))
-  const blocks = () => <Resource read={read} what="the thinking text">{data => <Show when={data().blocks.length}
+  const blocks = () => <Resource read={read} what="the thinking text" part>{data => <Show when={data().blocks.length}
     fallback={<p class={styles.notice} role="status">{missingNote(props.call)}</p>}>
     <For each={data().blocks}>{(block, index) =>
       <details class={styles.toolDetail} open={data().blocks.length <= 3}>

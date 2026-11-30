@@ -78,7 +78,7 @@ export function MemoryDiff(props: {
   const read = ctx.detail<DetailMemoryDiff>(createMemo(() => path(ctx, '/api/board/memory/diff',
     { first: props.first, second: props.second, absent: props.absent })))
   const names = () => props.names ?? ['Before', 'After']
-  return <Resource read={read}>{data => {
+  return <Resource read={read} part>{data => {
     const missing = () => (props.single ? ['first'] as const : ['first', 'second'] as const).filter(side => data()[side].text == null)
     return <div class={styles.stack}>
       <For each={missing()}>{side =>
@@ -248,7 +248,7 @@ function RewindFiles(props: { ctx: PanelContext; tab: TabProps; message: string 
     { id: 'lines', label: 'Lines', read: row => lines(row.lines_added, row.lines_removed) },
   ]
   const selected = () => read()?.data?.files.find(row => row.path === picked())
-  return <Resource read={read}>{data =>
+  return <Resource read={read} part>{data =>
     <Show when={data().files.length} fallback={<PanelState state="empty" message="No files recorded for this rewind point" />}>
       <Table label="Files of this rewind point" tableId="drawer.rewind-files" fields={fields} rows={data().files} rowId={row => row.path}
         action={{ label: row => row.blob_hash ? (picked() === row.path ? 'Hide content' : 'Show content') : '',
@@ -279,7 +279,7 @@ export function MemoryVersions(props: { shell: DrawerProps; boxes: Boxes; path: 
     { id: 'size', label: 'Size', read: row => size(row.size_bytes), hint: row => row.content_hash || undefined },
     { id: 'lines', label: 'Lines', read: row => lines(row.lines_added, row.lines_removed) },
   ]
-  return <Resource read={read} what="the file versions">{data =>
+  return <Resource read={read} what="the file versions" part>{data =>
     <Show when={data().mechanism}>
       <BoxSection boxes={props.boxes} id="versions" label="Versions" heading={`Versions · ${fmtN(data().versions.length)} · ${known(data().mechanism, MECHANISMS)}`}>
         <Show when={data().versions.length} fallback={<PanelState state="empty" message="No versions recorded" />}>

@@ -155,7 +155,7 @@ export function GitCard(props: Props) {
           onClick={() => setExpanded(value => !value)}>{expanded() ? 'Hide Git lookup' : 'Look for commits'}</button></Show>
         <button type="button" class={styles.button} onClick={() => props.tab.shell.changeTab('commits')}>Inspect commits</button>
       </div>
-      <Show when={canLook() && expanded()}><Resource read={read}>{data =>
+      <Show when={canLook() && expanded()}><Resource read={read} part>{data =>
         <Rows label="Commits during session" rows={data().commits.map(row => ({ ...row,
           branch: data().branch && !row.current_branch_match ? `Not on ${data().branch}` : data().branch || undefined,
         }))} identity={['sha']} columns={['short_sha', 'subject', 'author_name', 'branch', ['ts', 'Time', 'time']]}

@@ -117,7 +117,22 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     element?.scrollIntoView({ block: 'start' })
     if (focus) element?.focus({ preventScroll: true })
   }
+  // Where each screen and Insights view was scrolled to when it was left: its answers are kept, so coming back
+  // shows it where it was.
+  const scrolled = new Map<string, number>()
+  const shownPlace = () => {
+    const shown = readScreen(location.search)
+    return shown === 'insights' ? `insights:${insightView(new URLSearchParams(location.search).get('view')).id}` : shown
+  }
+  const leave = () => scrolled.set(shownPlace(), window.scrollY)
+  const arrive = () => {
+    const y = scrolled.get(shownPlace()) ?? 0, at = location.href
+    window.scrollTo(0, 0)
+    // Not when the page went on to another address, such as a section of the board.
+    if (y) requestAnimationFrame(() => { if (location.href === at) window.scrollTo(0, y) })
+  }
   const changeScreen = (next: Screen) => {
+    leave()
     landOnFlow = false
     setStack([])
     setOrder(sections.board.map(section => section.id))
@@ -126,7 +141,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     const search = mergeSearch(location.search, patch)
     // The board's address says the range it shows.
     go(location.pathname + (next === 'board' ? mergeSearch(search, boardRangePatch(search) ?? {}) : search))
-    window.scrollTo(0, 0)
+    arrive()
   }
   const jump = (id: string) => {
     if (screen() !== 'board' && id !== 'health') changeScreen('board')
@@ -431,7 +446,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
               <span class={styles.sectionGroup}>{group.group}</span>
               <For each={group.views}>{view =>
                 <a href={mergeSearch(search(), { view: view.id })} aria-current={shownView() === view.id ? 'location' : undefined}
-                  title={view.title} onClick={event => { event.preventDefault(); navigate({ view: view.id }); window.scrollTo(0, 0) }}>
+                  title={view.title} onClick={event => { event.preventDefault(); leave(); navigate({ view: view.id }); arrive() }}>
                   <span class={styles.sectionText}><span>{view.title}</span></span></a>}</For>
             </>}</For>
           </nav>

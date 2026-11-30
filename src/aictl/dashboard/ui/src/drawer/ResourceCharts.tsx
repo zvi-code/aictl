@@ -20,7 +20,7 @@ function Trend(props: { tab: TabProps; bounds: readonly [number, number]; metric
   const tool = ctx.detail<DetailSamples>(createMemo(() => session()?.status === 'ready' && !session()?.data?.some(row => row.ts <= end()) && props.tab.agent()?.tool ?
     path(ctx, '/api/samples', { ...query(), 'tag.aictl.tool': props.tab.agent()?.tool }) : undefined))
   const read = Object.assign(createMemo(() => tool() ?? session()), { retry: () => (tool() ? tool : session).retry() })
-  return <Resource read={read}>{rows => {
+  return <Resource read={read} part>{rows => {
     const label = () => `${props.metric.label}${tool() ? ' (tool, not session)' : ''}`
     const chart = createMemo(() => buckets(rows().map(row => ({ ts: row.ts, value: row.value == null ? null : row.value * props.metric.scale })),
       start(), end(), props.metric.sum))

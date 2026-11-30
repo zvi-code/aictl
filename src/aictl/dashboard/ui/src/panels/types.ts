@@ -22,7 +22,10 @@ export type Read = {
 export type DetailState<T> = {
   data: T | undefined; status: 'loading' | 'ready' | 'refreshing' | 'error' | 'stale'; error: unknown
 }
-export type DetailResource<T> = Accessor<DetailState<T> | undefined> & { retry: () => void }
+/** `movingWindow`: the path's `since` and `until` follow the clock in steps. While a newer window is read the first
+ * time, the newest answer of an earlier window of the same request and length is shown, as being read again. */
+export type DetailOptions = { movingWindow?: boolean }
+export type DetailResource<T> =Accessor<DetailState<T> | undefined> & { retry: () => void }
 export type Command = { title: string; lead: string; command: string; action: string; args?: Row; done: string; applyLabel?: string }
 export type Detail = { type: 'file' | 'tool' | 'skill' | 'mcp' | 'prompt' | 'error' | 'hidden'; path?: string; name?: string; key?: string; session_id?: string; ts?: number; record?: string; line?: number }
 export type PanelAction =
@@ -85,7 +88,7 @@ export interface PanelContext {
   /** Read the board fields of these sources while the calling panel is on screen. A node or fleet board is
    * read in sections: only a section some panel on screen needs is asked for. */
   need(sources: readonly Source[]): void
-  detail<T>(path: Accessor<string | undefined>, format?: 'text'): DetailResource<T>
+  detail<T>(path: Accessor<string | undefined>, format?: 'text', options?: DetailOptions): DetailResource<T>
   metadata(key: string): { label?: string; unit?: string; format?: string } | undefined
   navigate(patch: UrlPatch): void
   jump(section: string): void

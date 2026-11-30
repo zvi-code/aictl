@@ -1,9 +1,10 @@
 import { createEffect, createMemo, createSignal, untrack } from 'solid-js'
 import type { BoardFields, DetailResponses, LiveTopicData, TopicSourceStatus } from '../data/contract.gen'
 import { createResourceCache } from '../data/resource'
+import type { AppliedLiveChange } from '../data/store'
 import { boardQuery, windowOf, withProjects, type Screen } from '../data/filters'
 import SECTION_PATHS from './boardSections.json'
-import type { DetailState, PanelContext, Read, Row, Source } from './types'
+import type { DetailOptions, DetailState, PanelContext, Read, Row, Source } from './types'
 
 export function object(value: unknown): Row | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Row : undefined
@@ -16,13 +17,61 @@ export function at(value: unknown, path?: string): unknown {
   }, value) : value
 }
 
-export async function json<T>(path: string, init?: RequestInit): Promise<T> {
+async function answered(path: string, init?: RequestInit) {
   const response = await fetch(path, init)
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`)
   }
-  return response.json()
+  return response
+}
+
+export async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await answered(path, init)).json()
+}
+
+// The length of each kept answer's text: what bounds the answers a page keeps (KEPT_WEIGHT).
+const weights = new WeakMap<object, number>()
+async function measured<T>(path: string, signal: AbortSignal): Promise<T> {
+  const text = await (await answered(path, { signal })).text()
+  const value = JSON.parse(text) as T
+  if (value !== null && typeof value === 'object') weights.set(value, text.length)
+  return value
+}
+const weigh = (value: unknown) => typeof value === 'string' ? value.length
+  : value !== null && typeof value === 'object' ? weights.get(value) ?? 0 : 0
+
+/** The request of *path* without its window, and the window's length: an earlier window of the same request. */
+function windowFamily(path: string) {
+  const [route, search = ''] = path.split('?', 2)
+  const query = new URLSearchParams(search)
+  const span = Number(query.get('until')) - Number(query.get('since'))
+  query.delete('since')
+  query.delete('until')
+  query.sort()
+  return `${route}?${query}#${span}`
+}
+
+/** A change on the live stream of the session a read is about: its view of the stored history, or its native
+ * activity or status. A read whose path names the session by `id` or `session_id` is then outdated. */
+function sessionChange() {
+  const named = new Map<string, readonly (string | null)[]>()
+  return (key: string, change: AppliedLiveChange) => {
+    const { topic } = change.entity
+    if (topic !== 'history.agent' && topic !== 'runtime.agent') return false
+    const data = change.kind === 'upsert' ? change.entity.data : change.previous?.data
+    const before = change.previous?.data
+    if (!data || (topic === 'runtime.agent' && change.kind === 'upsert' && before &&
+      before.last_native_at === data.last_native_at && before.status === data.status)) return false
+    let ids = named.get(key)
+    if (!ids) {
+      if (named.size > 512) named.clear()
+      const query = new URLSearchParams(key.split('?', 2)[1] ?? '')
+      ids = [query.get('id'), query.get('session_id')]
+      named.set(key, ids)
+    }
+    return ids.some(id => id != null && [data.agent_id, data.id, data.session_id, data.native_session_id].includes(id))
+  }
 }
 
 export function topic<K extends keyof LiveTopicData>(client: PanelContext['client'], name: K, id: string) {
@@ -35,13 +84,16 @@ export function statuses(client: PanelContext['client']) {
     .filter(status => !('scope' in status) || !status.scope || status.scope === client.store.meta.scope)
 }
 
-function useRead<T>(cache: ReturnType<typeof createResourceCache<string, T>>, asked: () => string | undefined, revision: () => number) {
+/** *token* is what an answer is read for, the refresh count and the page's selection: a released answer read for
+ * another one is dropped, never shown again (resource.ts). */
+function useRead<T>(cache: ReturnType<typeof createResourceCache<string, T>>, asked: () => string | undefined,
+  revision: () => number, token: () => string, movingWindow = false) {
   // The same key asked again is the same read: it is neither released nor read again.
   const key = createMemo(asked)
   const [handle, setHandle] = createSignal<{ key: string; resource: ReturnType<typeof cache.acquire> }>()
   createEffect(key, path => {
     if (!path) { setHandle(undefined); return }
-    const resource = cache.acquire(path, untrack(revision))
+    const resource = cache.acquire(path, untrack(token), movingWindow ? windowFamily(path) : undefined)
     setHandle({ key: path, resource })
     return () => resource.release()
   })
@@ -49,7 +101,7 @@ function useRead<T>(cache: ReturnType<typeof createResourceCache<string, T>>, as
     const value = handle()
     return value?.key === key() ? value?.resource : undefined
   }
-  createEffect(revision, value => { if (value) void current()?.refetch(value) })
+  createEffect(revision, value => { if (value) void current()?.refetch(untrack(token)) })
   const state = () => current()?.state
   const retry = () => untrack(() => { void current()?.refetch() })
   return untrack(() => Object.assign(state, { retry }))
@@ -90,13 +142,21 @@ function scopeCheck(path: string, scope: { kind?: string; node_id?: string | nul
 }
 
 export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' | 'detail' | 'need'>, screen: () => Screen) {
+  // What every answer is read for: a refresh, another node, project, tool, model or period drops the answers kept
+  // for the screens, views and tabs not open now; a read on screen is read again.
+  const token = createMemo(() => {
+    const filters = ctx.filters()
+    return JSON.stringify([ctx.revision(), ctx.scope(), ctx.nodeId(), filters.projects, filters.repos, filters.range,
+      filters.model, ctx.tools()])
+  })
   // This node's board comes from the live stream; with an interval selected, its whole-range charts are one read.
   const historyCache = createResourceCache({
     load: async (path, signal) => {
-      const data = await json<DetailResponses['/api/history/board']>(path, { signal })
+      const data = await measured<DetailResponses['/api/history/board']>(path, signal)
       scopeCheck(path, data.node_scope)
       return data
     },
+    weigh,
   })
   const localWhole = useRead(historyCache, () => {
     const filters = ctx.filters()
@@ -104,22 +164,21 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     const query = new URLSearchParams(boardQuery(filters, ctx.tools(), windowOf(filters.range, ctx.startedAt)))
     query.set('view', 'charts')
     return `/api/history/board?${query}`
-  }, ctx.revision)
+  }, ctx.revision, token)
 
   // A node or fleet board is read in sections, each by its own request, and only while a panel on screen
   // needs it (``need``). The page names itself and the window it reads (``viewer``), so the server starts
   // no more reads for a selection this page moved away from.
   const viewer = Math.random().toString(36).slice(2, 12)
-  // The sections of the board last shown are kept while another screen is open: coming back shows them
-  // as they were and reads nothing, until Refresh or a new selection asks for other data.
+  // The sections of the board last shown are kept while another screen is open: coming back shows them as
+  // they were while each is read again.
   const sectionCache = createResourceCache({
     load: async (path, signal) => {
-      const data = await json<SectionAnswer>(path, { signal })
+      const data = await measured<SectionAnswer>(path, signal)
       scopeCheck(path, data.node_scope)
       return data
     },
-    idleKeys: 2 * SECTION_IDS.length,
-    keepAnswers: true,
+    weigh,
   })
   const sectionPath = (lane: Lane, id: SectionId) => {
     const filters = ctx.filters()
@@ -151,7 +210,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
   const lanes = { shown: {}, whole: {} } as Record<Lane, Record<SectionId, ReturnType<typeof useRead<SectionAnswer>>>>
   for (const lane of ['shown', 'whole'] as const) {
     for (const id of SECTION_IDS) {
-      lanes[lane][id] = useRead(sectionCache, () => wanted(lane, id) ? sectionPath(lane, id) : undefined, ctx.revision)
+      lanes[lane][id] = useRead(sectionCache, () => wanted(lane, id) ? sectionPath(lane, id) : undefined, ctx.revision, token)
     }
   }
   // Each section read last stays on screen, marked as the earlier selection, until its own answer for a
@@ -189,19 +248,21 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
       }
     })
   }
-  const detailCache = createResourceCache({ load: (path, signal) => json<unknown>(path, { signal }) })
+  // A session's answer kept for a tab not open now is dropped when the live stream says the session changed.
+  const live = { store: ctx.client.store, relatesTo: sessionChange(), reread: false }
+  const detailCache = createResourceCache({ load: (path, signal) => measured<unknown>(path, signal), weigh, live })
   const textCache = createResourceCache<string, unknown>({ load: async (path, signal) => {
     const response = await fetch(path, { signal })
     if (!response.ok) throw new Error(response.status === 403 ? 'aictl may not read this file.' : `Could not read the file (HTTP ${response.status}).`)
     return response.text()
-  } })
+  }, weigh, live })
   // Every panel's own route carries the project filter of the page, whichever helper built its path.
-  const detail: PanelContext['detail'] = <T>(path: () => string | undefined, format?: 'text') => {
+  const detail: PanelContext['detail'] = <T>(path: () => string | undefined, format?: 'text', options?: DetailOptions) => {
     const scoped = () => {
       const value = path()
       return value && withProjects(value, ctx.filters())
     }
-    const state = useRead(format === 'text' ? textCache : detailCache, scoped, ctx.revision)
+    const state = useRead(format === 'text' ? textCache : detailCache, scoped, ctx.revision, token, options?.movingWindow)
     return Object.assign(() => state() as DetailState<T> | undefined, { retry: state.retry })
   }
   const catalog = detail<unknown[]>(() => {

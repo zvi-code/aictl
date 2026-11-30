@@ -27,7 +27,10 @@ import { nodeNoun, nodeTag, nodeTitle } from '../../data/nodeNames'
 const REFRESH_MS = 30_000
 const NO_STORE = 'Health history needs a Kusto store.'
 const views = [{ id: 'chart', label: 'Charts' }, { id: 'table', label: 'Data table' }]
-const fromMiB = (value: number | null) => value == null ? null : value * 1048576
+// The range and the view chosen stay chosen while another screen is open.
+const [chosenRange, chooseRange] = createSignal<RangeId>('24h')
+const [chosenView, chooseView] = createSignal('chart')
+const fromMiB =(value: number | null) => value == null ? null : value * 1048576
 const warn = (value: number | null | undefined) => value ? 'warning' as const : 'neutral' as const
 const decimal = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 })
 
@@ -96,7 +99,7 @@ function seriesCard(item: Metric, rows: readonly SeriesRow[], times: readonly nu
 function useTrend<T extends DetailNodes>(ctx: PanelContext, view: TrendView, window: Accessor<Window>, selection: Accessor<string>,
   confirm: Confirm) {
   const path = createMemo(() => seriesPath(ctx.scope(), ctx.nodeId(), window().since, window().until, view))
-  const remote = untrack(() => ctx.detail<DetailNodes>(path))
+  const remote = untrack(() => ctx.detail<DetailNodes>(path, undefined, { movingWindow: true }))
   const [kept, setKept] = createSignal<{ key: string; data: T }>()
   createEffect(() => remote()?.data, data => {
     if (confirm(data, untrack(ctx.scope), untrack(ctx.nodeId))) setKept({ key: untrack(selection), data: data as T })
@@ -134,8 +137,8 @@ function trendRead<T extends DetailNodes>(trend: { path: Accessor<string | undef
 
 export default function Trends(props: PanelProps) {
   const ctx = untrack(() => props.ctx)
-  const [range, setRange] = createSignal<RangeId>('24h')
-  const [view, setView] = createSignal('chart')
+  const range = chosenRange, setRange = chooseRange
+  const view = chosenView, setView = chooseView
   const [pinned, setPinned] = createSignal<number | null>(null)
   const seconds = () => RANGES.find(item => item.id === range())!.seconds
   const [window, setWindow] = createSignal(seriesWindow(Date.now() / 1000, untrack(seconds)))

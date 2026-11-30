@@ -82,7 +82,7 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
   }, { id: 'git_branch', label: 'Branch', read: row => sessionBranch(row) || undefined }, ...props.sessionFields])
   return <section class={styles.view} id={`insight-${props.card}`} aria-labelledby={`insight-${props.card}-title`}>
     <h1 id={`insight-${props.card}-title`} data-insight={props.card}>{title}</h1>
-    <States result={result} retry={read.retry}>
+    <States result={result} retry={read.retry} reserveStaleSpace>
       <p class={styles.meta} data-period>{periodText(body())}</p>
       <Show when={scopeText(ctx.tools(), ctx.filters().model, toolLabel)}>{text => <p class={styles.meta} data-scope>{text()}</p>}</Show>
       <Show when={props.hero?.(shown()!.body)}>{hero => <p class={styles.hero} data-hero>

@@ -58,7 +58,7 @@ export default function Artifacts(props: TabProps) {
           <button type="button" class={styles.button} onClick={() => select(undefined)}>Close file</button>
         </div>
         <Show when={local()} fallback={<PanelState state="unavailable" message="This file is on another node; its text is not served from here." />}>
-          <Resource read={read}>{value => <FileText path={file} text={value()} />}</Resource>
+          <Resource read={read} part>{value => <FileText path={file} text={value()} />}</Resource>
         </Show>
       </Section>}</Show>
     </Section>

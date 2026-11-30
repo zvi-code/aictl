@@ -2,7 +2,8 @@ import { For, Show, type Accessor } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { BoardAgentRow, DetailAgent, TopicRuntimeAgent } from '../data/contract.gen'
 import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, stampSec } from '../design/format'
-import type { DetailResource, PanelContext, Row } from '../panels/types'
+import { States } from '../panels/kinds/States'
+import type { DetailResource, PanelContext, Read, Row } from '../panels/types'
 import type { DrawerEntry, DrawerProps } from '../shell/drawerTypes'
 import { Chart } from '../ui/Chart'
 import { PanelState } from '../ui/PanelState'
@@ -58,21 +59,25 @@ export function openAgent(props: TabProps, id: string, tab = 'flow', extra?: Par
   if (id) props.shell.open({ ...extra, type: 'agent', id, tab } as AgentEntry)
 }
 
-/** `what` names the read in its error: "Could not load the file versions: …". */
+/** `what` names the read in its error: "Could not load the file versions: …". A `part` of a tab, such as a fold or
+ * a section that may show nothing, keeps no line free for the mark of an answer being read again. */
 export function Resource<T>(props: {
-  read: DetailResource<T>; children: (data: Accessor<T>) => JSX.Element; unavailable?: string; what?: string
+  read: DetailResource<T>; children: (data: Accessor<T>) => JSX.Element; unavailable?: string; what?: string; part?: boolean
 }) {
   const state = () => props.read()
-  return <Show when={state()?.data != null} fallback={
-    state()?.status === 'error'
-      ? <PanelState state="error" message={`Could not load ${props.what ?? 'this'}: ${String(state()?.error ?? '').replace(/^Error: /, '')}`} onRetry={props.read.retry} />
-      : state() ? <PanelState state="loading" /> : <PanelState state="unavailable" message={props.unavailable} />
-  }>
-    <Show when={state()?.status === 'stale' || state()?.status === 'refreshing'}>
-      <PanelState state="stale" onRetry={props.read.retry} />
-    </Show>
+  const reason = () => String(state()?.error ?? '').replace(/^Error: /, '')
+  // An answer kept from an earlier visit shows at once, marked in a line kept free for the mark, while it is read again.
+  const result = (): Read => {
+    const value = state()
+    if (value?.data != null) return value.status === 'stale' || value.status === 'refreshing'
+      ? { state: 'stale', value: value.data, message: value.status === 'stale' && value.error ? reason() : undefined }
+      : { state: 'ready', value: value.data }
+    if (value?.status === 'error') return { state: 'error', message: `Could not load ${props.what ?? 'this'}: ${reason()}` }
+    return value ? { state: 'loading' } : { state: 'unavailable', message: props.unavailable }
+  }
+  return <States result={result} retry={props.read.retry} reserveStaleSpace={!props.part}>
     {props.children(() => state()!.data!)}
-  </Show>
+  </States>
 }
 
 export function Section(props: { title: string; children: JSX.Element }) {

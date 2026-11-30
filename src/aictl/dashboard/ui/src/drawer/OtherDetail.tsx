@@ -51,7 +51,7 @@ export function File(props: Props) {
       </Show>
     </Show>
     <Show when={local() && props.entry.line}><Section title={`Line ${props.entry.line}`}>
-      <Resource read={excerpt} what="the file excerpt">{value =>
+      <Resource read={excerpt} what="the file excerpt" part>{value =>
         <CodeView label="File excerpt" text={value().lines.map(line => line.text).join('\n')}
           firstLine={value().lines[0]?.n} highlight={[value().line]} wrap />
       }</Resource>
