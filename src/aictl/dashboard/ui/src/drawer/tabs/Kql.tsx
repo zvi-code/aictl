@@ -1,7 +1,8 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js'
 import type { DetailAgentFlow, DetailKqlTemplates } from '../../data/contract.gen'
 import { PanelState } from '../../ui/PanelState'
-import { agentPath, Resource, Section, Stats, type TabProps } from '../shared'
+import { sessionParts } from '../../panels/insights/sessionName'
+import { agentPath, Resource, Section, type TabProps } from '../shared'
 import { kustoLink, lastFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
 import { TimeField } from '../kqlTime'
@@ -11,6 +12,23 @@ const route = '/api/board/agent/kql'
 type Catalog = Extract<DetailKqlTemplates, { presets: unknown }>
 type Preset = Catalog['presets'][number]
 type Inputs = { session: string; reporting_node: string; model: string; tool: string; keyword: string; since: string; until: string }
+
+/**
+ * The Session and Reporting node a query filters on. In a node or All nodes scope a session id is the pair
+ * ["node","session"]: its session part fills Session and its node Reporting node, so the pair never reaches `let sid`.
+ * An id of this node's own takes the first known node of *nodes*.
+ */
+export function sessionScope(id: string | null | undefined, ...nodes: (string | null | undefined)[]) {
+  const { node, session } = sessionParts(id ?? '')
+  return { session, reporting_node: node ?? nodes.find(value => !!value) ?? '' }
+}
+
+/** The session's own window, in seconds as the time fields take them: '' for a bound that is not known. */
+export function sessionWindow(agent?: { started_at?: number | null; ended_at?: number | null } | null) {
+  return { since: agent?.started_at != null ? String(agent.started_at) : '', until: agent?.ended_at != null ? String(agent.ended_at) : '' }
+}
+
+export const KUSTO_MISSING = 'The history store names no https Kusto cluster (a local store or an emulator has none), so a query cannot open in Kusto. Copy it instead.'
 
 function Complete(props: {
   label: string; value: string; suggestions: readonly string[]; editor?: boolean
@@ -84,12 +102,14 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
   const ctx = untrack(() => props.tab.shell.ctx)
   const applied = untrack(() => lastFlowFilters(ctx, props.tab.entry.id))
   const [example, choose] = createSignal('steps')
+  // The session's own window: the drawer's detail of the session, else its board row.
+  const own = () => sessionWindow(props.tab.detail()?.data?.agent ?? props.tab.agent())
   const [input, setInput] = createSignal<Inputs>(untrack(() => ({
-    session: props.flow?.session_id ?? props.tab.session() ?? '',
-    reporting_node: props.flow?.node_id ?? ctx.nodeId() ?? props.tab.agent()?.node_id ?? '',
+    ...sessionScope(props.flow?.session_id ?? props.tab.session(), props.flow?.node_id, ctx.nodeId(), props.tab.agent()?.node_id),
     model: '', tool: '', keyword: '',
     // The applied Flow window, else the session's own.
-    since: String(applied?.since ?? props.tab.agent()?.started_at ?? ''), until: String(applied?.until ?? props.tab.agent()?.ended_at ?? ''),
+    since: applied?.since != null ? String(applied.since) : own().since,
+    until: applied?.until != null ? String(applied.until) : own().until,
   })))
   const [request, setRequest] = createSignal<string>()
   const [consent, setConsent] = createSignal<string>()
@@ -107,7 +127,8 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
   createEffect(generated, value => { if (value != null) setDraft(value) })
   const choices = createMemo(() => [...new Set([...props.catalog.tables, ...props.catalog.fields, ...props.catalog.operators])])
   const sessions = createMemo(() => [...new Set([props.flow?.session_id, props.tab.session(),
-    ...(ctx.board('agents') ?? []).map(row => row.native_session_id)].filter((value): value is string => !!value))])
+    ...(ctx.board('agents') ?? []).map(row => row.native_session_id)]
+    .filter((value): value is string => !!value).map(value => sessionParts(value).session))])
   const update = (key: keyof Inputs, value: string) => {
     const previous = input()
     const next = { ...previous, [key]: value }
@@ -160,10 +181,15 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
       generate(selected(), initial)
     }
   })
+  // The session's detail can arrive after the tab opened: an empty bound takes the session's own when it becomes known.
+  createEffect(own, (window, previous) => {
+    const current = untrack(input)
+    const take = (key: 'since' | 'until') => !current[key] && window[key] && !previous?.[key] ? window[key] : current[key]
+    const next = { ...current, since: take('since'), until: take('until') }
+    if (next.since !== current.since || next.until !== current.until) { setInput(next); generate(selected(), next) }
+  })
   return <>
     <Section title="Query in Kusto">
-      <Stats items={[{ label: 'Presets', value: props.catalog.presets.length },
-        { label: 'Tables', value: props.catalog.tables.length }, { label: 'Fields', value: props.catalog.fields.length }]} />
       <form class={styles.stack} onSubmit={event => { event.preventDefault(); generate() }}>
         <div class={styles.bar}>
           <label class={styles.field}>Example<select value={example()} onChange={event => pick(event.currentTarget.value)}>
@@ -200,7 +226,11 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
       <Show when={read()?.status === 'error'}><PanelState state="error" message={String(read()?.error)} onRetry={read.retry} /></Show>
       <Complete label="KQL query" value={draft()} suggestions={choices()} editor change={setDraft} input={node => { editor = node }} />
       <div class={styles.bar}>
-        <Show when={browserLink()}>{href => <a class={styles.button} href={href()} target="_blank" rel="noopener noreferrer">Open in Kusto</a>}</Show>
+        <Show when={kustoLink(props.flow?.session_kql_url)} fallback={props.flow
+          ? <span class={styles.muted} title={KUSTO_MISSING}>Kusto not configured</span>
+          : <span class={styles.muted} title="The Kusto link comes with the session flow, which was not read. Copy the query instead.">No Kusto link: the session flow was not read</span>}>
+          <Show when={browserLink()}>{href => <a class={styles.button} href={href()} target="_blank" rel="noopener noreferrer">Open in Kusto</a>}</Show>
+        </Show>
         <button type="button" class={styles.button} disabled={!draft().trim()} onClick={() => void copy()}>Copy query</button>
         <Show when={generated() != null && generated() !== draft()}><button type="button" class={styles.button} onClick={() => setDraft(generated() ?? '')}>Restore example</button></Show>
         <span role="status">{notice()}</span>

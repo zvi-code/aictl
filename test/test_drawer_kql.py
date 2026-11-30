@@ -105,6 +105,20 @@ def test_a_preset_reads_one_sessions_versions_not_the_nodes_whole_table(preset):
     assert re.search(r"(ts|started_at) >= 100\.0", query).start() > dedup
 
 
+def test_a_node_qualified_session_pair_never_reaches_sid():
+    """In a node or All nodes scope the session is ["node","session"]; the query matches the stored id on that node."""
+    pair = '["node-b","sid-1"]'
+    url = session_kql_url(_SETTINGS, pair, 100.0, None)
+    query = parse_qs(urlsplit(url).query)["query"][0]
+    assert query.startswith('let sid = "sid-1";') and 'node_id == "node-b"' in query and "node-a" not in query
+    assert 'node_id == ""' in parse_qs(urlsplit(session_kql_url(_SETTINGS, '["legacy","s"]', None, None)).query)["query"][0]
+    for options in ({"session": pair}, {"session": pair, "reporting_node": "node-b"}):
+        query = kql_templates({"preset": "steps", **options})["query"]
+        assert query.startswith('let sid = "sid-1";') and 'node_id == "node-b"' in query and "[" not in query.split("\n")[0]
+    with pytest.raises(ValueError, match="another reporting node"):
+        kql_templates({"preset": "steps", "session": pair, "reporting_node": "node-a"})
+
+
 def test_the_requests_and_subagents_presets_show_what_the_tables_record():
     options = {"reporting_node": "node-a", "session": "sid-1"}
     requests = kql_templates({**options, "preset": "requests"})["query"]

@@ -7,6 +7,7 @@ import math
 from urllib.parse import quote, urlencode, urlsplit
 
 from ..data.model_pricing import canonical_model_id
+from .history_scope import identity_parts
 
 _CATEGORY = {
     "user_message": "messages", "api_response": "messages", "api_call": "models", "error": "models",
@@ -71,12 +72,17 @@ def select_events(events, *, q="", category="", tool_name="", flow_agent="", fai
 
 
 def session_kql_url(settings, sid: str, since: float | None, until: float | None) -> str | None:
-    """Only node/session identity and explicit time bounds leave the dashboard."""
+    """Only node/session identity and explicit time bounds leave the dashboard.
+
+    *sid* is the session as the flow names it: on This node the stored id, in a node or All nodes scope the
+    pair ``["node","session"]``. The query filters on the pair's node and session, else on this node.
+    """
     if not settings:
         return None
     cluster = urlsplit(settings.cluster)
     if cluster.scheme != "https" or not cluster.hostname or cluster.username or cluster.password:
         return None
+    node, sid = identity_parts(sid) or (settings.node_id, sid)
     bounds = "".join(
         f" | where ts {op} unixtime_seconds_todatetime({float(t)!r})" for t, op in ((since, ">="), (until, "<"))
         if t is not None and math.isfinite(t)
@@ -84,7 +90,7 @@ def session_kql_url(settings, sid: str, since: float | None, until: float | None
     query = (
         f"let sid = {json.dumps(sid)};\n"
         "// Recorded session steps (no prompt or command text). Times are UTC.\n"
-        f"session_steps\n| where node_id == {json.dumps(settings.node_id)} and session_id == sid{bounds}\n"
+        f"session_steps\n| where node_id == {json.dumps(node)} and session_id == sid{bounds}\n"
         # `_deleted` is null on rows written before tombstones, so a bare not(_deleted) would drop them.
         "| summarize arg_max(_v, *) by step_key\n| where not(coalesce(column_ifexists('_deleted', false), false))\n"
         "| top 500 by ts desc\n| order by ts asc, step_key asc\n"

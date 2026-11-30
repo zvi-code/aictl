@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from ..data.model_pricing import canonical_model_id
 from ..stores.kusto.tables import TABLES
+from .history_scope import identity_parts, label
 
 _VERSION = "_v:datetime _deleted:bool"
 _SESSION = "session_id:string ts:datetime"
@@ -348,6 +349,11 @@ def kql_templates(args: Mapping[str, str]) -> dict:
         raise ValueError("Unknown KQL preset")
     node = args.get("reporting_node", "").strip().lower()
     session = args.get("session", "").strip()
+    # A node or All nodes scope names a session by the pair ["node","session"]; a query matches the stored id.
+    if pair := identity_parts(session):
+        if node and node != label(pair[0]) and node != pair[0]:
+            raise ValueError("The session belongs to another reporting node")
+        node, session = node or label(pair[0]), pair[1]
     model, tool, keyword = (args.get(key, "") for key in ("model", "tool", "keyword"))
     if max(map(len, (session, model, tool, keyword))) > 512:
         raise ValueError("KQL parameter is too long")
