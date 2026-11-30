@@ -1987,6 +1987,53 @@ EXPECTED_DETAIL_READ_AHEAD: dict[str, int] = {
 }
 
 
+class TestDetailParts:
+    """The drawer reads its header and each tab's part when the tab opens, so a tab waits only for its own reads.
+    A Claude Code session of 31,000 calls took 42 s to open any tab: every tab waited for every tab's reads."""
+
+    @pytest.mark.parametrize("agent", ["done", "sub-1", "vsc", "looper"])
+    @pytest.mark.parametrize("part", sorted(set(session_details.DETAIL_PARTS) - {"counts"}))
+    def test_a_part_holds_its_fields_as_the_whole_detail_has_them(self, db, agent, part):
+        status, whole = agent_detail(db, agent, None, NOW)
+        assert status == 200
+        status, piece = agent_detail(db, agent, None, NOW, part=part)
+        assert status == 200
+        record = set(whole) - session_details.DETAIL_FIELDS
+        assert set(piece) == (session_details.DETAIL_PARTS[part] - {"record"}) | (
+            record if "record" in session_details.DETAIL_PARTS[part] else set())
+        for name, value in piece.items():
+            if name == "tool_calls" and "agent" not in session_details.DETAIL_PARTS[part]:
+                # Without the board a call's agent has its address, not its name; the Context tab shows neither.
+                assert [{**c, "agent": None} for c in value] == [{**c, "agent": None} for c in whole[name]]
+                continue
+            assert value == whole[name], name
+
+    def test_a_tab_without_board_fields_reads_none_of_the_board(self, db, monkeypatch):
+        given: list[str] = []
+        read_ahead = session_details.read_ahead
+
+        def ahead(history, parts):
+            given.extend(view for view, _params in parts)
+            return read_ahead(history, parts)
+
+        monkeypatch.setattr(session_details, "read_ahead", ahead)
+        assert agent_detail(db, "done", None, NOW, part="turns")[0] == 200
+        assert given == ["prompts.turns"]
+        given.clear()
+        assert agent_detail(db, "done", None, NOW, part="changes")[0] == 200
+        assert sorted(given) == ["files.changes", "memory.changes", "tools.detail"]
+
+    def test_the_counts_part_gives_the_numbers_of_the_tabs(self, db):
+        whole = agent_detail(db, "done", None, NOW)[1]
+        status, counts = agent_detail(db, "done", None, NOW, part="counts")
+        assert status == 200 and set(counts) == {"counts"}
+        assert counts["counts"] == session_details.detail_counts(whole)
+        assert counts["counts"]["turns"] == len(whole["turns"])
+
+    def test_an_unknown_part_is_refused(self, db):
+        assert agent_detail(db, "done", None, NOW, part="everything") == (400, {"error": "Unknown detail part: everything"})
+
+
 class TestDetails:
     def test_agent(self, db):
         status, d = agent_detail(db, "done", None, NOW)

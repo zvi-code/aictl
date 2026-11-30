@@ -23,7 +23,7 @@ export default function Turns(props: TabProps) {
   const [open, setOpen] = createSignal<number>()
   const [all, setAll] = createSignal(false)
   return <Resource read={props.detail}>{data => {
-    const end = () => data().agent?.ended_at ?? data().agent?.last_activity_at
+    const end = () => props.agent()?.ended_at ?? props.agent()?.last_activity_at
     const walls = createMemo(() => wallTimes(data().turns, end()))
     const rows = createMemo(() => (numberedTurns(data().turns, props.agent()?.msgs?.user) ?? []).map(row => ({ ...row, wall_ms: walls().get(row.ts) })))
     const totals = createMemo(() => tokenTotals(data().turns))
@@ -53,7 +53,7 @@ export default function Turns(props: TabProps) {
                 <Show when={row.model}>{model => <span class={css.chip}>{model()}</span>}</Show>
                 <span class={css.turnFigures}>
                   <Show when={row.wall_ms != null}><span class={css.value} title={`From this prompt to ${row === rows()[0]
-                    ? (data().agent?.ended_at != null ? 'the end of the session' : 'its last activity') : 'the next prompt'}`}>{fmtMs(row.wall_ms!)}</span></Show>
+                    ? (props.agent()?.ended_at != null ? 'the end of the session' : 'its last activity') : 'the next prompt'}`}>{fmtMs(row.wall_ms!)}</span></Show>
                   <Show when={row.cost_usd != null}><span class={css.value}>{fmtUsd(row.cost_usd!)}</span></Show>
                 </span>
               </div>

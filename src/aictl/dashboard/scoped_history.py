@@ -264,7 +264,8 @@ def route(db, scope, path, query, params, now, *, reader=None):
                     return result(404, {"error": "No such agent"})
             reported = _REPORTED
             if endpoint == "agent":
-                return result(*session_details.agent_detail(reported, aid, now=now, history=history, resolved=resolved))
+                return result(*session_details.agent_detail(reported, aid, now=now, history=history, resolved=resolved,
+                                                            part=one("part") or None))
             if endpoint == "agent/flow":
                 failed = one("failed")
                 if failed not in {"", "0", "1"}:

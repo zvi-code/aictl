@@ -115,9 +115,38 @@ def _session_board(db: Any, conn: Any, sid: str, snapshot: Any, now: float,
     return board.load(counts_only=counts_only)
 
 
+# The fields of the agent detail, and the parts the drawer reads: its header, and each tab the fields it shows, when
+# it opens. A tab then waits only for its own reads, not for every tab's. Without a part the detail holds every field
+# (the live drawer and the older callers).
+DETAIL_FIELDS = frozenset({
+    "agent", "subagents", "process", "loop", "by_model", "skills", "context", "turns", "tool_totals", "tool_calls",
+    "files", "tests", "errors", "git", "runs", "resources", "otel", "sources", "record", "memory_changes",
+    "checkpoints", "config_timeline",
+})
+DETAIL_PARTS: dict[str, frozenset[str]] = {
+    "header": frozenset({"agent", "loop"}),
+    # The numbers on the tabs, as detail_counts gives them: the drawer reads them beside the tab it opens.
+    "counts": frozenset({"checkpoints", "record", "turns", "errors", "files", "memory_changes"}),
+    "overview": frozenset({"agent", "by_model", "context", "errors", "loop", "otel", "process", "runs", "skills",
+                           "sources", "subagents", "turns"}),
+    "turns": frozenset({"turns"}),
+    "tools": frozenset({"agent", "tool_calls", "tool_totals"}),
+    "context": frozenset({"checkpoints", "context", "otel", "tool_calls"}),
+    "errors": frozenset({"agent", "errors", "loop", "tool_totals"}),
+    "changes": frozenset({"files", "memory_changes", "tests"}),
+    "record": frozenset({"record", "files", "git"}),
+    "integrations": frozenset({"by_model", "resources", "tool_totals", "record"}),
+    "processes": frozenset({"agent", "process", "resources"}),
+    "team": frozenset({"agent", "sources", "subagents"}),
+}
+# The fields that need the session's board: the agent's row and its subagents' rows, its loops and live monitor.
+_BOARD_FIELDS = frozenset({"agent", "subagents", "process", "loop", "resources", "runs"})
+
+
 def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, requested_agent: str,
-                 filters: Any) -> list[tuple[str, dict]]:
-    """The store reads one agent detail makes, as ``HistoryScope.params`` gives them, to be read in one query.
+                 filters: Any, need: frozenset[str] = DETAIL_FIELDS) -> list[tuple[str, dict]]:
+    """The store reads one agent detail makes for the fields *need*, as ``HistoryScope.params`` gives them, to be
+    read in one query.
 
     Each must be the read the code below makes with the same parameters, or it is read again on its own:
     test_one_open_reads_each_view_it_shows_once counts the queries of one open. A read the code makes only
@@ -126,47 +155,50 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
     ended turns (only for a quiet session) and the usage of a session without request rows (only when no
     request shows a model). Such a session reads them on their own."""
     node, raw = history.split(sid)
-    window = {"sid": sid, "since": filters.since, "until": filters.until}
+    window = {"sid": sid, "since": filters.since, "until": filters.until} if filters else {}
     own = {"session_keys": history.keys([sid])}
     detail = {"sid": sid, "requested_agent": requested_agent}
-    reads = [
-        ("tools.detail", history.params(limit=MAX_DETAIL_ROWS + 1, **detail)),
-        ("tools.detail", history.params(query_mode="tests", real_calls=False, **detail)),
-        ("tools.detail", history.params(limit=MAX_DETAIL_ROWS, query_mode="errors", **detail)),
-        ("requests.models", history.params(**detail)),
-        ("prompts.turns", history.params(limit=MAX_DETAIL_ROWS, **detail)),
-        ("sequence.context", history.params(sid=sid, requested_agent=requested_agent)),
-        ("tools.totals", history.params(**detail)),
-        ("requests.errors", history.params(limit=MAX_DETAIL_ROWS, **detail)),
-        ("sessions.lookup", history.params(sid=sid, session_fragment=_raw_session_uuid(raw) or "", limit=1)),
-        ("skills.agents", history.params(sid=sid, requested_agent="" if root else history.split(bare)[1])),
-        ("memory.changes", history.params(**detail)),
-        ("checkpoints.session", history.params(sid=sid)),
-        ("sessions.config", history.params(sid=sid)),
+    board = ("board",)
+    tagged: list[tuple[tuple[str, ...], str, dict]] = [
+        (("tool_calls",), "tools.detail", history.params(limit=MAX_DETAIL_ROWS + 1, **detail)),
+        (("tests",), "tools.detail", history.params(query_mode="tests", real_calls=False, **detail)),
+        (("errors",), "tools.detail", history.params(limit=MAX_DETAIL_ROWS, query_mode="errors", **detail)),
+        (("by_model",), "requests.models", history.params(**detail)),
+        (("turns",), "prompts.turns", history.params(limit=MAX_DETAIL_ROWS, **detail)),
+        (("context", "record"), "sequence.context", history.params(sid=sid, requested_agent=requested_agent)),
+        (("tool_totals", "otel", "sources"), "tools.totals", history.params(**detail)),
+        (("errors",), "requests.errors", history.params(limit=MAX_DETAIL_ROWS, **detail)),
+        (("git", "runs", "record"), "sessions.lookup",
+         history.params(sid=sid, session_fragment=_raw_session_uuid(raw) or "", limit=1)),
+        (("skills",), "skills.agents", history.params(sid=sid, requested_agent="" if root else history.split(bare)[1])),
+        (("memory_changes",), "memory.changes", history.params(**detail)),
+        (("checkpoints",), "checkpoints.session", history.params(sid=sid)),
+        (("config_timeline",), "sessions.config", history.params(sid=sid)),
         # The session's board (_Board.load and the reads after it).
-        ("requests.cells", history.params(grid=filters.grid, **window)),
-        ("tools.agent_totals", history.params(**window)),
-        ("prompts.series", history.params(grid=filters.grid, **window)),
-        ("usage.sessions", history.params(without_requests=True, **window)),
-        ("usage.sessions", history.params(**window)),
-        *(("tools.activity_rows", history.params(kind_filter=kind, limit=ACTIVITY_PAGE_ROWS, **window))
-          for kind in ("tests", "failures")),
-        ("tools.confirm_counts", history.params(**window)),
-        ("board.sessions", history.params(**own)),
-        ("board.agents", history.params(**own)),
-        ("tools.activity", history.params(since=filters.since, until=filters.until, grid=filters.grid, **own)),
-        ("prompts.titles", history.params(**own)),
+        *(((board, "requests.cells", history.params(grid=filters.grid, **window)),
+          (board, "tools.agent_totals", history.params(**window)),
+          (board, "prompts.series", history.params(grid=filters.grid, **window)),
+          (board, "usage.sessions", history.params(without_requests=True, **window)),
+          (board, "usage.sessions", history.params(**window)),
+          *((board, "tools.activity_rows", history.params(kind_filter=kind, limit=ACTIVITY_PAGE_ROWS, **window))
+            for kind in ("tests", "failures")),
+          (board, "tools.confirm_counts", history.params(**window)),
+          (board, "board.sessions", history.params(**own)),
+          (board, "board.agents", history.params(**own)),
+          (board, "tools.activity", history.params(since=filters.since, until=filters.until, grid=filters.grid, **own)),
+          (board, "prompts.titles", history.params(**own))) if filters else ()),
         # The commits of a session stored under its own id (_agent_git, session_commits).
-        ("sessions.commit_counts", history.params(**own)),
-        ("sessions.commits", history.params(sid=sid)),
+        (("git",), "sessions.commit_counts", history.params(**own)),
+        (("git",), "sessions.commits", history.params(sid=sid)),
     ]
     if root:
-        reads += [
-            ("sequence.otel", history.params(sid=sid)),
-            ("files.changes", history.params(sid=sid, limit=MAX_DETAIL_ROWS)),
-            ("events.lm_usage", history.params(sid=sid, limit=2000, raw_session=history.qualified)),
+        tagged += [
+            (("otel", "sources", "resources"), "sequence.otel", history.params(sid=sid)),
+            (("files",), "files.changes", history.params(sid=sid, limit=MAX_DETAIL_ROWS)),
+            (("resources",), "events.lm_usage", history.params(sid=sid, limit=2000, raw_session=history.qualified)),
         ]
-    return reads
+    wanted = need | ({"board"} if need & _BOARD_FIELDS else set())
+    return [(view, params) for tags, view, params in tagged if wanted.intersection(tags)]
 
 
 def session_numbers(db: Any, sid: str, now: float | None = None, *, history: HistoryScope | None = None) -> dict | None:
@@ -191,8 +223,15 @@ def session_numbers(db: Any, sid: str, now: float | None = None, *, history: His
 
 
 def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None = None,
-                 *, history: HistoryScope | None = None, resolved: tuple[str, str] | None = None) -> tuple[int, dict]:
-    """*resolved*: what ``_resolve_agent(history, agent_id)`` returned, when the caller already read it."""
+                 *, history: HistoryScope | None = None, resolved: tuple[str, str] | None = None,
+                 part: str | None = None) -> tuple[int, dict]:
+    """*resolved*: what ``_resolve_agent(history, agent_id)`` returned, when the caller already read it.
+
+    *part*: a name of DETAIL_PARTS; the detail then holds only that part's fields and makes only their reads."""
+    if part is not None and part not in DETAIL_PARTS:
+        return 400, {"error": f"Unknown detail part: {part}"}
+    need = DETAIL_FIELDS if part is None else DETAIL_PARTS[part]
+    wants = need.__contains__
     now = time.time() if now is None else now
     history = history or HistoryScope.local(db)
     conn = None
@@ -204,60 +243,82 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     detail_scope = {"sid": sid, "requested_agent": requested_agent}
     from .projections.history import typed_rows
 
-    filters = _session_filters(history, sid, now)
+    # The board covers the session's whole life: only a part that shows a board field reads its first activity.
+    uses_board = bool(need & _BOARD_FIELDS)
+    filters = _session_filters(history, sid, now) if uses_board else None
     base = history
     # The reads below are of this session only: they are read ahead in one query, and the reads of *history*
     # answer from it. A read it does not hold (a page past the first, a read of another session) reads the store.
-    history = read_ahead(history, _reads_ahead(history, sid, bare, root, requested_agent, filters))
+    history = read_ahead(history, _reads_ahead(history, sid, bare, root, requested_agent, filters, need))
+    none = lambda: None  # noqa: E731
+    otel_needed = need & {"otel", "sources", "resources"}
     # None of these reads needs another's result, so they start while the session's board loads; a cluster
     # (when nothing was read ahead) runs them side by side.
     with _StagedReads(_CLUSTER_READS, [
-        lambda: typed_rows(history.read("sequence.otel", sid=sid)) if root else {},
-        lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, **detail_scope),
-        lambda: _agent_models(history, sid, requested_agent, root, now),
-        lambda: _agent_turns(history, sid, requested_agent),
-        lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope),
-        lambda: typed_rows(history.read("sequence.context", sid=sid, requested_agent=requested_agent)),
-        lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS, page=True, query_mode="errors", **detail_scope),
+        (lambda: typed_rows(history.read("sequence.otel", sid=sid)) if root else {}) if otel_needed else dict,
+        (lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, **detail_scope))
+        if wants("tool_calls") else list,
+        (lambda: _agent_models(history, sid, requested_agent, root, now)) if wants("by_model") else list,
+        (lambda: _agent_turns(history, sid, requested_agent)) if wants("turns") else list,
+        (lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope))
+        if wants("tests") else list,
+        (lambda: typed_rows(history.read("sequence.context", sid=sid, requested_agent=requested_agent)))
+        if need & {"context", "record"} else dict,
+        (lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS, page=True, query_mode="errors", **detail_scope))
+        if wants("errors") else list,
         # The call list is capped, so the figures per tool come from all calls.
-        lambda: _tool_totals(history.read("tools.totals", **detail_scope)),
-        lambda: history.read("files.changes", sid=sid, limit=MAX_DETAIL_ROWS, page=True) if root else [],
-        lambda: _lm_by_extension(history, sid) if root else None,
-        lambda: history.read("requests.errors", limit=MAX_DETAIL_ROWS, page=True, **detail_scope),
-        lambda: _session_row(history, sid),
-        lambda: _agent_skills(history, sid, bare, root),
-        lambda: history.read("memory.changes", sid=sid, requested_agent=requested_agent),
-        lambda: history.read("checkpoints.session", sid=sid),
-        lambda: history.read("sessions.config", sid=sid),
+        (lambda: _tool_totals(history.read("tools.totals", **detail_scope)))
+        if need & {"tool_totals", "otel", "sources"} else list,
+        (lambda: history.read("files.changes", sid=sid, limit=MAX_DETAIL_ROWS, page=True) if root else [])
+        if wants("files") else list,
+        (lambda: _lm_by_extension(history, sid) if root else None) if wants("resources") else none,
+        (lambda: history.read("requests.errors", limit=MAX_DETAIL_ROWS, page=True, **detail_scope))
+        if wants("errors") else list,
+        (lambda: _session_row(history, sid)) if need & {"git", "runs", "record"} else dict,
+        (lambda: _agent_skills(history, sid, bare, root)) if wants("skills") else list,
+        (lambda: history.read("memory.changes", sid=sid, requested_agent=requested_agent))
+        if wants("memory_changes") else list,
+        (lambda: history.read("checkpoints.session", sid=sid)) if wants("checkpoints") else list,
+        (lambda: history.read("sessions.config", sid=sid)) if wants("config_timeline") else list,
     ]) as reads:
-        board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history, filters=filters, facts_history=base)
-        if sid not in board.scope:
-            return 404, {"error": "No such agent"}
-        keys = [(sid, a) for a in {sid, *board.agents_by_root.get(sid, ())}]
-        activity, titles = _gather(_CLUSTER_READS, [lambda: board._activity_for(keys), lambda: board._titles(keys)])
+        board, titles, activity = None, {}, {}
+        if uses_board:
+            board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history, filters=filters, facts_history=base)
+            if sid not in board.scope:
+                return 404, {"error": "No such agent"}
+            keys = [(sid, a) for a in {sid, *board.agents_by_root.get(sid, ())}]
+            activity, titles = _gather(_CLUSTER_READS, [lambda: board._activity_for(keys), lambda: board._titles(keys)])
         (otel_facts, page, by_model, turns, test_rows, context_facts, error_rows, tool_totals, write_summary,
          lm_by_extension, api_error_rows, session, skills, memory_rows, checkpoint_rows, config_rows) = (
             reads.result(i) for i in range(16))
-    row = board._agent_row(sid, agent, titles.get((sid, agent), _short(agent)), activity.get((sid, agent), [0] * SPARK_POINTS))
+    # Without the board, a part that needs the session's project for its record reads it from the session row.
+    row = (board._agent_row(sid, agent, titles.get((sid, agent), _short(agent)), activity.get((sid, agent), [0] * SPARK_POINTS))
+           if board is not None else {"id": agent, "project": None})
     subagents = [
         board._agent_row(sid, a, titles[(sid, a)], activity[(sid, a)])
         for a in sorted(board.agents_by_root.get(sid, ()))
         if a != sid and root
-    ]
+    ] if board is not None and wants("subagents") else []
+    if board is None and wants("record") and not (session or {}).get("project_path"):
+        # The session row has no project: the board row of the agent knows it.
+        board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, base,
+                               filters=_session_filters(base, sid, now), facts_history=base)
+        row = board._agent_row(sid, agent, _short(agent), [0] * SPARK_POINTS)
     git, runs, record = _gather(_CLUSTER_READS, [
-        lambda: _agent_git(history, session, sid),
-        lambda: _agent_runs(history, session, sid, row, now) if root else [],
-        lambda: _agent_record(db, conn, session, sid, row, root, history, context_facts=context_facts),
+        (lambda: _agent_git(history, session, sid)) if wants("git") else none,
+        (lambda: _agent_runs(history, session, sid, row, now) if root else []) if wants("runs") else list,
+        (lambda: _agent_record(db, conn, session, sid, row, root, history, context_facts=context_facts))
+        if wants("record") else dict,
     ])
 
-    live = board.live_by_sid.get(sid) if root else None
-    process = {
+    live = board.live_by_sid.get(sid) if root and board is not None else None
+    process = None if board is None else {
         "cpu_percent": row["cpu_percent"],
         "mem_mb": row["mem_mb"],
         "pids": row["pids"],
         "started_at": row["started_at"],
     }
-    if live is None:
+    if live is None and process is not None:
         process["cpu_percent"] = process["mem_mb"] = None
 
     fields = ("ts", "tool_name", "target", "duration_ms", "is_error", "confirm", "input_bytes", "output_bytes")
@@ -317,8 +378,10 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
             }
         )
     errors.sort(key=lambda e: e["ts"], reverse=True)
-    otel = _agent_otel(conn, sid, root, [t.get("mcp_server") or t["name"] for t in tool_totals], facts=otel_facts)
-    own_loops = [loop for loop in board.loops if loop["agent_id"] == agent or (root and loop["session_id"] == sid)]
+    otel = _agent_otel(conn, sid, root, [t.get("mcp_server") or t["name"] for t in tool_totals], facts=otel_facts) \
+        if otel_needed else None
+    own_loops = [loop for loop in board.loops if loop["agent_id"] == agent or (root and loop["session_id"] == sid)] \
+        if board is not None else []
     loop = None
     if own_loops:
         newest = own_loops[0]
@@ -331,36 +394,57 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
             "cost_usd": newest.get("cost_usd"),
         }
     keep_text = not history.qualified and capture_mode(db, default="full") == "full"
-    return 200, {
-        "memory_changes": [_memory_change(r) for r in memory_rows],
-        "config_timeline": [_config_entry(r) for r in config_rows
-                            if root or (history.split(r["agent_id"])[1] if r.get("agent_id") else "") == requested_agent],
-        "checkpoints": [_checkpoint(r, keep_text) for r in checkpoint_rows
-                        if root or (history.split(r["agent_id"])[1] if r.get("agent_id") else "") == requested_agent],
-        "agent": row,
-        "by_model": by_model,
-        "subagents": subagents,
-        "process": process,
-        "skills": skills,
-        "context": _agent_context(conn, sid, bare, root, facts=context_facts, raw_agent=requested_agent,
-                                  raw_sid=history.split(sid)[1],
-                                  keep_text=not history.qualified and capture_mode(db, default="full") == "full"),
-        "turns": turns,
-        "tool_totals": tool_totals,
-        "tool_calls": tool_calls,
-        "files": files,
-        "tests": tests,
-        "loop": loop,
-        "errors": errors[:MAX_DETAIL_ROWS],
-        "git": git,
-        "runs": runs,
-        "resources": _agent_resources(db, conn, board, sid, row, root, now, otel_facts=otel_facts,
-                                      lm_by_extension=lm_by_extension),
-        "otel": otel,
-        "sources": _agent_sources(conn, sid, otel, facts=otel_facts) if root else None,
-        **record,
+    makers: dict[str, Any] = {
+        "memory_changes": lambda: [_memory_change(r) for r in memory_rows],
+        "config_timeline": lambda: [
+            _config_entry(r) for r in config_rows
+            if root or (history.split(r["agent_id"])[1] if r.get("agent_id") else "") == requested_agent],
+        "checkpoints": lambda: [
+            _checkpoint(r, keep_text) for r in checkpoint_rows
+            if root or (history.split(r["agent_id"])[1] if r.get("agent_id") else "") == requested_agent],
+        "agent": lambda: row,
+        "by_model": lambda: by_model,
+        "subagents": lambda: subagents,
+        "process": lambda: process,
+        "skills": lambda: skills,
+        "context": lambda: _agent_context(conn, sid, bare, root, facts=context_facts, raw_agent=requested_agent,
+                                          raw_sid=history.split(sid)[1], keep_text=keep_text),
+        "turns": lambda: turns,
+        "tool_totals": lambda: tool_totals,
+        "tool_calls": lambda: tool_calls,
+        "files": lambda: files,
+        "tests": lambda: tests,
+        "loop": lambda: loop,
+        "errors": lambda: errors[:MAX_DETAIL_ROWS],
+        "git": lambda: git,
+        "runs": lambda: runs,
+        "resources": lambda: _agent_resources(db, conn, board, sid, row, root, now, otel_facts=otel_facts,
+                                              lm_by_extension=lm_by_extension),
+        "otel": lambda: otel,
+        "sources": lambda: _agent_sources(conn, sid, otel, facts=otel_facts) if root else None,
     }
+    out = {name: make() for name, make in makers.items() if name in need}
+    out = {**out, **record} if "record" in need else out
+    return 200, {"counts": detail_counts(out)} if part == "counts" else out
 
+
+def detail_counts(detail: dict) -> dict[str, int]:
+    """The number each tab of the drawer shows, of the fields the detail holds (DrawerView's detailCounts).
+
+    A count whose fields the detail does not hold is left out; Failures leaves out the loop, which the header has."""
+    counts: dict[str, int | None] = {
+        "context": len(detail["checkpoints"]) if "checkpoints" in detail else None,
+        "turns": len(detail["turns"]) if "turns" in detail else None,
+        "errors": len(detail["errors"]) if "errors" in detail else None,
+        "artifacts": detail.get("artifacts_total"),
+        "commits": len(detail["commits"]) if detail.get("commits") is not None else None,
+    }
+    loaded = {row.get("path") for row in (detail.get("context_files") or {}).get("loaded") or []
+              if isinstance(row.get("path"), str) and row.get("path")}
+    counts["instructions"] = len(loaded) or None
+    if "files" in detail and "memory_changes" in detail:
+        counts["changes"] = len({row["path"] for row in detail["files"]} | {row["path"] for row in detail["memory_changes"]})
+    return {name: n for name, n in counts.items() if n is not None}
 
 _MEMORY_CHANGE_FIELDS = (
     "ts", "path", "mechanism", "operation", "tool_name", "agent_id", "actor", "prompt_id", "turn_index",

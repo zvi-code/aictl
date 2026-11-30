@@ -49,10 +49,17 @@ const glyphs: Record<typeof items[number][0], Glyph> = {
 
 const pending = () => <PanelState state="loading" />
 
+/** The part of the agent detail each tab shows (session_details.DETAIL_PARTS): a tab reads its own part when it opens,
+ * and waits for no other tab's reads. A tab with routes of its own reads none; the header reads its own part. */
+export const DETAIL_PART: Partial<Record<typeof items[number][0], string>> = {
+  context: 'context', overview: 'overview', instructions: 'record', turns: 'turns', tools: 'tools', errors: 'errors',
+  changes: 'changes', artifacts: 'record', commits: 'record', team: 'team', procs: 'processes', integrations: 'integrations',
+}
+
 function detailCounts(data: DetailAgent): Partial<Record<typeof items[number][0], number>> {
   const loaded = new Set(data.context_files?.loaded?.map(row => row.path).filter(path => typeof path === 'string' && path))
   // A memory file the session edited is in both lists: it counts once.
-  const changed = data.files || data.memory_changes
+  const changed = data.files && data.memory_changes
     ? new Set([...(data.files ?? []).map(row => row.path), ...(data.memory_changes ?? []).map(row => row.path)]).size : undefined
   return {
     context: data.checkpoints?.length,
@@ -74,24 +81,36 @@ export function evidenceSessionId(agent?: BoardAgentRow, runtime?: TopicRuntimeA
 
 function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const ctx = untrack(() => props.shell.ctx)
-  const endpoint = createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id }))
+  const part = () => DETAIL_PART[(props.entry.tab ?? 'flow') as keyof typeof DETAIL_PART]
+  const endpoint = createMemo(() => part() ? path(ctx, '/api/board/agent', { id: props.entry.id, part: part() }) : undefined)
   // A session that has ended is read once: a tab opened again shows what it showed (Refresh reads again).
   // The status is remembered: while a tab switch moves the detail from one read to the other, the session is
   // not known for a moment, and that moment is when the next read asks whether it has ended.
   const [ended, rememberEnded] = createSignal(false)
   const detail = watchedDetail(ctx, 'detail', createMemo(() => props.entry.id),
     createMemo(() => agentView(props.entry.tab) === 'detail' ? endpoint() : undefined),
-    createMemo(() => agentView(props.entry.tab) === 'detail'), createMemo(() => ended()))
-  // Flow, Transcript, Timeline and KQL read their own routes. The header and the tab counts come from the
-  // agent detail, so it is read for them too, once, when the tab does not already watch it.
-  const header = ctx.detail<DetailAgent>(createMemo(() => agentView(props.entry.tab) === 'detail' ? undefined : endpoint()), undefined, { settled: () => ended() })
-  const known = () => detail()?.data ?? header()?.data
-  const agent = createMemo(() => known()?.agent ?? ctx.board('agents')?.find(row => row.id === props.entry.id))
+    createMemo(() => agentView(props.entry.tab) === 'detail' && !!part()), createMemo(() => ended()))
+  // The header reads its own part beside the tab's; until it arrives it shows the agent's row on the board, if any.
+  const header = ctx.detail<DetailAgent>(createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id, part: 'header' })),
+    undefined, { settled: () => ended() })
+  const agent = createMemo(() => header()?.data?.agent ?? detail()?.data?.agent ?? ctx.board('agents')?.find(row => row.id === props.entry.id))
   // Until the first answer about the session arrives, the header says it is being read: nothing is known to be missing yet.
-  const reading = () => !agent() && (detail() ?? header())?.status === 'loading'
+  const reading = () => !agent() && (header() ?? detail())?.status === 'loading'
+  // The numbers on the tabs, read beside the tab: a part read later gives the same numbers for its own tab.
+  const tabCounts = ctx.detail<{ counts: ReturnType<typeof detailCounts> }>(
+    createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id, part: 'counts' })), undefined, { settled: () => ended() })
   const [counts, rememberCounts] = createSignal<ReturnType<typeof detailCounts>>({})
-  // Keep the last known counts for this drawer when the watch switches to Flow or Transcript.
-  createEffect(known, data => { if (data) rememberCounts(detailCounts(data)) })
+  createEffect(() => tabCounts()?.data?.counts, known => {
+    if (!known) return
+    // The counts part leaves the loop out of Failures: the header has it.
+    rememberCounts(before => ({ ...known, ...before, errors: before.errors ?? (known.errors ?? 0) + Number(!!header()?.data?.loop) }))
+  })
+  // Each part read adds the counts it knows; the drawer keeps them while other tabs open.
+  createEffect(() => detail()?.data, data => {
+    if (!data) return
+    const known = Object.entries(detailCounts(data)).filter(([, n]) => n !== undefined)
+    if (known.length) rememberCounts(before => ({ ...before, ...Object.fromEntries(known) }))
+  })
   const storedId = () => agent()?.native_id ?? props.entry.id
   const runtime = createMemo(() => {
     if (ctx.scope() !== 'local' || agent()?.parent_id) return

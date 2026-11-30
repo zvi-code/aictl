@@ -40,6 +40,10 @@ function harness(tab: string, observations = 0, answered = true, status = 'idle'
         if (!value) { had = false; return undefined }
         if (!had) { had = true; acquired.push(now()) }
         if (!asked.includes(value)) asked.push(value)
+        // The counts part answers the numbers of the tabs only, as the server does (session_details.detail_counts).
+        if (answered && value.includes('part=counts')) {
+          return { data: { counts: { turns: detail.turns?.length, errors: detail.errors?.length } } as T, status: 'ready' as const, error: null }
+        }
         return answered ? { data: { ...detail, agent: { ...detail.agent, status } } as T, status: 'ready' as const, error: null }
           : { data: undefined, status: 'loading' as const, error: null }
       }
@@ -57,7 +61,8 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
     const { asked, shell } = harness('flow')
     const { host, dispose } = mount(() => <DrawerView {...shell} />)
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
-    expect(asked).toEqual([`/api/board/agent?id=${ID}`])
+    // Flow reads routes of its own: the drawer reads the header and the numbers of the tabs, not a tab's part.
+    expect(asked).toEqual([`/api/board/agent?id=${ID}&part=header`, `/api/board/agent?id=${ID}&part=counts`])
     const header = host.querySelector('aside')!.textContent!
     expect(header).toContain('aictl-test-session')
     expect(header).toContain('Copilot CLI')
@@ -115,16 +120,16 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
     const { shell, acquired, setTab } = harness('flow', 0, true, 'ended')
     const { dispose } = mount(() => <DrawerView {...shell} />)
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
-    // The first read of the session cannot know its status yet.
-    expect(acquired).toEqual([false])
+    // The first reads of the session, its header and the numbers of its tabs, cannot know its status yet.
+    expect(acquired).toEqual([false, false])
     // Flow to Overview: the header read lets the detail go and the tab's read takes it. For that moment no read
     // holds the session, and the tab's read must still be settled, or the whole session is read again.
     setTab('overview')
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
     setTab('flow')
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
-    expect(acquired.slice(1).every(Boolean)).toBe(true)
-    expect(acquired.length).toBeGreaterThan(1)
+    expect(acquired.slice(2).every(Boolean)).toBe(true)
+    expect(acquired.length).toBeGreaterThan(2)
     dispose()
   })
 })

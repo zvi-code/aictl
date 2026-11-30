@@ -81,7 +81,7 @@ def handle_get(
         elif path in thinking.ROUTES:
             status, payload = thinking.handle(path, one, db, history, now, query=query)
         elif path == "/api/board/agent":
-            status, payload = agent_detail(db, one("id"), snapshot, now, history=history) if one("id") else (400, {"error": "Missing id"})
+            status, payload = agent_detail(db, one("id"), snapshot, now, history=history, part=one("part") or None) if one("id") else (400, {"error": "Missing id"})
         elif path == "/api/board/sessions":
             from .session_record import finder_query, live_activity, live_pids, search_sessions
 
