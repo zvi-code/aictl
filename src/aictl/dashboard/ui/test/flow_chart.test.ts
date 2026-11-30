@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import { flowModel } from '../src/drawer/flowModel'
 import {
-  aliveAt, barLength, barShare, callHeadline, contextGrowth, firstTokenShare, segmentTitle, collapseRuns, contextOf, MIN_MARK, packLines, repeatsOf, resultOf, ROW_PX, rowOffsets, rowRange,
+  aliveAt, barLength, barShare, callHeadline, contextGrowth, segmentTitle, collapseRuns, contextOf, MIN_MARK, packLines, repeatsOf, resultOf, ROW_PX, rowOffsets, rowRange,
   scaleOf, scalesOf, stepHeadline, timingOf, tracksOf, turnFacts, workOf, type Segment,
 } from '../src/drawer/chartModel'
 import { GAP_S, rowsOf, stepsOf } from '../src/drawer/flowSteps'
@@ -100,12 +101,13 @@ describe('DRW-FL-11 · Time bars: a request from when it was sent, its calls fro
     expect(timing.span).toBeCloseTo(6.6)
   })
 
-  it('marks the wait for the first token inside the reply when the source reports it', () => {
+  it('gives the wait for the first token as a number on hover, not as a second shade of the reply bar', () => {
     const [round] = steps([event('api_call', 10, { model: 'm', duration_ms: 4000, ttft_ms: 1000, request_n: 3 })])
     const [reply] = timingOf(round).segments
-    expect(firstTokenShare(reply)).toBe(0.25)
     expect(segmentTitle(reply, { ms: ms => `${ms} ms` })).toBe('Model reply · m · 4000 ms · first token after 1000 ms · request 3')
-    expect(firstTokenShare(timingOf(steps([event('api_call', 10, { duration_ms: 4000 })])[0]).segments[0])).toBeUndefined()
+    // One reply is one bar in one colour.
+    expect(timingOf(round).segments).toHaveLength(1)
+    expect(readFileSync(new URL('../src/drawer/flow.module.css', import.meta.url), 'utf8')).not.toMatch(/firstToken/)
   })
 
   it('keeps an unreported duration apart from zero and from the step time', () => {

@@ -1,7 +1,8 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import { fmtDur, fmtN, stampSec } from '../design/format'
 import { Icon } from '../ui/Icon'
-import { workLabels, type Work } from './chartModel'
+import { workLabels } from './chartModel'
+import { laneText, type LaneId } from './diagramModel'
 import { stepKindLabels } from './FlowParts'
 import { clockTime } from './flowModel'
 import {
@@ -67,21 +68,16 @@ export function FlowMap(props: {
     ...turns().length ? [{ id: 'turns', name: 'Turns', title: 'Each turn from its prompt to the next prompt. Select one to go to its prompt.' }] : [],
     ...skills().length ? [{ id: 'skills', name: 'Skills', title: 'Where a skill was used: the model called the Skill tool, or the tool recorded the skill as loaded or invoked.' }] : [],
     ...spans().length ? [{ id: 'agents', name: 'Subagents', title: 'Each subagent from its first loaded step to its last.' }] : [],
-    ...bins().length ? [{ id: 'work', name: 'Working', title: 'Who had the clock: the share of each moment spent waiting for the model and inside each kind of tool call. Empty height is time with nothing running.' }] : [],
+    ...bins().length ? [{ id: 'work', name: 'Time spent', title: 'Who had the clock: the share of each moment spent waiting for the model and inside each kind of tool call. Empty height is time with nothing running.' }] : [],
     ...context().length ? [{ id: 'context', name: 'Context', title: 'Tokens the model read for each request (input, cache read and cache write). A drop is a compaction.' }] : [],
     ...failures().length ? [{ id: 'failed', name: 'Failed', title: 'Failed model requests and tool calls.' }] : [],
   ])
   const pauses = () => axis().breaks.length
-  const split = () => totals().some(total => total.work === 'first')
-  const keyLabel = (total: WorkTotal) => total.work === 'first' ? 'model, until the first token'
-    : total.work === 'model' && split() ? 'model, writing the reply' : workLabels[total.work as Work]
+  // The key names each colour as the diagram names its lane, with the time that kind of work took.
+  const keyLabel = (total: WorkTotal) => total.work === 'context' ? workLabels.context : laneText[total.work as LaneId].name
   const keyTitle = (total: WorkTotal) => {
-    const what = total.work === 'first' ? 'Model requests: the time from sending each request until the first token of its reply arrived'
-      : total.work === 'model' ? (split() ? 'Model requests: the time from the first token of each reply to its end (the whole request when no first token is reported)'
-        : 'Model requests: the time from sending each request to its reply')
-        : `Tool calls: ${workLabels[total.work as Work]}`
-    const unit = total.work === 'first' || total.work === 'model' ? 'requests' : 'calls'
-    return `${what}, summed over ${fmtN(total.count)} ${unit}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.`
+    const model = total.work === 'model'
+    return `${model ? 'Model requests: the time from sending each request to its reply' : `Tool calls: ${workLabels[total.work]}`}, summed over ${fmtN(total.count)} ${model ? 'requests' : 'calls'}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.`
   }
   const readout = () => {
     const step = under()
@@ -192,6 +188,7 @@ export function FlowMap(props: {
     </div>
     <p class={styles.mapReadout} data-map-readout data-hot={under() ? 'true' : undefined}>{readout()}</p>
     <ul class={styles.workKey} aria-label="Where the time went" data-work-key>
+      <li class={styles.keyLead}>Time spent, by colour:</li>
       <For each={totals()}>{total =>
         <li title={keyTitle(total)}>
           <span class={styles.swatch} data-work={total.work} />{keyLabel(total)} <strong>{fmtDur(total.seconds)}</strong><span class={styles.keyCount}>· {fmtN(total.count)}</span></li>

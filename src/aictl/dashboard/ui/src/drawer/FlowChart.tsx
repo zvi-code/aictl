@@ -4,12 +4,14 @@ import { fmtBytes, fmtMs, fmtN, fmtUsd } from '../design/format'
 import { Icon } from '../ui/Icon'
 import { clockTime } from './flowModel'
 import {
-  aliveAt, barLength, barShare, firstTokenShare, resultOf, rowOffsets, rowRange, segmentTitle, stepContext, stepHeadline, timingOf, workLabels,
+  aliveAt, barLength, barShare, resultOf, rowOffsets, rowRange, segmentTitle, stepContext, stepHeadline, timingOf, workLabels,
   type ChartRow, type Run, type Scale, type Scales, type Segment, type Tracks, type TurnFacts,
 } from './chartModel'
 import { GapRow, SpanRow, StepPreview, stepColor, stepKindLabels, type GapRowData, type Hover, type SpanRowData } from './FlowParts'
 import { skillTitle, stepTitle, type Step } from './flowSteps'
 import { columnGrid, type Column } from './flowWidths'
+import { DiagramHead, DiagramStep, diagramWidth } from './FlowDiagram'
+import type { Lanes } from './diagramModel'
 import styles from './flow.module.css'
 
 /** One column of the chart: what it shows, its default width, and what its header says on hover. */
@@ -32,7 +34,7 @@ export function chartColumns(scales: Scales, tracks: number): ChartColumn[] {
       'Agents: the main agent on the first track, each subagent on its own track from its first step to its handback. A dot marks the agent of the row.' }] : [],
     { id: 'step', name: 'Step', width: 34, min: 12, flex: true, label: 'Step', title: 'What the step did: the skills it used, the program and its first argument, the tool and what it worked on, the prompt, or the reply. The square is the kind of work, in the colours of the map above.' },
     { id: 'duration', name: 'Took', width: 22, min: 12, label: `Took ≤ ${seconds(scales.time.cap)}`, title:
-      `Who had the clock in this step: first the wait for the model's reply (its lighter start is the wait for the first token), then each tool call from its start, in the colour of its kind; calls that overlap take a line each. ${capText(scales.time, seconds)}` },
+      `Who had the clock in this step: first the wait for the model's reply, then each tool call from its start, in the colour of its kind; calls that overlap take a line each. ${capText(scales.time, seconds)}` },
     { id: 'context', name: 'Context', width: 13, label: `Context ≤ ${fmtN(scales.context.cap)}`, title:
       `Context: the tokens the model read for the request (input, cache read and cache write), or what a compaction left. The dark end of a bar is what this request added since the request before it. ${capText(scales.context, fmtN)}` },
     { id: 'output', name: 'Output', width: 10, label: 'Output', title: `Output tokens the model wrote. ${capText(scales.output, fmtN)}` },
@@ -78,9 +80,7 @@ function TimeBars(props: { step: Step; scale: Scale }) {
     <span class={styles.barTrack} data-lines={lines()}>
       <For each={timing().segments}>{segment =>
         <span class={segment.to == null ? styles.segMissing : styles.seg} data-work={segment.work} data-failed={segment.failed ? 'true' : undefined}
-          style={position(segment)} title={segmentTitle(segment, { ms: fmtMs })}>
-          <Show when={firstTokenShare(segment)}>{share => <span class={styles.firstToken} style={{ 'inline-size': pct(share()) }} />}</Show>
-        </span>
+          style={position(segment)} title={segmentTitle(segment, { ms: fmtMs })} />
       }</For>
       <Show when={total() != null && total()! > props.scale.cap}><span class={styles.cut} title={`Cut: ${seconds(total()!)}, longer than the scale`} /></Show>
     </span>
@@ -228,7 +228,8 @@ function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProp
   const step = () => props.item.step
   const turn = () => props.item.span ? undefined : props.chart.turns?.get(step().id)
   // A prompt of the main agent starts a turn: its row spans the columns, with the prompt and what the turn did.
-  return <Show when={turn()} fallback={<StepColumns item={props.item} chart={props.chart} style={props.style} />}>{facts =>
+  return <Show when={turn()} fallback={<Show when={props.chart.diagram} fallback={<StepColumns item={props.item} chart={props.chart} style={props.style} />}>
+    {diagram => <DiagramLine item={props.item} chart={props.chart} lanes={diagram().lanes} />}</Show>}>{facts =>
     <button type="button" class={styles.turnRow} data-step-row data-turn-row data-kind="prompt"
       aria-pressed={props.chart.selected === step().id ? 'true' : 'false'}
       aria-label={`Turn ${facts().turn} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}. ${turnText(facts())}`}
@@ -251,6 +252,19 @@ function StepColumns(props: { item: StepItem; chart: ChartProps; style: JSX.CSSP
   </button>
 }
 
+/** A step of the diagram: the same row, selection and hover as the table, drawn as boxes in lanes with an arrow. */
+function DiagramLine(props: { item: StepItem; chart: ChartProps; lanes: Lanes }) {
+  const step = () => props.item.step
+  const request = () => step().call?.request_n
+  return <button type="button" class={styles.dRow} data-step-row data-diagram-row data-kind={stepColor(step())} data-span={props.item.span?.place}
+    aria-pressed={props.chart.selected === step().id ? 'true' : 'false'} style={{ 'min-inline-size': diagramWidth(props.lanes) }}
+    aria-label={`Step ${step().n ?? ''}${request() != null ? `, request ${request()}` : ''} at ${clockTime(step().start)}: ${stepKindLabels[step().kind]}${props.item.span ? `, subagent ${props.item.span.agent}` : ''}, ${stepTitle(step())}`}
+    {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
+    <time class={styles.clock}>{clockTime(step().ts)}</time>
+    <DiagramStep step={step()} lanes={props.lanes} scopeAgent={props.chart.scopeAgent} scales={props.chart.scales} />
+  </button>
+}
+
 export interface ChartProps {
   rows: readonly ChartRow[]; columns: readonly ChartColumn[]; widths: Record<string, number>
   tracks: Tracks; scales: Scales; repeats: ReadonlyMap<string, { count: number; retry: boolean }>; scopeAgent: string
@@ -258,6 +272,8 @@ export interface ChartProps {
   turns?: ReadonlyMap<string, TurnFacts>
   /** What each request added to the context since the request before it, by step id. */
   growth?: ReadonlyMap<string, number>
+  /** Draw the steps as a diagram of lanes and arrows (FlowDiagram), not as columns of numbers. */
+  diagram?: { lanes: Lanes }
   selected?: string; select: (id: string) => void; hover: Hover; reveal?: { id: string }
   onStart: () => void; onRange: (first: number, last: number) => void; initial: (rows: readonly ChartRow[]) => number | undefined
   toggleSpan: (agent: string) => void; toggleRun: (id: string) => void; close: () => void
@@ -421,7 +437,7 @@ export function FlowChart(props: ChartProps) {
   </div>
 
   const rowStyle = () => ({ 'grid-template-columns': grid().template, 'min-inline-size': grid().total })
-  return <div class={styles.chartBox} style={{ '--chart-width': grid().total }}>
+  return <div class={styles.chartBox} style={{ '--chart-width': props.diagram ? diagramWidth(props.diagram.lanes) : grid().total }}>
     <div ref={node => {
       scroller = node
       setHeight(node.clientHeight || 600)
@@ -431,7 +447,7 @@ export function FlowChart(props: ChartProps) {
         onCleanup(() => observer.disconnect())
       }
     }} class={styles.chartList} data-flow-scroll role="region" aria-label="Flow chart rows" tabindex={0} onScroll={onScroll} onKeyDown={keys}>
-      {header}
+      <Show when={props.diagram} fallback={header}>{diagram => <DiagramHead lanes={diagram().lanes} scales={props.scales} />}</Show>
       <div role="list" aria-label="Flow steps" class={styles.chartRows} style={{ 'block-size': `${total()}px` }}>
         <For each={visible()} keyed={item => item.row.id}>{item => {
           const row = () => item().row

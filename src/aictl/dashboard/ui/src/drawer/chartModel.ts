@@ -45,7 +45,7 @@ export function workOf(name: string | null | undefined): Work {
 const rawName = (tool: FlowEvent) => tool.to || tool.name || ''
 
 /** The last part of a path, or the text when it is not a path. */
-function shortTarget(target: string) {
+export function shortTarget(target: string) {
   const line = firstLine(target, 200)
   if (/^[a-z]+:\/\//i.test(line) || !/[\\/]/.test(line) || /\s/.test(line)) return line
   return line.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || line
@@ -68,7 +68,7 @@ export function callHeadline(tool: FlowEvent) {
   return target ? `${toolName(tool)} ${target}` : toolName(tool)
 }
 
-const programName = (tool: FlowEvent) => {
+export const programName = (tool: FlowEvent) => {
   if (!isShellTool(rawName(tool))) return toolName(tool)
   return programOf(commandText(tool.params, tool.target))?.program ?? toolName(tool)
 }
@@ -361,13 +361,6 @@ export function rowRange(offsets: readonly number[], top: number, height: number
   }
   const first = find(Math.max(0, top)), last = find(Math.max(0, top + height - 1))
   return [Math.max(0, first - overscan), Math.min(count - 1, last + overscan)]
-}
-
-/** The share of a model reply spent waiting for its first token, when both times are reported. */
-export function firstTokenShare(segment: Segment) {
-  const ttft = segment.event.type === 'api_call' ? segment.event.ttft_ms : undefined
-  if (!ttft || segment.to == null || segment.to <= segment.from) return undefined
-  return Math.min(1, ttft / 1000 / (segment.to - segment.from))
 }
 
 /** Every number of one bar for its title. */

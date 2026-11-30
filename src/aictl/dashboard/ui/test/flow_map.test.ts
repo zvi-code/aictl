@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import { WORK_ORDER } from '../src/drawer/chartModel'
+import { LANE_ORDER } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
 import { GAP_S, stepsOf } from '../src/drawer/flowSteps'
 import {
@@ -45,15 +46,15 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
     expect(axis.x(1100 + GAP_S)).toBeCloseTo(axis.pieces[1].x)
   })
 
-  it('says who had the clock in each column: the wait for the first token, the model, a kind of tool, a failure', () => {
+  it('says who had the clock in each column, one colour per actor: the model, a kind of tool, a failure', () => {
     const list = session()
     const bins = binsOf(list, axisOf(list), 20)
     const at = (index: number) => Object.fromEntries((bins.find(bin => Math.round(bin.x * 20) === index)?.parts ?? []).map(part => [part.work, +part.share.toFixed(2)]))
-    // 1000-1030: the request was sent and no token had come.
-    expect(at(1)).toEqual({ first: 1 })
-    // 1030-1040: the reply was written; the wait for its first token is over.
+    // 1000-1040: the model had the clock from its request to the end of its reply, the wait for the first token
+    // included: one actor is one colour, not two shades to tell apart.
+    expect(at(1)).toEqual({ model: 1 })
     expect(at(3).model).toBeGreaterThan(0.8)
-    expect(at(3).first).toBeUndefined()
+    expect(bins.flatMap(bin => bin.parts.map(part => part.work))).not.toContain('first')
     // 1081-1091: a reply and a failed command at once share the column.
     expect(at(8)).toEqual({ model: 0.5, failed: 0.5 })
     // Almost nothing ran from 1041 to 1050: the column is nearly empty, not filled.
@@ -62,9 +63,9 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
     expect(bins.every(bin => bin.parts.reduce((total, part) => total + part.share, 0) <= 1 + 1e-9)).toBe(true)
   })
 
-  it('sums the time of each kind of work, the wait for the first token apart from the writing', () => {
+  it('sums the time of each kind of work, the model as one figure', () => {
     expect(workTotals(session()).map(total => [total.work, Math.round(total.seconds), total.count, total.failed])).toEqual([
-      ['first', 30, 1, 0], ['model', 110, 3, 0], ['skill', 3, 3, 0], ['run', 20, 1, 1], ['read', 50, 1, 0]])
+      ['model', 140, 3, 0], ['skill', 3, 3, 0], ['run', 20, 1, 1], ['read', 50, 1, 0]])
   })
 
   it('marks every skill use where it happened and names as many as fit', () => {
@@ -115,8 +116,9 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
     expect(workTotals(flow).map(total => [total.work, total.count, total.seconds])).toEqual([['model', 2, 0], ['run', 2, 0], ['read', 1, 0]])
   })
 
-  it('has a colour for every kind of work the map can draw', () => {
+  it('has one colour for every kind of work the map and the diagram can draw, and no second shade of one', () => {
     const css = readFileSync(new URL('../src/drawer/flow.module.css', import.meta.url), 'utf8')
-    for (const work of [...WORK_ORDER, 'first', 'failed', 'pause']) expect(css, work).toContain(`[data-work="${work}"]`)
+    for (const work of [...WORK_ORDER, ...LANE_ORDER, 'failed', 'pause']) expect(css, work).toContain(`[data-work="${work}"]`)
+    expect(css).not.toContain('[data-work="first"]')
   })
 })

@@ -6,6 +6,7 @@ import { contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts } from '../../s
 import { chartColumns, FlowChart } from '../../src/drawer/FlowChart'
 import { createHover } from '../../src/drawer/FlowParts'
 import { flowModel } from '../../src/drawer/flowModel'
+import { lanesOf } from '../../src/drawer/diagramModel'
 import { rowsOf, stepsOf } from '../../src/drawer/flowSteps'
 import { resolveWidths } from '../../src/drawer/flowWidths'
 import { installDom, mount } from './dom'
@@ -24,7 +25,7 @@ const events = [
   event('api_call', 130, { step: 4, request_n: 8770, model: 'claude-opus-5-5', duration_ms: 4000, tokens, finish_reason: 'end_turn' }),
 ]
 
-function render(options: { selected?: string; events?: FlowEvent[]; turns?: boolean } = {}) {
+function render(options: { selected?: string; events?: FlowEvent[]; turns?: boolean; diagram?: boolean } = {}) {
   const steps = stepsOf(flowModel(options.events ?? events).events)
   const rows = rowsOf(steps)
   const scales = scalesOf(steps)
@@ -36,7 +37,7 @@ function render(options: { selected?: string; events?: FlowEvent[]; turns?: bool
   const view = mount(() => <FlowChart rows={rows} columns={columns} widths={resolveWidths(columns, { widths: {} })} tracks={tracks} scales={scales}
     repeats={repeatsOf(steps)} scopeAgent="" turns={options.turns ? turnFacts(steps) : undefined} growth={contextGrowth(steps)} selected={selected()} select={id => { picked.push(id); select(id) }} hover={createHover()}
     onStart={() => {}} onRange={() => {}} initial={() => 0} toggleSpan={() => {}} toggleRun={() => {}} close={() => { closed++ }}
-    moveColumn={() => {}} hideColumn={() => {}} resize={() => {}} />)
+    moveColumn={() => {}} hideColumn={() => {}} resize={() => {}} diagram={options.diagram ? { lanes: lanesOf(steps) } : undefined} />)
   return { ...view, picked, closed: () => closed, steps }
 }
 
@@ -146,6 +147,58 @@ describe('DRW-FL-15 · The Flow chart', () => {
     expect(rows[2].querySelector('[data-added]')).not.toBeNull()
     const titles = Array.from(rows[2].querySelectorAll<HTMLElement>('[title]')).map(node => node.getAttribute('title'))
     expect(titles).toContain('Context 301,202 tokens; 75,000 more than the request before it')
+    dispose()
+  })
+})
+
+describe('DRW-FL-21 · The Flow diagram rows', () => {
+  const texts = (host: Element, selector: string) => Array.from(host.querySelectorAll<HTMLElement>(selector)).map(item => item.textContent?.replace(/\s+/g, ' ').trim())
+
+  it('heads the diagram with a lane per actor, each named with what a box in it is, and no column of the table', () => {
+    const { host, dispose } = render({ diagram: true })
+    expect(texts(host, '[data-lane-head]')).toEqual([
+      'Personprompts and replies', 'Modeltime each request took', 'Commandsshell commands it ran', 'Read and searchfiles it read or searched'])
+    expect(host.querySelector('[data-diagram-head]')?.textContent).toContain('Step took')
+    expect(host.querySelector('[class*="chartHeader"]')).toBeNull()
+    expect(render().host.querySelector('[class*="chartHeader"]')).not.toBeNull()
+    dispose()
+  })
+
+  it('draws each step as boxes in the lanes of who acted and what was called, with one arrow line between them', () => {
+    const { host, dispose } = render({ diagram: true })
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
+    expect(rows).toHaveLength(4)
+    const drawn = (row: Element) => Array.from(row.querySelectorAll<HTMLElement>('[data-node]')).map(node => [node.dataset.node, node.dataset.role, node.textContent, node.dataset.arrow ?? ''])
+    // The prompt: the person's box, and the arrow ends on the model's line.
+    expect(drawn(rows[0])[0].slice(0, 2)).toEqual(['person', 'actor'])
+    // A command over a second writes its time; the arrow reaches it from the model, before it in the row.
+    expect(drawn(rows[1])).toEqual([['model', 'actor', 'claude-opus-5-56 s', ''], ['run', 'target', 'python3 check.py1.3 s', 'start']])
+    // A read of 20 ms says what was read, and its time only on hover.
+    expect(drawn(rows[2])).toEqual([['model', 'actor', '5 s', ''], ['read', 'target', 'Read a.ts', 'start']])
+    expect(rows[2].querySelector('[data-node=read]')?.getAttribute('title')).toBe('Read and search · Read a.ts · took 20 ms')
+    // The reply goes back to the person: the head is on the end side of that box.
+    expect(drawn(rows[3])).toEqual([['person', 'target', 'Reply', 'end'], ['model', 'actor', '4 s', '']])
+    for (const row of rows) expect(row.querySelectorAll('[data-edge]'), row.textContent ?? '').toHaveLength(1)
+    // No bare multiplier and no running number anywhere in the diagram.
+    expect(rows.map(row => row.textContent).join(' ')).not.toMatch(/×|8768|8769/)
+    dispose()
+  })
+
+  it('lets only the last box of a row run over the lanes after it', () => {
+    const { host, dispose } = render({ diagram: true })
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
+    for (const row of rows) expect(row.querySelectorAll('[data-wide]'), row.textContent ?? '').toHaveLength(1)
+    expect(rows[1].querySelector('[data-wide]')?.getAttribute('data-node')).toBe('run')
+    expect(rows[3].querySelector('[data-wide]')?.getAttribute('data-node')).toBe('model')
+    dispose()
+  })
+
+  it('selects a step from its diagram row as the table does', () => {
+    const { host, dispose, picked, steps } = render({ diagram: true })
+    host.querySelectorAll<HTMLElement>('[data-diagram-row]')[2].click()
+    flush()
+    expect(picked).toEqual([steps[2].id])
+    expect(host.querySelectorAll('[data-diagram-row][aria-pressed=true]')).toHaveLength(1)
     dispose()
   })
 })

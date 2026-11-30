@@ -16,6 +16,8 @@ import { countedSteps, definitions, openingRow, matchesReference, requestsOnlyNo
 import { collapseRuns, contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts, type ChartRow } from '../chartModel'
 import { chartColumns, FlowChart } from '../FlowChart'
 import { FlowMap } from '../FlowMap'
+import { lanesOf } from '../diagramModel'
+import { DIAGRAM_CAPTION } from '../FlowDiagram'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
@@ -86,9 +88,10 @@ export default function Flow(props: TabProps) {
   const [reveal, setReveal] = createSignal<{ id: string }>()
   const [visible, setVisible] = createSignal<readonly [number, number]>()
   const [missing, setMissing] = createSignal(false)
-  // The chart is the default; the list reads the steps as text. A stored "swimlane" from before the chart is the chart.
-  const [storedMode, setMode] = pref('aictl-pref-flow-mode', 'chart')
-  const mode = () => storedMode() === 'timeline' ? 'timeline' : 'chart'
+  // The diagram is the default: lanes and arrows, to read what happened. The table gives each step its numbers in
+  // columns, to compare steps; the list reads the steps as text. The key is new, so the diagram shows first.
+  const [storedMode, setMode] = pref('aictl-pref-flow-view', 'diagram')
+  const mode = () => storedMode() === 'timeline' ? 'timeline' : storedMode() === 'chart' ? 'chart' : 'diagram'
   // Compact rows are the default; the key is new so an older stored choice does not override it.
   const [density, setDensity] = pref('aictl-pref-flow-density-v2', 'compact')
   const [runs, setRuns] = pref('aictl-pref-flow-runs', 'each')
@@ -131,8 +134,9 @@ export default function Flow(props: TabProps) {
   const turns = createMemo(() => turnFacts(steps(), scopeAgent()))
   const growth = createMemo(() => contextGrowth(steps()))
   const collapsing = () => runs() === 'collapsed'
-  const chartRows = createMemo<readonly ChartRow[]>(() => collapsing() ? collapseRuns(rows(), expandedRuns()) : rows())
-  const shownRows = (): readonly ChartRow[] => mode() === 'chart' ? chartRows() : rows()
+  const chartRows = createMemo<readonly ChartRow[]>(() => collapsing() && mode() === 'chart' ? collapseRuns(rows(), expandedRuns()) : rows())
+  const shownRows = (): readonly ChartRow[] => mode() === 'timeline' ? rows() : chartRows()
+  const lanes = createMemo(() => lanesOf(steps(), scopeAgent()))
   const toggleRun = (id: string) => setExpandedRuns(old => {
     const next = new Set(old)
     if (!next.delete(id)) next.add(id)
@@ -154,7 +158,7 @@ export default function Flow(props: TabProps) {
   const columnName = (id: string) => columnList().find(column => column.id === id)?.name ?? id
   /** A step inside a collapsed run: open the run so the step has a row. */
   const uncover = (id: string) => {
-    if (!collapsing()) return
+    if (!collapsing() || mode() !== 'chart') return
     const run = chartRows().find(row => row.type === 'run' && !row.expanded && row.steps.some(step => step.id === id))
     if (run) toggleRun(run.id)
   }
@@ -398,14 +402,17 @@ export default function Flow(props: TabProps) {
             <TurnScrubber marks={marks()} loadedFrom={pages.oldest()} visible={visible()} hover={hover} pick={mark => void pick(mark)} />
           </Box>
         </Show>
-        <Box boxes={boxes} id="chart" label="Flow chart" class={styles.chart} head={<div class={styles.toolbar}>
-          <Segmented label="Flow view" value={mode()} onChange={setMode} options={[
-            { id: 'chart', label: 'Chart: time, context and size of each step', glyph: 'bars', iconOnly: true },
-            { id: 'timeline', label: 'List: each step with its numbers as text', glyph: 'events', iconOnly: true }]} />
-          <Show when={mode() === 'chart'} fallback={
+        <Box boxes={boxes} id="chart" label="Steps" class={styles.chart} head={<div class={styles.toolbar}>
+          <Segmented label="How the steps are drawn" value={mode()} onChange={setMode} options={[
+            { id: 'diagram', label: 'Diagram', glyph: 'flow' },
+            { id: 'chart', label: 'Table', glyph: 'table' },
+            { id: 'timeline', label: 'List', glyph: 'events' }]} />
+          <Show when={mode() === 'timeline'}>
             <Segmented label="Row density" value={density()} onChange={setDensity} options={[
               { id: 'compact', label: 'Compact rows: one line per call', glyph: 'menu', iconOnly: true },
-              { id: 'comfortable', label: 'Comfortable rows: the command on a second line', glyph: 'density', iconOnly: true }]} />}>
+              { id: 'comfortable', label: 'Comfortable rows: the command on a second line', glyph: 'density', iconOnly: true }]} />
+          </Show>
+          <Show when={mode() === 'chart'}>
             <Tooltip label="Collapse runs" pressed={collapsing()} class={styles.iconButton}
               text={collapsing() ? 'Show every step on its own row' : 'One row for each run of 3 or more steps that call the same tool or program in a row'}
               onClick={() => { setRuns(collapsing() ? 'each' : 'collapsed'); setExpandedRuns(new Set<string>()) }}><Icon glyph="layout" small /></Tooltip>
@@ -431,14 +438,15 @@ export default function Flow(props: TabProps) {
                 if (last) setReveal({ id: last.id })
               }}><Icon glyph="last" small /></Tooltip>
           </div>
-          <BoxControls boxes={boxes} id="chart" label="Flow chart" />
+          <BoxControls boxes={boxes} id="chart" label="Steps" />
         </div>}>
         <Show when={pages.loading()}><p class={styles.notice} role="status"><Icon glyph="refresh" small />Loading older events…</p></Show>
         <DroppedNotice dropped={pages.dropped} retry={() => { pages.retry(); read.retry() }} />
         <Show when={pages.problem()}><p class={styles.problem} role="alert">Could not load older events: {pages.problem()}</p></Show>
         <Show when={missing()}><p class={styles.notice} role="status">No event matches this reference.</p></Show>
+        <Show when={mode() === 'diagram' && rows().length}><p class={styles.dCaption} data-diagram-caption>{DIAGRAM_CAPTION}</p></Show>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
-          <Show when={mode() === 'chart' && rows().length} fallback={
+          <Show when={mode() !== 'timeline' && rows().length} fallback={
             <StepList rows={rows()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
               initial={opening} toggleSpan={toggleSpan}
               onStart={older} onRange={range} empty={filtered() ? 'No events match these filters.' : 'No events reported for this flow.'} />
@@ -446,7 +454,8 @@ export default function Flow(props: TabProps) {
             <FlowChart rows={chartRows()} columns={arranged().shown} widths={widths()} tracks={tracks()} scales={scales()} repeats={repeats()}
               scopeAgent={scopeAgent()} turns={turns()} growth={growth()} selected={selected()} select={select} hover={hover} reveal={reveal()} onStart={older} onRange={range}
               initial={opening} toggleSpan={toggleSpan} toggleRun={toggleRun} close={() => select(undefined)}
-              moveColumn={placeColumn} hideColumn={id => showColumn(id, false)} resize={resize} />
+              moveColumn={placeColumn} hideColumn={id => showColumn(id, false)} resize={resize}
+              diagram={mode() === 'diagram' ? { lanes: lanes() } : undefined} />
           </Show>
           <Show when={picked()}>{step =>
             <StepInspector step={step()} close={() => select(undefined)} evidence={openSource} openAgent={goToAgent} open={detail => props.shell.open(detail)}

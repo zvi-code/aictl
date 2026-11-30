@@ -3,7 +3,7 @@
  * below answer one by one: how many turns, who had the clock at each moment (the model or a kind of tool), where the
  * skills came in, how the context grew, and where it failed. Pure, so every rule of the drawing is tested without a browser.
  */
-import { contextOf, firstTokenShare, timingOf, WORK_ORDER, type Segment, type Work } from './chartModel'
+import { contextOf, timingOf, WORK_ORDER, type Segment, type Work } from './chartModel'
 import { GAP_S, promptLine, spansOf, type Step } from './flowSteps'
 
 /** A stretch of time with no pause longer than GAP_S in it. */
@@ -70,24 +70,17 @@ export function axisOf(steps: readonly Step[]): Axis {
   return { pieces, breaks, active, paused, x: place }
 }
 
-/**
- * What had the clock: a kind of work, the wait for the first token of a model reply (`first`: the model had the
- * request and had sent nothing yet), or a request or call that failed.
- */
-export type Busy = Work | 'first' | 'failed'
+/** What had the clock: a kind of work, or a request or call that failed. One colour each. */
+export type Busy = Work | 'failed'
 /** One column of the work band: the share of its time each kind of work had the clock. The rest was idle. */
 export interface Bin { x: number; w: number; parts: { work: Busy; share: number }[] }
 
-const BUSY_ORDER: readonly Busy[] = ['first', ...WORK_ORDER, 'failed']
+const BUSY_ORDER: readonly Busy[] = [...WORK_ORDER, 'failed']
 
-/** A segment in parts: a model reply with a reported first token is the wait for it, then the writing of the reply. */
+/** A segment that took time, under the colour it is drawn in. */
 function partsOf(segment: Segment): { key: Busy; from: number; to: number }[] {
   if (segment.to == null || segment.to <= segment.from) return []
-  if (segment.failed) return [{ key: 'failed', from: segment.from, to: segment.to }]
-  const share = firstTokenShare(segment)
-  if (share == null) return [{ key: segment.work, from: segment.from, to: segment.to }]
-  const first = segment.from + (segment.to - segment.from) * share
-  return [{ key: 'first', from: segment.from, to: first }, { key: segment.work, from: first, to: segment.to }]
+  return [{ key: segment.failed ? 'failed' : segment.work, from: segment.from, to: segment.to }]
 }
 
 /**
@@ -119,33 +112,23 @@ export function binsOf(steps: readonly Step[], axis: Axis, count = 240): Bin[] {
   return bins
 }
 
-/**
- * The time of each kind of work, summed over its requests or calls, and how many there were. A model reply whose
- * first token is reported counts in two lines: the wait for the first token (`first`) and the rest (`model`).
- */
-export interface WorkTotal { work: Exclude<Busy, 'failed'>; seconds: number; count: number; failed: number }
+/** The time of each kind of work, summed over its requests or calls, and how many there were. */
+export interface WorkTotal { work: Work; seconds: number; count: number; failed: number }
 
 export function workTotals(steps: readonly Step[]): WorkTotal[] {
-  const totals = new Map<WorkTotal['work'], WorkTotal>()
-  const add = (work: WorkTotal['work'], seconds: number, failed: boolean) => {
-    const total = totals.get(work) ?? { work, seconds: 0, count: 0, failed: 0 }
-    total.seconds += seconds
-    total.count += 1
-    total.failed += failed ? 1 : 0
-    totals.set(work, total)
-  }
+  const totals = new Map<Work, WorkTotal>()
   for (const step of steps) {
     for (const segment of timingOf(step).segments) {
       // A subagent's whole run, drawn on its end row, is its steps' time counted again: the steps are already here.
       if (segment.event.type !== 'api_call' && segment.event.type !== 'tool_use') continue
-      const seconds = segment.to == null ? 0 : Math.max(0, segment.to - segment.from)
-      const share = firstTokenShare(segment)
-      if (share == null) { add(segment.work, seconds, segment.failed); continue }
-      add('first', seconds * share, false)
-      add(segment.work, seconds * (1 - share), segment.failed)
+      const total = totals.get(segment.work) ?? { work: segment.work, seconds: 0, count: 0, failed: 0 }
+      total.seconds += segment.to == null ? 0 : Math.max(0, segment.to - segment.from)
+      total.count += 1
+      total.failed += segment.failed ? 1 : 0
+      totals.set(segment.work, total)
     }
   }
-  return (['first', ...WORK_ORDER] as const).filter(work => totals.has(work)).map(work => totals.get(work)!)
+  return WORK_ORDER.filter(work => totals.has(work)).map(work => totals.get(work)!)
 }
 
 /** A turn on the map: from its prompt to the next prompt. */

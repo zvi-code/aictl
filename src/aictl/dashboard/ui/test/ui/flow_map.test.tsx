@@ -33,13 +33,13 @@ const all = (host: Element, selector: string) => Array.from(host.querySelectorAl
 beforeEach(() => { installDom() })
 
 describe('DRW-FL-19 · The session map', () => {
-  it('draws a lane for the turns, the skills, who was working, the context and the failures, and names each', () => {
+  it('draws a lane for the turns, the skills, the time spent, the context and the failures, and names each', () => {
     const { host, dispose } = render()
-    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Skills', 'Working', 'Context', 'Failed'])
+    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Skills', 'Time spent', 'Context', 'Failed'])
     expect(all(host, '[data-map-turn]').map(turn => turn.textContent)).toEqual(['1Review the design', '2Now fix it'])
     // Each kind of work in the band is one of the colours of the key under it.
     const drawn = new Set(all(host, 'rect[data-work]').map(rect => rect.getAttribute('data-work')))
-    expect([...drawn].sort()).toEqual(['failed', 'first', 'model', 'skill'])
+    expect([...drawn].sort()).toEqual(['failed', 'model', 'skill'])
     expect(host.querySelector('[class*="mapMax"]')?.textContent).toBe('max 300')
     expect(all(host, '[data-map-fail]')).toHaveLength(1)
     // The pause between the turns is a break with its length, and the readout says how much was paused.
@@ -66,10 +66,11 @@ describe('DRW-FL-19 · The session map', () => {
     dispose()
   })
 
-  it('gives the key the time of each kind of work, the wait for the first token apart', () => {
+  it('gives the key the time of each kind of work, named as the lanes of the diagram are', () => {
     const { host, dispose } = render()
     const key = all(host, '[data-work-key] li').map(item => item.textContent?.replace(/\s+/g, ' ').trim())
-    expect(key).toEqual(['model, until the first token 30 s· 1', 'model, writing the reply 1 min 50 s· 3', 'skill 2 s· 2', 'run a command 20 s· 1', 'paused 16 m 40 s'])
+    // The key says what its colours are for, and the model is one figure in one colour.
+    expect(key).toEqual(['Time spent, by colour:', 'Model 2 min 20 s· 3', 'Skills 2 s· 2', 'Commands 20 s· 1', 'paused 16 m 40 s'])
     dispose()
   })
 
