@@ -21,7 +21,7 @@ union
     (calls | order by ts desc, fact_key asc | take example_limit | extend row_type='example'),
     (calls | summarize calls=count(), errors=countif(is_error != 0) by model | extend row_type='model'),
     (calls | where duration_ms > 0 and is_error == 0
-        | summarize times=make_list(duration_ms, 20000), timed=count() | extend row_type='latency')
+        | summarize times=make_list(duration_ms, 1000000), timed=count() | extend row_type='latency')
 | order by row_type asc, ts desc, fact_key asc, model asc
 | take row_limit
 | project-away fact_key

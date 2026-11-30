@@ -19,7 +19,7 @@ tool_invocations_secs
 | where not(coalesce(column_ifexists('_deleted', false), false))
 | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
 | summarize calls=count(), failures=countif(is_error != 0), timed=countif(duration_ms > 0),
-            durations=make_list_if(duration_ms, duration_ms > 0, 20000), total_duration=sum(duration_ms), last_ts=max(ts),
+            durations=make_list_if(duration_ms, duration_ms > 0, 1000000), total_duration=sum(duration_ms), last_ts=max(ts),
             input_bytes=sum(input_bytes), input_count=countif(isnotnull(input_bytes)),
             output_bytes=sum(output_bytes), output_count=countif(isnotnull(output_bytes)),
             max_output_bytes=max(output_bytes) by tool_name
