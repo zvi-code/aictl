@@ -1,11 +1,17 @@
-import { createMemo, createSignal, Show, untrack } from 'solid-js'
-import { fmtBytes } from '../../design/format'
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
+import { fmtBytes, fmtNum, fmtPct, stamp, stampSec } from '../../design/format'
 import { CodeView } from '../../ui/CodeView'
 import { Markdown } from '../../ui/Markdown'
 import type { Row } from '../../panels/types'
 import { PanelState } from '../../ui/PanelState'
-import { path, Resource, Rows, Section, Stats, text, type TabProps } from '../shared'
+import { existence, folderGroups, folderOf, viewable, type FolderGroup } from '../artifactModel'
+import { sharedValues, varyingColumns } from '../columnModel'
+import { SummaryTable, type SummaryColumn } from '../SummaryTable'
+import { fileDetail, path, Resource, Rows, Section, Stats, text, type TabProps } from '../shared'
 import styles from '../drawer.module.css'
+import summary from '../summary.module.css'
+
+export { existence } from '../artifactModel'
 
 export function FileText(props: { path: string; text: string }) {
   const [source, setSource] = createSignal(false)
@@ -19,42 +25,90 @@ export function FileText(props: { path: string; text: string }) {
   </>
 }
 
-/** What the index says of a file's presence: it is not checked unless a source read the disk. */
-export const existence = (exists: unknown) => exists === true ? 'yes' : exists === false ? 'missing' : 'not checked'
+const columns: readonly (readonly [string, string, ('bytes' | 'time' | 'number')?])[] = [['name', 'Name'], ['folder_label', 'Folder'],
+  ['ext', 'Extension'], ['size_bytes', 'Size', 'bytes'], ['mtime', 'Changed', 'time'], ['first_ts', 'First written', 'time'],
+  ['last_ts', 'Last written', 'time'], ['kind', 'Kind'], ['exists_label', 'Exists'], ['source', 'Source'], ['viewable_label', 'Viewable'],
+  ['writes', 'Writes', 'number']]
+
+/** One folder per row: how many of the listed artifacts it holds, their size against all listed, and when they changed. */
+function Folders(props: { groups: FolderGroup[]; bytes: number; selected?: string; onSelect: (folder: string) => void }) {
+  const share = (bytes: number | null) => bytes != null && props.bytes > 0 ? bytes / props.bytes * 100 : undefined
+  const columns: SummaryColumn<FolderGroup>[] = [
+    { id: 'folder', label: 'Folder', cell: group => group.folder },
+    { id: 'count', label: 'Artifacts', numeric: true, cell: group => fmtNum(group.count) },
+    { id: 'bytes', label: 'Size, share of listed', cell: group => group.bytes == null ? undefined : <div class={summary.share}>
+      <span class={summary.track}><Show when={share(group.bytes)}>{pct =>
+        <span class={summary.fill} style={{ 'inline-size': `${Math.min(100, pct())}%` }} />}</Show></span>
+      <span>{fmtBytes(group.bytes)}{share(group.bytes) == null ? '' : ` · ${fmtPct(share(group.bytes))}`}</span>
+    </div>, title: group => group.bytes == null ? undefined : `${fmtNum(group.bytes)} bytes` },
+    { id: 'first', label: 'First change', cell: group => group.first == null ? undefined : stamp(group.first, true),
+      title: group => group.first == null ? undefined : stampSec(group.first) },
+    { id: 'last', label: 'Last change', cell: group => group.last == null ? undefined : stamp(group.last, true),
+      title: group => group.last == null ? undefined : stampSec(group.last) },
+  ]
+  return <>
+    <SummaryTable label="Listed artifacts by folder" rows={props.groups} key={group => group.folder} columns={columns}
+      selected={props.selected} onSelect={folder => props.onSelect(folder)} />
+    <p class={summary.legend}><span><i class={summary.swatch} />Size as a share of the {fmtBytes(props.bytes)} listed</span></p>
+  </>
+}
 
 export default function Artifacts(props: TabProps) {
   const [filter, setFilter] = createSignal('')
+  const [folder, setFolder] = createSignal<string>()
   const [selected, select] = createSignal<string>()
   const local = () => props.shell.ctx.scope() === 'local'
   const ctx = untrack(() => props.shell.ctx)
-  // The index does not say whether a file can be read; this machine's own files are read to find out.
+  // The index does not say whether every file can be read; this machine's own files are read to find out.
   const read = ctx.detail<string>(createMemo(() => local() && selected() ? path(ctx, '/api/file', { path: selected() }) : undefined), 'text')
+  const open = (file: string) => props.shell.open(fileDetail(props.shell.ctx, file, props.entry.id))
   return <Resource read={props.detail}>{data => {
-    const list = () => data().artifacts
+    const list = createMemo(() => data().artifacts?.map((row): Row => ({ ...row, folder_label: folderOf(row), exists_label: existence(row.exists),
+      viewable_label: row.viewable === true ? 'yes' : row.viewable === false ? 'no' : undefined })))
+    const listed = () => list()?.length ?? 0
+    const groups = createMemo(() => folderGroups(list() ?? []))
+    const listedBytes = () => groups().reduce((total, group) => total + (group.bytes ?? 0), 0)
     const rows = () => {
       const needle = filter().trim().toLowerCase()
-      return list()?.filter(row => [row.path, row.name, row.kind, row.folder, row.ext].some(value => text(value)?.toLowerCase().includes(needle)))
-        .map((row): Row => ({ ...row, exists_label: existence(row.exists) }))
+      return list()?.filter(row => (!folder() || row.folder_label === folder())
+        && [row.path, row.name, row.kind, row.folder, row.ext].some(value => text(value)?.toLowerCase().includes(needle)))
     }
+    // Columns are judged on every listed row, so a filter does not make columns come and go.
+    const shown = () => varyingColumns(columns, list() ?? [], ['name'])
+    const fixed = () => sharedValues(list() ?? [], Object.fromEntries(columns.filter(column => column[0] !== 'name').map(column => [column[0], column[1]])),
+      (key, value) => typeof value !== 'number' ? String(value) : key === 'size_bytes' ? fmtBytes(value)
+        : key === 'mtime' || key.endsWith('_ts') ? stamp(value, true) : fmtNum(value))
+    const counted = () => (list() ?? []).some(row => row.exists != null)
+    const of = () => data().artifacts_total != null && listed() < data().artifacts_total ? ` of ${fmtNum(data().artifacts_total)}` : ''
     return <Section title="Artifacts">
-      <Stats items={[{ label: 'Artifacts', value: data().artifacts_total },
+      <Stats items={[{ label: 'Indexed', value: data().artifacts_total },
         { label: 'Total size', value: data().artifacts_bytes == null ? undefined : fmtBytes(data().artifacts_bytes) },
-        { label: 'Missing', value: list()?.every(row => row.exists != null) ? list()?.filter(row => row.exists === false).length : 'not checked' }]} />
-      <Show when={data().artifacts_total != null && (list()?.length ?? 0) < data().artifacts_total}>
-        <PanelState state="stale" message={`Showing ${list()?.length ?? 0} of ${data().artifacts_total} indexed artifacts.`} />
+        { label: 'Listed', value: listed(), detail: of() ? `${of().trim()} indexed` : undefined },
+        ...(counted() ? [{ label: 'Missing', value: list()?.filter(row => row.exists === false).length }] : [])]} />
+      <Show when={fixed().length}><p class={summary.shared}>Every listed artifact: <For each={fixed()}>{item =>
+        <span>{item.label} <b>{item.value}</b></span>}</For></p></Show>
+      <Show when={listed()}>
+        <Section title={`Folders · ${fmtNum(listed())} listed${of()}`}>
+          <Folders groups={groups()} bytes={listedBytes()} selected={folder()} onSelect={value => setFolder(old => old === value ? undefined : value)} />
+        </Section>
       </Show>
-      <label class={styles.field}>Filter artifacts<input type="search" value={filter()} onInput={event => setFilter(event.currentTarget.value)} /></label>
-      <Rows label="Artifacts" rows={rows()} identity={['path']}
-        columns={['name', 'kind', 'folder', ['size_bytes', 'Size', 'bytes'], ['path', 'Path', 'path'], ['exists_label', 'Exists'], ['mtime', 'Changed', 'time']]}
-        empty={filter().trim() ? 'No artifacts match this filter.' : 'No indexed artifacts.'}
-        action={{ label: row => `Inspect ${row.name ?? row.path}`, run: row => {
+      <div class={styles.bar}>
+        <label class={styles.field}>{`Filter the ${fmtNum(listed())} listed`}<input type="search" value={filter()} onInput={event => setFilter(event.currentTarget.value)} /></label>
+        <Show when={folder()}>{value => <button type="button" class={styles.button} onClick={() => setFolder(undefined)}>Folder {value()} · show every folder</button>}</Show>
+      </div>
+      <Rows label="Artifacts" rows={rows()} identity={['path']} columns={shown()} actionColumn="name"
+        hints={{ name: row => text(row.path) }}
+        empty={filter().trim() || folder() ? 'No listed artifacts match this filter.' : 'No indexed artifacts.'}
+        action={{ label: row => `${viewable(row) ? 'Inspect' : 'Open'} ${text(row.name) ?? text(row.path)}`, run: row => {
           const file = text(row.path)
-          if (file && row.exists !== false) select(file)
+          if (!file) return
+          if (viewable(row)) select(file)
+          else open(file)
         } }} />
       <Show keyed when={selected()}>{file => <Section title={file}>
         <div class={styles.bar}>
           <button type="button" class={styles.button} onClick={() => props.shell.ctx.copy(file)}>Copy path</button>
-          <Show when={local()}><button type="button" class={styles.button} onClick={() => props.shell.open({ type: 'file', path: file, line: 1 })}>Open as a file</button></Show>
+          <button type="button" class={styles.button} onClick={() => open(file)}>Open as a file</button>
           <button type="button" class={styles.button} onClick={() => select(undefined)}>Close file</button>
         </div>
         <Show when={local()} fallback={<PanelState state="unavailable" message="This file is on another node; its text is not served from here." />}>

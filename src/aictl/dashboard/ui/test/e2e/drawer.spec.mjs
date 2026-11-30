@@ -423,12 +423,12 @@ test('DRW-AR-01, DRW-CM-01 and DRW-IN-01: guard artifact reads, identify observe
     return route.fulfill({ contentType: 'text/plain', body: '## Retained artifact' });
   });
   await page.goto(agentUrl(snapshotReplay, id, 'artifacts'));
-  await expect(drawer(page).getByText('Showing 2 of 4 indexed artifacts.')).toBeVisible();
-  await drawer(page).getByRole('button', { name: 'Inspect large.log' }).click();
-  await expect(drawer(page).getByText(/does not establish/)).toBeVisible();
+  await expect(drawer(page).getByText('Folders · 2 listed of 4')).toBeVisible();
+  // A file the index calls not viewable is not offered for inspection; its name opens the file drawer instead.
+  await expect(drawer(page).getByRole('button', { name: 'Inspect large.log' })).toHaveCount(0);
   expect(reads).toEqual([]);
-  await drawer(page).getByRole('searchbox', { name: 'Filter artifacts' }).fill('agents');
-  await expect(drawer(page).getByRole('button', { name: 'Inspect large.log' })).toBeHidden();
+  await drawer(page).getByRole('searchbox', { name: 'Filter the 2 listed' }).fill('agents');
+  await expect(drawer(page).getByRole('button', { name: 'Open large.log' })).toBeHidden();
   await drawer(page).getByRole('button', { name: 'Inspect AGENTS.md' }).click();
   await expect(drawer(page).getByRole('heading', { name: 'Retained artifact' })).toBeVisible();
   expect(reads).toEqual([file]);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { BoardAgentRow } from '../src/data/contract.gen'
+import { existence, folderGroups, TOP_FOLDER, viewable } from '../src/drawer/artifactModel'
 import { sharedValues, uniformColumns, varyingColumns } from '../src/drawer/columnModel'
 import { NO_ROLE, roleGroups, sessionCost } from '../src/drawer/teamModel'
 
@@ -64,5 +65,25 @@ describe('Team · subagents by role', () => {
     expect(sessionCost({ cost_usd: 10, includes_subagents: true }, subagents)).toBe(10)
     expect(sessionCost({ cost_usd: 10, includes_subagents: false }, subagents)).toBe(15)
     expect(sessionCost(undefined, subagents)).toBe(5)
+  })
+})
+
+describe('Artifacts · folders of the listed rows', () => {
+  it('counts, sums and spans each folder, the largest first, with the session folder as the top level', () => {
+    const groups = folderGroups([
+      { folder: 'policies', size_bytes: 100, mtime: 30 }, { folder: 'policies', size_bytes: 50, mtime: 10 },
+      { folder: '', size_bytes: 500, mtime: 20, first_ts: 5 }, { folder: 'snapshots', size_bytes: null, mtime: null },
+    ])
+    expect(groups).toEqual([
+      { folder: TOP_FOLDER, count: 1, bytes: 500, first: 5, last: 20 },
+      { folder: 'policies', count: 2, bytes: 150, first: 10, last: 30 },
+      { folder: 'snapshots', count: 1, bytes: null },
+    ])
+  })
+
+  it('says a presence nobody checked is not checked, and offers text only where the index allows it', () => {
+    expect([existence(true), existence(false), existence(null)]).toEqual(['yes', 'missing', 'not checked'])
+    expect([viewable({ viewable: true }), viewable({}), viewable({ viewable: false }), viewable({ viewable: true, exists: false })])
+      .toEqual([true, true, false, false])
   })
 })
