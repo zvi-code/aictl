@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import threading
 import time
 import uuid
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
@@ -663,6 +664,76 @@ def _restricted(view: str, scope: tuple[bool, ...] = (True, False, False, False)
     return restricted_query(_query(view), projects=projects, tools=tools, models=models, sessions=sessions)
 
 
+# Tables keyed by session, or kept without tombstones: rows of chosen sessions may be taken before versions are
+# reduced (docs/storage-schema.md). ``sessions`` is not one: a session is also found by a part of its id.
+_SESSION_KEYED_TABLES = (
+    "agents", "agents_text", "context_events", "session_commits", "session_context_items", "session_digests",
+    "session_loaded_files", "session_usage",
+)
+_SESSION_VIEWS = (
+    "board.agents", "files.changes", "memory.changes", "prompts.series", "prompts.titles", "prompts.turns",
+    "requests.cells", "requests.ended", "requests.errors", "requests.models", "sequence.context", "sequence.otel",
+    "skills.agents", "tools.activity", "tools.activity_rows", "tools.agent_totals", "tools.confirm_counts",
+    "tools.detail", "tools.totals", "usage.sessions",
+)
+# Per table, the views whose every read of it, given a session (requested_session or session_keys), is of that
+# session's rows only: ``read_many`` reads it once for them. Any other view reads the table itself.
+_READS_ONLY_ITS_SESSIONS: dict[str, frozenset[str]] = {
+    **{f"{table}_current": frozenset(_SESSION_VIEWS)
+       for table in ("requests", "tool_invocations", "session_prompts", "skill_uses", "file_write_events")},
+    "tool_invocations_text": frozenset({"board.agents", "tools.activity_rows", "tools.detail"}),
+    "agents": frozenset({"board.agents", "skills.agents"}),
+    "agents_text": frozenset({"board.agents"}),
+    "context_events": frozenset({"checkpoints.session", "sequence.context", "sessions.config"}),
+    "session_context_items": frozenset({"sequence.context"}),
+    "session_loaded_files": frozenset({"sequence.context"}),
+    "session_digests": frozenset({"checkpoints.session"}),
+    "session_usage": frozenset({"usage.sessions"}),
+    "session_commits": frozenset({"sessions.commit_counts", "sessions.commits"}),
+}
+
+_DECLARE = re.compile(r"declare\s+query_parameters\s*\((.*?)\)\s*;", re.S)
+
+
+def _top_level_split(text: str) -> list[str]:
+    """*text* split at the commas outside brackets and strings."""
+    parts, depth, current, quote = [], 0, "", ""
+    for ch in text:
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(current)
+            current = ""
+            continue
+        current += ch
+    return [*parts, current]
+
+
+def _read_result(view: str, table: Any, limit: int) -> ReadResult:
+    """A result table as rows: reals that are not finite are None, at most *limit* rows, and the page cursor of a
+    paged view taken off its rows."""
+    names = tuple(c.column_name for c in table.columns)
+    real = {c.column_name for c in table.columns if c.column_type == "real"}
+    rows = [
+        {name: None if name in real and (value == "NaN" or isinstance(value, float) and not math.isfinite(value))
+         else value for name, value in zip(names, row, strict=True)}
+        for row in islice(table, limit + 1)
+    ]
+    more = len(rows) > limit
+    page = rows[:limit]
+    cursor = None
+    if view in _PAGED_VIEWS:
+        for row in page:
+            cursor = row.pop("_page_cursor", None)
+    return ReadResult(page, truncated=more, next_page=cursor if more else None)
+
+
 class KustoReader:
     def __init__(self, client: Any, database: str, *, settings=None) -> None:
         from ...health import ObservedKustoClient
@@ -764,9 +835,9 @@ class KustoReader:
             "query_languages": ["kql"],
         }
 
-    def read(self, view: str, params: Mapping[str, Any]) -> ReadResult:
-        from azure.kusto.data import ClientRequestProperties
-
+    @staticmethod
+    def _bound(view: str, params: Mapping[str, Any]) -> tuple[dict[str, str], int, tuple[bool, ...] | bool]:
+        """The query parameters of one read of *view*, its row limit, and the scope its text is restricted to."""
         if view not in _VIEWS:
             raise UnknownViewError(f"Unknown Kusto view {view!r}")
         names, _ = _VIEWS[view]
@@ -783,6 +854,94 @@ class KustoReader:
         most = _VIEW_MAX_ROWS.get(view, _MAX_ROWS)
         if type(limit) is not int or not 1 <= limit <= most:
             raise ValueError(f"{view}: limit must be an integer from 1 to {most}")
+        bound = {key: _parameter(key, value) for key, value in params.items() if key != "limit"}
+        bound["row_limit"] = str(limit + 1)
+        scope = (PROJECT_PARAMETER in bound, TOOLS_PARAMETER in bound, MODELS_PARAMETER in bound, SESSIONS_PARAMETER in bound)
+        return bound, limit, scope if any(scope) else False
+
+    def read_many(self, parts: list[tuple[str, Mapping[str, Any]]], sessions: Iterable[str]) -> list[ReadResult]:
+        """The answers of several reads of the same sessions, in one query: what ``read`` returns for each part.
+
+        Each view's text runs as it is, as a function of its own parameters, but the current views it reads
+        (``requests_current``, ...) are the rows of *sessions* only, read once for all parts and kept
+        (``materialize``). A tombstone carries the session (docs/storage-schema.md), and every part reads only
+        rows of *sessions*, so each part sees every version of every key it reads. Raises StoreError when the
+        query fails; the caller then reads the parts one by one."""
+        from azure.kusto.data import ClientRequestProperties
+
+        from .current import CURRENT_TABLES, logical
+
+        sessions = sorted(set(sessions))
+        if not parts or not sessions:
+            raise ValueError("read_many needs parts and the sessions they read")
+        props = ClientRequestProperties()
+        props.set_option(ClientRequestProperties.request_timeout_option_name, QUERY_TIMEOUT)
+        props.set_option("request_readonly", True)
+        props.set_option("request_readonly_hardline", True)
+        props.set_option("deferpartialqueryfailures", False)
+        props.set_parameter("aictl_sessions", _parameter("session_keys", sessions))
+        declared = ["aictl_sessions:dynamic"]
+        # One function per view text (a view read twice with other parameters is planned once), one call per part.
+        functions: dict[str, tuple[int, str, str, str]] = {}
+        calls, limits = [], []
+        for i, (view, params) in enumerate(parts):
+            bound, limit, restricted = self._bound(view, params)
+            text = _restricted(view, restricted) if restricted else _query(view)
+            head = _DECLARE.search(text)
+            if head is None:
+                raise ValueError(f"{view}: no query_parameters declaration")
+            items = [item.strip() for item in _top_level_split(head.group(1)) if item.strip()]
+            names = [item.split(":", 1)[0].strip() for item in items]
+            types = [item.split(":", 1)[1].split("=", 1)[0].strip() for item in items]
+            declared += [f"aictl_p{i}_{item}" for item in items]
+            for key, value in bound.items():
+                props.set_parameter(f"aictl_p{i}_{key}", value)
+            if text not in functions:
+                signature = ", ".join(f"{name}:{kind}" for name, kind in zip(names, types, strict=True))
+                functions[text] = (len(functions), view, signature, text[: head.start()] + text[head.end():])
+            calls.append(f"aictl_view{functions[text][0]}({', '.join(f'aictl_p{i}_{name}' for name in names)});")
+            limits.append(limit)
+        shared = []
+        sources = [(logical(table), f"{logical(table)} | where session_id in (aictl_sessions)")
+                   for table in sorted(CURRENT_TABLES)]
+        sources += [(table, f"{table} | where session_id in (aictl_sessions)") for table in _SESSION_KEYED_TABLES]
+        # The retained text of the sessions' calls: a text row is the text of the call with its key.
+        sources.append(("tool_invocations_text",
+                        "tool_invocations_text | where dedup_key in ((aictl_tool_invocations_current | distinct dedup_key))"))
+        bodies = {key: body for key, (_j, _view, _signature, body) in functions.items()}
+        for table, source in sources:
+            # A table read as a source: after "(", "=", ",", ";" or "union", and before "|", ";" or ")".
+            pattern = re.compile(rf"(?:(?<=[(=,;])|(?<=\bunion)|^)(\s*){table}(?=\s*[|;)])", re.M)
+            uses = [key for key, (_j, view, _signature, body) in functions.items()
+                    if view in _READS_ONLY_ITS_SESSIONS.get(table, ()) and pattern.search(body)]
+            if not uses or ("aictl_tool_invocations_current" in source
+                            and not any(line.startswith("let aictl_tool_invocations_current ") for line in shared)):
+                continue
+            shared.append(f"let aictl_{table} = materialize({source});")
+            for key in uses:
+                bodies[key] = pattern.sub(rf"\g<1>aictl_{table}", bodies[key])
+        text = "\n".join([
+            f"declare query_parameters({', '.join(declared)});",
+            *shared,
+            *(f"let aictl_view{j} = ({signature}) {{\n{bodies[key].strip()}\n}};"
+              for key, (j, _view, signature, _body) in functions.items()),
+            *calls,
+        ])
+
+        def answer(response) -> tuple[list[ReadResult], int]:
+            tables = response.primary_results or []
+            if len(tables) != len(parts):
+                raise StoreError("Kusto returned another number of result tables than the query has parts")
+            results = [_read_result(view, table, limit)
+                       for (view, _), table, limit in zip(parts, tables, limits, strict=True)]
+            return results, sum(len(result.rows) for result in results)
+
+        return self._run("session.bundle", lambda: text, props, answer)
+
+    def read(self, view: str, params: Mapping[str, Any]) -> ReadResult:
+        from azure.kusto.data import ClientRequestProperties
+
+        bound, limit, restricted = self._bound(view, params)
         props = ClientRequestProperties()
         props.set_option(ClientRequestProperties.request_timeout_option_name, QUERY_TIMEOUT)
         props.set_option("request_readonly", True)
@@ -792,13 +951,8 @@ class KustoReader:
             props.set_option("query_fanout_threads_percent", 1)
         if view == "nodes.reports" or view.startswith("health.sample_"):
             props.set_option(ClientRequestProperties.request_timeout_option_name, timedelta(seconds=15))
-        bound = {key: _parameter(key, value) for key, value in params.items() if key != "limit"}
-        bound["row_limit"] = str(limit + 1)
         for key, value in bound.items():
             props.set_parameter(key, value)
-
-        scope = (PROJECT_PARAMETER in bound, TOOLS_PARAMETER in bound, MODELS_PARAMETER in bound, SESSIONS_PARAMETER in bound)
-        restricted = scope if any(scope) else False
         ttl = _CACHE_TTL_S.get(view)
         if ttl is None:
             return self._execute(view, props, limit, restricted)
@@ -867,11 +1021,24 @@ class KustoReader:
         return total / queries if queries else 0.0
 
     def _execute(self, view: str, props, limit: int, restricted: tuple[bool, ...] | bool = False) -> ReadResult:
+        def answer(response) -> tuple[ReadResult, int]:
+            tables = response.primary_results
+            if not tables:
+                if view in _CACHE_TTL_S or view in _PAGED_VIEWS or view.startswith("health.sample_"):
+                    raise StoreError("Kusto returned no result table")
+                return ReadResult([]), 0
+            result = _read_result(view, tables[0], limit)
+            return result, len(result.rows)
+
+        return self._run(view, lambda: _restricted(view, restricted) if restricted else _query(view), props, answer)
+
+    def _run(self, view: str, text_of, props, answer) -> Any:
+        """Run one query, count it under *view* and return what *answer(response)* makes of it."""
         start = time.monotonic()
         error = None
         returned = ticks = 0
         try:
-            text = _restricted(view, restricted) if restricted else _query(view)
+            text = text_of()
 
             def execute():
                 props.client_request_id = f"aictl.{view};{uuid.uuid4()}"
@@ -889,27 +1056,8 @@ class KustoReader:
                 ticks = _cpu_ticks(response) or 0
             except Exception:  # noqa: BLE001 - optional SDK metadata must not fail a read
                 ticks = 0
-            tables = response.primary_results
-            if not tables:
-                if view in _CACHE_TTL_S or view in _PAGED_VIEWS or view.startswith("health.sample_"):
-                    raise StoreError("Kusto returned no result table")
-                return ReadResult([])
-            table = tables[0]
-            names = tuple(c.column_name for c in table.columns)
-            real = {c.column_name for c in table.columns if c.column_type == "real"}
-            rows = [
-                {name: None if name in real and (value == "NaN" or isinstance(value, float) and not math.isfinite(value))
-                 else value for name, value in zip(names, row, strict=True)}
-                for row in islice(table, limit + 1)
-            ]
-            more = len(rows) > limit
-            page = rows[:limit]
-            returned = len(page)
-            cursor = None
-            if view in _PAGED_VIEWS:
-                for row in page:
-                    cursor = row.pop("_page_cursor", None)
-            return ReadResult(page, truncated=more, next_page=cursor if more else None)
+            result, returned = answer(response)
+            return result
         except Exception as exc:  # noqa: BLE001 - treat SDK and transport errors as read failures
             error = f"{exc} (client request ID: {props.client_request_id})"
             raise StoreError(f"Kusto view {view} failed: {error}") from exc

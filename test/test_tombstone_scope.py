@@ -212,6 +212,44 @@ def test_the_check_sees_a_filter_before_dedup_and_ignores_one_after():
     assert {"requests.records.kql"} <= flagged
 
 
+def bundle_text(parts: list[tuple[str, dict]]) -> str:
+    """The query ``KustoReader.read_many`` sends for *parts*, without sending it."""
+    from aictl.stores.kusto.reader import KustoReader
+
+    class Sent(Exception):
+        pass
+
+    reader, sent = KustoReader(object(), "db"), []
+
+    def run(_view, text_of, _props, _answer):
+        sent.append(text_of())
+        raise Sent
+
+    reader._run = run
+    with pytest.raises(Sent):
+        reader.read_many(parts, {"s1"})
+    return sent[0]
+
+
+def test_the_reads_of_one_session_read_together_filter_only_on_columns_a_tombstone_carries():
+    """An agent detail reads its session's views in one query, which reads each table it shares once, of the
+    session's rows (``session_id in (...)``), before any view reduces the versions: session_id must be a column
+    every tombstone of those tables carries, or a deleted row of the session shows again."""
+    from aictl.dashboard.board_filters import _detail_filters
+    from aictl.dashboard.history_scope import identity
+    from aictl.dashboard.projections.history import HistoryScope
+    from aictl.dashboard.session_details import _reads_ahead
+
+    history = HistoryScope(object(), "n1", qualified=True)
+    sid = identity("n1", "s1")
+    for root, agent in ((True, ""), (False, "a1")):
+        text = bundle_text(_reads_ahead(history, sid, sid if root else identity("n1", agent), root, agent,
+                                        _detail_filters(1.8e9)))
+        assert _violations(text) == []
+        # The check sees the shared reads: each current view of the session is filtered before it is reduced.
+        assert {("requests", "session_id"), ("tool_invocations", "session_id")} <= set(filtered_before_dedup(text))
+
+
 # The views that read a current view (stores/kusto/current.py) instead of reducing the whole table.
 CONVERTED = tuple(sorted(CURRENT_TABLES))
 # The views that read a converted table itself, and why.

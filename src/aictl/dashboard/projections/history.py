@@ -153,9 +153,13 @@ class HistoryScope:
         scoped = (self.split(v) for v in values)
         return sorted({f"{len(node or '')}:{node or ''}{value}" for node, value in scoped})
 
-    def read(self, view: str, *, sid: str = "", limit: int = 20_000, page: bool = False, **params) -> list[dict]:
+    def params(self, *, sid: str = "", limit: int = 20_000, **params) -> dict:
+        """The parameters ``read`` sends to the reader for these arguments."""
         node, sid = self.split(sid) if sid else (self.node, "")
-        query = {**node_scope(node), **({"requested_session": sid} if sid else {}), **params, "limit": limit}
+        return {**node_scope(node), **({"requested_session": sid} if sid else {}), **params, "limit": limit}
+
+    def read(self, view: str, *, sid: str = "", limit: int = 20_000, page: bool = False, **params) -> list[dict]:
+        query = self.params(sid=sid, limit=limit, **params)
         reader = self.require_reader()
         result = reader.read(view, query)
         if page or not result.truncated:

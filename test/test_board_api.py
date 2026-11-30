@@ -9,6 +9,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -27,6 +28,7 @@ from aictl.dashboard import (
     flow_projection,
     projection_utils,
     runtime_health,
+    session_bundle,
     session_details,
     skill_inventory,
 )
@@ -35,6 +37,8 @@ from aictl.dashboard.board_actions import run_action
 from aictl.dashboard.board_filters import Filters, parse_filters
 from aictl.dashboard.board_projection import compute_board, coverage_rows, find_loops, is_test_command
 from aictl.dashboard.projection_utils import mask_secrets
+from aictl.dashboard.projections.history import HistoryScope
+from aictl.dashboard.session_bundle import sessions_of
 from aictl.dashboard.session_details import agent_detail
 from aictl.data.model_pricing import cost_usd, request_cost_usd
 from aictl.stores.kusto.tables import TABLES
@@ -1956,21 +1960,30 @@ class TestCoverage:
 # ─── Detail routes ────────────────────────────────────────────────
 
 
-# The store reads of one agent detail of "done" (claude-code: tool calls, confirmations, prompts, two failed calls,
-# none pending), by view.
+# The store queries of one agent detail of "done" (claude-code: tool calls, confirmations, prompts, two failed
+# calls, none pending), by view: the session's own reads are one query (session.bundle).
 EXPECTED_DETAIL_READS: dict[str, int] = {
-    "agents.resolve": 1, "board.agents": 1, "board.sessions": 1, "checkpoints.session": 1, "events.lm_usage": 1,
-    "files.artifacts": 1, "files.changes": 1, "files.session_inventory": 1, "memory.changes": 1, "prompts.series": 1,
-    "prompts.titles": 1, "prompts.turns": 1, "requests.cells": 1, "requests.errors": 1, "requests.models": 1,
-    "sequence.context": 1, "sequence.otel": 1, "sessions.commit_counts": 1, "sessions.commits": 1,
-    "sessions.config": 1, "sessions.first_activity": 1, "sessions.lookup": 1, "sessions.runs": 1,
+    # The agent's session, then the first activity of the session: the window of the reads after it.
+    "agents.resolve": 1, "sessions.first_activity": 1,
+    "session.bundle": 1,
+    # Reads that need the session's row (its tool, project and files) from the bundle.
+    "files.artifacts": 1, "files.session_inventory": 1, "sessions.runs": 1,
+}
+# The reads the bundle of "done" holds, by view. None is pending, so the pending calls are not read.
+EXPECTED_DETAIL_READ_AHEAD: dict[str, int] = {
+    "board.agents": 1, "board.sessions": 1, "checkpoints.session": 1, "events.lm_usage": 1, "files.changes": 1,
+    "memory.changes": 1, "prompts.series": 1, "prompts.titles": 1, "prompts.turns": 1, "requests.cells": 1,
+    "requests.errors": 1, "requests.models": 1, "sequence.context": 1, "sequence.otel": 1,
+    "sessions.commit_counts": 1, "sessions.commits": 1, "sessions.config": 1, "sessions.lookup": 1,
     "skills.agents": 1, "tools.activity": 1,
-    # The test runs and the failed calls; none is pending, so the pending calls are not read.
+    # The test runs and the failed calls of the board.
     "tools.activity_rows": 2,
     "tools.agent_totals": 1, "tools.confirm_counts": 1,
-    # The call list only: the test runs and the failures come from the board's own call rows.
-    "tools.detail": 1,
-    "tools.totals": 1, "usage.sessions": 1,
+    # The call list, and the agent's test runs and failures of every time (a call stamped after the open too).
+    "tools.detail": 3,
+    "tools.totals": 1,
+    # The session's usage rows with and without requests.
+    "usage.sessions": 2,
 }
 
 
@@ -2017,16 +2030,70 @@ class TestDetails:
         assert len(d["tool_calls"]) == 2
         assert list(m["model"] for m in d["by_model"]) == [HAIKU]
 
-    def test_one_open_reads_each_view_it_shows_once(self, db):
-        """The store reads of one agent detail, by view. Each costs the cluster a fixed share however few rows it
-        returns: a view read twice (tools.detail for the call list, the test runs and the failures), a read of the
-        whole store (board.activity_facts) for a session whose own rows show calls, confirmations and prompts, or a
-        read of a kind of call the session's totals count none of (its pending calls), slows every open."""
+    def test_one_open_reads_each_view_it_shows_once(self, db, monkeypatch):
+        """The store queries of one agent detail, by view, and the reads its one query of the session holds. A query
+        costs the cluster a fixed share however few rows it returns, and a read in the bundle costs it whether the
+        open uses the answer or not: a read of the whole store (board.activity_facts) for a session whose own rows
+        show calls, confirmations and prompts, a read of a kind of call the session's totals count none of (its
+        pending calls), or a part no view of the open uses, slows every open."""
         reader = db.history_store.reader
+        given, used = [], set()
+        read_ahead, answered = session_details.read_ahead, session_bundle.AnsweredReader.read
+
+        def ahead(history, parts):
+            given.extend((view, session_bundle._key(view, params)) for view, params in parts)
+            return read_ahead(history, parts)
+
+        def read(self, view, params):
+            if session_bundle._key(view, dict(params)) in self._answers:
+                used.add(session_bundle._key(view, dict(params)))
+            return answered(self, view, params)
+
+        monkeypatch.setattr(session_details, "read_ahead", ahead)
+        monkeypatch.setattr(session_bundle.AnsweredReader, "read", read)
         before = {row["view"]: row["queries"] for row in reader.view_timings()}
         assert agent_detail(db, "done", None, NOW)[0] == 200
         reads = {row["view"]: row["queries"] - before.get(row["view"], 0) for row in reader.view_timings()}
         assert {view: n for view, n in reads.items() if n} == EXPECTED_DETAIL_READS
+        # The one query holds these reads; a part costs the cluster whether the open uses it or not.
+        assert dict(Counter(view for view, _key in given)) == EXPECTED_DETAIL_READ_AHEAD
+        # Every part is used, but the session's usage rows with requests: the AI credits of a Copilot session
+        # (``_session_credits``). "done" is a Claude Code session; the tool is known only after the bundle.
+        assert [view for view, key in given if key not in used] == ["usage.sessions"]
+
+    @pytest.mark.parametrize("agent", ["done", "sub-1", "vsc", "usage", "looper", "waiter"])
+    def test_the_reads_ahead_answer_as_each_read_alone(self, db, agent):
+        """One open reads its session's views in one query (KustoReader.read_many), which reads each current view
+        once, of the session's rows only. Each part must answer what its view answers alone: the same rows, the
+        same truncation and the same page cursor."""
+        history = HistoryScope.local(db)
+        sid, bare = session_details._resolve_agent(history, agent)
+        root = session_details._agent_key(sid, bare) == sid
+        requested = "" if root else history.split(bare)[1]
+        filters = session_details._session_filters(history, sid, NOW)
+        parts = session_details._reads_ahead(history, sid, bare, root, requested, filters)
+        together = history.reader.read_many(parts, set().union(*(sessions_of(params) for _view, params in parts)))
+        alone = [history.reader.read(view, params) for view, params in parts]
+        assert [(view, answer) for (view, _p), answer in zip(parts, together, strict=True)] == [
+            (view, answer) for (view, _p), answer in zip(parts, alone, strict=True)]
+
+    @pytest.mark.parametrize("agent", ["done", "sub-1", "vsc", "usage", "looper", "waiter"])
+    def test_the_detail_read_ahead_is_the_detail_read_view_by_view(self, db, agent, monkeypatch):
+        """The detail read ahead in one query is the detail read view by view, for a main agent, a subagent, a
+        session with usage only, one with a loop and one waiting on a confirmation."""
+        ahead = agent_detail(db, agent, None, NOW)
+        board_projection._facts_memo.clear()
+        monkeypatch.setattr(session_details, "read_ahead", lambda history, _parts: history)
+        assert agent_detail(db, agent, None, NOW) == ahead
+
+    def test_a_call_stamped_after_the_open_is_a_test_run_and_a_failure_of_the_detail(self, db):
+        """The detail's test runs and failed calls are every call of the agent (tools.detail), not the board's
+        call rows, which end 60 s after the open: a call stamped later (the clock of its node ahead) is listed."""
+        _call(db, NOW + 600, "done", "claude-code", "/p/alpha", "Bash", "pytest test/late", is_error=1, exit_code=1,
+              result_summary="late failure")
+        d = agent_detail(db, "done", None, NOW)[1]
+        assert [t["ts"] for t in d["tests"] if t["command"] == "pytest test/late"] == [NOW + 600]
+        assert [e["ts"] for e in d["errors"] if e["detail"] == "late failure"] == [NOW + 600]
 
     @pytest.mark.parametrize("agent", ["done", "sub-1", "vsc", "usage", "looper", "waiter"])
     def test_the_detail_row_has_the_null_rules_of_the_board_row(self, db, agent):
