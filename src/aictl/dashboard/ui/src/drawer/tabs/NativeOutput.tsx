@@ -3,7 +3,7 @@ import type { TopicRuntimeOutput } from '../../data/contract.gen'
 import { nativeOutput } from '../../data/store'
 import { stamp } from '../../design/format'
 import { PanelState } from '../../ui/PanelState'
-import { Section, Stats, type TabProps } from '../shared'
+import { NoSession, Section, Stats, type TabProps } from '../shared'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
 
@@ -23,7 +23,9 @@ export default function NativeOutput(props: TabProps) {
   const retained = (data: TopicRuntimeOutput) => (capture() == null || capture() === 'full') &&
     data.content_retained === true && !data.text_suppressed
   return <Section title="Native output">
-    <Show when={props.shell.ctx.scope() === 'local' && session()} fallback={<PanelState state="unavailable" />}>
+    <Show when={props.shell.ctx.scope() === 'local' && session()} fallback={props.shell.ctx.scope() === 'local'
+      ? <NoSession message="This session has no live output: the tail is read from a session this node is running." />
+      : <PanelState state="unavailable" message="The live output of a session is read only on This node, while the session runs." />}>
       <Stats items={[{ label: 'Live entries', value: store.meta.ready ? entries().length : undefined }]} />
       <Show when={props.shell.ctx.client.status.error}><PanelState state="stale" message="The live connection was interrupted." updatedAt={newest()} /></Show>
       <Show when={entries().length} fallback={<PanelState state={store.meta.ready ? 'empty' : 'loading'}

@@ -11,7 +11,7 @@ import { PanelState } from '../ui/PanelState'
 import { agentView, watchedDetail } from './liveAgent'
 import { SessionTabs } from './SessionTabs'
 import { sessionSpan, spanLabel } from './sessionSpan'
-import { path, NA, sessionEnded, type AgentEntry, type TabProps } from './shared'
+import { path, NA, sessionEnded, SessionReading, type AgentEntry, type TabProps } from './shared'
 import styles from './drawer.module.css'
 import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
 
@@ -120,7 +120,9 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
     id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events',
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
     content: () => <Loading fallback={pending()}>
-      <div class={styles.body}><Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} /></div>
+      <div class={styles.body}><SessionReading value={reading}>
+        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} />
+      </SessionReading></div>
     </Loading>,
   }))
   return <Drawer id="drawer" open title={name()} onClose={props.shell.close} onEscape={props.shell.back} resizable

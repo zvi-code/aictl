@@ -1,4 +1,4 @@
-import { For, Show, type Accessor } from 'solid-js'
+import { createContext, For, Show, useContext, type Accessor } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { BoardAgentRow, DetailAgent, TopicRuntimeAgent } from '../data/contract.gen'
 import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, stampSec } from '../design/format'
@@ -88,12 +88,27 @@ export const sessionEnded = (session: Pick<TabProps, 'agent' | 'runtime'>): bool
   return (status === 'ended' || status === 'failed' || status === 'stopped') && !session.runtime()?.running
 }
 
+/**
+ * The session's first record is still being read. Until it arrives the drawer does not know the session's id, so a
+ * read that needs it has not started: that is "loading", not "not available" (a reader who looked early was told the
+ * session had no record).
+ */
+export const SessionReading = createContext<Accessor<boolean>>(() => false)
+export const useSessionReading = () => useContext(SessionReading)
+
+/** A tab's state when what it shows needs the session's id and none is known: loading while the session is read. */
+export function NoSession(props: { message: string }) {
+  const reading = useSessionReading()
+  return <PanelState state={reading() ? 'loading' : 'unavailable'} message={reading() ? undefined : props.message} />
+}
+
 /** `what` names the read in its error: "Could not load the file versions: …". A `part` of a tab, such as a fold or
  * a section that may show nothing, keeps no line free for the mark of an answer being read again. */
 export function Resource<T>(props: {
   read: DetailResource<T>; children: (data: Accessor<T>) => JSX.Element; unavailable?: string; what?: string; part?: boolean
 }) {
   const state = () => props.read()
+  const reading = useSessionReading()
   const reason = () => String(state()?.error ?? '').replace(/^Error: /, '')
   // An answer kept from an earlier visit shows at once, marked in a line kept free for the mark, while it is read again.
   const result = (): Read => {
@@ -102,7 +117,7 @@ export function Resource<T>(props: {
       ? { state: 'stale', value: value.data, message: value.status === 'stale' && value.error ? reason() : undefined }
       : { state: 'ready', value: value.data }
     if (value?.status === 'error') return { state: 'error', message: `Could not load ${props.what ?? 'this'}: ${reason()}` }
-    return value ? { state: 'loading' } : { state: 'unavailable', message: props.unavailable }
+    return value || reading() ? { state: 'loading' } : { state: 'unavailable', message: props.unavailable }
   }
   return <States result={result} retry={props.read.retry} reserveStaleSpace={!props.part}>
     {props.children(() => state()!.data!)}

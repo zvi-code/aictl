@@ -5,7 +5,7 @@ import { CodeView } from '../../ui/CodeView'
 import { PanelState } from '../../ui/PanelState'
 import { varyingColumns } from '../columnModel'
 import { retained, stepRows, tokenDetail, type StepRow } from '../evidenceModel'
-import { openAgent, Resource, Rows, Section, sessionPath, Stats, type Reference, type TabProps } from '../shared'
+import { NoSession, openAgent, Resource, Rows, Section, sessionPath, Stats, type Reference, type TabProps } from '../shared'
 import styles from '../drawer.module.css'
 import summary from '../summary.module.css'
 
@@ -50,7 +50,7 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
   const of = () => query() ? undefined : kind() ? counts()?.data?.kinds?.find(item => item.kind === kind())?.steps : total()
   const choose = (value: string) => { setKind(old => old === value ? '' : value); setOffset(0) }
   return <Section title={props.contextOnly ? 'Context measurements' : total() == null ? 'Source steps' : `Source steps · ${fmtNum(total())}`}>
-    <Show when={props.tab.session()} fallback={<PanelState state="unavailable" message="A native session ID is not available from this source." />}>
+    <Show when={props.tab.session()} fallback={<NoSession message="A native session ID is not available from this source." />}>
       <Show when={step()} fallback={<>
         <form class={styles.bar} role="search" aria-label="Source steps filters" onSubmit={event => {
           event.preventDefault(); setQuery(draft().trim()); setOffset(0)
