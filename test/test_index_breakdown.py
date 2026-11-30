@@ -317,3 +317,12 @@ def test_the_fleet_lists_a_node_without_a_snapshot_with_what_the_store_has(kusto
     claude = next(row for row in linux["store_index"]["compare"] if row["tool"] == "claude-code")
     assert (claude["comparable"], claude["on_disk"], claude["stored"]) == (False, None, 1)
     assert claude["reason"].startswith("the store holds no indexed session file of this node")
+
+
+def test_a_slow_publish_says_where_its_time_went():
+    from aictl.index_breakdown import SLOW_PUBLISH_S, slow_parts
+
+    timings = {"store read": 221.0, "repository list": 14.2, "session files": 0.4}
+    assert slow_parts(SLOW_PUBLISH_S - 1, timings) == ""
+    assert slow_parts(240.0, timings) == " (store read 3 min, repository list 14 s)"
+    assert slow_parts(240.0, {}) == ""

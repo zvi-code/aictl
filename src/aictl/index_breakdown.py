@@ -51,6 +51,8 @@ SNAPSHOT_KEY = "index_breakdown"
 # How often a daemon publishes its breakdown, and how long after its start the first one waits.
 PUBLISH_INTERVAL_S = 900.0
 PUBLISH_DELAY_S = 180.0
+# A publish that took this long says in its console line where the time went.
+SLOW_PUBLISH_S = 30.0
 # The session ids listed per tool and reason: all of them up to this many on the screen.
 MAX_IDS = 2000
 # A published snapshot keeps fewer, so one row stays well under the store's inline row limit (1 MB).
@@ -999,8 +1001,19 @@ def _started_at() -> float:
 
 
 def live_breakdown(server: Any, *, project_filter: Iterable[str] = (), now: float | None = None,
-                   read_store: bool = True) -> dict:
-    """This node's breakdown, from the running daemon: its reader, its last discovery and its store."""
+                   read_store: bool = True, timings: dict[str, float] | None = None) -> dict:
+    """This node's breakdown, from the running daemon: its reader, its last discovery and its store.
+
+    *timings*, when given, receives the seconds each part took, by the name the console shows.
+    """
+    started = time.monotonic()
+
+    def took(part: str) -> None:
+        nonlocal started
+        if timings is not None:
+            timings[part] = timings.get(part, 0.0) + time.monotonic() - started
+        started = time.monotonic()
+
     from . import tree_walk
     from .dashboard.projections.history import configured_reader
     from .ingesters.transcript_usage import DEFERRED_BYTES_PER_POLL, TranscriptUsageIngester
@@ -1034,7 +1047,9 @@ def live_breakdown(server: Any, *, project_filter: Iterable[str] = (), now: floa
             error = str(exc)
     elif read_store:
         error = "no store configured"
+    took("store read")
     repos = sorted({str(p) for r in roots for p in tree_walk.repositories(r)})
+    took("repository list")
     budget = int(DEFERRED_BYTES_PER_POLL * ing._budget_scale) if live else None
     inputs = NodeInputs(
         node_id=node, ingester=ing, live=live, roots=roots,
@@ -1043,7 +1058,9 @@ def live_breakdown(server: Any, *, project_filter: Iterable[str] = (), now: floa
                              polls=polls, budget_bytes=budget),
         context_files=files_of_snapshot(server.store.snapshot), repositories=repos, stored=stored,
         stored_error=error, project_filter=tuple(project_filter))
-    return build_node(inputs, now)
+    built = build_node(inputs, now)
+    took("session files")
+    return built
 
 
 def offline_breakdown(roots: Iterable[str], *, read_store: bool = True, project_filter: Iterable[str] = (),
@@ -1285,6 +1302,16 @@ def _content_key(node: dict) -> int:
     return hash(json.dumps(body, sort_keys=True, default=str))
 
 
+def slow_parts(total: float, timings: dict[str, float]) -> str:
+    """Where a publish that took SLOW_PUBLISH_S or more spent its time, for its console line; else nothing."""
+    from .node_status import duration
+
+    if total < SLOW_PUBLISH_S:
+        return ""
+    parts = [f"{name} {duration(seconds)}" for name, seconds in timings.items() if seconds >= 1]
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 class Publisher:
     """Publishes this node's breakdown every PUBLISH_INTERVAL_S, so other nodes' screens can show it."""
 
@@ -1307,15 +1334,18 @@ class Publisher:
         from .node_status import TASKS
 
         TASKS.begin("index_snapshot", "Index snapshot publish", quiet=True)
+        timings: dict[str, float] = {}
+        started = time.monotonic()
         try:
-            node = live_breakdown(self.server, now=self.clock())
+            node = live_breakdown(self.server, now=self.clock(), timings=timings)
             size = publish(self.writer, node)
         except Exception as exc:
             TASKS.end("index_snapshot", error=f"{type(exc).__name__}: {exc}")
             raise
         # A line only when what the snapshot says changed; every publish is in the node's status record.
         key = _content_key(node)
-        TASKS.end("index_snapshot", f"{size:,} bytes", quiet=key == self.last.get("key"))
+        TASKS.end("index_snapshot", f"{size:,} bytes{slow_parts(time.monotonic() - started, timings)}",
+                  quiet=key == self.last.get("key"))
         self.last = {"published_at": node["computed_at"], "bytes": size, "key": key}
         return size
 
