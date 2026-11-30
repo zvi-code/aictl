@@ -198,7 +198,7 @@ _VIEWS = {
     ),
     "tools.totals": (
         "all_nodes requested_node requested_session requested_agent",
-        "tool_name calls failures timed durations input_bytes input_count output_bytes output_count max_output_bytes total_duration last_ts",
+        "tool_name calls failures timed timed_duration p50_duration p95_duration max_duration input_bytes input_count output_bytes output_count max_output_bytes total_duration last_ts",
     ),
     "sessions.commits": (f"{_SCOPE} requested_session after_row", "sha author_name author_email ts subject"),
     "memory.changes": (

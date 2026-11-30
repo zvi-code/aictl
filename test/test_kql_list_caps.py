@@ -35,7 +35,7 @@ def _caps() -> dict[str, list[tuple[str, int | None]]]:
 
 def test_every_list_read_whole_is_gathered_whole():
     read = _read_lists()
-    assert {("durations", "timed"), ("durations", "duration_count"), ("times", "timed")} <= read
+    assert {("durations", "duration_count"), ("times", "timed")} <= read
     caps = _caps()
     short = [(view, name, cap) for name, _ in read for view, cap in caps.get(name, [])
              if cap is not None and cap < FULL]

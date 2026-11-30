@@ -46,7 +46,6 @@ from .projection_utils import (
     _num_or_none,
     _one_line,
     _parse_detail,
-    _percentile,
     _ratio,
     _resolve_agent,
     _session_row,
@@ -60,7 +59,6 @@ from .projection_utils import (
 from .projections.history import (
     HistoryScope,
     capture_mode,
-    exact_values,
     node_scope,
     session_events,
 )
@@ -1296,17 +1294,17 @@ def _tool_totals(rows: Iterable[dict]) -> list[dict]:
     out = []
     for t in rows:
         name = t["tool_name"]
-        ms = sorted(exact_values(t, "durations", "timed"))
+        timed = t["timed"]
         ni, no = t["input_count"], t["output_count"]
         out.append({
             "name": name,
             "mcp_server": mcp_server_of(name, servers),
             "calls": t["calls"],
             "failed": t["failures"],
-            "total_ms": _ms(sum(ms)) if ms else None,
-            "p50_ms": _ms(_percentile(ms, 0.50)),
-            "p95_ms": _ms(_percentile(ms, 0.95)),
-            "max_ms": _ms(ms[-1]) if ms else None,
+            "total_ms": _ms(t["timed_duration"]) if timed else None,
+            "p50_ms": _ms(t["p50_duration"]) if timed else None,
+            "p95_ms": _ms(t["p95_duration"]) if timed else None,
+            "max_ms": _ms(t["max_duration"]) if timed else None,
             "input_bytes": t["input_bytes"] if ni else None,
             "output_bytes": t["output_bytes"] if no else None,
             "avg_input_bytes": round(t["input_bytes"] / ni) if ni else None,
