@@ -71,6 +71,14 @@ class Session:
         return [{"stamps": stamps, "page_lo": page_lo, "page_stamp": [len(page), str(max(page, default=""))],
                  "older": bool(records), "last_turn": last}]
 
+    def counts(self, params: dict) -> list[dict]:
+        self.reads.append(("sequence.flow_counts", dict(params)))
+        since, until, chunk = params["since"], params["until"], params.get("chunk_rows") or 0
+        kinds = [r["row"]["row_type"] for r in self.records if r["ts"] is not None and r["ts"] < since]
+        ascending = sorted(r["ts"] for r in self.records if r["ts"] is not None and since < r["ts"] < until)
+        cuts = [ascending[n - 1] for n in range(chunk, len(ascending) + 1, chunk)] if chunk else []
+        return [{"turns": kinds.count("prompt"), "requests": kinds.count("call"), "cuts": cuts}]
+
     def event_log(self, params: dict) -> list[dict]:
         self.reads.append(("sequence.event_log", dict(params)))
         return []
@@ -80,6 +88,7 @@ class Session:
             "agents.resolve": [],
             "sequence.flow": self.flow,
             "sequence.flow_bounds": self.bounds,
+            "sequence.flow_counts": self.counts,
             "sequence.event_log": self.event_log,
             "sequence.pid_sessions": [],
         }))
@@ -187,3 +196,93 @@ def test_a_flow_opened_at_a_model_call_reads_down_to_it_and_states_its_position(
     _, between = flow_projection.agent_flow(db, SID, now=T + 10_000, at=call + 0.25, limit=1)
     _, after = flow_projection.agent_flow(db, SID, now=T + 10_000, offset=between["summary"]["at_offset"], limit=1)
     assert after["turns"][0]["ts"] >= call + 0.25
+
+
+def _all_windows(db, newest: dict, *, limit: int = 7) -> list[dict]:
+    """Every event of the flow, window by window down from the newest, as the page reads them (Load older)."""
+    events = list(newest["turns"])
+    oldest = newest["summary"]["offset"]
+    while True:
+        _, older = flow_projection.agent_flow(db, SID, now=T + 10_000, offset=oldest - limit, limit=limit)
+        summary = older["summary"]
+        assert summary["flow_epoch"] == newest["summary"]["flow_epoch"]
+        if summary["offset"] >= oldest:
+            return events
+        events = older["turns"][:oldest - summary["offset"]] + events
+        oldest = summary["offset"]
+
+
+def test_turns_and_requests_count_from_the_sessions_start_in_every_window():
+    # The flow is read newest first; numbers counted from the first read gave the older turns
+    # "Turn -22" and requests of zero and below. Each window states the session's own numbers.
+    session = Session(turns=20)
+    db = session.store()
+    _, newest = flow_projection.agent_flow(db, SID, now=T + 10_000, limit=7)
+    assert newest["summary"]["older_events"]
+    prompts = [e for e in newest["turns"] if e["type"] == "user_message"]
+    assert [e["turn_index"] for e in prompts] == [20]  # the newest prompt is the session's 20th
+    assert [e["request_n"] for e in newest["turns"] if e["type"] == "api_call"] == [58, 59, 60]
+    assert newest["summary"]["session_turns"] == 20 and newest["summary"]["session_requests"] == 60
+    events = _all_windows(db, newest)
+    assert [e["turn_index"] for e in events if e["type"] == "user_message"] == list(range(1, 21))
+    assert [e["request_n"] for e in events if e["type"] == "api_call"] == list(range(1, 61))
+    assert all(e["turn_index"] >= 1 for e in events if e["type"] != "session_start")
+
+
+def test_step_numbers_are_given_once_the_flow_is_read_from_the_start_and_never_below_one():
+    session = Session(turns=20)
+    db = session.store()
+    _, newest = flow_projection.agent_flow(db, SID, now=T + 10_000, limit=500)
+    # Steps are counted only by reading every step before them: not given while older ones are unread.
+    assert not newest["summary"]["step_numbers"]
+    assert all("step_n" not in e for e in newest["turns"])
+    identities = {(e["ts"], e["type"]): e["step"] for e in newest["turns"]}
+    _, whole = flow_projection.agent_flow(db, SID, now=T + 10_000, offset=-10_000, limit=500, load_all=True)
+    summary = whole["summary"]
+    assert summary["complete"] and summary["step_numbers"]
+    numbers = [e["step_n"] for e in whole["turns"]]
+    assert numbers[0] == 1 and numbers == sorted(numbers) and numbers[-1] == summary["total_steps"]
+    # The steps' identities in this flow did not move: windows read earlier still join the new ones.
+    _, again = flow_projection.agent_flow(db, SID, now=T + 10_000, limit=500)
+    assert {(e["ts"], e["type"]): e["step"] for e in again["turns"] if (e["ts"], e["type"]) in identities} == identities
+    assert all(e["step_n"] >= 1 for e in again["turns"])
+
+
+def test_load_all_reads_the_rest_of_the_session_at_once_in_parts(monkeypatch):
+    # Load all read one segment at a time, each with its own stamp check and pages of the segment's
+    # whole read: minutes for a long session. It now reads the rest in a few parts after one check.
+    monkeypatch.setattr(flow_projection, "FLOW_CHUNK_ROWS", 30)
+    session = Session(turns=40)
+    db = session.store()
+    flow_projection.agent_flow(db, SID, now=T + 10_000)
+    session.reads.clear()
+    _, whole = flow_projection.agent_flow(db, SID, now=T + 10_000, offset=-100_000, limit=5000, load_all=True)
+    bounds = [params for view, params in session.reads if view == "sequence.flow_bounds"]
+    counts = [params for view, params in session.reads if view == "sequence.flow_counts"]
+    reads = session.flow_reads()
+    assert len(bounds) == 1 and len(counts) == 1 and counts[0]["chunk_rows"] == 30
+    records = 40 * 7
+    assert 2 <= len(reads) <= records // 30 + 2  # parts of about FLOW_CHUNK_ROWS records, not one per turn
+    assert all(params["limit"] == flow_projection.FLOW_CHUNK_READ - 1 for params in reads)
+    assert whole["summary"]["complete"] and not whole["summary"]["older_events"]
+    history = HistoryScope.local(db)
+    _, read_once, _ = flow_projection._session_flow_build(db, None, SID, 0.0, T + 10_060, None, history=history)
+    key = lambda e: (e["ts"], e["type"], e.get("to"), e.get("message"))  # noqa: E731
+    assert [key(e) for e in whole["turns"]] == [key(e) for e in read_once]
+
+
+def test_windows_of_one_flow_number_its_events_once(monkeypatch):
+    # Each window numbered and filtered every event of the flow again: a Load all of 70 000 events in
+    # windows of 5 000 spent seconds per window before sending any.
+    session = Session(turns=12)
+    db = session.store()
+    made = []
+    numbered = flow_projection._numbered_flow
+    monkeypatch.setattr(flow_projection, "_numbered_flow", lambda *a, **k: made.append(1) or numbered(*a, **k))
+    flow_projection.agent_flow(db, SID, now=T + 10_000, offset=-10_000, limit=5, load_all=True)
+    for offset in range(-80, 0, 5):
+        flow_projection.agent_flow(db, SID, now=T + 10_000, offset=offset, limit=5)
+    assert len(made) == 1
+    session.turn(T + 5000, calls=2)  # the session changed: numbered again, with the new turn
+    _, grown = flow_projection.agent_flow(db, SID, now=T + 10_000)
+    assert len(made) == 2 and grown["turns"][-1]["ts"] > T + 5000

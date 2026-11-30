@@ -321,6 +321,7 @@ BOUNDED = {
     "runtime.resources": "one row per tool and grid bucket",
     "sequence.evidence_counts": "one row per step kind",
     "sequence.flow_bounds": "one aggregate row",
+    "sequence.flow_counts": "one aggregate row",
     "sessions.commit_counts": "one row per requested session",
     "sessions.first_activity": "one aggregate row",
     "sessions.pid_owners": "one row per requested pid",

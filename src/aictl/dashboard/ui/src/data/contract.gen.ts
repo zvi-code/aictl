@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 763617722ef36ccc362143b2d82db804699c159b51144a3fe6e7f8a1697c5206
+// Schema digest: 2593d2bb941292cc4aa506a08120f209164f2305f2b4fd414b961e7dc1d68249
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -2545,6 +2545,7 @@ export type FlowEvent = {
   trace_id?: string | null;
   wall_ms?: number | null;
   step?: number;
+  step_n?: number;
   request_n?: number;
   http_status?: number | null;
   request_bytes?: number | null;
@@ -2592,6 +2593,9 @@ export type FlowSummary = {
   older_events?: boolean;
   complete?: boolean;
   flow_epoch?: string;
+  step_numbers?: boolean;
+  session_turns?: number | null;
+  session_requests?: number | null;
   turn_marks?: Array<TurnMark>;
 };
 

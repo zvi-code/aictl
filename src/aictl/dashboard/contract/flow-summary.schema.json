@@ -36,6 +36,9 @@
     "older_events": {"type": "boolean", "description": "Older events exist that are not read yet; a window before first_offset reads them."},
     "complete": {"type": "boolean", "description": "Every event of the range is read, and the totals cover the whole range."},
     "flow_epoch": {"type": "string", "description": "Changes when the server reads the flow again from its newest events; positions of another epoch do not fit."},
+    "step_numbers": {"type": "boolean", "description": "The events carry step_n: the flow is read from the session's start, so its steps are counted from there."},
+    "session_turns": {"type": ["integer", "null"], "description": "Prompts of the session up to the end of the range, read or not; null when not known (a subagent's flow)."},
+    "session_requests": {"type": ["integer", "null"], "description": "Model requests of the session up to the end of the range, read or not; null when not known (a subagent's flow)."},
     "turn_marks": {"type": "array", "items": {"$ref": "turn-mark.schema.json"}}
   },
   "required": [

@@ -4050,6 +4050,12 @@ class TestAgentFlow:
         _seed_flow(db, t)
         _, part = flow_projection.agent_flow(db, "flow-s", since=t + 100, until=t + 300, now=NOW)
         assert [e["type"] for e in part["turns"]] == ["compaction", "user_message", "api_call", "tool_use"]
+        # A range that starts later still numbers turns and requests from the session's start (the store counts
+        # what lies before it: a subagent's task prompt is no turn), and gives no step number it cannot count.
+        assert [(e["type"], e["turn_index"], e.get("request_n")) for e in part["turns"]] == [
+            ("compaction", 1, None), ("user_message", 2, None), ("api_call", 2, 3), ("tool_use", 2, None)]
+        assert all("step_n" not in e for e in part["turns"]) and not part["summary"]["step_numbers"]
+        assert (part["summary"]["session_turns"], part["summary"]["session_requests"]) == (2, 3)
         monkeypatch.setattr(flow_projection, "MAX_FLOW_EVENTS", 3)
         _, cut = flow_projection.agent_flow(db, "flow-s", now=NOW)
         assert [e["type"] for e in cut["turns"]] == ["api_call", "tool_use", "session_end"]

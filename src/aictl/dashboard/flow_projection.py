@@ -8,6 +8,7 @@ import threading
 import time
 import uuid
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
@@ -24,7 +25,7 @@ from .projections.history import (
 )
 from .session_details import _median
 
-MAX_FLOW_EVENTS = 5000
+MAX_FLOW_EVENTS = 10_000
 
 
 FLOW_DEFAULT_EVENTS = 500
@@ -649,7 +650,20 @@ FLOW_MEMO_ENTRIES = 8
 # about FLOW_PAGE_ROWS records; one read returns at most FLOW_READ_ROWS rows (a larger segment
 # is read in several pages).
 FLOW_PAGE_ROWS = 1500
-FLOW_READ_ROWS = 2000
+FLOW_READ_ROWS = 5000
+
+
+# A page larger than FLOW_CHUNK_ROWS records (one long turn, or the whole rest of a session read at
+# once) is cut in time into parts of about that many records, read FLOW_PARALLEL_READS at a time, each
+# in one query of at most FLOW_CHUNK_READ rows: a query costs the cluster about the same whatever
+# its size, and paging one large read repeats the whole read for each page.
+FLOW_CHUNK_ROWS = 15_000
+FLOW_CHUNK_READ = 20_000
+FLOW_PARALLEL_READS = 2
+
+
+# page_rows that makes the next page the whole rest of the range (``whole`` reads).
+_ALL_ROWS = 1_000_000_000
 
 
 @dataclass
@@ -666,19 +680,27 @@ class _Segment:
 class _FlowCache:
     """The segments of one session flow read so far, ascending; the last one is open-ended.
 
-    ``anchor`` is where the first read started: positions and numbers are counted from there, so
-    that reading older segments does not change those of the events already shown.
+    ``anchor`` is where the first read started: positions and step identities are counted from
+    there, so that reading older segments does not change those of the events already shown.
+    ``prior`` is what the session holds before the oldest segment ({turns, requests}, from the
+    session's start; None while not known): turns and requests are numbered from the session's start
+    with it. The segments reach from there to the end of the range, so the session's totals are
+    ``prior`` and what they hold.
     """
 
     segments: list[_Segment] = dataclass_field(default_factory=list)
     older: bool = True
     anchor: float | None = None
     last_turn: float | None = None
+    prior: dict | None = None
     epoch: str = dataclass_field(default_factory=lambda: uuid.uuid4().hex[:12])
     version: int = 0
     reads: int = 0
     checked: float = -1e18
     built: tuple | None = None
+    # The numbered and filtered events of the built flow, by request shape (agent_flow): windows of one
+    # flow slice them instead of numbering every event again. Keyed by version, so never stale.
+    shaped: dict = dataclass_field(default_factory=dict)
     lock: threading.Lock = dataclass_field(default_factory=threading.Lock)
 
 
@@ -696,11 +718,12 @@ def _session_flow(db: Any, agent_id: str, since: float, until: float,
     """(session id, merged events, source) of a board agent, or None for an unknown agent.
 
     The flow is read in segments, newest first (see FLOW_PAGE_ROWS); only the newest one is read
-    when a flow opens. ``load_older`` reads the next older segment; ``whole`` reads them all.
-    Each request checks the segments' stamps (one row) and reads again only the segments whose
-    records changed, so a live session reads its newest turn, never the whole flow. ``reuse``
-    skips that check for the windows of one flow. ``meta`` receives the anchor (where the first
-    read started), the start of the loaded events and whether older ones remain.
+    when a flow opens. ``load_older`` reads the next older segment; ``whole`` reads all the older
+    ones at once (in parts, see FLOW_CHUNK_ROWS). Each request checks the segments' stamps (one row)
+    and reads again only the segments whose records changed, so a live session reads its newest turn,
+    never the whole flow. ``reuse`` skips that check for the windows of one flow. ``meta`` receives
+    the anchor (where the first read started), the start of the loaded events, whether older ones
+    remain, and the turns and requests of the session before them (``prior``).
     """
     sid, _agent = _resolve_agent(history, agent_id)
     node, raw = history.split(sid)
@@ -708,7 +731,9 @@ def _session_flow(db: Any, agent_id: str, since: float, until: float,
     use_memo = legacy_flow is None and ":" not in raw and hasattr(db, "__dict__")
     if not use_memo:
         if meta is not None:
-            meta.update(anchor=since, older=False, epoch="", lo=since)
+            # The whole range is read: numbered from the session's start when the range starts there.
+            meta.update(anchor=since, older=False, epoch="", lo=since, prior=_NONE_BEFORE if since <= 0 else None,
+                        version=None, shaped=None)
         return _session_flow_build(db, None, sid, since, until, legacy_flow, history=history)
     # The live stream reads through a proxy of the db that keeps its board keys apart; a flow is not
     # a board: the stream's newest window and the older windows the HTTP route reads must come from
@@ -731,18 +756,22 @@ def _session_flow(db: Any, agent_id: str, since: float, until: float,
         legacy_reader = _legacy_reader(db, history)
         if not (reuse and fresh):
             _refresh_flow(cache, history, sid, since, until, keep, floor, legacy_flow=legacy_reader)
-        if load_older and cache.older:
-            _refresh_flow(cache, history, sid, since, until, keep, floor, legacy_flow=legacy_reader, older=True)
-        while whole and cache.older:
+        if whole and cache.older:
+            # Everything older at once: one stamp check and the rest of the range read in parts.
+            _refresh_flow(cache, history, sid, since, until, keep, floor, legacy_flow=legacy_reader, older=True, rest=True)
+        elif load_older and cache.older:
             _refresh_flow(cache, history, sid, since, until, keep, floor, legacy_flow=legacy_reader, older=True)
         if cache.built is None or cache.built[0] != cache.version:
             # With nothing older left, the flow starts where its range does (the session's start).
             lo = cache.segments[0].lo if cache.segments and cache.older else since
             facts, legacy = _merged_parts(cache.segments)
             cache.built = (cache.version, _flow_from_parts(db, sid, lo, until, facts, legacy, keep, floor))
+            cache.shaped.clear()
         if meta is not None:
+            prior = _NONE_BEFORE if not cache.older and since <= 0 else cache.prior
             meta.update(anchor=cache.anchor if cache.anchor is not None else since, older=cache.older,
-                        epoch=cache.epoch, lo=cache.segments[0].lo if cache.segments else since)
+                        epoch=cache.epoch, lo=cache.segments[0].lo if cache.segments else since,
+                        prior=prior, version=cache.version, shaped=cache.shaped)
         return cache.built[1]
 
 
@@ -759,26 +788,61 @@ def _legacy_reader(db: Any, history: HistoryScope) -> Callable[[str, float, floa
 
 
 def _read_segment(history: HistoryScope, sid: str, lo: float, hi: float, keep: bool, floor: float,
-                  legacy_flow: Callable[[str, float, float], dict]) -> tuple[dict, dict]:
+                  legacy_flow: Callable[[str, float, float], dict], *, rows: int = FLOW_READ_ROWS) -> tuple[dict, dict]:
     from .projections.history import typed_rows
 
-    # Each read returns at most FLOW_READ_ROWS rows; a larger segment continues in pages.
+    # Each read returns at most ``rows`` rows; a larger segment continues in pages.
     facts = typed_rows(history.read("sequence.flow", sid=sid, since=lo, until=hi, keep_text=keep, text_floor=floor,
-                                    limit=FLOW_READ_ROWS - 1))
+                                    limit=rows - 1))
     return facts, legacy_flow(sid, lo, hi) or {}
 
 
+def _read_page(history: HistoryScope, sid: str, lo: float, hi: float, cuts: Any, keep: bool, floor: float,
+               legacy_flow: Callable[[str, float, float], dict]) -> tuple[dict, dict]:
+    """The records of ``[lo, hi)`` as one read gives them. Cut at ``cuts`` (sequence.flow_counts), a large
+    page is read in parts, FLOW_PARALLEL_READS at a time, and the parts joined as one segment."""
+    edges = [lo, *sorted({float(cut) for cut in cuts or () if cut is not None and lo < float(cut) < hi}), hi]
+    if len(edges) == 2:
+        return _read_segment(history, sid, lo, hi, keep, floor, legacy_flow)
+
+    def part(index: int) -> tuple[dict, dict]:
+        return _read_segment(history, sid, edges[index], edges[index + 1], keep, floor, legacy_flow, rows=FLOW_CHUNK_READ)
+
+    with ThreadPoolExecutor(FLOW_PARALLEL_READS, thread_name_prefix="flow-part") as pool:
+        parts = list(pool.map(part, range(len(edges) - 1)))
+    facts, legacies = _merged_parts([_Segment(edges[i], (0, ""), facts, legacy, floor, i)
+                                     for i, (facts, legacy) in enumerate(parts)])
+    turns = [turn for legacy in legacies for turn in (legacy or {}).get("turns") or []]
+    summary = next(((legacy or {}).get("summary") for legacy in legacies if (legacy or {}).get("summary")), None)
+    return facts, ({"turns": turns, "summary": summary} if turns or summary else {})
+
+
+_NONE_BEFORE = {"turns": 0, "requests": 0}
+
+
+def _flow_counts(history: HistoryScope, sid: str, lo: float, hi: float, *, cut: bool) -> tuple[dict | None, list]:
+    """The turns and requests of the session before ``lo`` ({turns, requests}, None when the view does not
+    state them) and, with ``cut``, the times that cut ``[lo, hi)`` into parts of about FLOW_CHUNK_ROWS records."""
+    if lo <= 0 and not cut:
+        return _NONE_BEFORE, []
+    row = history.read("sequence.flow_counts", sid=sid, since=lo, until=hi, limit=1,
+                       **({"chunk_rows": FLOW_CHUNK_ROWS} if cut else {}))[0]
+    known = row.get("turns") is not None and row.get("requests") is not None
+    return ({"turns": int(row["turns"]), "requests": int(row["requests"])} if known else None), list(row.get("cuts") or [])
+
+
 def _refresh_flow(cache: _FlowCache, history: HistoryScope, sid: str, since: float, until: float, keep: bool,
-                  floor: float, *, legacy_flow: Callable[[str, float, float], dict], older: bool = False) -> None:
+                  floor: float, *, legacy_flow: Callable[[str, float, float], dict], older: bool = False,
+                  rest: bool = False) -> None:
     """Check the stamps of the loaded segments and read the changed ones; read the newest segment
-    of a new flow, or with ``older`` the next older one."""
+    of a new flow, or with ``older`` the next older one (with ``rest`` all of the older range)."""
     bounds = [segment.lo for segment in cache.segments]
     layout = list(bounds)
     # A new turn in the open segment starts a segment of its own: later changes read that turn only.
     if layout and cache.last_turn is not None and cache.last_turn > layout[-1]:
         layout.append(cache.last_turn)
     info = history.read("sequence.flow_bounds", sid=sid, since=since, until=until, segment_bounds=layout,
-                        page_rows=FLOW_PAGE_ROWS, limit=1)[0]
+                        page_rows=_ALL_ROWS if rest else FLOW_PAGE_ROWS, limit=1)[0]
     stamps = {int(row["segment"]): _stamp((row["versions"], row["newest"])) for row in info.get("stamps") or []}
     if len(layout) > len(bounds):
         # The open segment is split only when it has to be read again anyway.
@@ -805,9 +869,19 @@ def _refresh_flow(cache: _FlowCache, history: HistoryScope, sid: str, since: flo
     if not layout or (older and info.get("older")):
         page_lo = float(info.get("page_lo") if info.get("page_lo") is not None else since)
         hi = layout[0] if layout else until
-        facts, legacy = _read_segment(history, sid, page_lo, hi, keep, floor, legacy_flow)
+        stamp = _stamp(info.get("page_stamp"))
+        if rest or stamp[0] > FLOW_CHUNK_ROWS:
+            # A large page (the rest of the session, or one long turn) is cut where its records are, then read in parts.
+            cache.prior, cuts = _flow_counts(history, sid, page_lo, hi, cut=True)
+            facts, legacy = _read_page(history, sid, page_lo, hi, cuts, keep, floor, legacy_flow)
+        else:
+            # What comes before the page is counted while the page is read.
+            with ThreadPoolExecutor(1, thread_name_prefix="flow-counts") as pool:
+                counted = pool.submit(_flow_counts, history, sid, page_lo, hi, cut=False)
+                facts, legacy = _read_segment(history, sid, page_lo, hi, keep, floor, legacy_flow)
+                cache.prior = counted.result()[0]
         cache.reads += 1
-        segments.insert(0, _Segment(page_lo, _stamp(info.get("page_stamp")), facts, legacy, floor, cache.reads))
+        segments.insert(0, _Segment(page_lo, stamp, facts, legacy, floor, cache.reads))
         changed = True
         cache.older = page_lo > since
         if cache.anchor is None:
@@ -954,6 +1028,7 @@ def agent_flow(
     history: HistoryScope | None = None,
     whole: bool = False,
     at: float | None = None,
+    load_all: bool = False,
 ) -> tuple[int, dict]:
     """The session flow of a board agent: ``{turns, summary}`` like ``build_session_flow``.
 
@@ -967,7 +1042,12 @@ def agent_flow(
 
     A subagent id gives the steps of that subagent alone (``flow_scope.kind`` "agent"), so the
     summary counts what the subagent did; ``whole`` gives the whole session of its main agent.
-    Events carry ``step`` and model calls ``request_n``, numbered over the scope before filters.
+    Events carry ``step`` (the identity of their step in this flow) and, numbered from the session's
+    start over the scope before filters, ``turn_index``, ``request_n`` on model calls and ``step_n``
+    once the flow is read from the start (see _number_from_start); ``summary.session_turns`` and
+    ``session_requests`` count the whole session, loaded or not.
+
+    ``load_all`` reads every older event before answering, in a few large reads (a Load all).
 
     ``at`` (seconds) names a time to open the flow at: the server reads older segments until one holds it, and
     ``summary.at_offset`` is the position of the model call of that time (within a millisecond), else of the
@@ -992,24 +1072,14 @@ def agent_flow(
         load_older = False
         while True:
             found = _session_flow(db, agent_id, lo, hi, legacy_flow, history, open_end=until is None,
-                                  reuse=offset is not None or at is not None, load_older=load_older, meta=meta)
+                                  reuse=offset is not None or at is not None or load_all, load_older=load_older,
+                                  whole=load_all, meta=meta)
             if found is None:
                 return 404, {"error": "No such agent"}
             sid, records, source = found
-            events = [dict(e) for e in records]  # aggregation annotates events; don't mutate another reader's cached flow
-            agent_raw, session_raw = history.split(agent_id)[1], history.split(sid)[1]
-            own = None if whole else _agent_scope(events, agent_raw, session_raw)
-            flow_scope = {"kind": "agent" if own is not None else "session", "agent_id": agent_id, "session_id": sid,
-                          "subagent": bool(agent_raw and agent_raw != session_raw)}
-            if own is not None:
-                events = own
-            _link_spawns(events)
-            cumulative, largest = _aggregate_flow(events)
-            summary = _flow_summary(events, source, cumulative, largest)
-            summary["total_steps"] = _number_steps(events)
-            if own is not None:
-                # A subagent's prompt is the task its main agent gave it.
-                summary["total_turns"] = sum(1 for e in events if e["type"] == "subagent")
+            events, summary, flow_scope = _shaped(meta, ("numbered", whole, agent_id), lambda: _numbered_flow(
+                records, source, agent_id, sid, history, whole=whole, meta=meta, lo=lo))
+            summary = dict(summary)
             if (offset is None and at is None) or not meta.get("older"):
                 break
             if at is not None:
@@ -1022,14 +1092,26 @@ def agent_flow(
                 if int(offset) >= -base:
                     break
             load_older = True
-        _rebase(events, meta.get("anchor", lo))
     capture = capture_mode(db, default="full")
-    matches, scope = select_events(events, q=q, category=category, tool_name=tool_name, flow_agent=flow_agent,
-                                   failed=failed, allow_text=capture == "full", skill_name=skill_name, skill_phase=skill_phase)
     # Positions count from where the flow's first read started (its anchor): reading older segments
     # adds events at negative positions and moves none of the events shown already.
     anchor = meta.get("anchor", lo)
-    base = sum(1 for e in matches if e["ts"] < anchor)
+    filters = (q, category, tool_name, flow_agent, failed, skill_name, skill_phase, capture)
+
+    def select() -> tuple:
+        matches, scope = select_events(events, q=q, category=category, tool_name=tool_name, flow_agent=flow_agent,
+                                       failed=failed, allow_text=capture == "full", skill_name=skill_name,
+                                       skill_phase=skill_phase)
+        base = sum(1 for e in matches if e["ts"] < anchor)
+        marks = _turn_marks(matches)
+        for mark in marks:
+            mark["offset"] -= base
+        return matches, scope, base, marks
+
+    if "skill_evidence" in summary:
+        matches, scope, base, marks = select()
+    else:
+        matches, scope, base, marks = _shaped(meta, ("selected", whole, agent_id, filters), select)
     keep = max(1, min(int(limit or FLOW_DEFAULT_EVENTS), MAX_FLOW_EVENTS))
     start = max(0, len(matches) - keep) if offset is None else max(0, min(int(offset) + base, len(matches)))
     shown = matches[start:start + keep]
@@ -1043,15 +1125,72 @@ def agent_flow(
     summary["flow_epoch"] = meta.get("epoch", "")
     if at is not None:
         summary["at_offset"] = _position_at(matches, at) - base if matches else None
-    marks = _turn_marks(matches)
-    for mark in marks:
-        mark["offset"] -= base
     summary["turn_marks"] = marks
     settings = reader_feature(HistoryScope.local(db).reader, "connection_info")
     return 200, {"session_id": sid, "turns": shown, "summary": summary, "scope": scope, "flow_scope": flow_scope,
                  "capture_mode": capture,
                  "node_id": settings.node_id if settings else None,
                  "session_kql_url": session_kql_url(settings, sid, since, until)}
+
+
+_SHAPED_ENTRIES = 6
+
+
+def _shaped(meta: dict, key: tuple, make: Callable[[], tuple]) -> tuple:
+    """``make()`` once per version of a flow and request shape: every window of one flow, and the polls of a
+    flow that did not change, slice what was numbered and filtered for the first. The result is shared and
+    never changed after it is made. A flow read whole for each request (no version) makes it every time."""
+    shaped, version = meta.get("shaped"), meta.get("version")
+    if shaped is None or version is None:
+        return make()
+    full = (version, meta.get("epoch"), _frozen(meta.get("prior")), bool(meta.get("older")), meta.get("anchor"), *key)
+    found = shaped.get(full)
+    if found is None:
+        found = make()
+        while len(shaped) >= _SHAPED_ENTRIES:
+            shaped.pop(next(iter(shaped)), None)
+        shaped[full] = found
+    return found
+
+
+def _frozen(counts: dict | None) -> tuple | None:
+    return None if counts is None else (counts["turns"], counts["requests"])
+
+
+def _numbered_flow(records: list[dict], source: str, agent_id: str, sid: str, history: HistoryScope, *, whole: bool,
+                   meta: dict, lo: float) -> tuple[list[dict], dict, dict]:
+    """The events of the flow's scope with their turns, steps and requests numbered, its summary, and its scope."""
+    events = [dict(e) for e in records]  # aggregation annotates events; don't mutate another reader's cached flow
+    agent_raw, session_raw = history.split(agent_id)[1], history.split(sid)[1]
+    own = None if whole else _agent_scope(events, agent_raw, session_raw)
+    flow_scope = {"kind": "agent" if own is not None else "session", "agent_id": agent_id, "session_id": sid,
+                  "subagent": bool(agent_raw and agent_raw != session_raw)}
+    if own is not None:
+        events = own
+    _link_spawns(events)
+    cumulative, largest = _aggregate_flow(events)
+    summary = _flow_summary(events, source, cumulative, largest)
+    summary["total_steps"] = _number_steps(events)
+    from_start = not meta.get("older") and lo <= 0
+    if own is not None:
+        # A subagent's prompt is the task its main agent gave it.
+        summary["total_turns"] = sum(1 for e in events if e["type"] == "subagent")
+        # Its own steps start at its start: with the start loaded, every step of it is.
+        from_start = from_start or any(e["type"] == "subagent" for e in events)
+        prior, totals = (_NONE_BEFORE if from_start else None), None
+    else:
+        prior, totals = meta.get("prior"), None
+        if prior is not None:
+            # The loaded events reach from the oldest one to the end of the range: with what came before them,
+            # the session's turns and requests up to that end.
+            totals = {"turns": prior["turns"] + sum(1 for e in events if e["type"] == "user_message"),
+                      "requests": prior["requests"] + sum(1 for e in events if e["type"] == "api_call")}
+    _number_from_start(events, prior=prior, steps_known=from_start)
+    _rebase(events, meta.get("anchor", lo))
+    summary["step_numbers"] = from_start
+    summary["session_turns"] = totals["turns"] if totals else None
+    summary["session_requests"] = totals["requests"] if totals else None
+    return events, summary, flow_scope
 
 
 def _position_at(events: list[dict], at: float) -> int:
@@ -1063,17 +1202,38 @@ def _position_at(events: list[dict], at: float) -> int:
 
 
 def _rebase(events: list[dict], anchor: float) -> None:
-    """Count steps, requests and turns from the anchor: the events before it, read later as older
-    segments, get numbers of zero and below, and the numbers of the events after it stay as they were."""
-    before = [e for e in events if e["ts"] < anchor]
-    if not before:
-        return
-    shift = {key: max((int(e[key]) for e in before if e.get(key) is not None), default=0)
-             for key in ("step", "request_n", "turn_index")}
+    """Count step identities (``step``) from the anchor: the events before it, read later as older
+    segments, get identities of zero and below, and those of the events after it stay as they were,
+    so the windows of one flow group their events into the same steps. ``step`` is an identity, not
+    a number to show: ``step_n`` is (see _number_from_start)."""
+    shift = max((int(e["step"]) for e in events if e["ts"] < anchor and e.get("step") is not None), default=0)
+    if shift:
+        for event in events:
+            if event.get("step") is not None:
+                event["step"] -= shift
+
+
+def _number_from_start(events: list[dict], *, prior: dict | None, steps_known: bool) -> None:
+    """Number turns, requests and steps from the session's start (1 is its first prompt, model
+    request and step), as numbers to show; never zero or below.
+
+    The events count them from the first event loaded; ``prior`` holds the turns and requests of the
+    session before it, so their numbers are exact whatever is loaded. Steps are counted only by
+    reading every event before them: ``step_n`` is given when ``steps_known`` (the flow is read from
+    the session's start) and left out otherwise, as a request or turn number is without ``prior``.
+    Events before the first loaded prompt belong to the turn of the last prompt before them (turn 0
+    when the session has none)."""
     for event in events:
-        for key, by in shift.items():
-            if by and event.get(key) is not None:
-                event[key] -= by
+        if steps_known and event.get("step") is not None:
+            event["step_n"] = event["step"]
+        if prior is None:
+            event.pop("request_n", None)
+            event.pop("turn_index", None)
+            continue
+        if event.get("request_n") is not None:
+            event["request_n"] += prior["requests"]
+        if event.get("turn_index") is not None:
+            event["turn_index"] += prior["turns"]
 
 
 def _clip(text: Any, limit: int = ACTION_SUMMARY_CHARS) -> str:

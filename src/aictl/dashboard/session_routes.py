@@ -107,7 +107,8 @@ class SessionRoutes:
         main agent. ``limit`` is how many events to
         return: the newest, or those from position ``offset``. Positions count from where the flow's
         first read started; older events, read on demand, have negative positions (see
-        ``summary.first_offset`` and ``summary.older_events``).
+        ``summary.first_offset`` and ``summary.older_events``). ``load=all`` reads every older event
+        before answering (Load all).
         """
         from .flow_projection import agent_flow
 
@@ -133,9 +134,12 @@ class SessionRoutes:
             whole = self._qs_get("whole", "0")
             if whole not in ("0", "1"):
                 raise ValueError("whole must be 0 or 1")
+            load = self._qs_get("load", "")
+            if load not in ("", "all"):
+                raise ValueError("load must be all")
             status, payload = agent_flow(
                 self._db, agent_id, since, until, limit=limit, offset=offset, failed=failed == "1",
-                history=history, whole=whole == "1", at=at,
+                history=history, whole=whole == "1", at=at, load_all=load == "all",
                 **{k: self._qs_get(k, "") for k in ("q", "category", "tool_name", "flow_agent", "skill_name", "skill_phase")},
             )
         except ValueError as exc:
