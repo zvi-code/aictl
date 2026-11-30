@@ -297,6 +297,23 @@
       },
       "required": ["model", "vendor", "project", "tool"]
     },
+    "cross": {
+      "type": "object",
+      "description": "Usage summed per time bucket, model, project and tool, to split one split entry again. A row is [bucket, model_i, project_i, tool_i, tokens, requests, cost] into the index lists, which are sorted by tokens, the most first; cost is null where no request of the row was priced. vendors[i] is the vendor of models[i]. Past the row cap the projects with the fewest tokens are summed into one project null; folded_projects says how many (0 when none).",
+      "properties": {
+        "models": {"type": "array", "items": {"type": "string"}},
+        "vendors": {"type": "array", "items": {"type": "string"}},
+        "projects": {"type": "array", "items": {"type": ["string", "null"]}},
+        "tools": {"type": "array", "items": {"type": "string"}},
+        "rows": {
+          "type": "array",
+          "items": {"type": "array", "items": {"type": ["number", "null"]}, "maxItems": 7}
+        },
+        "folded_projects": {"type": "integer"}
+      },
+      "required": ["models", "vendors", "projects", "tools", "rows", "folded_projects"],
+      "additionalProperties": false
+    },
     "latency": {
       "type": "object",
       "properties": {

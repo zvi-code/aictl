@@ -221,3 +221,64 @@ def test_one_node_shows_only_its_own_groups(kusto_store, stored):
     keys = {entry["key"] for entry in usage["series"]["split"]["tool"]["tokens"]}
     assert keys == {"claude-code", "copilot-cli"}
     assert {row["key"] for row in usage["usage_by"]["model"]} == {"claude-opus-5-5", "grok-4.7", "unknown"}
+
+
+def _cross_sums(cross, dim, keys, measure):
+    """Per bucket, the cross rows' sum of *measure* over the groups of *dim* named in *keys*."""
+    names = cross[dim + "s"]
+    at = {"model": 1, "project": 2}[dim]
+    column = {"tokens": 4, "requests": 5, "cost": 6}[measure]
+    sums = [0, 0]
+    for row in cross["rows"]:
+        if names[row[at]] in keys:
+            sums[row[0]] += row[column] or 0
+    return sums
+
+
+def _assert_cross_adds_up(usage):
+    cross = usage["series"]["cross"]
+    split = usage["series"]["split"]
+    rows = cross["rows"]
+    assert rows == sorted(rows) and all(len(row) == 7 for row in rows)
+    assert len({tuple(row[:4]) for row in rows}) == len(rows)
+    assert cross["vendors"] == [model_vendor(m) for m in cross["models"]]
+    assert sum(row[4] for row in rows) == usage["kpis"]["tokens"]
+    for dim in ("model", "project"):
+        every = set(cross[dim + "s"])
+        for measure in ("tokens", "requests", "cost"):
+            # A group both answers name is one sum; the split's "Other" and the folded projects are the rest.
+            entries = split[dim][measure]
+            named = [entry for entry in entries if entry["key"] is not None and entry["key"] in every]
+            rest = [entry for entry in entries if entry not in named]
+            for entry in named:
+                got = _cross_sums(cross, dim, {entry["key"]}, measure)
+                assert got == pytest.approx([v or 0 for v in entry["values"]], abs=1e-5), (dim, measure, entry["key"])
+            others = every - {entry["key"] for entry in named}
+            assert _cross_sums(cross, dim, others, measure) == pytest.approx(_bucket_sums(rest), abs=1e-5), (dim, measure)
+    return cross
+
+
+def test_the_cross_rows_add_up_to_every_split(kusto_store, stored):
+    cross = _assert_cross_adds_up(_section(kusto_store, "usage"))
+    assert cross["folded_projects"] == 0 and None not in cross["projects"]
+    assert cross["models"][:2] == ["gpt-6.1-sol", "claude-opus-5-5"]
+    assert cross["projects"] == ["/p/beta", "/p/alpha", "/p/gamma", "/p/delta", "/p/epsilon", "/p/zeta", "/p/eta"]
+    assert cross["tools"] == ["copilot-cli", "claude-code"]
+    assert len(cross["rows"]) == 9
+    # The request no price is known for is a row with a null cost, not a dropped row.
+    unknown = cross["models"].index("unknown")
+    assert [row[4:] for row in cross["rows"] if row[1] == unknown] == [[510, 1, None]]
+
+
+def test_past_the_row_cap_the_smallest_projects_are_one_null_project(kusto_store, stored, monkeypatch):
+    from aictl.dashboard import board_projection
+
+    # Keeping five projects gives 7 rows and one row of the other two (same bucket, model and tool): 8.
+    monkeypatch.setattr(board_projection, "MAX_CROSS_ROWS", 8)
+    cross = _assert_cross_adds_up(_section(kusto_store, "usage"))
+    assert cross["folded_projects"] == 2
+    assert cross["projects"] == ["/p/beta", "/p/alpha", "/p/gamma", "/p/delta", "/p/epsilon", None]
+    assert len(cross["rows"]) == 8
+    folded = [row for row in cross["rows"] if row[2] == 5]
+    assert folded == [[1, cross["models"].index("claude-haiku-4-5"), 5, cross["tools"].index("claude-code"),
+                       300 + 10 + 200 + 10, 2, pytest.approx(0.03)]]

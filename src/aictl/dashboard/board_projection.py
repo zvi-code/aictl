@@ -3716,6 +3716,7 @@ def _usage_series(board: _Board) -> dict:
         },
         "cached_share": [u.cached_share for u in board.bucket],
         "split": _split_series(board),
+        "cross": _cross_series(board),
     }
 
 
@@ -3834,6 +3835,81 @@ def _split_series(board: _Board) -> dict:
             for dim in SPLIT_DIMENSIONS}
 
 
+# Rows of series.cross; past it the projects with the fewest tokens are folded into one null project.
+MAX_CROSS_ROWS = 4000
+
+
+def _cross_series(board: _Board) -> dict:
+    """The request cells summed per bucket, model, project and tool, so one split segment can be split again.
+
+    Rows are ``[bucket, model_i, project_i, tool_i, tokens, requests, cost]`` into the index lists, which
+    are sorted by tokens, the most first. Past ``MAX_CROSS_ROWS`` rows the projects with the fewest tokens
+    are summed into one project ``None``; ``folded_projects`` says how many.
+    """
+    sums: dict[tuple[int, str, str, str], list] = {}
+    totals: dict[str, dict[str, int]] = {dim: defaultdict(int) for dim in ("model", "project", "tool")}
+    for c in board.cells:
+        tokens = c.i + c.o + c.cr + c.cw
+        row = sums.get((c.b, c.model, c.project, c.tool))
+        if row is None:
+            row = sums[(c.b, c.model, c.project, c.tool)] = [0, 0, None]
+        row[0] += tokens
+        row[1] += c.n
+        if c.cost is not None:
+            row[2] = (row[2] or 0.0) + c.cost
+        totals["model"][c.model] += tokens
+        totals["project"][c.project] += tokens
+        totals["tool"][c.tool] += tokens
+    sums = {k: v for k, v in sums.items() if v[0] > 0 or v[1] > 0 or v[2] is not None}
+
+    def ranked(dim: str, used: set[str]) -> list[str]:
+        return sorted(used, key=lambda k: (-totals[dim][k], k))
+
+    models = ranked("model", {m for _, m, _, _ in sums})
+    projects = ranked("project", {p for _, _, p, _ in sums})
+    tools = ranked("tool", {t for _, _, _, t in sums})
+    kept = len(projects)
+    if len(sums) > MAX_CROSS_ROWS:
+        # Rows if the first k projects are kept: their own rows, plus the folded rest's (bucket, model, tool).
+        keys: dict[str, set] = defaultdict(set)
+        for b, m, p, t in sums:
+            keys[p].add((b, m, t))
+        own = [len(keys[p]) for p in projects]
+        folded_rows = [0] * len(projects)
+        union: set = set()
+        for i in range(len(projects) - 1, -1, -1):
+            union |= keys[projects[i]]
+            folded_rows[i] = len(union)
+        kept, own_rows = 0, 0
+        for k in range(1, len(projects)):
+            own_rows += own[k - 1]
+            if own_rows + folded_rows[k] <= MAX_CROSS_ROWS:
+                kept = k
+    model_i = {m: i for i, m in enumerate(models)}
+    project_i = {p: i for i, p in enumerate(projects[:kept])}
+    tool_i = {t: i for i, t in enumerate(tools)}
+    folded = len(projects) - kept
+    rows: dict[tuple[int, int, int, int], list] = {}
+    for (b, m, p, t), (tokens, requests, cost) in sums.items():
+        key = (b, model_i[m], project_i.get(p, kept), tool_i[t])
+        row = rows.get(key)
+        if row is None:
+            rows[key] = [tokens, requests, cost]
+        else:
+            row[0] += tokens
+            row[1] += requests
+            if cost is not None:
+                row[2] = (row[2] or 0.0) + cost
+    return {
+        "models": models,
+        "vendors": [model_vendor(m) for m in models],
+        "projects": [*projects[:kept], *([None] if folded else [])],
+        "tools": tools,
+        "rows": [[*key, tokens, requests, _usd(cost)] for key, (tokens, requests, cost) in sorted(rows.items())],
+        "folded_projects": folded,
+    }
+
+
 def _usage_by(board: _Board) -> dict:
     """The usage table, one row per model, vendor or project, the costliest first.
 
@@ -3907,7 +3983,7 @@ def chart_fields(board: _Board, now: float, latency: dict, tool_section: dict, e
     usage = _usage_series(board)
     series = {
         "tokens": usage["tokens"], "cost": usage["cost"], "messages": _messages_series(board, tool_section),
-        "cached_share": usage["cached_share"], "split": usage["split"], "latency": _latency_series(latency),
+        "cached_share": usage["cached_share"], "split": usage["split"], "cross": usage["cross"], "latency": _latency_series(latency),
         "failures": {"tool": tool_section["fail_bucket"], "api": api_bucket},
         "tests": {"passed": tests_passed, "failed": tests_failed}, "cpu": cpu, "mem": mem,
     }

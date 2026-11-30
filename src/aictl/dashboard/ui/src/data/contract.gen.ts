@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 138a764b107fbd71830db69235ecd47ec2e53ae3e9dca6360cd5a18d69a93cf3
+// Schema digest: 763617722ef36ccc362143b2d82db804699c159b51144a3fe6e7f8a1697c5206
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -522,6 +522,14 @@ export type BoardSeries = {
         values: Array<number | null>;
       }>;
     };
+  };
+  cross?: {
+    models: Array<string>;
+    vendors: Array<string>;
+    projects: Array<string | null>;
+    tools: Array<string>;
+    rows: Array<Array<number | null>>;
+    folded_projects: number;
   };
   latency: {
     p50: Array<number | null>;
