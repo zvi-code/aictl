@@ -19,7 +19,7 @@ import { FlowMap } from '../FlowMap'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
-import { agentPath, labelOf, openAgent, Resource, type TabProps } from '../shared'
+import { agentPath, labelOf, openAgent, Resource, sessionEnded, type TabProps } from '../shared'
 import { kustoLink, saveFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
 import { flowStatus } from '../sessionSpan'
@@ -99,7 +99,7 @@ export default function Flow(props: TabProps) {
   const [usedEvidence, useEvidence] = createSignal(false)
   const filtered = createMemo(() => Object.values(applied() ?? {}).some(Boolean))
   const read = watchedDetail(untrack(() => props.shell.ctx), 'flow', createMemo(() => props.entry.id),
-    createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE, ...applied() })), createMemo(() => !filtered()))
+    createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE, ...applied() })), createMemo(() => !filtered()), () => sessionEnded(props))
   const pages = flowPages(createMemo(() => read()?.data), createMemo(() => agentPath(props, '/flow', applied())),
     (offset, limit) => untrack(() => agentPath(props, '/flow', { ...applied(), offset, limit })))
   const hover = createHover()
@@ -270,7 +270,8 @@ export default function Flow(props: TabProps) {
     <header class={styles.header}>
       <div class={styles.title}>
         <h3>{agentScope() ? 'Subagent flow' : 'Session flow'}</h3>
-        <Show when={read()?.data}>
+        {/* The status is the session's, read with the header: until it is known the chip is absent, not "not recorded". */}
+        <Show when={read()?.data && (props.agent() || props.runtime())}>
           <span class={styles.live} data-state={status().state}>{status().label}</span>
         </Show>
       </div>

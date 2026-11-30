@@ -59,6 +59,15 @@ export function openAgent(props: TabProps, id: string, tab = 'flow', extra?: Par
   if (id) props.shell.open({ ...extra, type: 'agent', id, tab } as AgentEntry)
 }
 
+/**
+ * The session has ended as far as its record says: what is stored of it does not change, so a tab opened again
+ * shows what it showed and reads nothing (Refresh reads again). A session not read yet, running or idle is not ended.
+ */
+export const sessionEnded = (session: Pick<TabProps, 'agent' | 'runtime'>): boolean => {
+  const status = session.runtime()?.status ?? session.agent()?.status
+  return (status === 'ended' || status === 'failed' || status === 'stopped') && !session.runtime()?.running
+}
+
 /** `what` names the read in its error: "Could not load the file versions: …". A `part` of a tab, such as a fold or
  * a section that may show nothing, keeps no line free for the mark of an answer being read again. */
 export function Resource<T>(props: {

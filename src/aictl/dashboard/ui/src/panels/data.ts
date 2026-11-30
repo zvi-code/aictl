@@ -87,13 +87,14 @@ export function statuses(client: PanelContext['client']) {
 /** *token* is what an answer is read for, the refresh count and the page's selection: a released answer read for
  * another one is dropped, never shown again (resource.ts). */
 function useRead<T>(cache: ReturnType<typeof createResourceCache<string, T>>, asked: () => string | undefined,
-  revision: () => number, token: () => string, movingWindow = false) {
+  revision: () => number, token: () => string, movingWindow = false, settled: boolean | (() => boolean) = false) {
   // The same key asked again is the same read: it is neither released nor read again.
   const key = createMemo(asked)
   const [handle, setHandle] = createSignal<{ key: string; resource: ReturnType<typeof cache.acquire> }>()
   createEffect(key, path => {
     if (!path) { setHandle(undefined); return }
-    const resource = cache.acquire(path, untrack(token), movingWindow ? windowFamily(path) : undefined)
+    const resource = cache.acquire(path, untrack(token), movingWindow ? windowFamily(path) : undefined,
+      untrack(() => typeof settled === 'function' ? settled() : settled))
     setHandle({ key: path, resource })
     return () => resource.release()
   })
@@ -171,7 +172,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
   // no more reads for a selection this page moved away from.
   const viewer = Math.random().toString(36).slice(2, 12)
   // The sections of the board last shown are kept while another screen is open: coming back shows them as
-  // they were while each is read again.
+  // they were and reads nothing, until Refresh or a new selection asks for other data (`settled`).
   const sectionCache = createResourceCache({
     load: async (path, signal) => {
       const data = await measured<SectionAnswer>(path, signal)
@@ -210,7 +211,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
   const lanes = { shown: {}, whole: {} } as Record<Lane, Record<SectionId, ReturnType<typeof useRead<SectionAnswer>>>>
   for (const lane of ['shown', 'whole'] as const) {
     for (const id of SECTION_IDS) {
-      lanes[lane][id] = useRead(sectionCache, () => wanted(lane, id) ? sectionPath(lane, id) : undefined, ctx.revision, token)
+      lanes[lane][id] = useRead(sectionCache, () => wanted(lane, id) ? sectionPath(lane, id) : undefined, ctx.revision, token, false, true)
     }
   }
   // Each section read last stays on screen, marked as the earlier selection, until its own answer for a
@@ -262,7 +263,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
       const value = path()
       return value && withProjects(value, ctx.filters())
     }
-    const state = useRead(format === 'text' ? textCache : detailCache, scoped, ctx.revision, token, options?.movingWindow)
+    const state = useRead(format === 'text' ? textCache : detailCache, scoped, ctx.revision, token, options?.movingWindow, options?.settled)
     return Object.assign(() => state() as DetailState<T> | undefined, { retry: state.retry })
   }
   const catalog = detail<unknown[]>(() => {

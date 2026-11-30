@@ -44,8 +44,10 @@ export function selectAgentWatch(client: LiveClient, agentId?: string, tab?: str
   client.resync()
 }
 
+/** `settled`: the session has ended, so what is stored of it does not change: a tab opened again reads nothing. */
 export function watchedDetail<V extends View>(
   ctx: PanelContext, view: V, id: Accessor<string>, endpoint: Accessor<string | undefined>, live: Accessor<boolean>,
+  settled?: Accessor<boolean>,
 ): DetailResource<Views[V]> & { streaming: Accessor<boolean> } {
   const useStream = () => ctx.scope() === 'local' && live() &&
     (supportsLiveAgent(ctx.client) || (!ctx.client.store.meta.capabilities && !ctx.client.status.error))
@@ -57,7 +59,7 @@ export function watchedDetail<V extends View>(
     }
   })
   const useRead = () => !useStream() || received()?.status === 413
-  const read = ctx.detail<Views[V]>(createMemo(() => useRead() ? endpoint() : undefined))
+  const read = ctx.detail<Views[V]>(createMemo(() => useRead() ? endpoint() : undefined), undefined, { settled })
   return Object.assign(createMemo((): DetailState<Views[V]> | undefined => {
     if (useRead()) return read()
     const data = received(), key = `${view}:${id()}`

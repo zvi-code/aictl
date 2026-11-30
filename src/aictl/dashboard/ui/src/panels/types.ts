@@ -23,8 +23,11 @@ export type DetailState<T> = {
   data: T | undefined; status: 'loading' | 'ready' | 'refreshing' | 'error' | 'stale'; error: unknown
 }
 /** `movingWindow`: the path's `since` and `until` follow the clock in steps. While a newer window is read the first
- * time, the newest answer of an earlier window of the same request and length is shown, as being read again. */
-export type DetailOptions = { movingWindow?: boolean }
+ * time, the newest answer of an earlier window of the same request and length is shown, as being read again.
+ * `settled`: the answer cannot change while the page's selection and refresh count hold (a period fixed when the
+ * page loaded, a session that has ended). An answer kept from an earlier visit is then shown as it is, with no
+ * read behind it; Refresh reads it again. Without it a kept answer is shown at once and read again once. */
+export type DetailOptions = { movingWindow?: boolean; settled?: boolean | (() => boolean) }
 export type DetailResource<T> =Accessor<DetailState<T> | undefined> & { retry: () => void }
 export type Command = { title: string; lead: string; command: string; action: string; args?: Row; done: string; applyLabel?: string }
 export type Detail = { type: 'file' | 'tool' | 'skill' | 'mcp' | 'prompt' | 'error' | 'hidden'; path?: string; name?: string; key?: string; session_id?: string; ts?: number; record?: string; line?: number }

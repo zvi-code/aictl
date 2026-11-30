@@ -17,8 +17,9 @@ const detail = {
 }
 
 /** A drawer shell that answers each detail route from `routes` and records what it was asked. */
-function harness(tab: string, observations = 0) {
+function harness(tab: string, observations = 0, answered = true, status = 'idle') {
   const asked: string[] = []
+  const settled: (() => boolean)[] = []
   const ctx = {
     scope: () => 'local', nodeId: () => null, stopped: () => false, copy() {}, stopAgent() {},
     board: (name: string) => name === 'agents' ? [] : name === 'tool_labels' ? { 'copilot-cli': 'Copilot CLI' } : undefined,
@@ -26,18 +27,20 @@ function harness(tab: string, observations = 0) {
       ? new Map([['x', { data: { native_session_id: ID, session_id: ID, effective_known: true, unknown: [],
         evidence: Array.from({ length: observations }, (_, index) => ({ key: `k${index}`, source: 'usage', value: 'v', observed_at: 1795437926 })) } }]])
       : undefined, meta: { capabilities: { topics: {} } } }, status: { error: null, connected: true }, resync() {} },
-    detail: <T,>(target: Accessor<string | undefined>) => {
+    detail: <T,>(target: Accessor<string | undefined>, _format?: 'text', options?: { settled?: boolean | (() => boolean) }) => {
+      settled.push(() => typeof options?.settled === 'function' ? options.settled() : !!options?.settled)
       const read = () => {
         const value = target()
         if (!value) return undefined
         if (!asked.includes(value)) asked.push(value)
-        return { data: detail as T, status: 'ready' as const, error: null }
+        return answered ? { data: { ...detail, agent: { ...detail.agent, status } } as T, status: 'ready' as const, error: null }
+          : { data: undefined, status: 'loading' as const, error: null }
       }
       return Object.assign(read, { retry: () => {} })
     },
   } as unknown as PanelContext
   const shell = { ctx, stack: [{ type: 'agent', id: ID, tab }], open() {}, back() {}, close() {}, changeTab() {} } as unknown as DrawerProps
-  return { asked, shell }
+  return { asked, shell, settled }
 }
 
 beforeEach(() => { installDom() })
@@ -76,6 +79,27 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
       const { host, dispose } = mount(() => <DrawerView {...shell} />)
       await new Promise(resolve => setTimeout(resolve, 0)); flush()
       expect(host.querySelector('summary')?.textContent).toBe(`Effective runtime settings · ${observations} ${word}`)
+      dispose()
+    }
+  })
+
+  it('says the session is being read until the first answer, never that its times are not recorded', async () => {
+    const { shell } = harness('flow', 0, false)
+    const { host, dispose } = mount(() => <DrawerView {...shell} />)
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    const text = host.querySelector('aside')!.textContent!
+    expect(text).toContain('Reading the session…')
+    expect(text).not.toMatch(/not recorded|Not available/)
+    dispose()
+  })
+
+  it('reads an ended session once: its reads are settled, those of a session still open are not', async () => {
+    for (const [status, expected] of [['ended', true], ['stopped', true], ['idle', false], ['running', false]] as const) {
+      const { shell, settled } = harness('flow', 0, true, status)
+      const { dispose } = mount(() => <DrawerView {...shell} />)
+      await new Promise(resolve => setTimeout(resolve, 0)); flush()
+      expect(settled.length, status).toBeGreaterThan(0)
+      expect(settled.map(read => read()), status).toEqual(settled.map(() => expected))
       dispose()
     }
   })

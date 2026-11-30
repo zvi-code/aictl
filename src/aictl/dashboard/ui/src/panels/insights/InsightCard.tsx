@@ -59,7 +59,9 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
     if (ctx.filters().model !== 'all') query.set('model', ctx.filters().model)
     return detailPath(ctx, `/api/board/insights/${props.card}`, query)
   })
-  const read = untrack(() => ctx.detail<T>(path))
+  // The period of an Insights view is fixed when the page loads, so its answer is settled until Refresh or a new
+  // selection: a view opened again shows what it showed and runs no query again.
+  const read = untrack(() => ctx.detail<T>(path, undefined, { settled: true }))
   const data = () => {
     const value = read()?.data
     if (!value || ctx.scope() === 'local') return value

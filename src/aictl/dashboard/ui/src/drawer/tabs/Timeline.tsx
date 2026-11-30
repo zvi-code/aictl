@@ -6,14 +6,14 @@ import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
 import { describe, flowModel } from '../flowModel'
 import { watchedDetail } from '../liveAgent'
-import { agentPath, openAgent, Resource, Section, Stats, type TabProps } from '../shared'
+import { agentPath, openAgent, Resource, Section, sessionEnded, Stats, type TabProps } from '../shared'
 import { entityOf, slotsOf, tokensFor, type TokenMode } from '../timelineModel'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
 
 export default function Timeline(props: TabProps) {
   const read = watchedDetail(untrack(() => props.shell.ctx), 'flow', createMemo(() => props.entry.id),
-    createMemo(() => agentPath(props, '/flow')), () => true)
+    createMemo(() => agentPath(props, '/flow')), () => true, () => sessionEnded(props))
   const [mode, setMode] = createSignal<TokenMode>('all')
   const [hidden, setHidden] = createSignal<ReadonlySet<string>>(new Set())
   const toggle = (id: string) => setHidden(previous => {

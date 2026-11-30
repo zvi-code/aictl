@@ -6,7 +6,7 @@ import { Markdown } from '../../ui/Markdown'
 import { PanelState } from '../../ui/PanelState'
 import { TOKENS_IO } from '../figures'
 import { watchedDetail } from '../liveAgent'
-import { agentPath, clip, Resource, Rows, Section, Stats, type TabProps } from '../shared'
+import { agentPath, clip, Resource, Rows, Section, sessionEnded, Stats, type TabProps } from '../shared'
 import { responseOf, tokenParts, transcriptIdentity, visibleTurns } from '../transcriptModel'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
@@ -57,7 +57,7 @@ function TurnCard(props: {
 
 export default function Transcript(props: TabProps) {
   const read = watchedDetail(untrack(() => props.shell.ctx), 'transcript', createMemo(() => props.entry.id),
-    createMemo(() => agentPath(props, '/transcript')), () => true)
+    createMemo(() => agentPath(props, '/transcript')), () => true, () => sessionEnded(props))
   const [all, setAll] = createSignal(false)
   const [exceptions, setExceptions] = createSignal<ReadonlySet<string>>(new Set())
   const open = (id: string) => all() !== exceptions().has(id)

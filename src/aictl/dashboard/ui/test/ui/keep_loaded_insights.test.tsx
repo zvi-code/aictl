@@ -66,7 +66,7 @@ const markLine = (host: Element) => host.querySelector('[data-period]')?.previou
 beforeEach(() => installDom())
 afterEach(() => vi.unstubAllGlobals())
 
-it('KEEP-01 · a view left for more than four others shows its answer at once and reads it once again', async () => {
+it('KEEP-01 · a view left for more than four others shows its answer as it was and runs no query again', async () => {
   const insights = page()
   try {
     await vi.waitFor(() => expect(finding(insights.host)).not.toBeNull())
@@ -81,17 +81,13 @@ it('KEEP-01 · a view left for more than four others shows its answer at once an
     }
     insights.holdAnswers(true)
     insights.open('subagents')
-    // At once and as it was: no loading state, the same finding, the mark in its own line.
+    // At once and as it was: no loading state, the same finding, no mark. The period was fixed when the page
+    // loaded, so the answer is the one a new read would give: the view's queries are not run again.
     expect(loading(insights.host)).toBe(false)
     expect(finding(insights.host)?.textContent).toBe(shown)
-    expect(markLine(insights.host)?.getAttribute('aria-hidden')).toBeNull()
-    expect(markLine(insights.host)?.textContent).toContain('Showing the last available data')
-    // One read behind it, and no more.
-    expect(insights.asked('subagents')).toBe(2)
-    insights.calls.at(-1)!.answer(Response.json({ ...subagents, computed_at: base.computed_at + 60 }))
-    await vi.waitFor(() => expect(markLine(insights.host)?.getAttribute('aria-hidden')).toBe('true'))
-    expect(finding(insights.host)?.textContent).toBe(shown)
-    expect(insights.asked('subagents')).toBe(2)
+    expect(markLine(insights.host)?.getAttribute('aria-hidden')).toBe('true')
+    await Promise.resolve()
+    expect(insights.asked('subagents')).toBe(1)
   } finally { insights.dispose() }
 })
 

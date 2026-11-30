@@ -11,7 +11,7 @@ import { PanelState } from '../ui/PanelState'
 import { agentView, watchedDetail } from './liveAgent'
 import { SessionTabs } from './SessionTabs'
 import { sessionSpan, spanLabel } from './sessionSpan'
-import { path, NA, type AgentEntry, type TabProps } from './shared'
+import { path, NA, sessionEnded, type AgentEntry, type TabProps } from './shared'
 import styles from './drawer.module.css'
 import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
 
@@ -75,14 +75,18 @@ export function evidenceSessionId(agent?: BoardAgentRow, runtime?: TopicRuntimeA
 function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const ctx = untrack(() => props.shell.ctx)
   const endpoint = createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id }))
+  // A session that has ended is read once: a tab opened again shows what it showed (Refresh reads again).
+  const ended = (): boolean => sessionEnded({ agent: () => agent(), runtime: () => runtime() })
   const detail = watchedDetail(ctx, 'detail', createMemo(() => props.entry.id),
     createMemo(() => agentView(props.entry.tab) === 'detail' ? endpoint() : undefined),
-    createMemo(() => agentView(props.entry.tab) === 'detail'))
+    createMemo(() => agentView(props.entry.tab) === 'detail'), ended)
   // Flow, Transcript, Timeline and KQL read their own routes. The header and the tab counts come from the
   // agent detail, so it is read for them too, once, when the tab does not already watch it.
-  const header = ctx.detail<DetailAgent>(createMemo(() => agentView(props.entry.tab) === 'detail' ? undefined : endpoint()))
+  const header = ctx.detail<DetailAgent>(createMemo(() => agentView(props.entry.tab) === 'detail' ? undefined : endpoint()), undefined, { settled: ended })
   const known = () => detail()?.data ?? header()?.data
   const agent = createMemo(() => known()?.agent ?? ctx.board('agents')?.find(row => row.id === props.entry.id))
+  // Until the first answer about the session arrives, the header says it is being read: nothing is known to be missing yet.
+  const reading = () => !agent() && (detail() ?? header())?.status === 'loading'
   const [counts, rememberCounts] = createSignal<ReturnType<typeof detailCounts>>({})
   // Keep the last known counts for this drawer when the watch switches to Flow or Transcript.
   createEffect(known, data => { if (data) rememberCounts(detailCounts(data)) })
@@ -129,12 +133,15 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
         onClick={() => ctx.copy(session() ?? props.entry.id)}><Icon glyph="copy" /></Tooltip>
     </>}
     metadata={<div class={styles.meta}>
-      <span class={styles.statusWord} data-status={status()} title={evidence() ?? undefined}>{runtime()?.running && status() === 'unknown' ? 'Running · native activity unknown'
-        : statusText(status(), runtime() ? undefined : agent()?.end_reason) ?? NA}</span>
+      <span class={styles.statusWord} data-status={status()} data-reading={reading() ? 'true' : undefined} title={evidence() ?? undefined}>{reading() ? 'Reading the session…'
+        : runtime()?.running && status() === 'unknown' ? 'Running · native activity unknown'
+          : statusText(status(), runtime() ? undefined : agent()?.end_reason) ?? NA}</span>
       <Show when={evidence()}>{words => <span class={styles.statusEvidence} title="Why the status is what it is">{words()}</span>}</Show>
-      <span title="From the first to the last activity the session recorded">
-        {span().start != null ? stamp(span().start, true) : 'start not recorded'} → {span().end != null ? stamp(span().end, true) : 'end not recorded'} · {spanLabel(span())}
-      </span>
+      <Show when={!reading()}>
+        <span title="From the first to the last activity the session recorded">
+          {span().start != null ? stamp(span().start, true) : 'start not recorded'} → {span().end != null ? stamp(span().end, true) : 'end not recorded'} · {spanLabel(span())}
+        </span>
+      </Show>
       <Show when={agent()?.tool || runtime()?.tool}>{tool => <span>{ctx.board('tool_labels')?.[tool()] ?? tool()}</span>}</Show>
       <Show when={agent()?.project || runtime()?.project}>{project => <span title={project()}>{projectName(project())}</span>}</Show>
       <Show when={agent()?.models?.length}><span>{agent()?.models.join(', ')}</span></Show>

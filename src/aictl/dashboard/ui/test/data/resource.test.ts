@@ -209,3 +209,36 @@ it('lets only a few released reads go on, and reads a stopped key again when it 
   expect(requests).toHaveBeenCalledTimes(before + 1)
   back.release()
 })
+
+it('shows a settled answer again without reading, until its token changes or a newer read of it did not answer', async () => {
+  const { requests, pending, load } = fetchHarness()
+  const cache = createResourceCache({ load, fetch: requests })
+  const first = cache.acquire('/view/a', 0, undefined, true)
+  pending[0].resolve(new Response('answer'))
+  await vi.waitFor(() => expect(first.state.status).toBe('ready'))
+  first.release()
+  // The same selection and refresh count: the answer cannot have changed, so nothing is read.
+  const again = cache.acquire('/view/a', 0, undefined, true)
+  expect(again.state).toMatchObject({ status: 'ready', data: 'answer' })
+  expect(requests).toHaveBeenCalledTimes(1)
+  // A read of it that fails leaves the answer older than what was asked for: the next visit reads again.
+  void again.refetch()
+  pending[1].resolve(new Response('busy', { status: 503 }))
+  await vi.waitFor(() => expect(again.state.status).toBe('stale'))
+  again.release()
+  const retried = cache.acquire('/view/a', 0, undefined, true)
+  expect(retried.state).toMatchObject({ status: 'refreshing', data: 'answer' })
+  expect(requests).toHaveBeenCalledTimes(3)
+  pending[2].resolve(new Response('answer 2'))
+  await vi.waitFor(() => expect(retried.state.status).toBe('ready'))
+  retried.release()
+  // The same key asked without `settled` (a session still running) is shown at once and read once again.
+  const live = cache.acquire('/view/a', 0)
+  expect(live.state).toMatchObject({ status: 'refreshing', data: 'answer 2' })
+  expect(requests).toHaveBeenCalledTimes(4)
+  live.release()
+  // Another token: the kept answer is not shown.
+  const refreshed = cache.acquire('/view/a', 1, undefined, true)
+  expect(refreshed.state).toMatchObject({ status: 'loading', data: undefined })
+  refreshed.release()
+})

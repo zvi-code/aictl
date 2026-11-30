@@ -22,6 +22,8 @@ interface Entry<Value> {
   family?: string
   /** The answer shown is borrowed from an earlier window of the family, not this key's own. */
   borrowed: boolean
+  /** A newer read of this key was stopped before it answered, or failed: the answer kept is older than what was asked for. */
+  unread: boolean
 }
 
 interface ResourceOptions<Key extends string, Value> {
@@ -75,6 +77,7 @@ export function createResourceCache<Key extends string, Value>({
       if (request.signal.aborted) return
       entry.hasData = true
       entry.borrowed = false
+      entry.unread = false
       entry.weight = weigh(data)
       entry.setState(draft => {
         draft.status = 'ready'
@@ -85,6 +88,7 @@ export function createResourceCache<Key extends string, Value>({
       // An earlier window's answer is not shown as this key's last answer.
       const borrowed = entry.borrowed
       entry.borrowed = false
+      entry.unread = true
       entry.setState(draft => {
         draft.status = entry.hasData ? 'stale' : 'error'
         draft.error = error
@@ -133,6 +137,7 @@ export function createResourceCache<Key extends string, Value>({
    * the key is dropped. */
   function stopRead(key: Key, entry: Entry<Value>) {
     if (!entry.hasData) { drop(key); return }
+    entry.unread ||= !!entry.request
     entry.request?.abort()
     entry.request = undefined
     entry.invalidated = false
@@ -170,7 +175,10 @@ export function createResourceCache<Key extends string, Value>({
     // Release the handle when its panel hides, unmounts, or changes key. *token* names what the answer is read
     // for (a refresh count and the page's selection, for example): a released answer read for another token is
     // dropped, never shown. *family* names the request without its window, for a window that follows the clock.
-    acquire(key: Key, token?: unknown, family?: string) {
+    // *settled* says the answer cannot change while its token holds (a period fixed when the page loaded, a
+    // session that has ended): a kept answer is then shown as it is and nothing is read. Without it a kept
+    // answer is shown at once and read again once, so it is never shown without a read behind it.
+    acquire(key: Key, token?: unknown, family?: string, settled = false) {
       follow(token)
       let entry = entries.get(key)
       if (entry && entry.consumers === 0 && !Object.is(entry.token, token)) {
@@ -179,7 +187,7 @@ export function createResourceCache<Key extends string, Value>({
       }
       if (!entry) {
         const [state, setState] = createStore<ResourceState<Value>>({ status: 'loading', data: undefined, error: null })
-        entry = { state, setState, consumers: 0, hasData: false, invalidated: false, token, weight: 0, family, borrowed: false }
+        entry = { state, setState, consumers: 0, hasData: false, invalidated: false, token, weight: 0, family, borrowed: false, unread: false }
         entries.set(key, entry)
         const before = family === undefined ? undefined : earlier(family, token, key)
         if (before !== undefined) {
@@ -191,8 +199,8 @@ export function createResourceCache<Key extends string, Value>({
       const mine = entry
       mine.consumers++
       unsubscribe ??= live?.store.subscribeApplied(onApplied)
-      // Shown at once, and read again: a kept answer is never shown without a read behind it.
-      if (mine.consumers === 1) void read(key, mine)
+      const kept = settled && mine.hasData && !mine.borrowed && !mine.unread && !mine.request
+      if (mine.consumers === 1 && !kept) void read(key, mine)
       let released = false
       return {
         state: mine.state,

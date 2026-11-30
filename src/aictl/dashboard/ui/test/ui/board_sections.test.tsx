@@ -183,7 +183,7 @@ describe('BOARD-SECTIONS-03 · a section no panel on screen needs is not asked f
     } finally { board.dispose() }
   })
 
-  it('keeps the whole board while another screen is open, and reads it again once on return and on Refresh', async () => {
+  it('keeps the whole board while another screen is open, and reads it again only after Refresh', async () => {
     // More sections than a cache keeps by default: every one of them must still be there on return.
     const sources = ['loops', 'agents', 'projects', 'attention', 'options', 'kpis.running', 'kpis.p50_ms']
       .map(name => name.includes('.') ? { field: name.split('.')[0], path: name.split('.')[1] } : { field: name }) as PanelDef['sources']
@@ -201,15 +201,16 @@ describe('BOARD-SECTIONS-03 · a section no panel on screen needs is not asked f
       board.setScreen('board')
       const back = onScreen(board.ctx, sources)
       flush()
-      // At once, marked as being read again: each section is read once more behind the kept figures.
-      expect(board.ctx.read({ field: 'kpis', path: 'running' })).toMatchObject({ state: 'stale', value: 1 })
-      expect(board.sections().length).toBe(2 * asked)
-      await vi.waitFor(() => expect(board.ctx.read({ field: 'loops' })).toEqual({ state: 'empty', value: [], updatedAt: 1000 }))
+      // As it was, with no mark and no read: the selection and the refresh count are the ones it was read for.
+      expect(board.ctx.read({ field: 'loops' })).toEqual({ state: 'empty', value: [], updatedAt: 1000 })
+      expect(board.ctx.read({ field: 'kpis', path: 'running' }).value).toBe(1)
+      await Promise.resolve()
+      expect(board.sections().length).toBe(asked)
       // Refresh reads every section on screen again, and shows the kept figures meanwhile.
       board.ctx.refresh()
       flush()
       expect(board.ctx.read({ field: 'kpis', path: 'running' }).value).toBe(1)
-      await vi.waitFor(() => expect(board.sections().length).toBe(3 * asked))
+      await vi.waitFor(() => expect(board.sections().length).toBe(2 * asked))
       back()
     } finally { board.dispose() }
   })
