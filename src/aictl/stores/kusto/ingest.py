@@ -237,7 +237,7 @@ class StreamingIngester:
 # each of up to 3 storage accounts: by those defaults one batch can hold the history writer for about
 # half an hour while the network is gone. The writer keeps a failed batch and sends it again on its
 # next pass.
-STORAGE_CLIENT_BOUNDS = {"connection_timeout": 10, "read_timeout": 30, "retry_total": 0}
+STORAGE_CLIENT_BOUNDS = {"connection_timeout": 20, "read_timeout": 30, "retry_total": 0}
 
 
 def bound_storage_clients() -> None:

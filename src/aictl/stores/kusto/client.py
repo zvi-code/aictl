@@ -464,8 +464,9 @@ def _ensure_azcli_token_cache() -> None:
 # a request sent on it waits that whole time, and each other dead connection kept in the pool
 # costs the next request the same again. These bounds are set on every SDK session (guard_session).
 
-# Opening a connection, through a proxy's CONNECT too.
-CONNECT_TIMEOUT_S = 10.0
+# Opening a connection: TCP, a proxy's CONNECT and the TLS handshake. A busy development cluster
+# took up to 10 s for its TLS handshake alone (measured 2026-11-30, direct and through a proxy).
+CONNECT_TIMEOUT_S = 20.0
 # The longest wait for an answer on an open connection, whatever the SDK asks for. A request with a
 # server timeout below it keeps its own (server timeout + 30 s). A command the client stops waiting
 # for still runs to its end in the cluster.

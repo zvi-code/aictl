@@ -67,7 +67,7 @@ def test_a_management_command_waits_minutes_not_an_hour(monkeypatch):
         observed().execute_mgmt("db", ".show tables")
     # The SDK asks for 3630 s on one number, for the connection and for the answer.
     assert sent.calls == [(C.CONNECT_TIMEOUT_S, C.READ_TIMEOUT_MAX_S)]
-    assert C.READ_TIMEOUT_MAX_S <= 300 and C.CONNECT_TIMEOUT_S <= 10
+    assert C.READ_TIMEOUT_MAX_S <= 300 and C.CONNECT_TIMEOUT_S <= 20
 
 
 def test_a_query_keeps_its_own_shorter_wait():
@@ -254,4 +254,4 @@ def test_queued_ingestion_storage_calls_are_bounded(monkeypatch):
                    module.QueueServiceClient("https://account.queue.core.windows.net/?sv=1&sig=2")):
         assert client._config.retry_policy.total_retries == STORAGE_CLIENT_BOUNDS["retry_total"] == 0
         connection = client._pipeline._transport.connection_config
-        assert (connection.timeout, connection.read_timeout) == (10, 30)
+        assert (connection.timeout, connection.read_timeout) == (20, 30)
