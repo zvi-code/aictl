@@ -353,3 +353,136 @@ def test_status_reports_a_foreground_server(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(daemon, "is_aictl_process", lambda pid: True)
     daemon._show_daemon_status(tmp_path / "none.pid", "127.0.0.1", 8484)
     assert "foreground (PID 4321)" in capsys.readouterr().out
+
+
+# ── child processes whose grandchild holds the pipes ──────────────
+
+
+class _Pipe:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _WrapperChild:
+    """A Windows wrapper (git.exe under Git\\cmd, az.cmd) killed on timeout while its grandchild keeps the pipes.
+
+    Any wait for the output fails at its timeout; a wait with no timeout is the one that never returns.
+    """
+
+    started: list[_WrapperChild] = []
+
+    def __init__(self, args, **kwargs):
+        self.args, self.kwargs = args, kwargs
+        self.stdin = _Pipe() if kwargs.get("stdin") == subprocess.PIPE else None
+        self.stdout = _Pipe() if kwargs.get("stdout") == subprocess.PIPE else None
+        self.stderr = _Pipe() if kwargs.get("stderr") == subprocess.PIPE else None
+        self.returncode = None
+        self.killed = False
+        self.waits: list[float | None] = []
+        _WrapperChild.started.append(self)
+
+    def communicate(self, input=None, timeout=None):
+        self.waits.append(timeout)
+        if timeout is None:
+            raise AssertionError("communicate() with no timeout waits until the grandchild exits")
+        raise subprocess.TimeoutExpired(self.args, timeout)
+
+    def kill(self):
+        self.killed = True
+        self.returncode = 1
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=None):
+        if self.returncode is None:
+            raise AssertionError("wait() before kill")
+        return self.returncode
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.wait()
+
+
+@pytest.fixture
+def hanging_child(monkeypatch):
+    """subprocess as on Windows, where run() collects the output after kill() with no timeout."""
+    _WrapperChild.started = []
+    monkeypatch.setattr(subprocess, "_mswindows", True)
+    monkeypatch.setattr(subprocess, "Popen", _WrapperChild)
+    return _WrapperChild.started
+
+
+def _gave_up(child):
+    assert child.killed and None not in child.waits and len(child.waits) == 2
+    assert all(p.closed for p in (child.stdin, child.stdout, child.stderr) if p is not None)
+
+
+def test_tree_walk_gives_up_on_a_killed_child_whose_pipes_stay_open():
+    from aictl import tree_walk
+
+    child = _WrapperChild(["git"], stdout=subprocess.PIPE)
+    assert tree_walk._finish_git(child) is None
+    _gave_up(child)
+
+
+def test_repo_changes_gives_up_on_a_killed_child_whose_pipes_stay_open(hanging_child, tmp_path):
+    from aictl.monitoring import repo_changes
+
+    assert repo_changes._git(tmp_path, ["status"], data=b"x") is None
+    _gave_up(hanging_child[0])
+
+
+def test_git_attribution_gives_up_on_a_killed_child_whose_pipes_stay_open(hanging_child, tmp_path):
+    from aictl.analysis import git_attribution
+
+    assert git_attribution._run_git(["log"], tmp_path) is None
+    _gave_up(hanging_child[0])
+
+
+def test_context_audit_gives_up_on_a_killed_child_whose_pipes_stay_open(hanging_child, tmp_path):
+    from aictl import context_audit
+
+    (tmp_path / ".git").mkdir()
+    path = str(tmp_path / "CLAUDE.md")
+    assert context_audit._git_states(tmp_path, [path]) == {path: "unknown"}
+    _gave_up(hanging_child[0])
+
+
+def test_bounded_run_returns_while_a_real_grandchild_holds_the_pipes(monkeypatch, tmp_path):
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys, time\n"
+        "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(g.pid))\n"
+        "time.sleep(60)\n"
+    )
+    monkeypatch.setattr(P, "KILL_WAIT_S", 0.2)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            P.run_bounded([sys.executable, "-c", script], capture_output=True, timeout=0.5)
+    finally:
+        if pid_file.exists() and pid_file.read_text():
+            P.terminate_pid(int(pid_file.read_text()))
+
+
+def test_bounded_wait_leaves_a_pipe_its_reader_thread_still_holds():
+    import threading
+
+    child = _WrapperChild(["git"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    release = threading.Event()
+    reader = threading.Thread(target=release.wait, daemon=True)
+    reader.start()
+    child.stdout_thread = reader  # Windows: the reader holds the buffer lock that close() takes
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            P.communicate_bounded(child, 1.0)
+    finally:
+        release.set()
+    assert child.killed and None not in child.waits
+    assert not child.stdout.closed and child.stderr.closed

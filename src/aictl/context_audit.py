@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .platforms import IS_WINDOWS, claude_global_dir, config_dir, copilot_global_dir, vscode_user_dir
+from .platforms import IS_WINDOWS, claude_global_dir, config_dir, copilot_global_dir, run_bounded, vscode_user_dir
 from .secret_mask import SECRET_VALUE_RE, URL_CRED_RE, redact
 from .tools import PRUNE_DIRS, _expand_home, _params_to_glob, get_registry
 from .utils import estimate_tokens_from_size
@@ -2491,9 +2491,9 @@ def _git_states(project: Path, paths: list[str]) -> dict[str, str]:
     tracked: set[str] = set()
     ignored: set[str] = set()
     try:
-        out = subprocess.run([*base, "ls-files", "-z"], capture_output=True, text=True, timeout=5, check=False).stdout  # noqa: S603
+        out = run_bounded([*base, "ls-files", "-z"], capture_output=True, text=True, timeout=5).stdout
         tracked = {str(repo / rel) for rel in out.split("\0") if rel}
-        out = subprocess.run([*base, "check-ignore", "-z", "--stdin"], input=payload, capture_output=True, text=True, timeout=5, check=False).stdout  # noqa: S603
+        out = run_bounded([*base, "check-ignore", "-z", "--stdin"], input=payload, capture_output=True, text=True, timeout=5).stdout
         ignored = {str(repo / rel) for rel in out.split("\0") if rel}
     except (OSError, subprocess.SubprocessError):
         return dict.fromkeys(paths, "unknown")

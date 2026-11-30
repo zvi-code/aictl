@@ -26,7 +26,7 @@ from typing import Any
 
 from .. import session_lifecycle
 from ..ingesters.session_titles import best_title
-from ..platforms import IS_WINDOWS
+from ..platforms import IS_WINDOWS, run_bounded
 from ..records import _session_uuid
 from ..stores.base import StoreError
 from .projection_utils import (
@@ -242,7 +242,7 @@ class PullRequestFinder:
 
     def __init__(
         self,
-        run: Callable[..., Any] = subprocess.run,
+        run: Callable[..., Any] = run_bounded,
         which: Callable[[str], str | None] = shutil.which,
         background: bool = True,
     ) -> None:

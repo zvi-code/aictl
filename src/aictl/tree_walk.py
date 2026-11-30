@@ -45,7 +45,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .fsutil import MAX_SCAN_DIRS, warn_once
-from .platforms import IS_WINDOWS
+from .platforms import IS_WINDOWS, communicate_bounded
 
 log = logging.getLogger(__name__)
 
@@ -315,10 +315,8 @@ def _finish_git(proc: subprocess.Popen | None) -> bytes | None:
     if proc is None:
         return None
     try:
-        out, _err = proc.communicate(timeout=GIT_TIMEOUT_S)
+        out, _err = communicate_bounded(proc, GIT_TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
         return None
     return out if proc.returncode == 0 else None
 

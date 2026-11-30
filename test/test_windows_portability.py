@@ -17,11 +17,15 @@ POSIX_MODULES = {"fcntl", "pwd", "grp", "resource", "termios"}
 POSIX_ATTRS = {("os", "getuid"), ("os", "geteuid"), ("os", "fork"), ("os", "setsid"), ("signal", "SIGKILL"), ("signal", "SIGHUP")}
 POSIX_COMMANDS = {"lsof", "ps", "nettop", "launchctl", "sh", "bash", "which"}
 SUBPROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output"}
+WRAPPED_COMMANDS = {"git", "GIT", "az"}
 GUARD_RE = re.compile(r"IS_WINDOWS|IS_MACOS|os\.name|sys\.platform|platform\.system|hasattr|getattr")
 
 # (path relative to src/aictl, finding) -> why it is safe.
 ALLOWLIST = {
     ("monitoring/collectors/network.py", "subprocess:nettop"): "only runs after is_available() finds nettop with shutil.which",
+    ("commands/admin.py", "unbounded-after-kill:git"): "install command in a terminal, never in the daemon",
+    ("commands/integrations.py", "unbounded-after-kill:git"): "setup command in a terminal, never in the daemon",
+    ("hook_handler.py", "communicate-without-timeout"): "runs the tool's own hook command; the tool owns its timeout",
 }
 
 
@@ -152,6 +156,26 @@ def scan(source: str) -> list[str]:
                 and not any(k.arg == "shell" for k in node.keywords)
             ):
                 findings.append("npm-without-shell")  # npm is npm.cmd on Windows
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in SUBPROCESS_CALLS
+                and ast.unparse(func.value) == "subprocess"
+                and any(k.arg == "timeout" for k in node.keywords)
+                and node.args
+                and isinstance(node.args[0], ast.List)
+                and node.args[0].elts
+                and (command := ast.unparse(node.args[0].elts[0]).strip("'\"").split(".")[-1]) in WRAPPED_COMMANDS
+            ):
+                # git and az are wrappers on Windows: after the timeout's kill, subprocess.run waits for
+                # the grandchild that holds the pipes. platforms.run_bounded does not.
+                findings.append(f"unbounded-after-kill:{command}")
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "communicate"
+                and len(node.args) < 2
+                and not any(k.arg == "timeout" for k in node.keywords)
+            ):
+                findings.append("communicate-without-timeout")
     return findings
 
 
@@ -188,6 +212,9 @@ def test_source_has_no_unguarded_posix_constructs():
         ("import os\nos.kill(1, 0)", "kill0"),
         ("import subprocess\nsubprocess.run(['lsof', '-i'])", "subprocess:lsof"),
         ("import subprocess\nsubprocess.run(['npm', 'install'])", "npm-without-shell"),
+        ("import subprocess\nsubprocess.run(['git', 'status'], timeout=5)", "unbounded-after-kill:git"),
+        ("import subprocess\nsubprocess.run([tree_walk.GIT, 'log'], timeout=5)", "unbounded-after-kill:GIT"),
+        ("proc.kill()\nproc.communicate()", "communicate-without-timeout"),
     ],
 )
 def test_scan_detects(snippet, expected):
@@ -207,6 +234,8 @@ def test_scan_detects(snippet, expected):
         "def f():\n    if IS_WINDOWS:\n        return\n    os.fork()",
         "def f():\n    '''Path such as /tmp/a.'''",
         "if os.name == 'posix':\n    subprocess.run(['ps'])",
+        "run_bounded(['git', 'status'], timeout=5)",
+        "proc.communicate(timeout=KILL_WAIT_S)",
     ],
 )
 def test_scan_accepts(snippet):

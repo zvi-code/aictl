@@ -38,7 +38,7 @@ from pathlib import Path
 
 from .. import tree_walk
 from ..fsutil import warn_once
-from ..platforms import IS_WINDOWS, path_key
+from ..platforms import IS_WINDOWS, path_key, run_bounded
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +151,7 @@ def _git(top: Path, args: list[str], data: bytes | None = None, ok: tuple[int, .
     env["GIT_OPTIONAL_LOCKS"] = "0"  # never write the index: that would be one more event to read
     io: dict = {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
     try:
-        proc = subprocess.run(
+        proc = run_bounded(
             [tree_walk.GIT, "-C", str(top), *args],
             capture_output=True,
             env=env,

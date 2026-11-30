@@ -24,6 +24,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ..platforms import run_bounded
+
 log = logging.getLogger(__name__)
 
 _TIMEOUT_S = 3.0
@@ -44,7 +46,7 @@ def _run_git(args: list[str], cwd: Path) -> subprocess.CompletedProcess[str] | N
     Never invokes a shell; ``args`` are passed as a list.
     """
     try:
-        return subprocess.run(  # noqa: S603 — argv list, no shell
+        return run_bounded(  # noqa: S603 — argv list, no shell
             ["git", *args],
             cwd=str(cwd),
             capture_output=True,

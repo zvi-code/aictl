@@ -8,6 +8,7 @@ Supports macOS, Windows, and Linux for every tool.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import ntpath
 import os
@@ -20,6 +21,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 _SYSTEM = platform.system()  # "Darwin" | "Windows" | "Linux"
 IS_WINDOWS = _SYSTEM == "Windows"
@@ -144,6 +146,58 @@ def terminate_pid(pid: int) -> bool:
     except ProcessLookupError:
         return False
     return True
+
+
+# After a timeout and kill, how long to wait for the rest of a child's output.
+KILL_WAIT_S = 2.0
+
+
+def communicate_bounded(proc: subprocess.Popen, timeout: float, input: Any = None) -> tuple[Any, Any]:
+    """``proc.communicate(input, timeout)`` that never waits without a bound, also after the kill.
+
+    On Windows a wrapper (``git.exe`` under ``Git\\cmd``, ``az.cmd``) starts the real
+    program as a grandchild that inherits the pipes. Killing the wrapper leaves them
+    open, and ``communicate()`` with no timeout, which ``subprocess.run`` calls after the
+    kill on Windows, waits until that grandchild exits. Here the wait after the kill is
+    bounded too; then the pipes no thread reads are closed and the child is given up.
+    Raises ``subprocess.TimeoutExpired`` on timeout.
+    """
+    try:
+        return proc.communicate(input, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.communicate(timeout=KILL_WAIT_S)
+        except subprocess.TimeoutExpired:
+            for name, reader in (("stdin", "_stdin_thread"), ("stdout", "stdout_thread"), ("stderr", "stderr_thread")):
+                pipe, thread = getattr(proc, name, None), getattr(proc, reader, None)
+                # A Windows reader thread holds the pipe's buffer lock, so close() would wait for it
+                # as well; the thread and its pipe end when the grandchild exits.
+                if pipe is not None and not (thread is not None and thread.is_alive()):
+                    with contextlib.suppress(OSError):
+                        pipe.close()
+            proc.poll()
+        raise
+
+
+def run_bounded(args: list[str], *, timeout: float, input: Any = None, capture_output: bool = False,
+                check: bool = False, **kwargs: Any) -> subprocess.CompletedProcess:
+    """``subprocess.run`` whose *timeout* bounds the whole call, also on Windows (see ``communicate_bounded``)."""
+    if input is not None:
+        kwargs["stdin"] = subprocess.PIPE
+    if capture_output:
+        kwargs["stdout"] = kwargs["stderr"] = subprocess.PIPE
+    proc = subprocess.Popen(args, **kwargs)
+    try:
+        out, err = communicate_bounded(proc, timeout, input)
+    except subprocess.TimeoutExpired:
+        raise
+    except BaseException:
+        proc.kill()
+        raise
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, args, output=out, stderr=err)
+    return subprocess.CompletedProcess(args, proc.returncode, out, err)
 
 
 def is_aictl_process(pid: int) -> bool:
