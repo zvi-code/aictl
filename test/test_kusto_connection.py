@@ -2,9 +2,12 @@
 
 import gzip
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
+from azure.kusto.data.exceptions import KustoClientError
 
 from aictl.kusto import (
     AUTH_ENV,
@@ -227,3 +230,124 @@ def test_kusto_ingestion_config_and_environment_precedence(kusto_config, monkeyp
     monkeypatch.setenv(TABLE_INGESTION_ENV, "sessions=queued")
     assert kusto_settings().ingestion_mode("events") == "streaming"
     assert kusto_settings().ingestion_mode("sessions") == "queued"
+
+
+# ── Azure CLI token calls ────────────────────────────────────────────
+
+SCOPE = "https://example.kusto.windows.net/.default"
+
+
+class FakeAz:
+    """Stands in for the SDK's az call (AzCliTokenProvider._get_token_impl): hangs, refuses or answers."""
+
+    def __init__(self, mode="token"):
+        self.mode = mode
+        self.calls = 0
+        self.release = threading.Event()  # ends every hanging call when the test ends
+
+    def __call__(self, provider):
+        self.calls += 1
+        if self.mode == "hang":
+            self.release.wait()
+            raise RuntimeError("az was killed at the end of the test")
+        if self.mode == "refuse":
+            raise KustoClientError("Failed to obtain Az Cli token.\nPlease run 'az login' to set up an account")
+        provider._az_token = SimpleNamespace(token=f"tok{self.calls}", expires_on=time.time() + 3600)
+        return {"tokenType": "Bearer", "accessToken": provider._az_token.token}
+
+
+def _provider():
+    return SimpleNamespace(_scopes=[SCOPE], _kusto_uri="https://example.kusto.windows.net", _az_token=None)
+
+
+@pytest.fixture
+def az(monkeypatch):
+    C._ensure_azcli_token_cache()
+    from azure.kusto.data._token_providers import AzCliTokenProvider
+
+    fake = FakeAz()
+    monkeypatch.setattr(C, "_azcli_orig_get_impl", fake)
+    monkeypatch.setattr(C, "_azcli_tokens", {})
+    for name in ("_azcli_call", "_azcli_abandoned", "_azcli_refusal"):
+        monkeypatch.setattr(C, name, None, raising=False)
+    monkeypatch.setattr(C, "_AZCLI_DEADLINE_S", 0.2, raising=False)
+    yield fake, AzCliTokenProvider._get_token_impl
+    fake.release.set()
+
+
+def test_az_token_is_fetched_once_and_then_served_from_memory(az):
+    fake, get = az
+    assert "tok1" in get(_provider()).values()
+    assert "tok1" in get(_provider()).values()
+    assert fake.calls == 1
+
+
+def test_a_hanging_az_call_holds_no_caller_past_its_deadline(az):
+    fake, get = az
+    fake.mode = "hang"
+    errors = []
+
+    def caller():
+        try:
+            get(_provider())
+        except Exception as exc:  # noqa: BLE001 - collected for the assertion
+            errors.append(exc)
+
+    callers = [threading.Thread(target=caller, daemon=True) for _ in range(2)]
+    for t in callers:
+        t.start()
+    for t in callers:
+        t.join(30)
+    assert not any(t.is_alive() for t in callers), "a caller waited on az past its deadline"
+    assert len(errors) == 2 and all("did not return" in str(e) for e in errors)
+    assert fake.calls <= 2
+
+
+def test_a_hanging_az_call_is_given_up_and_a_later_call_gets_a_token(az):
+    fake, get = az
+    fake.mode = "hang"
+    with pytest.raises(KustoClientError, match="did not return"):
+        get(_provider())
+    assert fake.calls == 1
+    # That run is past its deadline: the next caller gives up on it and starts a new one.
+    with pytest.raises(KustoClientError, match="did not return"):
+        get(_provider())
+    assert fake.calls == 2
+    # With two runs hanging, no third one starts: at most one run is given up on at a time.
+    with pytest.raises(KustoClientError, match="still running"):
+        get(_provider())
+    assert fake.calls == 2
+    # az answers again: the next call gets a token.
+    fake.mode = "token"
+    fake.release.set()
+    C._azcli_abandoned.done.wait(30)
+    C._azcli_call.done.wait(30)
+    assert "tok3" in get(_provider()).values()
+    assert fake.calls == 3
+
+
+def test_a_refused_sign_in_is_remembered_for_a_short_time(az, monkeypatch):
+    fake, get = az
+    fake.mode = "refuse"
+    clock = [1000.0]
+    monkeypatch.setattr(C, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    for _ in range(3):
+        with pytest.raises(KustoClientError, match="az login"):
+            get(_provider())
+    assert fake.calls == 1
+    assert C.azcli_sign_in_state()["state"] == "refused"
+    clock[0] += C._AZCLI_REFUSAL_MEMORY_S + 1
+    assert C.azcli_sign_in_state() is None
+    fake.mode = "token"
+    assert "tok2" in get(_provider()).values()
+    assert fake.calls == 2
+
+
+def test_an_unexpired_token_is_still_used_while_sign_in_is_refused(az):
+    fake, get = az
+    fake.mode = "refuse"
+    provider = _provider()
+    provider._az_token = SimpleNamespace(token="old", expires_on=time.time() + 60)  # inside the refresh margin
+    for _ in range(2):
+        assert "old" in get(provider).values()
+    assert fake.calls == 1

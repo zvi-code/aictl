@@ -9,6 +9,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -272,17 +273,91 @@ def to_python(value: object, kusto_type: str) -> object:
 
 
 _azcli_patch_lock = threading.Lock()
+# Guards the Azure CLI token state below. It is never held while az runs.
 _azcli_token_lock = threading.Lock()
 _azcli_tokens: dict[str, Any] = {}
 _azcli_patched = False
 # Refresh 2 minutes before expiry (Azure CLI refreshes at ~5 minutes, so a 10-minute
 # cutoff in the SDK re-spawned `az` on every request for 5 minutes straight).
 _AZCLI_REFRESH_BUFFER_S = 120.0
+# No caller waits longer than this for an Azure CLI token, whatever az does. The SDK's own
+# 10 s timeout does not bound it on Windows: there az is az.cmd, the timeout kills only
+# cmd.exe, and CPython then waits with no timeout for the python.exe that holds the pipes.
+_AZCLI_DEADLINE_S = 30.0
+# A refused sign-in ("az login" needed, an AADSTS error, az not installed) is raised again
+# for this long without running az. This remembers the failure of one external command so
+# that every store call does not start az again; it is not a cache of state the user
+# changes, so it is kept short: an "az login" is seen within a minute.
+_AZCLI_REFUSAL_MEMORY_S = 60.0
+_AZCLI_REFUSALS = ("az login", "az account set", "AADSTS", "Azure CLI not found")
+_azcli_orig_get_impl: Callable[[Any], dict[str, str] | None] | None = None
+
+
+def _azcli_scope(provider: Any) -> str:
+    return provider._scopes[0] if getattr(provider, "_scopes", None) else getattr(provider, "_kusto_uri", "")
+
+
+class _AzCliCall:
+    """One run of the SDK's az token call, in a worker thread, so a caller can stop waiting for it.
+
+    A run past the deadline is given up: its thread stays blocked until az (or, on Windows,
+    the python.exe behind az.cmd) exits, then records its outcome and ends. At most one
+    given-up run and one current run exist at a time.
+    """
+
+    def __init__(self, provider: Any, scope: str, fetch: Callable[[Any], dict[str, str] | None]) -> None:
+        self.scope = scope
+        self.started = time.monotonic()
+        self.done = threading.Event()
+        self.result: dict[str, str] | None = None
+        self.error: Exception | None = None
+        threading.Thread(target=self._run, args=(provider, fetch), name="azcli-token", daemon=True).start()
+
+    def _run(self, provider: Any, fetch: Callable[[Any], dict[str, str] | None]) -> None:
+        global _azcli_refusal
+        try:
+            self.result = fetch(provider)
+        except Exception as exc:  # noqa: BLE001 - handed to the callers that wait for this run
+            self.error = exc
+        with _azcli_token_lock:
+            if self.error is None:
+                _azcli_refusal = None
+                if getattr(provider, "_az_token", None) is not None and self.scope:
+                    _azcli_tokens[self.scope] = provider._az_token
+            elif any(text in str(self.error) for text in _AZCLI_REFUSALS):
+                _azcli_refusal = _AzCliRefusal(time.monotonic() + _AZCLI_REFUSAL_MEMORY_S, self.error, time.time())
+        self.done.set()
+
+
+@dataclass(frozen=True)
+class _AzCliRefusal:
+    until: float  # monotonic
+    error: Exception
+    at: float
+
+
+_azcli_call: _AzCliCall | None = None  # the current az run
+_azcli_abandoned: _AzCliCall | None = None  # an earlier run past its deadline that has not returned
+_azcli_refusal: _AzCliRefusal | None = None
+
+
+def azcli_sign_in_state() -> dict[str, Any] | None:
+    """Why Azure CLI sign-in does not work now, for the health payload; None when nothing is known to be wrong."""
+    with _azcli_token_lock:
+        refusal, call = _azcli_refusal, _azcli_call
+    now = time.monotonic()
+    if refusal is not None and refusal.until > now:
+        return {"state": "refused", "last_error": str(refusal.error), "last_error_at": refusal.at,
+                "retry_in_s": round(refusal.until - now, 1)}
+    if call is not None and not call.done.is_set() and now - call.started >= _AZCLI_DEADLINE_S:
+        return {"state": "not responding", "last_error": f"Azure CLI has not returned a token for {now - call.started:.0f} s",
+                "last_error_at": time.time(), "retry_in_s": 0.0}
+    return None
 
 
 def _ensure_azcli_token_cache() -> None:
     """Serialize Azure CLI token acquisition across threads and clients in this process."""
-    global _azcli_patched
+    global _azcli_patched, _azcli_orig_get_impl
     if _azcli_patched:
         return
     with _azcli_patch_lock:
@@ -317,30 +392,62 @@ def _ensure_azcli_token_cache() -> None:
                 }
             return None
 
-        orig_get_impl = AzCliTokenProvider._get_token_impl
+        _azcli_orig_get_impl = AzCliTokenProvider._get_token_impl
+
+        def _unexpired(provider: Any) -> dict[str, str] | None:
+            # A still-unexpired token in memory is used when az fails, hangs or is refused.
+            with _azcli_token_lock:
+                tok = _best_token(provider)
+            if tok is not None and (tok.expires_on - 15.0) > time.time():
+                return {TokenConstants.AZ_TOKEN_TYPE: TokenConstants.BEARER_TYPE, TokenConstants.AZ_ACCESS_TOKEN: tok.token}
+            return None
 
         def _get_token_impl(provider: Any) -> dict[str, str] | None:
-            with _azcli_token_lock:
-                hit = _cached(provider)
-                if hit is not None:
-                    return hit
-                scope = (
-                    provider._scopes[0] if getattr(provider, "_scopes", None) else getattr(provider, "_kusto_uri", "")
-                )
-                try:
-                    res = orig_get_impl(provider)
-                except Exception:  # noqa: BLE001 - fall back to an unexpired cached token if az CLI fails transiently
-                    # If a still-unexpired token exists in memory, use it when az CLI invocation fails transiently.
-                    tok = _best_token(provider)
-                    if tok is not None and (tok.expires_on - 15.0) > time.time():
-                        return {
-                            TokenConstants.AZ_TOKEN_TYPE: TokenConstants.BEARER_TYPE,
-                            TokenConstants.AZ_ACCESS_TOKEN: tok.token,
-                        }
-                    raise
-                if getattr(provider, "_az_token", None) is not None and scope:
-                    _azcli_tokens[scope] = provider._az_token
-                return res
+            global _azcli_call, _azcli_abandoned
+            from azure.kusto.data.exceptions import KustoClientError
+
+            scope = _azcli_scope(provider)
+            deadline = _AZCLI_DEADLINE_S
+            end = time.monotonic() + deadline
+            while True:
+                error: Exception | None = None
+                with _azcli_token_lock:
+                    hit = _cached(provider)
+                    if hit is not None:
+                        return hit
+                    now = time.monotonic()
+                    call = _azcli_call
+                    if _azcli_refusal is not None and _azcli_refusal.until > now:
+                        error = KustoClientError(f"Azure CLI sign-in was refused; it is tried again in "
+                                                 f"{_azcli_refusal.until - now:.0f} s: {_azcli_refusal.error}")
+                        error.__cause__ = _azcli_refusal.error
+                    elif call is not None and not call.done.is_set() and now - call.started >= deadline:
+                        if _azcli_abandoned is not None and not _azcli_abandoned.done.is_set():
+                            # Two runs have not returned: start no third one until one of them does.
+                            error = KustoClientError(f"Azure CLI token call still running after "
+                                                     f"{now - _azcli_abandoned.started:.0f} s; not starting another")
+                        else:
+                            _azcli_abandoned, call = call, None
+                    if error is None and (call is None or call.done.is_set()):
+                        call = _azcli_call = _AzCliCall(provider, scope, _azcli_orig_get_impl)
+                if error is not None:
+                    fallback = _unexpired(provider)
+                    if fallback is not None:
+                        return fallback
+                    raise error
+                if not call.done.wait(max(0.0, end - time.monotonic())):
+                    fallback = _unexpired(provider)
+                    if fallback is not None:
+                        return fallback
+                    raise KustoClientError(f"Azure CLI did not return a token within {deadline:g} s")
+                if call.scope != scope:
+                    continue  # that run was for another scope; start one for this one
+                if call.error is not None:
+                    fallback = _unexpired(provider)
+                    if fallback is not None:
+                        return fallback
+                    raise KustoClientError(str(call.error)) from call.error
+                return call.result
 
         AzCliTokenProvider._get_token_from_cache_impl = _cached
         AzCliTokenProvider._get_token_impl = _get_token_impl

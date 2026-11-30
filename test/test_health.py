@@ -185,6 +185,22 @@ def test_failing_history_writer_loop_is_shown_in_the_store_health(cached_health)
     assert recovered["writer"]["flush_loop"]["failed_passes"] == 3
 
 
+def test_refused_azure_cli_sign_in_is_shown_in_the_store_health(cached_health, monkeypatch):
+    from aictl.stores.kusto import client as C
+
+    settings = KustoSettings("https://cluster.kusto.windows.net")
+    assert settings.auth_mode == "azcli"
+    store = _kusto_store(settings, ObservedKustoClient(SimpleNamespace()))
+    monkeypatch.setattr(C, "_azcli_call", None)
+    monkeypatch.setattr(C, "_azcli_refusal", None)
+    assert runtime_health.compute_health(None, store)["store"]["sign_in"] is None
+    refusal = C._AzCliRefusal(time.monotonic() + 60, RuntimeError("Please run 'az login' to set up an account"), 1000.0)
+    monkeypatch.setattr(C, "_azcli_refusal", refusal)
+    health = runtime_health.compute_health(None, store)["store"]
+    assert health["sign_in"]["state"] == "refused" and health["sign_in"]["last_error_at"] == 1000.0
+    assert health["health"]["state"] == "degraded" and "az login" in health["health"]["last_error"]
+
+
 def test_ingester_start_does_not_invent_a_success(monkeypatch):
     from aictl.dashboard import ingester_runner
 

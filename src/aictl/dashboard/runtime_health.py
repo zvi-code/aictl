@@ -888,8 +888,15 @@ def compute_health(
     pending_groups: dict[str, int] = {}
     pending_history_groups: dict[str, int] = {}
     ingestion_details = None
+    sign_in = None
     scope = "daemon HTTP GET/POST requests, including dashboard assets; not SQL operations"
     if settings is not None:
+        if settings.auth_mode == "azcli":
+            from ..stores.kusto.client import azcli_sign_in_state
+
+            sign_in = azcli_sign_in_state()
+            if sign_in is not None:
+                sign_in["last_error"] = mask_secrets(sign_in["last_error"])
         parsed = urlsplit(settings.cluster)
         host = parsed.hostname or ""
         if ":" in host:
@@ -940,6 +947,10 @@ def compute_health(
         failures.append(loop)
         if (loop["last_error_at"] or 0) >= (failure.get("last_error_at") or 0):
             failure = {"last_error": mask_secrets(loop["last_error"])}
+    if sign_in is not None:
+        # Azure CLI sign-in is refused or az does not return: every store call fails for that reason.
+        failures.append(sign_in)
+        failure = sign_in
     state = "degraded" if degraded or failures else "ok" if success else "unknown"
     sink = store_for(store).otlp
     try:
@@ -975,6 +986,7 @@ def compute_health(
         "database": database,
         "ingestion_mode": ingestion_mode,
         "ingestion_details": ingestion_details,
+        "sign_in": sign_in,
         "traffic_groups": traffic_groups(operations, settings, pending_groups),
         "ingestion_traffic": transport_traffic,
         "reads": reads,
