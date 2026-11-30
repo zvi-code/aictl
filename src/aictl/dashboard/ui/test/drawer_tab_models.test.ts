@@ -1,0 +1,68 @@
+import { describe, expect, it } from 'vitest'
+import type { BoardAgentRow } from '../src/data/contract.gen'
+import { sharedValues, uniformColumns, varyingColumns } from '../src/drawer/columnModel'
+import { NO_ROLE, roleGroups, sessionCost } from '../src/drawer/teamModel'
+
+describe('Drawer columns · empty and constant columns', () => {
+  const rows = [{ a: 1, b: 'x', c: null, d: [1] }, { a: 2, b: 'x', c: undefined, d: [1] }]
+
+  it('finds a column empty on every row and one holding the same value on every row', () => {
+    expect([...uniformColumns(rows, ['a', 'b', 'c', 'd', 'e'])]).toEqual([['b', 'x'], ['c', undefined], ['d', [1]], ['e', undefined]])
+  })
+
+  it('keeps a single row\'s values, which are its own, but drops its empty columns', () => {
+    expect([...uniformColumns([{ a: 1, b: null }], ['a', 'b'])]).toEqual([['b', undefined]])
+    expect(uniformColumns([], ['a']).size).toBe(0)
+  })
+
+  it('keeps the varying columns, in order and in their own shape, and the ones asked to stay', () => {
+    expect(varyingColumns(['a', ['b', 'B'], 'c'] as const, rows)).toEqual(['a'])
+    expect(varyingColumns(['a', ['b', 'B'], 'c'] as const, rows, ['b'])).toEqual(['a', ['b', 'B']])
+  })
+
+  it('states each shared value once, with its label, and leaves the empty columns out', () => {
+    expect(sharedValues(rows, { a: 'A', b: 'B', c: 'C' })).toEqual([{ key: 'b', label: 'B', value: 'x' }])
+  })
+})
+
+const agent = (role: string | null, extra: Partial<BoardAgentRow> = {}) =>
+  ({ id: `${role}-${Math.random()}`, agent_type: role, role, primary_model: `${role}-model`, cost_usd: 1, tool_calls: 1, failures: 0,
+    started_at: 0, ended_at: 10, ...extra }) as BoardAgentRow
+
+describe('Team · subagents by role', () => {
+  it('groups by agent type, costliest role first, with each role\'s agents costliest first', () => {
+    const groups = roleGroups([agent('a', { cost_usd: 1 }), agent('b', { cost_usd: 5, id: 'b1' }), agent('b', { cost_usd: 9, id: 'b2' }), agent('a', { cost_usd: 2 })])
+    expect(groups.map(group => [group.role, group.agents.length, group.cost])).toEqual([['b', 2, 14], ['a', 2, 3]])
+    expect(groups[0].agents.map(row => row.id)).toEqual(['b2', 'b1'])
+  })
+
+  it('falls back to the role field, then to a stated absence of a role', () => {
+    const groups = roleGroups([agent(null, { role: 'reviewer' }), agent(null, { role: null })])
+    expect(groups.map(group => group.role).sort()).toEqual([NO_ROLE, 'reviewer'])
+  })
+
+  it('sums what is recorded and keeps a measure no agent records missing, not zero', () => {
+    const [group] = roleGroups([agent('a', { cost_usd: null, failures: null, tool_calls: 3 }), agent('a', { cost_usd: null, failures: null, tool_calls: 4 })])
+    expect(group.cost).toBeNull()
+    expect(group.failures).toBeNull()
+    expect(group.toolCalls).toBe(7)
+  })
+
+  it('spreads durations with median and max, and counts only agents with a start and an end', () => {
+    const [group] = roleGroups([agent('a', { ended_at: 10 }), agent('a', { ended_at: 30 }), agent('a', { ended_at: 100 }), agent('a', { ended_at: null })])
+    expect(group.durations).toEqual([10, 30, 100])
+    expect([group.median, group.max]).toEqual([30, 100])
+  })
+
+  it('lists the models of a role, the most used first', () => {
+    const [group] = roleGroups([agent('a', { primary_model: 'x' }), agent('a', { primary_model: 'y' }), agent('a', { primary_model: 'y' })])
+    expect(group.models).toEqual(['y', 'x'])
+  })
+
+  it('measures against the session cost, adding the subagents when the record leaves them out', () => {
+    const subagents = [agent('a', { cost_usd: 2 }), agent('a', { cost_usd: 3 })]
+    expect(sessionCost({ cost_usd: 10, includes_subagents: true }, subagents)).toBe(10)
+    expect(sessionCost({ cost_usd: 10, includes_subagents: false }, subagents)).toBe(15)
+    expect(sessionCost(undefined, subagents)).toBe(5)
+  })
+})

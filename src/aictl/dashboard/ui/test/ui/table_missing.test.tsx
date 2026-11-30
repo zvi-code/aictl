@@ -2,6 +2,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
+import { SummaryTable } from '../../src/drawer/SummaryTable'
 import { Table } from '../../src/ui/Table'
 import { missingField, type Field } from '../../src/ui/tableModel'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
@@ -34,9 +35,21 @@ describe.each([['virtual', undefined], ['paged', 10]] as const)('TBL-NA-10 · %s
   })
 })
 
+describe('TBL-NA-10 · drawer summary table, a value the source did not report', () => {
+  it('shows the same short marker as the shared table, with the reason on hover and in the accessible name', () => {
+    const { host, dispose } = mount(() => <SummaryTable label="Groups" rows={rows} key={row => row.id} onSelect={() => {}}
+      columns={[{ id: 'name', label: 'Name', cell: row => row.name }, { id: 'lines', label: 'Lines', cell: row => row.lines ?? undefined }]} />)
+    const cell = host.querySelector<HTMLTableCellElement>('td[data-col="lines"]')!
+    expect(cell.querySelector<HTMLElement>('[data-missing]')?.title).toBe(missingField)
+    expect(Array.from(cell.querySelectorAll('[aria-hidden="true"]')).map(node => node.textContent).join('')).toBe('n/a')
+    expect(cell.textContent).toBe(`n/a${missingField}`)
+    dispose()
+  })
+})
+
 // Every table cell goes through the shared renderer, so no panel renders a reason as cell text of its own.
 describe('TBL-NA-11 · table cells come from the shared renderer', () => {
-  it('has no <td> outside the shared table, the Markdown table and the agents tree', () => {
+  it('has no <td> outside the shared table, the drawer summary table, the Markdown table and the agents tree', () => {
     const root = join(__dirname, '../../src')
     const files: string[] = []
     const walk = (dir: string) => {
@@ -48,6 +61,6 @@ describe('TBL-NA-11 · table cells come from the shared renderer', () => {
     }
     walk(root)
     const owners = files.filter(path => /<td[\s>]/.test(readFileSync(path, 'utf8'))).map(path => relative(root, path)).sort()
-    expect(owners).toEqual(['panels/overview/AgentsTree.tsx', 'ui/Markdown.tsx', 'ui/Table.tsx'])
+    expect(owners).toEqual(['drawer/SummaryTable.tsx', 'panels/overview/AgentsTree.tsx', 'ui/Markdown.tsx', 'ui/Table.tsx'])
   })
 })
