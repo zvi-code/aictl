@@ -109,6 +109,41 @@ def test_factory_does_not_reuse_an_explicit_queued_router_for_auto(monkeypatch):
     assert isinstance(KustoClientFactory.ingester(explicit), QueuedIngester)
 
 
+def test_table_ingester_waits_for_the_queued_rows_of_the_physical_table(monkeypatch):
+    from aictl.stores.kusto import ingest as I
+
+    queued = QueuedIngester(KustoSettings(DM, ingestion="queued"), FakeClient(), QueueClient())
+    router = TableIngester(KustoSettings(DM, ingestion="queued"), {"queued": queued}, {"events": "events_node"})
+    for source, table in (("a", "events_node"), ("b", "sessions")):
+        queued._pending[source] = I._QueuedSubmission(source, table, ((1, "2026-01-01T00:00:00+00:00"),))
+    queued._pending_rows = 2
+    checked = []
+    monkeypatch.setattr(queued, "_visible", lambda submission, deadline: checked.append(submission.table) or True)
+    router.wait_for_pending("events")
+    assert checked == ["events_node"]
+    assert list(queued._pending) == ["b"] and queued._pending_rows == 1
+    router.wait_for_pending()
+    assert checked == ["events_node", "sessions"] and not queued._pending
+
+
+def test_no_method_is_nested_in_a_function_by_indentation():
+    """A ``def f(self, ...)`` directly in a function body is a method lost to an indentation slip."""
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).parent.parent / "src" / "aictl"
+    lost = [
+        f"{path.relative_to(src)}:{inner.lineno} {inner.name} inside {outer.name}"
+        for path in sorted(src.rglob("*.py"))
+        for outer in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for inner in outer.body
+        if isinstance(inner, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and inner.args.args and inner.args.args[0].arg == "self"
+    ]
+    assert lost == []
+
+
 def test_queued_config_env_and_cli_options(kusto_config, monkeypatch):
     from click.testing import CliRunner
     from aictl.commands import daemon
