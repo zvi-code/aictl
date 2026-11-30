@@ -19,9 +19,24 @@
 .kpiDetail .spark { order: -1; inline-size: 100%; block-size: var(--space-6); }
 .tileRetry { composes: secondary small from "../../ui/control.module.css"; }
 .spark { display: block; inline-size: calc(var(--space-8) * 2); color: var(--color-chart-1); }
-.chartTools { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; }
-.chartTools > span { flex-basis: 100%; min-block-size: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chartTools { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: center; }
+.chartTools > div { margin-block: 0; }
+.chartTools > span { flex: 1 1 0; min-inline-size: 0; min-block-size: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .button { composes: button focus from "../../ui/control.module.css"; }
+/* The tooltip of a chart: when, each series with its colour, value and share, then one series by another dimension. */
+.tip { display: grid; gap: var(--space-2); min-inline-size: var(--overlay-sm); }
+.tip p { margin: 0; }
+.tipWhen { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.tipRows { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--space-1) var(--space-4); margin: 0; }
+.tipRows > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; }
+.tipRows dt { display: flex; gap: var(--space-2); align-items: center; min-inline-size: 0; overflow: hidden; white-space: nowrap; }
+.tipRows dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.tipRows dd:last-child { color: var(--color-muted); }
+.tipMark { flex: none; inline-size: var(--space-3); block-size: var(--space-3); border-radius: var(--radius-sm); }
+.tipUnder { font-weight: var(--weight-strong); }
+.tipTotal { border-block-start: var(--border-size) solid var(--color-border-subtle); padding-block-start: var(--space-1); }
+.tipHead { font-weight: var(--weight-strong); border-block-start: var(--border-size) solid var(--color-border); padding-block-start: var(--space-2); }
+.tipNote { color: var(--color-muted); }
 .chartBucket { font-variant-numeric: tabular-nums; min-inline-size: var(--overlay-sm); }
 .staleNotice[aria-hidden="true"] { visibility: hidden; }
 .chartTools.compactChart { gap: var(--space-1) var(--space-3); font-size: var(--text-sm); }

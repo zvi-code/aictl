@@ -74,6 +74,18 @@
   --color-chart-6: #0b7b8f;
   --color-chart-7: #b33f80;
   --color-chart-8: #86563a;
+  /* The series of a time chart (ui/Chart): eight hues that stay apart next to each other, also for
+     red-green and blue-yellow colour blindness, on this surface. A named model or project keeps its slot. */
+  --color-series-1: #2a78d6;
+  --color-series-2: #eb6834;
+  --color-series-3: #1baf7a;
+  --color-series-4: #eda100;
+  --color-series-5: #e87ba4;
+  --color-series-6: #008300;
+  --color-series-7: #6250d6;
+  --color-series-8: #e34948;
+  --color-series-other: #a3a299;
+  --color-series-total: #191918;
   --chart-grid-color: #dfded7;
   --elevation-1: 0 1px 3px #16203426;
   --elevation-2: 0 8px 24px #16203440;
@@ -108,6 +120,16 @@
   --color-chart-6: #4cc3d9;
   --color-chart-7: #f07cbf;
   --color-chart-8: #cf9c74;
+  --color-series-1: #3987e5;
+  --color-series-2: #d95926;
+  --color-series-3: #199e70;
+  --color-series-4: #c98500;
+  --color-series-5: #d55181;
+  --color-series-6: #0ca30c;
+  --color-series-7: #9085e9;
+  --color-series-8: #e66767;
+  --color-series-other: #77766f;
+  --color-series-total: #f0efec;
   --chart-grid-color: #383835;
   --elevation-1: 0 1px 3px #080c15a0;
   --elevation-2: 0 8px 24px #080c15bf;

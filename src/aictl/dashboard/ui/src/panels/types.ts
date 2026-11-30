@@ -1,3 +1,4 @@
+import type { SeriesColour } from '../ui/seriesColours'
 import type { Accessor, Component } from 'solid-js'
 import type { BoardFields, LiveTopicData } from '../data/contract.gen'
 import type { LiveClient } from '../data/live'
@@ -45,10 +46,18 @@ export type RowOptions = {
   empty?: Accessor<string | undefined>
   retry?: () => void
 }
+/** One series of a chart in one bucket, split by another dimension (a model's tokens by project), largest first. */
+export type Breakdown = { title: string; rows: readonly { label: string; value: number }[] }
 export type ChartOptions = {
   x: Source; description: string; time?: boolean; stack?: boolean; select?: boolean; namedControls?: boolean
+  /** One row per series on a shared scale, for series whose values lie close together (a rate near 100 %). */
+  lanes?: boolean
   setup?: (props: PanelProps) => {
     columns?: Accessor<readonly FieldRef[]>
+    /** The colour of each column, so a named thing keeps its colour in every chart; by position when absent. */
+    colours?: Accessor<readonly SeriesColour[] | undefined>
+    /** What the tooltip adds for a bucket and the column under the pointer (null: the whole bucket). */
+    breakdown?: (bucket: number, column: number | null) => Breakdown | undefined
     read?: Accessor<Read>
     axis?: Accessor<Read>
     controls?: JSX.Element

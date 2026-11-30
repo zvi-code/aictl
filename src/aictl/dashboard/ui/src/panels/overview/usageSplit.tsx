@@ -1,6 +1,8 @@
 import { createMemo, createSignal, type Accessor } from 'solid-js'
+import { tailPath } from '../../design/format'
+import { colourSlots, type SeriesColour } from '../../ui/seriesColours'
 import { at } from '../data'
-import type { FieldRef, PanelContext, Read, Source } from '../types'
+import type { Breakdown, FieldRef, PanelContext, Read, Source } from '../types'
 import { Choice } from './aControls'
 import { field } from './aFields'
 
@@ -20,8 +22,47 @@ export function splitLabel(split: UsageSplit, entry: SplitEntry, toolLabels?: Re
   if (entry.key === null) return `Other (${entry.other ?? 0})`
   if (split === 'tool') return toolLabels?.[entry.key] ?? entry.key
   if (split === 'model') return entry.key || 'Model not reported'
-  if (split === 'project') return entry.key || 'No project'
+  // A project is its path: the last folders tell two worktrees of one repository apart.
+  if (split === 'project') return entry.key ? tailPath(entry.key) : 'No project'
   return entry.key === 'Other' && entry.models?.length ? `Other vendor (${listed(entry.models)})` : entry.key
+}
+
+/** The request cells of the board summed per bucket, model, project and tool (board series.cross): a row is
+ * [bucket, model, project, tool, tokens, requests, cost], the first four as indices of the name lists. */
+export type Cross = {
+  models: readonly string[]; vendors: readonly string[]; projects: readonly (string | null)[]; tools: readonly string[]
+  rows: readonly (readonly (number | null)[])[]; folded_projects?: number
+}
+const crossValue: Partial<Record<SplitMeasure, number>> = { tokens: 4, requests: 5, cost: 6 }
+
+export function crossOf(value: unknown): Cross | undefined {
+  const cross = value as Cross | null | undefined
+  return cross && [cross.models, cross.vendors, cross.projects, cross.tools, cross.rows].every(Array.isArray) ? cross : undefined
+}
+
+/** One group of a split in one bucket by another dimension: a model, vendor or tool by project, a project by
+ * model. *group* is the entry's key, null for the folded "Other" (every key not in *shown*), undefined for
+ * the whole bucket. The rows add up to the group's value in that bucket, the largest first. */
+export function crossBreakdown(cross: Cross, split: UsageSplit, measure: SplitMeasure, bucket: number,
+  group: string | null | undefined, shown: readonly string[]): { label: string; value: number }[] {
+  const column = crossValue[measure]
+  if (column === undefined) return []
+  const keyOf = (row: readonly (number | null)[]) => split === 'model' ? cross.models[row[1]!] : split === 'vendor' ? cross.vendors[row[1]!]
+    : split === 'project' ? cross.projects[row[2]!] : cross.tools[row[3]!]
+  const named = new Set(shown)
+  const sums = new Map<string, number>()
+  for (const row of cross.rows) {
+    const value = row[column]
+    if (row[0] !== bucket || value == null) continue
+    const key = keyOf(row)
+    if (group !== undefined && (group === null ? key != null && named.has(key) : key !== group)) continue
+    const project = cross.projects[row[2]!]
+    const label = split === 'project' ? cross.models[row[1]!] || 'Model not reported'
+      : project === null ? `Other projects (${cross.folded_projects ?? 0})` : project ? tailPath(project) : 'No project'
+    sums.set(label, (sums.get(label) ?? 0) + value)
+  }
+  return [...sums].filter(([, value]) => value > 0).map(([label, value]) => ({ label, value }))
+    .sort((a, b) => b.value - a.value || a.label.localeCompare(b.label))
 }
 
 export function splitEntries(value: unknown): SplitEntry[] | undefined {
@@ -61,6 +102,24 @@ export function usageSplit<X extends string = never>(ctx: PanelContext, options:
       ...Object.fromEntries(found.map(({ values }, i) => [i, values])),
     } }
   }
-  return { split, read, columns,
+  // A model, vendor, project or tool has one colour in all four usage charts; the rate of all input is the total.
+  const colours = createMemo<readonly SeriesColour[] | undefined>(() => {
+    const by = grouped()
+    return by ? [...(options.lead ? ['total' as const] : []), ...colourSlots(by, (entries() ?? []).map(entry => entry.key))] : undefined
+  })
+  const cross = createMemo(() => crossOf(ctx.read({ ...options.source, path: 'cross' } as Source).value))
+  const breakdown = (bucket: number, column: number | null): Breakdown | undefined => {
+    const by = grouped(), found = entries(), data = cross()
+    if (!by || !found || !data) return undefined
+    const entry = column == null ? undefined : found[column - (options.lead ? 1 : 0)]
+    if (column != null && !entry) return undefined
+    const rows = crossBreakdown(data, by, options.measure, bucket, entry ? entry.key : undefined,
+      found.flatMap(item => item.key === null ? [] : [item.key]))
+    if (!rows.length) return undefined
+    const labels = by === 'tool' ? ctx.board('tool_labels') : undefined
+    const other = by === 'project' ? 'model' : 'project'
+    return { title: `${entry ? splitLabel(by, entry, labels) : 'This bucket'}, by ${other}`, rows }
+  }
+  return { split, read, columns, colours, breakdown,
     controls: <Choice label={options.label} items={items} value={split} change={value => setSplit(() => value)} /> }
 }

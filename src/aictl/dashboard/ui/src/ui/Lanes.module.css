@@ -1,0 +1,49 @@
+.figure { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--space-2); block-size: 100%; min-inline-size: 0; margin: 0; }
+.caption { margin: 0; color: var(--color-muted); font-size: var(--text-sm); }
+.srOnly { composes: visuallyHidden from "./control.module.css"; }
+/* A name column and a plot column; each lane is one row of both, all on one scale. */
+.lanes {
+  --lane-gap: var(--space-1);
+  --tick-room: calc(1lh + var(--space-1));
+  display: grid;
+  min-block-size: calc(var(--lanes) * (1.25rem + var(--lane-gap)) + var(--tick-room));
+  grid-template-columns: minmax(10rem, max-content) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+.names, .plots { display: grid; grid-template-rows: repeat(var(--lanes), minmax(0, 1fr)); row-gap: var(--lane-gap); }
+.names { margin: 0; padding: 0 0 var(--tick-room); list-style: none; }
+.names li { display: flex; gap: var(--space-2); align-items: center; min-inline-size: 0; }
+.mark { flex: none; inline-size: var(--space-4); block-size: var(--space-1); border-radius: var(--radius-pill); }
+.name { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reading { margin-inline-start: auto; padding-inline-start: var(--space-3); font-variant-numeric: tabular-nums; }
+.plots { position: relative; padding-block-end: var(--tick-room); min-inline-size: 0; }
+/* Stretched to its row: the box of the drawing gives the row no height of its own. */
+.lane { display: block; inline-size: 100%; block-size: 100%; min-block-size: 0; overflow: visible; }
+.names li, .plots > svg { min-block-size: 0; }
+.rule { stroke: var(--chart-grid-color); stroke-width: 1; }
+.line { stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.dot { stroke-width: 6; stroke-linecap: round; }
+.bucket {
+  position: absolute;
+  inset-block: 0 var(--tick-room);
+  background: color-mix(in srgb, var(--color-text) 9%, transparent);
+  pointer-events: none;
+}
+.ticks { position: absolute; inset-inline: 0; inset-block-end: 0; block-size: 1lh; color: var(--color-muted); }
+.ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.tip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-inline-size: var(--overlay-md);
+  padding: var(--space-3) var(--space-4);
+  border: var(--border-size) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: var(--elevation-2);
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  pointer-events: none;
+}

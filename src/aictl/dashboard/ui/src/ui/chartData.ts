@@ -55,3 +55,50 @@ export function tickLabels(ticks: readonly number[], unit = ''): string[] {
   }
   return result
 }
+
+/** The bucket a position on the time axis is in: the last x at or before *value* (a bar spans from its x to the next). */
+export function bucketAt(xs: readonly number[], value: number): number | null {
+  if (!xs.length || value < xs[0]) return null
+  let low = 0, high = xs.length - 1
+  while (low < high) {
+    const mid = (low + high + 1) >> 1
+    if (xs[mid] <= value) low = mid
+    else high = mid - 1
+  }
+  return low
+}
+
+/** The segment of a stacked bar a value is in. *tops* are the running totals, first series at the bottom;
+ * a hidden series or one with no value has no segment. Null above the bar and below zero. */
+export function segmentAt(tops: readonly (number | null | undefined)[], visible: readonly boolean[], value: number): number | null {
+  if (value < 0) return null
+  let below = 0
+  for (let i = 0; i < tops.length; i++) {
+    const top = tops[i]
+    if (top == null || visible[i] === false || top <= below) continue
+    if (value <= top) return i
+    below = top
+  }
+  return null
+}
+
+/** The line closest to a value, when it is within *reach* of it; else null. */
+export function nearestSeries(values: readonly (number | null | undefined)[], visible: readonly boolean[], value: number, reach: number): number | null {
+  let best: number | null = null, gap = reach
+  values.forEach((own, i) => {
+    if (own == null || visible[i] === false) return
+    const away = Math.abs(own - value)
+    if (away <= gap) { best = i; gap = away }
+  })
+  return best
+}
+
+/** The smallest step between neighbouring x values: the width of one bucket. */
+export function stepOf(xs: readonly number[]): number | undefined {
+  let step: number | undefined
+  for (let i = 1; i < xs.length; i++) {
+    const gap = xs[i] - xs[i - 1]
+    if (gap > 0 && (step === undefined || gap < step)) step = gap
+  }
+  return step
+}

@@ -112,7 +112,8 @@ export const overviewA: readonly PanelDef[] = [
       { field: 'tool_labels' }],
     columns: [field('', 'Cached share of input', 'board.series.cache_rate')], actions: [],
     empty: 'No cache rate samples.', load: () => loadSeries(import('./cacheOptions').then(m => m.cacheOptions)),
-    chart: { x: bucketAxis, description: 'Share of input served from cache, of all input and per group. A group with little input in a bucket shows a gap.', time: true, select: true, namedControls: true },
+    chart: { x: bucketAxis, description: 'Share of input served from cache: all input, then a row per group.',
+      time: true, select: true, namedControls: true, lanes: true },
   },
   {
     id: 'cost', title: 'Cost', kind: 'chart', defaultSize: 'large', requiredCapabilities: [],

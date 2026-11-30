@@ -13,11 +13,11 @@ import css from './overviewA.module.css'
 
 // The model first: a split by tool sets one front end of the same assistant against another.
 export function costOptions({ ctx, def }: PanelProps) {
-  const { read, columns, controls } = usageSplit(ctx, { source: def.sources[0], measure: 'cost',
+  const { read, columns, controls, colours, breakdown } = usageSplit(ctx, { source: def.sources[0], measure: 'cost',
     datapoint: 'board.series.cost', label: 'Split cost by' })
   const credits = () => ctx.board('credits')
   const unpriced = () => ctx.board('unpriced')
-  return { read, columns, controls,
+  return { read, columns, controls, colours, breakdown,
     summary: <><Measures ctx={ctx} items={[
       { field: cost('cost_usd', 'List price'), value: ctx.board('kpis')?.cost_usd, detail: 'Not a bill' },
       { field: field('tokens', 'Unpriced tokens', 'board.unpriced'), value: unpriced()?.tokens,
@@ -35,10 +35,10 @@ const ratio = (value: number | null | undefined, denominator: number | null | un
 export function messagesOptions({ ctx, def }: PanelProps) {
   const kpis = () => ctx.board('kpis')
   const turns = () => knownSum(ctx.board('series')?.messages?.user ?? [])
-  const { read, columns, controls } = usageSplit(ctx, { source: def.sources[1], measure: 'requests',
+  const { read, columns, controls, colours, breakdown } = usageSplit(ctx, { source: def.sources[1], measure: 'requests',
     datapoint: 'board.series.messages', label: 'Split messages by',
     fallback: { id: 'role', name: 'Role', read: () => ctx.read(def.sources[0]), columns: () => def.columns } })
-  return { read, columns, controls, summary: <Measures ctx={ctx} items={[
+  return { read, columns, controls, colours, breakdown, summary: <Measures ctx={ctx} items={[
     { field: count('per_agent', 'Messages per agent'), value: ratio(kpis()?.messages, ctx.board('scope')?.shown_agents) },
     { field: count('per_turn', 'Tool calls per turn', 'board.kpi.tool_calls'), value: ratio(kpis()?.tool_calls, turns()) },
     { field: tokens('per_message', 'Tokens per message'), value: ratio(kpis()?.tokens, kpis()?.messages) },
