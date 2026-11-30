@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
-import Integrations from '../../src/drawer/tabs/Integrations'
+import { fmtMs, fmtN, fmtUsd } from '../../src/design/format'
+import Integrations, { listedCalls, modelShares, toolsUsed } from '../../src/drawer/tabs/Integrations'
 import { harness } from './drawer_harness'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
 
@@ -65,6 +66,64 @@ describe('INT-UI · Integrations tab', () => {
     const vscode = mount(() => <Integrations {...harness(empty, { agent: { tool: 'copilot-vscode' } }).tab} />)
     expect(vscode.host.textContent).toContain('VS Code language models')
     vscode.dispose()
+  })
+
+  it('shows durations in milliseconds as durations, never as a count: 12000 ms is 12 s, not 12 k', () => {
+    const used = [{ server_name: 'github', call_count: 2, err_count: 0, total_duration_ms: 15955, last_ts: 50 }]
+    const { tab } = harness(routes({ calls: [{ session_id: 's', ts: 1, model: 'm1', input_tokens: 1, output_tokens: 1, duration_ms: 12000, status: 'ok' }],
+      summary: summary({ avg_latency_ms: 15955, p95_latency_ms: 420 }) }, mcp(used, { total_calls: 2 })), { agent: { tool: 'copilot-cli' } })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    expect(stat(host, 'Mean latency')).toBe(fmtMs(15955))
+    expect(stat(host, 'P95 latency')).toBe('420 ms')
+    const cells = bodyRows(host).map(row => row.textContent ?? '').join('\n')
+    expect(cells).toContain(fmtMs(12000))
+    expect(cells).toContain(fmtMs(15955))
+    expect(host.textContent).not.toContain('15,955')
+    expect(host.textContent).not.toMatch(/\b12 k\b/)
+    dispose()
+  })
+
+  it('says how many of all the calls the list holds', () => {
+    expect(listedCalls(200, 1234)).toBe('200 newest of 1,234 calls')
+    expect(listedCalls(3, 3)).toBe('All 3 calls')
+    const { tab } = harness(routes({ calls: [{ session_id: 's', ts: 1, model: 'm1', input_tokens: 1, output_tokens: 1, duration_ms: 5, status: 'ok' }],
+      summary: summary() }, mcp()), { agent: { tool: 'copilot-cli' } })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    expect(host.textContent).toContain('1 newest of 3 calls')
+    dispose()
+  })
+
+  it('shows messages, tokens and cost by model with share bars, each model linking to what it names', () => {
+    const by_model = [
+      { model: 'claude-opus-5-5', msgs: 30, input: 1_200_000, output: 40_000, cache_read: 9_000_000, cache_write: null, cost_usd: 12.5, tokens: 0, cached_share: null },
+      { model: 'claude-haiku-5', msgs: 10, input: 2000, output: 300, cache_read: null, cache_write: null, cost_usd: null, tokens: 0, cached_share: null },
+    ]
+    expect(modelShares(by_model as never, { other: 99 }).map(row => [row.model, row.share])).toEqual([['claude-opus-5-5', 0.75], ['claude-haiku-5', 0.25]])
+    expect(modelShares([], { m1: 3 })).toEqual([{ model: 'm1', msgs: 3, input: null, output: null, cache_read: null, cost_usd: null, share: 1 }])
+    const { tab } = harness(routes({ calls: [], summary: summary() }, mcp()), { agent: { tool: 'claude-code' }, detail: { by_model } as never })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    const list = host.querySelector('[aria-label="Messages by model"]')!
+    const links = Array.from(list.querySelectorAll('a'))
+    expect(links.map(link => link.textContent)).toEqual(['claude-opus-5-5', 'claude-haiku-5'])
+    expect(new URL(links[0].href, 'http://x').searchParams.get('model')).toBe('claude-opus-5-5')
+    expect(Array.from(list.querySelectorAll('meter')).map(meter => meter.getAttribute('value'))).toEqual(['30', '10'])
+    expect(list.textContent).toContain('75%')
+    expect(list.textContent).toContain(`cache read ${fmtN(9_000_000)}`)
+    expect(list.textContent).toContain(fmtUsd(12.5))
+    expect(list.querySelector('small')?.getAttribute('title')).toContain('30 messages of 40 (75%)')
+    expect(host.textContent).toContain("Bar: the model's share of the session's 40 messages.")
+    dispose()
+  })
+
+  it('says how many tools the session used when none came from an MCP server', () => {
+    const tool_totals = ['Bash', 'Read', 'Edit'].map(name => ({ name, mcp_server: null, calls: 4 }))
+    expect(toolsUsed(tool_totals as never)?.text).toBe('3 tools used, 0 from MCP servers')
+    expect(toolsUsed([])).toBeUndefined()
+    const { tab } = harness(routes({ calls: [], summary: summary() }, mcp()), { agent: { tool: 'copilot-cli' }, detail: { tool_totals } as never })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    expect(host.textContent).toContain('3 tools used, 0 from MCP servers')
+    expect(host.textContent).not.toContain('No MCP tool calls recorded')
+    dispose()
   })
 
   it('keeps the session files in Artifacts and links there', () => {
