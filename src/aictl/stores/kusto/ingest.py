@@ -249,7 +249,9 @@ def bound_storage_clients() -> None:
     if getattr(module, "_aictl_bounded", False):
         return
     for name in ("BlobServiceClient", "QueueServiceClient"):
-        setattr(module, name, functools.partial(getattr(module, name), **STORAGE_CLIENT_BOUNDS))
+        create = getattr(module, name, None)
+        if create is not None:  # an SDK version that creates them elsewhere keeps its defaults
+            setattr(module, name, functools.partial(create, **STORAGE_CLIENT_BOUNDS))
     module._aictl_bounded = True
 
 

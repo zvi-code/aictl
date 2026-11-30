@@ -84,6 +84,30 @@ def test_connections_carry_tcp_keepalive():
     assert any(option[2] == C.KEEPALIVE_IDLE_S for option in options)
 
 
+def test_a_keepalive_option_the_system_refuses_is_left_out(monkeypatch):
+    # urllib3 sets the options on every new socket with no guard: a refused one would fail every connection.
+    import socket
+
+    class Trial:
+        def __init__(self, *_args):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def setsockopt(self, _level, _name, value):
+            if value == C.KEEPALIVE_INTERVAL_S:
+                raise OSError(10042, "Unknown protocol option")
+
+    monkeypatch.setattr(socket, "socket", Trial)
+    options = C._keepalive_options()
+    assert (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1) in options
+    assert [option[2] for option in options if option[2] != 1] == [C.KEEPALIVE_IDLE_S, C.KEEPALIVE_COUNT]
+
+
 def test_a_cluster_that_does_not_answer_is_tried_by_one_request_at_a_time(monkeypatch):
     sent = Sent(monkeypatch, lambda: requests.ConnectTimeout("no answer"))
     client = observed()

@@ -608,7 +608,21 @@ def _keepalive_options() -> list[tuple[int, int, int]]:
                         (getattr(socket, "TCP_KEEPCNT", None), KEEPALIVE_COUNT)):
         if name is not None:
             options.append((socket.IPPROTO_TCP, name, value))
-    return options
+    # urllib3 sets these on every new socket with no guard: one option this system refuses (an older
+    # Windows has the name and not the option) would fail every connection to the cluster.
+    try:
+        trial = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        return []
+    accepted = []
+    with trial:
+        for option in options:
+            try:
+                trial.setsockopt(*option)
+            except OSError:
+                continue
+            accepted.append(option)
+    return accepted
 
 
 def _idle_for(conn: Any) -> float:
