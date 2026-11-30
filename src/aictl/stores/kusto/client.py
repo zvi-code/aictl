@@ -510,6 +510,8 @@ class _Reachability:
         self.down_since: float | None = None  # wall clock
         self.last_error: str | None = None
         self.last_error_at: float | None = None
+        # Monotonic time of the last sign of life: a new connection opened, or an answer received.
+        self.reached_at: float | None = None
         self.probing = False
 
     def enter(self) -> bool:
@@ -529,18 +531,37 @@ class _Reachability:
         with self.lock:
             self.probing = False
 
-    def leave(self, probe: bool, error: BaseException | None) -> None:
+    def reached(self) -> None:
+        """A new connection to the host opened: it answers, whatever the request on it waits for.
+
+        A probe that is a long query clears the host as soon as it connects, so the other requests do
+        not fail for as long as it runs.
+        """
+        with self.lock:
+            self.reached_at = time.monotonic()
+            self.down_since = self.last_error = self.last_error_at = None
+
+    def leave(self, probe: bool, error: BaseException | None, started: float | None = None) -> bool:
+        """End one request that began at monotonic *started*: *error* None when it got an answer.
+
+        Return whether a failure counts: one that began before the last sign of life waited on a
+        connection older than it, and says nothing of the host now.
+        """
         with self.lock:
             if probe:
                 self.probing = False
             if error is None:
+                self.reached_at = time.monotonic()
                 self.down_since = self.last_error = self.last_error_at = None
-                return
+                return False
+            if started is not None and self.reached_at is not None and started < self.reached_at:
+                return False
             now = time.time()
             if self.down_since is None:
                 self.down_since = now
                 log.warning("Kusto host %s does not answer: %s", self.host, _brief(error))
             self.last_error, self.last_error_at = _brief(error), now
+            return True
 
 
 def _brief(exc: BaseException) -> str:
@@ -618,6 +639,18 @@ def _fresh_pool_classes() -> dict[str, type]:
                         conn._aictl_idle_since = (time.monotonic(), time.time())
                     super()._put_conn(conn)
 
+                # A connection that opens is a sign of life of the host (through a proxy too: the
+                # proxy answers CONNECT once the host took the connection).
+                def _prepare_proxy(self, conn: Any) -> None:
+                    super()._prepare_proxy(conn)
+                    _reachability(self.host).reached()
+
+                def _validate_conn(self, conn: Any) -> None:
+                    opening = getattr(conn, "is_closed", False)
+                    super()._validate_conn(conn)
+                    if opening and not getattr(conn, "is_closed", True):
+                        _reachability(self.host).reached()
+
             Pool.__name__ = f"Fresh{base.__name__}"
             return Pool
 
@@ -672,12 +705,14 @@ def _bounded_adapter(socket_options: list | None, pool_maxsize: int) -> Any:
 
             state = _reachability(urlsplit(request.url).hostname or "")
             probe = state.enter()
+            started = time.monotonic()
             try:
                 response = super().send(request, stream=stream, timeout=bounded_timeout(timeout), **kwargs)
             except (requests.ConnectionError, requests.Timeout) as exc:
-                self.drop_connections()
-                state.leave(probe, exc)
-                if probe:
+                counted = state.leave(probe, exc, started)
+                if counted:
+                    self.drop_connections()
+                if probe and counted:
                     raise StoreUnreachable(f"{state.host} still does not answer: {_brief(exc)}") from exc
                 raise
             except BaseException:

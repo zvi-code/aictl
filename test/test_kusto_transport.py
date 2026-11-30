@@ -114,6 +114,38 @@ def test_a_failed_probe_says_unreachable_and_an_answer_clears_it(monkeypatch):
     assert C._reachability(HOST).enter() is False  # every request goes again
 
 
+class Connecting:
+    """A urllib3 connection that opens when the pool validates it."""
+
+    is_verified = proxy_is_verified = True
+
+    def __init__(self):
+        self.is_closed = True
+
+    def connect(self):
+        self.is_closed = False
+
+
+def test_a_probe_that_opens_a_connection_lets_the_other_requests_through_at_once():
+    state = C._reachability(HOST)
+    state.leave(False, requests.ConnectTimeout("no answer"))
+    assert state.enter() is True  # the probe: a long query, say
+    with pytest.raises(C.StoreUnreachable):
+        state.enter()
+    pool = C._fresh_pool_classes()["https"](HOST, 443)
+    pool._validate_conn(Connecting())  # the probe's new connection opened
+    assert C.transport_state() is None
+    assert state.enter() is False  # every request goes, while the probe still waits for its answer
+
+
+def test_a_failure_on_a_connection_older_than_a_sign_of_life_does_not_mark_the_host_down():
+    state = C._reachability(HOST)
+    started = time.monotonic() - 90  # sent before a laptop slept, on a connection that died with the network
+    state.reached()  # after the wake, a new connection opened
+    assert state.leave(False, requests.ReadTimeout("no answer"), started) is False
+    assert C.transport_state() is None
+
+
 def test_retrying_does_not_wait_on_an_unreachable_cluster(monkeypatch):
     monkeypatch.setattr(C.time, "sleep", lambda _s: pytest.fail("retrying slept on an unreachable cluster"))
     calls = []
