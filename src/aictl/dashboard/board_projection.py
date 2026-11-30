@@ -267,6 +267,19 @@ class _Call:
     input: str = ""
 
 
+def _loop_candidates(failures: Iterable[tuple], failed_tests: Iterable[tuple]) -> set[str]:
+    """The sessions whose calls are searched for loops: an agent's call (name and target) failed three times, or three
+    of an agent's test runs failed. *failures*: (session, agent, name, target) of each failed call but permission rows;
+    *failed_tests*: (session, agent) of each failed test run."""
+    repeats: dict[tuple, int] = defaultdict(int)
+    for key in failures:
+        repeats[key] += 1
+    failing: dict[tuple, int] = defaultdict(int)
+    for key in failed_tests:
+        failing[key] += 1
+    return {key[0] for key, n in repeats.items() if n >= 3} | {key[0] for key, n in failing.items() if n >= 3}
+
+
 def find_loops(calls: list[_Call]) -> list[dict]:
     """Loops in the ordered calls of one agent.
 
@@ -487,6 +500,10 @@ class _Board:
         # Pending confirmations, one row per call; every confirmation value, counted per session.
         self.confirm_rows: list[tuple] = []
         self.confirm_counts: list[tuple] = []
+        # Set by load(own_loops=True): the confirmation counts are read when first needed (_confirm_counts_of), and
+        # the sessions whose call stream (_load_own_loops) shows a confirmation value need none.
+        self._lazy_confirm_counts = False
+        self._stream_confirms: set[str] = set()
         self.loops: list[dict] = []
         self.status: dict[str, str] = {}
         self.sub_status: dict[tuple[str, str], str] = {}
@@ -500,6 +517,9 @@ class _Board:
         self.unread: dict[str, str] = {}
         # How each shown row was named; rows named by several readers at once keep their own entries.
         self.name_meta: dict[tuple[str, str], dict] = {}
+        # Set for a board that shows only main agents' rows, which count their subagents by status: it reads the
+        # subagents' states (board.agent_states), not what names them (their tasks and spawning calls).
+        self.subagent_states_only = False
         self.use_facts(facts or {})
 
     def use_facts(self, facts: dict[str, set[str]]) -> None:
@@ -523,7 +543,10 @@ class _Board:
             a.n > 0 and a.tool == tool for a in self.tool_agg.values()))
         self.tools_with_confirms = _ToolsWith("confirms", asked, lambda tool: any(
             a.asked > 0 and a.tool == tool for a in self.tool_agg.values()) or any(
-            calls > 0 and self.session_tool.get(sid) == tool for sid, _name, _value, calls, _waits in self.confirm_counts))
+            # A call of a session's stream with a confirmation value is a call its confirmation counts count.
+            self.session_tool.get(sid) == tool for sid in self._stream_confirms) or any(
+            calls > 0 and self.session_tool.get(sid) == tool
+            for sid, _name, _value, calls, _waits in self._confirm_counts_of()))
         self.tools_with_prompts = _ToolsWith("prompts", asked, lambda tool: any(
             n > 0 and row_tool == tool for _sid, _aid, _b, _s, n, row_tool, _project in self.prompt_rows))
 
@@ -601,13 +624,20 @@ class _Board:
     _prefetch_fallback = True
     _reads_confirms = True
 
-    def load(self, counts_only: bool = False, *, charts_only: bool = False, optional: bool = False) -> _Board:
+    def load(self, counts_only: bool = False, *, charts_only: bool = False, optional: bool = False,
+             own_loops: bool = False) -> _Board:
         """Read the window, then apply the filters.
 
         *counts_only* leaves out the test runs, failures and loops: they change a row's
         status, never its tokens, cost, tool calls or prompts. *charts_only* leaves out
         the confirmation rows, and the loops unless a status filter needs them: no chart
         shows them.
+
+        *own_loops*, for the board of one session (an agent detail, which shows rows, not the
+        board's sections): the test runs, failures and confirmation counts are not read. Of them
+        the rows use only the loops, which come from the session's call stream (``_load_own_loops``),
+        and whether the session's tool asks for confirmations, which its call totals show and the
+        confirmation counts decide only when they do not (``_confirm_counts_of``).
 
         *optional* lets the reads of ``_OPTIONAL_READS`` fail alone (``unread``); the
         fields that need a failed read are named by ``unread_fields``. A status filter
@@ -620,6 +650,8 @@ class _Board:
         activity = not counts_only
         loops = activity and (not charts_only or self.f.status != "all")
         confirms = self._reads_confirms and not charts_only
+        own_loops = own_loops and self.only_session is not None and not optional
+        self._lazy_confirm_counts = own_loops and confirms
         reads: list[tuple[str, dict]] = [
             ("requests.cells", {"grid": True}),
             ("tools.agent_totals", {}),
@@ -629,21 +661,27 @@ class _Board:
             reads.append(("usage.sessions", {"without_requests": True}))
         # The failed and the pending calls of one session are read only when its call totals count some.
         counted = {kind: ("tools.activity_rows", {"kind_filter": kind, "limit": ACTIVITY_PAGE_ROWS})
-                   for kind in (*(("failures",) if activity else ()), *(("pending",) if confirms else ()))}
-        if activity:
-            reads.append(("tools.activity_rows", {"kind_filter": "tests", "limit": ACTIVITY_PAGE_ROWS}))
-        if confirms:
-            reads.append(("tools.confirm_counts", {}))
+                   for kind in (*(("failures",) if activity and not own_loops else ()),
+                                *(("pending",) if confirms else ()))}
+        if own_loops:
+            if loops:
+                reads.append(self._own_loops_read())
+        else:
+            if activity:
+                reads.append(("tools.activity_rows", {"kind_filter": "tests", "limit": ACTIVITY_PAGE_ROWS}))
+            if confirms:
+                reads.append(("tools.confirm_counts", {}))
         if self.only_session is None or optional:
             reads += counted.values()
             counted = {}
         self._prefetch(reads)
         if counted:
             self._prefetch_counted(counted)
-        if activity:
+        if activity and not own_loops:
             self._load_tests()
             self._load_failures()
-        _gather(self.conn, [self._load_identity, *([lambda: self._optional("loops", self._load_loops)] if loops else [])])
+        load_loops = self._load_own_loops if own_loops else lambda: self._optional("loops", self._load_loops)
+        _gather(self.conn, [self._load_identity, *([load_loops] if loops else [])])
         if self.f.status != "all" and self.unread.keys() & {"tests", "failures", "loops"}:
             from ..stores.base import StoreError
 
@@ -765,7 +803,8 @@ class _Board:
         keys = self.history.keys(ids)
         sessions, agents = _gather(self.conn, [
             lambda: self.history.read("board.sessions", session_keys=keys),
-            lambda: self.history.read("board.agents", session_keys=keys),
+            (lambda: self.history.read("board.agent_states", session_keys=keys)) if self.subagent_states_only
+            else lambda: self.history.read("board.agents", session_keys=keys),
         ])
         self.meta = {row["session_id"]: row for row in sessions}
         for agent in agents:
@@ -1061,7 +1100,17 @@ class _Board:
         self._load_confirm_counts()
         self._load_pending()
 
+    def _confirm_counts_of(self) -> list[tuple]:
+        """The confirmation counts; a board that reads them only when needed (``load(own_loops=True)``) reads them
+        the first time they are asked for."""
+        if self._lazy_confirm_counts:
+            self._lazy_confirm_counts = False
+            self._load_confirm_counts()
+        return self.confirm_counts
+
     def _load_confirm_counts(self) -> None:
+        if self._lazy_confirm_counts:
+            return
         if "confirm_counts" not in self.unread:
             self.confirm_counts = [
                 (row["session_id"], row["tool_name"], row["confirm"], row["calls"], exact_values(row, "waits", "wait_count"))
@@ -1091,21 +1140,43 @@ class _Board:
             # The loop candidates come from the test runs and failures; without them the loops are unknown.
             self.unread["loops"] = f"Needs the {' and '.join(missing)} read: {self.unread[missing[0]]}"
             return
-        repeats: dict[tuple, int] = defaultdict(int)
-        for sid, aid, name, target, _summary, _ts in self.failure_rows:
-            repeats[(sid, aid, name, target)] += 1
-        candidates = {key[0] for key, n in repeats.items() if n >= 3}
-        failing: dict[tuple[str, str], int] = defaultdict(int)
-        for sid, aid, _ts, _name, _target, is_error, exit_code, _dur in self.test_rows:
-            if _test_failed(is_error, exit_code):
-                failing[(sid, aid)] += 1
-        candidates.update(sid for (sid, _aid), n in failing.items() if n >= 3)
+        candidates = _loop_candidates(
+            ((sid, aid, name, target) for sid, aid, name, target, _summary, _ts in self.failure_rows),
+            ((sid, aid) for sid, aid, _ts, _name, _target, is_error, exit_code, _dur in self.test_rows
+             if _test_failed(is_error, exit_code)))
         if not candidates:
             return
+        self._find_loops(self._history_window("tools.activity_rows", kind_filter="loops", limit=ACTIVITY_PAGE_ROWS,
+                                              session_keys=self.history.keys(candidates)))
+
+    def _own_loops_read(self) -> tuple[str, dict]:
+        """The call stream of the board's one session, as _load_loops and _load_own_loops read it."""
+        return ("tools.activity_rows", {"kind_filter": "loops", "limit": ACTIVITY_PAGE_ROWS,
+                                        "session_keys": self.history.keys([self.only_session])})
+
+    def _load_own_loops(self) -> None:
+        """The loops of the board's one session, as _load_loops finds them, from its call stream alone.
+
+        The stream (kind ``loops``) holds every failing call of the session but permission rows, with the target
+        the failures and the test runs have: the session is a candidate by the same rule, so the test runs and the
+        failures need not be read. Only a permission row is not in the stream; aictl writes it with no error and no
+        exit code (call_facts._write_confirm), so it is no failed test run. The stream's calls with a confirmation
+        value also show that the session's tool reports confirmations (use_facts_when_needed)."""
+        rows = self._history_window("tools.activity_rows", kind_filter="loops", limit=ACTIVITY_PAGE_ROWS,
+                                    session_keys=self.history.keys([self.only_session]))
+        self._stream_confirms = {row["session_id"] for row in rows if row["confirm"]}
+        failed = [row for row in rows if _test_failed(row["is_error"], row["exit_code"])]
+        candidates = _loop_candidates(
+            ((r["session_id"], r["agent_id"], r["tool_name"], r["target"]) for r in failed if r["is_error"] == 1),
+            ((r["session_id"], r["agent_id"]) for r in failed
+             if is_command_tool(r["tool_name"]) and is_test_command(r["target"])))
+        if candidates:
+            self._find_loops(rows)
+
+    def _find_loops(self, rows: Iterable[dict]) -> None:
         streams: dict[tuple[str, str], list[_Call]] = defaultdict(list)
         fields = "session_id agent_id ts tool_name target is_error exit_code input_signature".split()
-        for row in self._history_window("tools.activity_rows", kind_filter="loops", limit=ACTIVITY_PAGE_ROWS,
-                                        session_keys=self.history.keys(candidates)):
+        for row in rows:
             sid, aid, ts, name, target, is_error, exit_code, call_input = (row[k] for k in fields)
             streams[(sid, _agent_key(sid, aid))].append(_Call(ts, name, target or "", is_error, exit_code, call_input or ""))
         for (sid, agent), calls in streams.items():
@@ -1404,12 +1475,18 @@ class _Board:
             return None
         return 0 if self.session_tool.get(sid, "") in self.tools_with_prompts else None
 
-    def _titles(self, keys: Iterable[tuple[str, str]]) -> dict[tuple[str, str], str]:
-        """First prompt of each agent, or the session's label."""
+    def _titles(self, keys: Iterable[tuple[str, str]], *,
+                requested_agent: str | None = None) -> dict[tuple[str, str], str]:
+        """First prompt of each agent, or the session's label.
+
+        *requested_agent*: the keys are one agent of each session, this one (its stored id, "" for the main agent):
+        only its first prompt is read (prompts.agent_title), not every agent's."""
         keys = list(keys)
         if not keys:
             return {}
-        rows = self.history.read("prompts.titles", session_keys=self.history.keys(sid for sid, _ in keys))
+        sessions = self.history.keys(sid for sid, _ in keys)
+        rows = self.history.read("prompts.titles", session_keys=sessions) if requested_agent is None else \
+            self.history.read("prompts.agent_title", session_keys=sessions, requested_agent=requested_agent)
         return self._format_titles(keys, {(r["session_id"], _agent_key(r["session_id"], r["agent_id"])): r["text"] for r in rows})
 
     def agent_kind(self, sid: str, agent: str) -> str:

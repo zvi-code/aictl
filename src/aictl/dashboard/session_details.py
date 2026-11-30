@@ -104,15 +104,18 @@ def _session_filters(history: HistoryScope, sid: str, now: float) -> Any:
 
 def _session_board(db: Any, conn: Any, sid: str, snapshot: Any, now: float,
                    history: HistoryScope, counts_only: bool = False, *, filters: Any = None,
-                   facts_history: HistoryScope | None = None) -> _Board:
+                   facts_history: HistoryScope | None = None, subagent_states_only: bool = False) -> _Board:
     """The board of one session over its whole life, as the agent detail reads it.
 
-    *facts_history*: the scope the store's facts are read and kept for (by default *history*)."""
+    *facts_history*: the scope the store's facts are read and kept for (by default *history*).
+    *subagent_states_only*: only the main agent's row is shown (``_Board.subagent_states_only``)."""
     filters = filters or _session_filters(history, sid, now)
     board = _Board(conn, filters, now, snapshot, only_session=sid, history=history)
+    board.subagent_states_only = subagent_states_only
     # The store's facts are a read of the whole store: only a session whose own rows do not show a kind needs them.
     board.use_facts_when_needed(lambda: _store_facts(str(getattr(db, "_path", "memory")), facts_history or history))
-    return board.load(counts_only=counts_only)
+    # The detail shows rows, not the board's sections: the loops come from the session's call stream alone.
+    return board.load(counts_only=counts_only, own_loops=True)
 
 
 # The fields of the agent detail, and the parts the drawer reads: its header, and each tab the fields it shows, when
@@ -141,6 +144,15 @@ DETAIL_PARTS: dict[str, frozenset[str]] = {
 }
 # The fields that need the session's board: the agent's row and its subagents' rows, its loops and live monitor.
 _BOARD_FIELDS = frozenset({"agent", "subagents", "process", "loop", "resources", "runs"})
+# The fields that name or show other agents of the session: their rows, and the agent that made each call.
+_OTHER_AGENT_FIELDS = frozenset({"subagents", "tool_calls"})
+
+
+def _own_row_only(need: frozenset[str]) -> bool:
+    """True when the fields *need* show the agent's own row and no other agent of its session. Its board then reads
+    one title (the agent's) and, for a main agent, its subagents' states only: the row counts them by status. A
+    session of 700 subagents otherwise ships every subagent's first prompt and spawning call to name rows not shown."""
+    return not need & _OTHER_AGENT_FIELDS
 
 
 def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, requested_agent: str,
@@ -151,10 +163,12 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
     Each must be the read the code below makes with the same parameters, or it is read again on its own:
     test_one_open_reads_each_view_it_shows_once counts the queries of one open. A read the code makes only
     for some sessions is not here (each part costs the cluster whether it is used or not): the pending
-    confirmations (only when the counts show one), the loop calls (only after three repeated failures), the
-    ended turns (only for a quiet session) and the usage of a session without request rows (only when no
-    request shows a model). Such a session reads them on their own."""
+    confirmations (only when the counts show one), the confirmation counts (only when the call totals do not
+    show that the session's tool asks for confirmations), the ended turns (only for a quiet session) and the
+    usage of a session without request rows (only when no request shows a model). Such a session reads them
+    on their own."""
     node, raw = history.split(sid)
+    own_row = _own_row_only(need)
     window = {"sid": sid, "since": filters.since, "until": filters.until} if filters else {}
     own = {"session_keys": history.keys([sid])}
     detail = {"sid": sid, "requested_agent": requested_agent}
@@ -180,13 +194,13 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
           (board, "prompts.series", history.params(grid=filters.grid, **window)),
           (board, "usage.sessions", history.params(without_requests=True, **window)),
           (board, "usage.sessions", history.params(**window)),
-          *((board, "tools.activity_rows", history.params(kind_filter=kind, limit=ACTIVITY_PAGE_ROWS, **window))
-            for kind in ("tests", "failures")),
-          (board, "tools.confirm_counts", history.params(**window)),
+          # The session's call stream, which its loops come from (_Board._load_own_loops).
+          (board, "tools.activity_rows", history.params(kind_filter="loops", limit=ACTIVITY_PAGE_ROWS, **own, **window)),
           (board, "board.sessions", history.params(**own)),
-          (board, "board.agents", history.params(**own)),
+          (board, "board.agent_states" if own_row and root else "board.agents", history.params(**own)),
           (board, "tools.activity", history.params(since=filters.since, until=filters.until, grid=filters.grid, **own)),
-          (board, "prompts.titles", history.params(**own))) if filters else ()),
+          (board, "prompts.agent_title", history.params(requested_agent=requested_agent, **own)) if own_row
+          else (board, "prompts.titles", history.params(**own))) if filters else ()),
         # The commits of a session stored under its own id (_agent_git, session_commits).
         (("git",), "sessions.commit_counts", history.params(**own)),
         (("git",), "sessions.commits", history.params(sid=sid)),
@@ -245,6 +259,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
 
     # The board covers the session's whole life: only a part that shows a board field reads its first activity.
     uses_board = bool(need & _BOARD_FIELDS)
+    own_row = _own_row_only(need)
     filters = _session_filters(history, sid, now) if uses_board else None
     base = history
     # The reads below are of this session only: they are read ahead in one query, and the reads of *history*
@@ -283,11 +298,16 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     ]) as reads:
         board, titles, activity = None, {}, {}
         if uses_board:
-            board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history, filters=filters, facts_history=base)
+            board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history, filters=filters, facts_history=base,
+                                   subagent_states_only=own_row and root)
             if sid not in board.scope:
                 return 404, {"error": "No such agent"}
             keys = [(sid, a) for a in {sid, *board.agents_by_root.get(sid, ())}]
-            activity, titles = _gather(_CLUSTER_READS, [lambda: board._activity_for(keys), lambda: board._titles(keys)])
+            # Only the agent's own row is shown: only its title and its line are made.
+            keys = [key for key in keys if key == (sid, agent)] if own_row else keys
+            activity, titles = _gather(_CLUSTER_READS, [
+                lambda: board._activity_for(keys),
+                lambda: board._titles(keys, requested_agent=requested_agent if own_row else None)])
         (otel_facts, page, by_model, turns, test_rows, context_facts, error_rows, tool_totals, write_summary,
          lm_by_extension, api_error_rows, session, skills, memory_rows, checkpoint_rows, config_rows) = (
             reads.result(i) for i in range(16))

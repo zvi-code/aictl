@@ -1,0 +1,41 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', session_keys:dynamic, row_limit:long
+);
+// The 'agent' rows of board.agents with what a subagent's status needs (subagents.subagent_status), for a main
+// agent's row alone: its subagents are counted by status, not shown. No task, no spawn rows and no call target:
+// those name a subagent, and their text is the costly part of board.agents. Keep the rows, the keys and the newest
+// call in step with board.agents.
+// An agent id is unique only within its session: every key, join and dedup of agents includes session_id.
+// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
+let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
+// tool_invocations_current holds the current row of each key per hour of its time (event_hour); the hours one
+// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
+let tool_invocations_current_rows = tool_invocations_current;
+let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
+        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+    | where not(coalesce(_deleted, false))
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
+let calls = tool_invocations_secs
+    | where all_nodes or node_id == requested_node
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | where not(tool_name startswith_cs 'permission:')
+    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
+    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
+    | where not(coalesce(column_ifexists('_deleted', false), false));
+let last_calls = calls
+    | where isnotempty(agent_id)
+    | summarize arg_max(ts, tool_name, fact_key, output_bytes, duration_ms, is_error, ['project']) by node_id, session_id, agent_id
+    | project node_id, session_id, agent_id, last_call_ts=ts, last_call_name=tool_name,
+        last_call_open=isnull(output_bytes) and coalesce(duration_ms, 0.0) <= 0 and is_error == 0;
+agents_secs
+| where all_nodes or node_id == requested_node
+| summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
+| where not(coalesce(column_ifexists('_deleted', false), false))
+| where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+| summarize arg_max(_v, *) by node_id, session_id, agent_id
+| join kind=leftouter last_calls on node_id, session_id, agent_id
+| project node_id, agent_id, session_id, row_kind='agent', model, started_at, ended_at, completed,
+    agent_status=tostring(column_ifexists('status', '')), last_call_ts, last_call_name, last_call_open
+| order by node_id asc, session_id asc, agent_id asc
+| take row_limit

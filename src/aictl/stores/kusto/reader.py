@@ -132,6 +132,10 @@ _VIEWS = {
         "parent_tool_use_id resolved_model agent_status last_call_ts last_call_name last_call_target last_call_open "
         "agent_type spawn_model spawn_prompt spawned_by spawn_tool_use_id",
     ),
+    "board.agent_states": (
+        "all_nodes requested_node session_keys",
+        f"{_BOARD_ID} row_kind model started_at ended_at completed agent_status last_call_ts last_call_name last_call_open",
+    ),
     "requests.ended": ("all_nodes requested_node session_keys", "node_id session_id"),
     "tools.activity": (f"{_WINDOW} session_keys", f"{_BOARD_ID} g calls"),
     "tools.series": (
@@ -167,6 +171,7 @@ _VIEWS = {
     ),
     "skills.window": (f"{_TIME} session_keys after_row", f"{_BOARD_ID} name ts"),
     "prompts.titles": ("all_nodes requested_node session_keys", f"{_BOARD_ID} text"),
+    "prompts.agent_title": ("all_nodes requested_node session_keys requested_agent", f"{_BOARD_ID} text"),
     "board.search_hits": (f"{_TIME} session_keys search_text extended", "node_id session_id"),
     "thinking.blocks": (
         "all_nodes requested_node requested_session call_ts call_agent block_key keep_text text_floor",
@@ -673,7 +678,8 @@ _SESSION_KEYED_TABLES = (
     "session_loaded_files", "session_usage",
 )
 _SESSION_VIEWS = (
-    "board.agents", "files.changes", "memory.changes", "prompts.series", "prompts.titles", "prompts.turns",
+    "board.agent_states", "board.agents", "files.changes", "memory.changes", "prompts.agent_title", "prompts.series",
+    "prompts.titles", "prompts.turns",
     "requests.cells", "requests.ended", "requests.errors", "requests.models", "sequence.context", "sequence.otel",
     "skills.agents", "tools.activity", "tools.activity_rows", "tools.agent_totals", "tools.confirm_counts",
     "tools.detail", "tools.totals", "usage.sessions",
@@ -684,7 +690,7 @@ _READS_ONLY_ITS_SESSIONS: dict[str, frozenset[str]] = {
     **{f"{table}_current": frozenset(_SESSION_VIEWS)
        for table in ("requests", "tool_invocations", "session_prompts", "skill_uses", "file_write_events")},
     "tool_invocations_text": frozenset({"board.agents", "tools.activity_rows", "tools.detail"}),
-    "agents": frozenset({"board.agents", "skills.agents"}),
+    "agents": frozenset({"board.agent_states", "board.agents", "skills.agents"}),
     "agents_text": frozenset({"board.agents"}),
     "context_events": frozenset({"checkpoints.session", "sequence.context", "sessions.config"}),
     "session_context_items": frozenset({"sequence.context"}),

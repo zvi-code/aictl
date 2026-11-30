@@ -1976,9 +1976,10 @@ EXPECTED_DETAIL_READ_AHEAD: dict[str, int] = {
     "requests.errors": 1, "requests.models": 1, "sequence.context": 1, "sequence.otel": 1,
     "sessions.commit_counts": 1, "sessions.commits": 1, "sessions.config": 1, "sessions.lookup": 1,
     "skills.agents": 1, "tools.activity": 1,
-    # The test runs and the failed calls of the board.
-    "tools.activity_rows": 2,
-    "tools.agent_totals": 1, "tools.confirm_counts": 1,
+    # The session's call stream, which its loops come from (_Board._load_own_loops): not its test runs, failures and
+    # confirmation counts, which only the board's sections show.
+    "tools.activity_rows": 1,
+    "tools.agent_totals": 1,
     # The call list, and the agent's test runs and failures of every time (a call stamped after the open too).
     "tools.detail": 3,
     "tools.totals": 1,
@@ -2032,6 +2033,95 @@ class TestDetailParts:
 
     def test_an_unknown_part_is_refused(self, db):
         assert agent_detail(db, "done", None, NOW, part="everything") == (400, {"error": "Unknown detail part: everything"})
+
+    def test_the_header_reads_the_agent_s_own_row_only(self, db, monkeypatch):
+        """The header, and every part that shows no other agent of the session, reads the agent's own title and its
+        subagents' states, not every subagent's first prompt and spawning call. The loops come from the session's
+        call stream, so the test runs, the failures and the confirmation counts are not read. A Claude Code session
+        of 31,000 calls and 722 subagents took 11 s to read its header; those reads were 7 s of it."""
+        reader = db.history_store.reader
+        given: list[tuple[str, str | None]] = []
+        read_ahead = session_details.read_ahead
+
+        def ahead(history, parts):
+            given.extend((view, params.get("kind_filter")) for view, params in parts)
+            return read_ahead(history, parts)
+
+        monkeypatch.setattr(session_details, "read_ahead", ahead)
+        for part in ("header", "processes", "errors"):
+            given.clear()
+            before = {row["view"]: row["queries"] for row in reader.view_timings()}
+            assert agent_detail(db, "done", None, NOW, part=part)[0] == 200
+            reads = {row["view"]: row["queries"] - before.get(row["view"], 0) for row in reader.view_timings()}
+            assert {view: n for view, n in reads.items() if n} == {
+                "agents.resolve": 1, "sessions.first_activity": 1, "session.bundle": 1}, part
+            board = sorted(read for read in given if read[0] not in ("tools.detail", "tools.totals", "requests.errors",
+                                                                     "sequence.otel", "events.lm_usage"))
+            assert board == [
+                ("board.agent_states", None), ("board.sessions", None), ("prompts.agent_title", None),
+                ("prompts.series", None), ("requests.cells", None), ("tools.activity", None),
+                ("tools.activity_rows", "loops"), ("tools.agent_totals", None),
+                ("usage.sessions", None), ("usage.sessions", None)], part
+        # A subagent's row names it by its spawning call and its newest call's target: it reads board.agents.
+        given.clear()
+        assert agent_detail(db, "sub-1", None, NOW, part="header")[0] == 200
+        assert ("board.agents", None) in given and ("prompts.agent_title", None) in given
+        # A part that shows the subagents, or names the agent of each call, reads them all.
+        for part in ("team", "tools"):
+            given.clear()
+            assert agent_detail(db, "done", None, NOW, part=part)[0] == 200
+            assert ("board.agents", None) in given and ("prompts.titles", None) in given, part
+
+    @pytest.mark.parametrize("sid", ["done", "looper", "waiter", "vsc", "usage"])
+    def test_a_session_s_own_loops_are_the_board_s(self, db, sid):
+        """The detail finds a session's loops from its call stream alone (_Board._load_own_loops); the board searches
+        the sessions its test runs and failures name. Both give the same loops, statuses and rows, here with a test
+        run that fails by its exit code alone after each edit, and permission rows that fail."""
+        t = NOW - 2 * DAY + 100
+        for k in range(3):
+            _call(db, t + 3 * k, "done", "claude-code", "/p/alpha", "Edit", "src/a.py", duration=50)
+            _call(db, t + 3 * k + 1, "done", "claude-code", "/p/alpha", "Bash", "pytest test/x", exit_code=1)
+            _call(db, t + 3 * k + 2, "done", "claude-code", "/p/alpha", "permission:shell", "pytest test/x", is_error=1,
+                  confirm="denied")
+        history = HistoryScope.local(db)
+        filters = session_details._session_filters(history, sid, NOW)
+        boards = []
+        for own in (False, True):
+            board = board_projection._Board(None, filters, NOW, None, only_session=sid, history=history)
+            board.use_facts_when_needed(lambda: {})
+            boards.append(board.load(own_loops=own))
+        old, new = boards
+        assert new.loops == old.loops
+        assert (new.status, new.sub_status, new.sub_lifecycle) == (old.status, old.sub_status, old.sub_lifecycle)
+
+        def rows(board):
+            return [board._agent_row(sid, a, "", [0] * board_filters.SPARK_POINTS)
+                    for a in sorted(board.agents_by_root.get(sid, ()))]
+
+        assert rows(new) == rows(old)
+        assert bool(new.loops) == (sid in ("done", "looper"))
+
+    def test_a_session_whose_calls_a_rule_let_through_reports_confirmations(self, kusto_store):
+        """A call a rule let through has the confirmation "auto": its session's tool reports confirmations, so the
+        row counts 0 asked, not unknown. The detail knows it from the call totals (a person asked), else from a call of
+        its stream (an edit, a failure), else from the confirmation counts, which it then reads on their own."""
+        store = kusto_store
+        reader = store.history_store.reader
+        for sid, name in (("auto-edit", "Edit"), ("auto-read", "Read")):
+            _request(store, NOW - DAY, sid, "claude-code", "/p", SONNET, i=1)
+            _prompt(store, NOW - DAY, sid, "claude-code", "/p", text="Go")
+            # The stream holds the first call of each agent: a call before it keeps the read out of the stream.
+            _call(store, NOW - DAY + 1, sid, "claude-code", "/p", "Glob", "*.py")
+            _call(store, NOW - DAY + 2, sid, "claude-code", "/p", name, "a.py", confirm="auto")
+        for sid, counts_read in (("auto-edit", 0), ("auto-read", 1)):
+            board_projection._facts_memo.clear()
+            before = {row["view"]: row["queries"] for row in reader.view_timings()}
+            row = agent_detail(store, sid, None, NOW, part="header")[1]["agent"]
+            reads = {row["view"]: row["queries"] - before.get(row["view"], 0) for row in reader.view_timings()}
+            assert (row["confirms_asked"], row["confirms_denied"]) == (0, 0)
+            assert (_agent(_board(store), sid)["confirms_asked"], _agent(_board(store), sid)["confirms_denied"]) == (0, 0)
+            assert reads.get("tools.confirm_counts", 0) == counts_read, sid
+            assert not reads.get("board.activity_facts"), sid
 
 
 class TestDetails:
