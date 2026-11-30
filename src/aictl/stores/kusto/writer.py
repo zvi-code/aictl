@@ -25,6 +25,8 @@ from .tables import TABLES, IngestionMode, Table
 log = logging.getLogger(__name__)
 _BATCH_BYTES = 900_000  # Fits one request on all three ingestion backends.
 _BATCH_ROWS = 1000
+# How long ``pace`` holds a producer for a crowded queue to drain before it says the store does not keep up.
+PACE_WAIT_S = 30.0
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,10 @@ class KustoWriter:
         self._queues: dict[str, _Queue] = {}
         self._closed = False
         self._lock = threading.Lock()
+        # Notified whenever a batch was sent or failed: ``pace`` waits on it, never on the network.
+        self._sent = threading.Condition(self._lock)
+        # True while a thread of its own flushes this writer (orchestrator.run_history_loop).
+        self.sender_running = False
         self._flush_lock = threading.Lock()
 
     def append(self, table: str, rows: Iterable[Row]) -> None:
@@ -253,22 +259,44 @@ class KustoWriter:
             queue.size -= queue.rows.popleft().size
             queue.dropped += 1
 
-    def pace(self) -> None:
-        """Flush queued rows when a table reaches half its budget; fail if it stays crowded."""
+    def _crowded(self, queue: _Queue) -> bool:
+        return len(queue.rows) * 2 >= self._max_rows or queue.size * 2 >= self._max_bytes
+
+    def pace(self, wait: float = PACE_WAIT_S) -> None:
+        """Hold the producer while a table's queue is at half its budget; fail if it stays crowded.
+
+        With a sender thread (``sender_running``, set by ``orchestrator.run_history_loop``) this only
+        waits for that thread, up to *wait* seconds, and sends nothing itself. A producer that flushed
+        here (the session reader does, through ``ToolCalls.record`` and ``SessionFacts.write``) waited
+        behind the sender's lock and then for each crowded table's own store calls and retries: while
+        the cluster did not answer, the history read stopped for as long as those calls took.
+        """
         if not self._capture or self._ingester is None:
             return
-        with self._lock:
-            crowded = any(
-                len(q.rows) * 2 >= self._max_rows or q.size * 2 >= self._max_bytes
-                for q in self._queues.values()
-            )
-        if not crowded:
+        if not self.sender_running:
+            with self._lock:
+                crowded = any(self._crowded(q) for q in self._queues.values())
+            if crowded:
+                self.flush()
+            with self._lock:
+                for q in self._queues.values():
+                    if self._crowded(q) and q.error:
+                        raise StoreError(q.error)
             return
-        self.flush()
-        with self._lock:
-            for q in self._queues.values():
-                if (len(q.rows) * 2 >= self._max_rows or q.size * 2 >= self._max_bytes) and q.error:
-                    raise StoreError(q.error)
+        deadline = time.monotonic() + wait
+        with self._sent:
+            while True:
+                crowded = [(name, q) for name, q in self._queues.items() if self._crowded(q)]
+                if not crowded:
+                    return
+                for name, q in crowded:
+                    if q.error:
+                        raise StoreError(f"{name}: {q.error}")
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise StoreError("the store does not take rows as fast as they come: "
+                                     f"{', '.join(name for name, _ in crowded)} at half the queue budget")
+                self._sent.wait(left)
 
     def flush(self) -> None:
         """Submit rows queued at entry. Keep failed batches for the next flush."""
@@ -327,6 +355,7 @@ class KustoWriter:
                     queue.rows.extendleft(reversed(batch))
                     queue.size += size
                     self._fit(queue)
+                    self._sent.notify_all()
                 log.warning("Kusto ingestion into %s failed: %s", name, exc)
                 return
             with self._lock:
@@ -337,6 +366,7 @@ class KustoWriter:
                 if sent:
                     queue.last_sent_at = time.time()
                 queue.error = None
+                self._sent.notify_all()
             if batch[-1] is tail:
                 return
 

@@ -565,6 +565,11 @@ class FactBuffer:
             self.flush(retry=False)
 
     def flush(self, *, retry: bool = True) -> None:
+        if not len(self) and retry:
+            # Nothing waits here: a tool row refused by the writer's pacing is kept in the writer's own
+            # queue. The reader stopped for that error; it was never cleared and the reader stopped at
+            # the start of every poll from then on, its files left part read.
+            self.write_error = None
         if not len(self) or (self.write_error is not None and not retry):
             return
         self._take_marked()

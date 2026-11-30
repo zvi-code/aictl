@@ -1407,6 +1407,9 @@ def run_history_loop(stop, writer, store, *, interval: float = 1.0) -> None:
              ("collection status", store.collection_status.save))
     state: dict = {"last_success_at": None, "last_error": None, "last_error_at": None, "failed_passes": 0}
     store.history_loop = state
+    # Producers that pace themselves (KustoWriter.pace) now wait for this thread instead of sending.
+    if hasattr(writer, "sender_running"):
+        writer.sender_running = True
     logged: dict[str, tuple[str, float]] = {}
     while not stop.wait(interval):
         errors = []
@@ -1426,6 +1429,8 @@ def run_history_loop(stop, writer, store, *, interval: float = 1.0) -> None:
             state.update(last_error="; ".join(errors), last_error_at=now, failed_passes=state["failed_passes"] + 1)
         else:
             state["last_success_at"] = now
+    if hasattr(writer, "sender_running"):
+        writer.sender_running = False
 
 
 class SnapshotStore:
