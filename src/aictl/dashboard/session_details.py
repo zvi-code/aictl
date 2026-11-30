@@ -135,7 +135,7 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
         ("tools.detail", history.params(limit=MAX_DETAIL_ROWS, query_mode="errors", **detail)),
         ("requests.models", history.params(**detail)),
         ("prompts.turns", history.params(limit=MAX_DETAIL_ROWS, **detail)),
-        ("sequence.context", history.params(sid=sid)),
+        ("sequence.context", history.params(sid=sid, requested_agent=requested_agent)),
         ("tools.totals", history.params(**detail)),
         ("requests.errors", history.params(limit=MAX_DETAIL_ROWS, **detail)),
         ("sessions.lookup", history.params(sid=sid, session_fragment=_raw_session_uuid(raw) or "", limit=1)),
@@ -217,7 +217,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         lambda: _agent_models(history, sid, requested_agent, root, now),
         lambda: _agent_turns(history, sid, requested_agent),
         lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope),
-        lambda: typed_rows(history.read("sequence.context", sid=sid)),
+        lambda: typed_rows(history.read("sequence.context", sid=sid, requested_agent=requested_agent)),
         lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS, page=True, query_mode="errors", **detail_scope),
         # The call list is capped, so the figures per tool come from all calls.
         lambda: _tool_totals(history.read("tools.totals", **detail_scope)),
@@ -908,46 +908,35 @@ def _agent_context(conn: Any, sid: str, agent: str, root: bool, *,
     (calls, first, last, peak) for the main agent and for each subagent of the session.
     """
     selected = "" if root else (raw_agent or agent)
-    sizes = [
-        row
-        for row in ([r[1:-1] for r in facts.get("call", []) if r[0] == selected])
-        if row[0]
-    ]
-    if not sizes:
+    # The store sends one summary row per agent, the shown agent's curve and its calls since its last compaction.
+    summaries = {row[0]: row for row in facts.get("calls", [])}
+    own = summaries.get(selected)
+    if own is None:
         return None
-    values = [row[0] for row in sizes]
-    step = max(1, len(values) // _CONTEXT_POINTS)
-
-    def newest(index: int) -> int | None:
-        return next((row[index] for row in reversed(sizes) if row[index] is not None), None)
-
-    limit = newest(2)
-    body_sizes = [row[3] for row in sizes if row[3] is not None]
+    (_a, calls, first, last, peak, drops, tool_tokens, limit, body_last, body_peak, available, last_ts, last_tool,
+     last_model, last_tool_tokens) = own
+    points = sorted(facts.get("series", []))
+    step = points[0][2] if points else 1
     events = [r[1:] for r in facts.get("compaction", []) if r[0] == selected]
     split = None
     if root:
         split = next(iter(reversed(facts.get("split", []))), None)
     by_agent = None
     if root:
-        per_agent: dict[str, list[int]] = {}
-        groups = [(r[0], r[1]) for r in facts.get("call", [])]
-        for agent_id, size in groups:
-            if size:
-                per_agent.setdefault(agent_id or "", []).append(size)
         parts = identity_parts(sid)
         by_agent = [
             # address: how a link opens that agent, with its session (an agent id alone is not unique).
             {"agent_id": a, "address": _agent_key(sid, identity(parts[0], a) if parts and a else a),
-             "calls": len(v), "first": v[0], "last": v[-1], "peak": max(v)}
-            for a, v in sorted(per_agent.items())
+             "calls": row[1], "first": row[2], "last": row[3], "peak": row[4]}
+            for a, row in sorted(summaries.items())
         ]
     result = {
-        "tool_tokens": newest(1),
+        "tool_tokens": tool_tokens,
         "prompt_limit": limit,
-        "limit_share": values[-1] / limit if limit else None,
-        "request_bytes_last": body_sizes[-1] if body_sizes else None,
-        "request_bytes_peak": max(body_sizes) if body_sizes else None,
-        "available_tools": newest(4),
+        "limit_share": last / limit if limit else None,
+        "request_bytes_last": body_last,
+        "request_bytes_peak": body_peak,
+        "available_tools": available,
         "compactions": [
             {
                 "ts": ts,
@@ -961,22 +950,22 @@ def _agent_context(conn: Any, sid: str, agent: str, root: bool, *,
             for ts, tool, trigger, before, after, took in events
         ],
         "split": dict(zip(("ts", "current", "system", "conversation", "tools"), split)) if split else None,
-        "calls": len(values),
-        "first": values[0],
-        "last": values[-1],
-        "peak": max(values),
-        "drops": sum(1 for before, after in zip(values, values[1:]) if after < before / 2),
+        "calls": calls,
+        "first": first,
+        "last": last,
+        "peak": peak,
+        "drops": drops,
         # The highest context of each run of `step` calls: a sample of every step-th call could miss the peak and
         # the fall of a compaction. `series_step` lets the chart name the calls a point stands for.
-        "series": [max(values[i:i + step]) for i in range(0, len(values), step)][:_CONTEXT_POINTS + 1],
+        "series": [size for _point, size, _step in points],
         "series_step": step,
     }
     if by_agent is not None:
         result["by_agent"] = by_agent
     breakdown = _context_breakdown(
         conn, raw_sid or sid, raw_agent or agent, root, facts=facts,
-        tool=str(sizes[-1][6] or ""), at_ts=float(sizes[-1][5] or 0.0), total=values[-1],
-        limit=limit, tool_tokens=sizes[-1][1], split=result["split"], model=str(sizes[-1][7] or ""),
+        tool=str(last_tool or ""), at_ts=float(last_ts or 0.0), total=last,
+        limit=limit, tool_tokens=last_tool_tokens, split=result["split"], model=str(last_model or ""),
         keep_text=keep_text,
     )
     if breakdown is not None:

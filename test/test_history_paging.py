@@ -41,7 +41,8 @@ def _context(seed):
             seed("session_prompts", project=project, node_id=node, session_id=SID, ts=TIE, dedup_key="u", text="hi")
             seed("session_loaded_files", project=project, node_id=node, session_id=SID, ts=TIE, path="/AGENTS.md",
                  how="instructions")
-    return {"call": 4, "compaction": 4, "item": 4, "tool": 4, "prompt": 4, "loaded": 4}
+    # The main agent's calls also come as one summary row and a curve of one point a call.
+    return {"call": 4, "calls": 1, "series": 4, "compaction": 4, "item": 4, "tool": 4, "prompt": 4, "loaded": 4}
 
 
 def _skills(seed):

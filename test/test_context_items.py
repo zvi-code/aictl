@@ -80,8 +80,34 @@ def _context_facts(db, sid, until=float("inf")):
     }
 
 
+def _with_summaries(facts: dict, selected: str) -> dict:
+    """The rows sequence.context makes of the calls: one summary per agent and the shown agent's curve."""
+    by_agent: dict[str, list[tuple]] = {}
+    for row in facts["call"]:
+        if row[1]:
+            by_agent.setdefault(row[0] or "", []).append(row)
+
+    def newest(rows, index):
+        return next((r[index] for r in reversed(rows) if r[index] is not None), None)
+
+    calls = []
+    for agent, rows in by_agent.items():
+        sizes = [r[1] for r in rows]
+        bodies = [r[4] for r in rows if r[4] is not None]
+        last = rows[-1]
+        calls.append((agent, len(rows), sizes[0], sizes[-1], max(sizes),
+                      sum(1 for before, after in zip(sizes, sizes[1:]) if after < before / 2),
+                      newest(rows, 2), newest(rows, 3), bodies[-1] if bodies else None, max(bodies) if bodies else None,
+                      newest(rows, 5), last[6], last[7], last[8], last[2]))
+    own = [r[1] for r in by_agent.get(selected, [])]
+    step = max(1, len(own) // 200)
+    series = [(i // step, max(own[i:i + step]), step) for i in range(0, len(own), step)][:201]
+    return {**facts, "calls": calls, "series": series}
+
+
 def _agent_context(db, sid, agent, root):
-    return session_details._agent_context(None, sid, agent, root, facts=_context_facts(db, sid))
+    facts = _with_summaries(_context_facts(db, sid), "" if root else agent)
+    return session_details._agent_context(None, sid, agent, root, facts=facts)
 
 
 def attachment(ago: float, att: dict, **extra) -> dict:

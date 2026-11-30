@@ -2734,17 +2734,30 @@ class TestAgentSkillsAndContext:
         ctx = session_details._agent_context(db, "ctx", "ctx", True, facts=facts)
         assert (ctx["first"], ctx["last"], ctx["peak"], ctx["calls"], ctx["drops"]) == (1000, 2000, 9000, 4, 1)
 
-    def test_the_sampled_context_keeps_the_peak_of_each_run_of_calls(self, db, monkeypatch):
+    def test_the_sampled_context_keeps_the_peak_of_each_run_of_calls(self, db):
         """A long agent's curve is sampled; every step-th call missed a peak between samples (the chart showed a lower
-        peak than the figure above it, and could miss a compaction's fall)."""
+        peak than the figure above it, and could miss a compaction's fall). The store sends the curve, a summary per
+        agent and the calls since the last compaction, not every call: a session of 31,000 calls sent 194,000 rows."""
         from aictl.dashboard.projections.history import typed_rows
 
         self._seed(db)
-        monkeypatch.setattr(session_details, "_CONTEXT_POINTS", 1)
-        facts = typed_rows(board_projection.HistoryScope.local(db).read("sequence.context", sid="ctx"))
-        ctx = session_details._agent_context(db, "ctx", "ctx", True, facts=facts)
-        # The main agent's calls are 1000, 5000, 9000, 2000: one point for the four, at their highest.
-        assert (ctx["series"], ctx["series_step"], ctx["peak"]) == ([9000], 4, 9000)
+        # 400 calls of "long": 2 calls a point; call 4 (the second of point 1) is the peak. A compaction before
+        # the last ten calls: the split of the last request is measured from those ten only.
+        for i in range(400):
+            size = 900_000 if i == 3 else 1000 + i
+            db.insert("requests", ts=2000.0 + i, session_id="ctx", agent_id="long", tool="claude-code",
+                      dedup_key=f"l{i:03d}", model="m", input_tokens=10, cache_read_tokens=size - 10)
+        db.insert("context_events", ts=2389.5, session_id="ctx", agent_id="long", tool="claude-code", kind="compaction",
+                  trigger="auto", before_tokens=1389, after_tokens=200, duration_ms=5000)
+        history = board_projection.HistoryScope.local(db)
+        rows = history.read("sequence.context", sid="ctx", requested_agent="long")
+        facts = typed_rows(rows)
+        ctx = session_details._agent_context(db, "ctx", "long", False, facts=facts)
+        assert (len(ctx["series"]), ctx["series_step"], ctx["series"][1], ctx["peak"], ctx["calls"]) == (200, 2, 900_000, 900_000, 400)
+        assert (ctx["first"], ctx["last"], ctx["drops"]) == (1000, 1399, 1)
+        # One summary row per agent (the main agent, "kid", "long"), 200 points and the ten calls since the compaction.
+        assert {kind: len(facts.get(kind, [])) for kind in ("calls", "series", "call")} == {"calls": 3, "series": 200, "call": 10}
+        assert len(rows) < 400
 
     def test_context_by_agent_summarises_the_main_agent_and_each_subagent(self, db):
         from aictl.dashboard.projections.history import typed_rows

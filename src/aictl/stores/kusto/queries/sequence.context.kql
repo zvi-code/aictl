@@ -1,5 +1,5 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_session:string,
-    since:real=0.0, until:real=1.0e20, after_row:string='', row_limit:long);
+    requested_agent:string='', since:real=0.0, until:real=1.0e20, after_row:string='', row_limit:long);
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
 // requests_current holds the current row of each key per hour of its time (event_hour); the hours one
@@ -54,31 +54,77 @@ let context_items_expanded = (items:(['project']:string,node_id:string,session_i
                 removed=item_removed
             | project-away list_node,list_key,list_ref,item_*)
 };
+// The model calls of the session, in the order the detail reads them, numbered per agent.
+let calls = materialize(requests_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
+    | summarize arg_max(_v, *) by ['project'],node_id,key
+    | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until and is_error == 0
+    | extend size=input_tokens+cache_read_tokens+cache_creation_tokens
+    | where size != 0
+    | project ['project'],node_id,key,ts,agent_id,size,tool_tokens,max_prompt_tokens,request_bytes,available_tools,tool,model,
+        output_tokens
+    | order by agent_id asc, ts asc nulls first, key asc, node_id asc, ['project'] asc
+    | extend n=row_number(1, prev(agent_id) != agent_id), before=iff(prev(agent_id) == agent_id, prev(size), long(null)));
+// The agent whose context the detail shows ('' is the main agent): its compactions, its last call and the calls since the
+// last compaction before it. A main agent's tool results and prompts may be stored under the session's id.
+let own_compactions = context_events_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
+    | summarize arg_max(_v, *) by ['project'],node_id,key
+    | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until and kind == 'compaction'
+        and agent_id == requested_agent;
+let own_last = toscalar(calls | where agent_id == requested_agent | summarize max(ts));
+let own_cut = toscalar(own_compactions | where ts <= own_last | summarize max(ts));
+let own_segment = calls | where agent_id == requested_agent and (isnull(own_cut) or ts > own_cut);
+let own_count = toscalar(calls | where agent_id == requested_agent | count);
+let own_step = max_of(1, own_count / 200);
+let segment = union own_segment,
+    (calls | where agent_id == requested_agent and ts == own_last and toscalar(own_segment | count) == 0);
+let segment_from = toscalar(segment | summarize min(ts));
+let own_agents = iff(isempty(requested_agent), pack_array('', requested_session), pack_array(requested_agent));
 union
-    (requests_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
-        | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-        | summarize arg_max(_v, *) by ['project'],node_id,key
-        | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until and is_error == 0
-        | extend size=input_tokens+cache_read_tokens+cache_creation_tokens
-        | where size != 0
-        | project row_type='call',['project'],node_id,ts,key,values=pack_array(agent_id,size,tool_tokens,max_prompt_tokens,request_bytes,available_tools,ts,tool,model,output_tokens)),
+    // Per agent: its calls, first, last and peak context, the falls by more than half, the newest value reported of
+    // each figure, and its last call. A summary, so a session of any length sends one row per agent.
+    (calls
+        | summarize calls=count(), (n1, first_size)=arg_min(n, size), (n2, last_size, last_ts, last_tool, last_model,
+            last_tool_tokens)=arg_max(n, size, ts, tool, model, tool_tokens), peak=max(size),
+            drops=countif(isnotnull(before) and todouble(size) < todouble(before) / 2),
+            (n3, tool_tokens)=arg_max(iff(isnotnull(tool_tokens), n, long(-1)), tool_tokens),
+            (n4, max_prompt_tokens)=arg_max(iff(isnotnull(max_prompt_tokens), n, long(-1)), max_prompt_tokens),
+            (n5, available_tools)=arg_max(iff(isnotnull(available_tools), n, long(-1)), available_tools),
+            (n6, request_bytes_last)=arg_max(iff(isnotnull(request_bytes), n, long(-1)), request_bytes),
+            request_bytes_peak=max(request_bytes)
+          by agent_id
+        | project row_type='calls',['project']='',node_id='',ts=last_ts,key=agent_id,values=pack_array(agent_id,calls,
+            first_size,last_size,peak,drops,tool_tokens,max_prompt_tokens,request_bytes_last,request_bytes_peak,
+            available_tools,last_ts,last_tool,last_model,last_tool_tokens)),
+    // The shown agent's curve: the highest context of each run of `own_step` calls, at most 201 points.
+    (calls | where agent_id == requested_agent
+        | summarize size=max(size) by point=(n - 1) / own_step
+        | where point <= 200
+        | project row_type='series',['project']='',node_id='',ts=real(null),key=tostring(point),values=pack_array(point,size,own_step)),
+    // The shown agent's calls since its last compaction: what the split of its last request is measured from.
+    (segment
+        | project row_type='call',['project'],node_id,ts,key,values=pack_array(agent_id,size,tool_tokens,max_prompt_tokens,
+            request_bytes,available_tools,ts,tool,model,output_tokens)),
     (context_events_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
         | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
         | summarize arg_max(_v, *) by ['project'],node_id,key
         | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until and kind in ('compaction','split')
         | project row_type=kind,['project'],node_id,ts,key,values=iff(kind=='split',pack_array(ts,current_tokens,system_tokens,conversation_tokens,tool_tokens),
             pack_array(agent_id,ts,tool,trigger,before_tokens,after_tokens,duration_ms))),
-    (session_context_items_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    (session_context_items_secs | where session_id == requested_session and (all_nodes or node_id == requested_node) and agent_id in (own_agents)
         | invoke context_items_expanded()
         | summarize arg_max(_v, *) by ['project'],node_id,session_id,agent_id,kind,name
         | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until
         | project row_type='item',['project'],node_id,ts,key=strcat(agent_id,':',kind,':',name),values=pack_array(agent_id,kind,name,path,tokens,removed,ts,chars)),
     (tool_invocations_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
+        | where agent_id in (own_agents) and ts >= segment_from
         | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
         | summarize arg_max(_v, *) by ['project'],node_id,key
         | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until
         | project row_type='tool',['project'],node_id,ts,key,values=pack_array(agent_id,ts,tool_name,output_bytes)),
     (session_prompts_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
+        | where agent_id in (own_agents) and ts >= segment_from
         | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
         | summarize arg_max(_v, *) by ['project'],node_id,key
         | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until

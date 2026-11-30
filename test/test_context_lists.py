@@ -218,8 +218,10 @@ def _plain(row):
     return data
 
 
-def _read(kusto_tape, store):
-    rows = kusto_tape.reader(store).read("sequence.context", {"requested_session": SID, "limit": 1000}).rows
+def _read(kusto_tape, store, agent=""):
+    """The items the context view gives the detail of one agent ("" the main agent)."""
+    rows = kusto_tape.reader(store).read("sequence.context", {"requested_session": SID, "requested_agent": agent,
+                                                               "limit": 1000}).rows
     return sorted(tuple(r["values"]) for r in rows if r["row_type"] == "item")
 
 
@@ -232,12 +234,12 @@ def test_the_context_view_reads_pointers_as_the_items_they_stand_for(kusto_tape)
         db.write(CallFacts(context_items=write))
     assert len(after.rows["session_context_items"]) < len(before.rows["session_context_items"])
     assert after.rows["context_lists"]
-    old, new = _read(kusto_tape, before), _read(kusto_tape, after)
-    assert old and new == old
-    # The breakdown built on them is the same at every time, resets included.
+    # The breakdown built on them is the same at every time, resets included, for each agent's own read.
     as_facts = lambda rows: {"item": sorted(rows, key=lambda r: r[6])}  # noqa: E731
-    for at in (105.0, 115.0, 250.0, 280.0, 350.0, 500.0):
-        for agent, root in (("", True), ("agent-a", False), ("agent-b", False)):
+    for agent, root in (("", True), ("agent-a", False), ("agent-b", False)):
+        old, new = _read(kusto_tape, before, agent), _read(kusto_tape, after, agent)
+        assert old and new == old
+        for at in (105.0, 115.0, 250.0, 280.0, 350.0, 500.0):
             assert _context_item_rows(None, SID, agent, root, at, facts=as_facts(new)) == _context_item_rows(
                 None, SID, agent, root, at, facts=as_facts(old))
 
@@ -248,7 +250,7 @@ def test_old_rows_and_pointers_of_one_agent_read_together(kusto_tape):
     plain.append("session_context_items", [_plain(r) for r in tools(100.0, "agent-a")])  # written before the change
     db = facts(VersionedWriter(store, versions))
     db.write(CallFacts(context_items=[item("Read", 200.0, "agent-a", tokens=99)]))
-    by_name = {v[2]: v for v in _read(kusto_tape, store)}
+    by_name = {v[2]: v for v in _read(kusto_tape, store, "agent-a")}
     assert sorted(by_name) == sorted(TOOLS)
     assert (by_name["Read"][4], by_name["Read"][6]) == (99, 200.0)
     assert (by_name["Edit"][4], by_name["Edit"][6]) == (11, 100.0)

@@ -268,7 +268,7 @@ _VIEWS = {
     ),
     "sequence.evidence_counts": ("all_nodes requested_node requested_session", "step_kind steps"),
     "sequence.otel": (f"{_TIME} requested_session after_row", "row_type values"),
-    "sequence.context": (f"{_TIME} requested_session after_row", "row_type values"),
+    "sequence.context": (f"{_TIME} requested_session requested_agent after_row", "row_type values"),
     "files.changes": (
         f"{_TIME} requested_session session_keys restrict_sessions requested_paths",
         "node_id path project_path session_id edits sessions added removed last_ts tool",
