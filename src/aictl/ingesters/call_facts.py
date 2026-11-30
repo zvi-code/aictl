@@ -2457,7 +2457,7 @@ class CopilotFacts:
             self.buffer.add_context_item(_context_item_row(self.sid, agent_id, ts, item, "copilot-cli", self.cwd))
 
     def _custom_agent(self, data: dict, ts: float, agent_id: str) -> None:
-        path = loaded_files.custom_agent_file(self._root(), str(data.get("agentName") or ""))
+        path = loaded_files.custom_agent_file(self._root(), str(data.get("agentName") or ""), self.cwd)
         if path:
             self._loaded(path, loaded_files.CUSTOM_AGENT, ts, agent_id)
 

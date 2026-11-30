@@ -76,6 +76,8 @@ def _skill_reach(row: dict, git_state: str) -> str:
         return f"Anyone who installs the plugin {row['owner']} for the project {row['install_project']}, and only in that project."
     if row["scope"] == "plugin":
         return f"Anyone who installs the plugin {row['owner']}, in every project."
+    if row["scope"] == "builtin":
+        return f"Everyone who runs {row['owner']}: the skill ships with it."
     if row["scope"] == "custom":
         return f"Only sessions on this machine that have this folder in {row['owner']}."
     if git_state == "tracked":

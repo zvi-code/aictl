@@ -449,6 +449,26 @@ def copilot_global_dir() -> Path:
     return _env_dir("COPILOT_HOME") or _app_dir(".copilot", dot=".copilot", win_env="USERPROFILE")
 
 
+def copilot_cache_dir(env: dict[str, str] | None = None) -> Path:
+    """Copilot CLI's cache folder: marketplaces, auto-update packages and their built-in skills.
+
+    ``COPILOT_CACHE_HOME`` moves it; ``COPILOT_HOME`` does not. Otherwise ``~/Library/Caches/copilot``
+    on macOS, ``%LOCALAPPDATA%/copilot`` on Windows, ``$XDG_CACHE_HOME/copilot`` or ``~/.cache/copilot``
+    on Linux (the Copilot CLI configuration-directory reference).
+    """
+    env = os.environ if env is None else env
+    raw = (env.get("COPILOT_CACHE_HOME") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    if IS_WINDOWS:
+        local = (env.get("LOCALAPPDATA") or "").strip()
+        return (Path(local) if local else Path.home() / "AppData" / "Local") / "copilot"
+    if IS_MACOS:
+        return Path.home() / "Library" / "Caches" / "copilot"
+    xdg = (env.get("XDG_CACHE_HOME") or "").strip()
+    return (Path(xdg) if xdg else Path.home() / ".cache") / "copilot"
+
+
 # ── VS Code ──────────────────────────────────────────────────────
 
 

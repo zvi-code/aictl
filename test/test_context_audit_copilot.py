@@ -504,6 +504,45 @@ def test_skill_locations_follow_the_documented_folders(tmp_path, monkeypatch):
     assert "comes first" in rows[f"project:{tmp_path / 'mono'}"]["note"]
 
 
+def test_skill_locations_find_the_skills_that_ship_with_the_cli(tmp_path, monkeypatch):
+    """The CLI lists its built-in skills (github-pr-media, pr-stack, ...) from the newest package its
+    auto-update put in <cache>/pkg/<platform>/<version>/builtin-skills, last in its order."""
+    from aictl.dashboard.artifact_details import _skill_reach
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    cache = tmp_path / "cache"
+    for version in ("1.0.9-2", "1.0.10-1", "1.0.10-0"):
+        _skill_file(cache / "pkg" / "darwin-arm64" / version / "builtin-skills", "pr-stack")
+    project = tmp_path / "proj"
+    _skill_file(project / ".github" / "skills", "pr-stack")
+    rows = ca.skill_locations("pr-stack", [str(project)], {"COPILOT_CACHE_HOME": str(cache)})
+    assert [r["scope"] for r in rows] == ["project", "builtin"]
+    builtin = rows[1]
+    assert builtin["path"] == str(cache / "pkg" / "darwin-arm64" / "1.0.10-1" / "builtin-skills" / "pr-stack" / "SKILL.md")
+    assert builtin["owner"] == "Copilot CLI 1.0.10-1" and builtin["tools"] == ["copilot-cli"]
+    assert "comes first" in builtin["note"]
+    assert _skill_reach(builtin, "") == "Everyone who runs Copilot CLI 1.0.10-1: the skill ships with it."
+    # COPILOT_HOME does not move the cache; with no package there, no built-in skill is claimed.
+    assert ca.skill_locations("pr-stack", [], {"COPILOT_HOME": str(cache)}) == []
+
+
+def test_copilot_cache_dir_follows_the_platform(tmp_path, monkeypatch):
+    from aictl import platforms
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    assert platforms.copilot_cache_dir({"COPILOT_CACHE_HOME": str(tmp_path / "c")}) == tmp_path / "c"
+    monkeypatch.setattr(platforms, "IS_WINDOWS", True)
+    assert platforms.copilot_cache_dir({"LOCALAPPDATA": str(tmp_path / "L")}) == tmp_path / "L" / "copilot"
+    monkeypatch.setattr(platforms, "IS_WINDOWS", False)
+    monkeypatch.setattr(platforms, "IS_MACOS", True)
+    assert platforms.copilot_cache_dir({}) == tmp_path / "Library" / "Caches" / "copilot"
+    monkeypatch.setattr(platforms, "IS_MACOS", False)
+    assert platforms.copilot_cache_dir({"XDG_CACHE_HOME": str(tmp_path / "x")}) == tmp_path / "x" / "copilot"
+    assert platforms.copilot_cache_dir({}) == tmp_path / ".cache" / "copilot"
+
+
 def test_skill_settings_that_stop_loading_are_reported(tmp_path, monkeypatch):
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))

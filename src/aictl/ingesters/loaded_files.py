@@ -7,8 +7,8 @@ AGENTS.md it loaded, ``nested_memory`` a CLAUDE.md of a subfolder, and
 ``invoked_skills`` the SKILL.md of each skill used. Copilot CLI writes
 ``skill.invoked`` with the SKILL.md path and ``subagent.selected`` with the name
 of a custom agent. Its ``system.message`` holds the text of the instruction files
-it loaded, without their paths: a candidate file of the repository counts as
-loaded when at least half of its first lines occur in that text. The text is
+it loaded, without their paths: a candidate file of the repository or of the
+user counts as loaded when at least half of its first lines occur in that text. The text is
 matched when it is read and never kept.
 """
 
@@ -59,11 +59,8 @@ def claude_attachment(attachment: object) -> list[tuple[str, str, str]]:
     return out
 
 
-def custom_agent_file(git_root: str, name: str) -> str:
-    """``<git root>/.github/agents/<name>.agent.md``, or a file there whose name matches in any case."""
-    if not git_root or not name:
-        return ""
-    folder = Path(git_root) / ".github" / "agents"
+def _agent_in(folder: Path, name: str) -> str:
+    """``<name>.agent.md`` in *folder*, else ``<name>.agent.md`` or ``<name>.md`` in any case."""
     exact = f"{name}.agent.md"
     wanted = {exact.lower(), f"{name}.md".lower()}
     found = ""
@@ -79,20 +76,114 @@ def custom_agent_file(git_root: str, name: str) -> str:
     return found
 
 
+def _project_walk(cwd: str, git_root: str) -> list[Path]:
+    """The working folder, then each parent up to the Git root; only the folder outside a repository."""
+    if not cwd:
+        return [Path(git_root)] if git_root else []
+    folder = Path(cwd)
+    if not git_root:
+        return [folder]
+    root = Path(git_root)
+    out = [folder]
+    if folder == root or root not in folder.parents:
+        return out if folder == root else [folder, root]
+    for parent in folder.parents:
+        out.append(parent)
+        if parent == root:
+            break
+    return out
+
+
+def _plugin_agent_file(plugin: str, agent: str) -> str:
+    """``<plugin>/agents/<agent>.agent.md`` (or ``.md``) of an installed Copilot plugin named *plugin*."""
+    from ..context_audit import _copilot_plugin_roots
+    from ..platforms import copilot_global_dir
+
+    for installed, root in _copilot_plugin_roots(copilot_global_dir()):
+        if installed.lower() == plugin.lower() or root.name.lower() == plugin.lower():
+            found = _agent_in(root / "agents", agent)
+            if found:
+                return found
+    return ""
+
+
+def custom_agent_file(git_root: str, name: str, cwd: str = "") -> str:
+    """The file of a Copilot CLI custom agent, in the CLI's own order; "" when none is on this disk.
+
+    The CLI reference: ``~/.copilot/agents``, then ``.github/agents`` from the working folder up to
+    the Git root (the deepest first), then ``.claude/agents`` the same way. A plugin's agent is named
+    ``<plugin>:<agent>`` and lives in ``<plugin>/agents``. The agent's ID is its file name.
+    """
+    if not name:
+        return ""
+    plugin, sep, agent = name.partition(":")
+    if sep:
+        return _plugin_agent_file(plugin, agent) if plugin and agent else ""
+    from ..platforms import copilot_global_dir
+
+    walk = _project_walk(cwd, git_root)
+    folders = [copilot_global_dir() / "agents"]
+    folders += [d / ".github" / "agents" for d in walk] + [d / ".claude" / "agents" for d in walk]
+    for folder in folders:
+        found = _agent_in(folder, name)
+        if found:
+            return found
+    return ""
+
+
+_USER_INSTRUCTION_MAX = 200
+
+
+def user_instruction_files() -> list[str]:
+    """The user's own Copilot CLI instruction files, which every session of this user loads.
+
+    ``~/.copilot/copilot-instructions.md``, ``~/.copilot/instructions/**/*.instructions.md`` and the
+    folders of ``COPILOT_CUSTOM_INSTRUCTIONS_DIRS``. The variable is read from aictl's own environment;
+    a session started with another value is not seen.
+    """
+    from ..platforms import copilot_global_dir
+
+    home = copilot_global_dir()
+    found = [home / "copilot-instructions.md", *_bounded(home / "instructions", "**/*.instructions.md")]
+    for entry in (os.environ.get("COPILOT_CUSTOM_INSTRUCTIONS_DIRS") or "").split(","):
+        if entry.strip():
+            base = Path(entry.strip()).expanduser()
+            found += [base / "AGENTS.md", base / "copilot-instructions.md", base / ".github" / "copilot-instructions.md",
+                      *_bounded(base, "**/*.instructions.md")]
+    out: list[str] = []
+    for path in found:
+        text = str(path)
+        if text not in out and path.is_file():
+            out.append(text)
+    return out
+
+
+def _bounded(folder: Path, pattern: str) -> list[Path]:
+    out: list[Path] = []
+    try:
+        for path in folder.glob(pattern):
+            out.append(path)
+            if len(out) >= _USER_INSTRUCTION_MAX:
+                break
+    except OSError:
+        return []
+    return sorted(out)
+
+
 def candidate_files(git_root: str, extra: list[str] | tuple[str, ...] = ()) -> list[str]:
-    """Instruction files of a repository that Copilot can put in its system prompt."""
+    """Instruction files that Copilot can put in its system prompt: the repository's, then the user's."""
     out: list[str] = []
     if git_root:
         root = Path(git_root)
-        for rel in (".github/copilot-instructions.md", "AGENTS.md", "CLAUDE.md"):
+        for rel in (".github/copilot-instructions.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"):
             if (root / rel).is_file():
                 out.append(str(root / rel))
-        for pattern in (".github/instructions/**/*.instructions.md", ".github/agents/*.agent.md"):
+        for pattern in (".github/instructions/**/*.instructions.md", ".claude/rules/**/*.md", ".github/agents/*.agent.md"):
             try:
                 out += sorted(str(p) for p in root.glob(pattern) if p.is_file())
             except OSError:
                 continue
-    for path in extra:
+    for path in [*extra, *user_instruction_files()]:
         if path not in out and os.path.isfile(path):
             out.append(path)
     return out

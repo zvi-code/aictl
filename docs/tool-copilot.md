@@ -167,7 +167,11 @@ worktrees, workspaces, sessions), `workspaces/`, `chats/<date>/`, `open-sessions
 (lock and websocket port), plus `~/Library/Application Support/com.github.githubapp/` and the runtime in
 `~/Library/Caches/github-copilot-sdk/cli/copilot-sdk-runtime-<ver>/copilot-runtime --server --stdio`.
 `~/.copilot/installed-plugins/<marketplace>/<plugin>/` holds plugins (also MCP scripts run by `node`).
-`~/Library/Caches/copilot/` holds managed-settings, marketplaces, mcp-tools and `pkg/`.
+`~/Library/Caches/copilot/` holds managed-settings, marketplaces, mcp-tools and `pkg/`; the CLI runs the newest
+`pkg/<platform>/<version>/`, whose `builtin-skills/` are the skills that ship with it (github-pr-media, pr-stack, ...).
+`COPILOT_CACHE_HOME` moves this folder, `COPILOT_HOME` does not (Windows `%LOCALAPPDATA%\copilot`, Linux
+`$XDG_CACHE_HOME/copilot`). A custom agent is found in `~/.copilot/agents`, then `.github/agents` and `.claude/agents`
+from the working folder up to the Git root, then `<plugin>/agents` for a `<plugin>:<agent>` name.
 `~/.copilot/session-store.db` and `session-state/<uuid>/` remain the CLI's session stores.
 
 VS Code Copilot Chat (`globalStorage/github.copilot-chat/`): `session-store.db`,

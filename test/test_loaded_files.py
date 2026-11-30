@@ -122,6 +122,58 @@ class TestCopilotRules:
         assert custom_agent_file(str(repo), "missing") == ""
         assert custom_agent_file("", "intake") == ""
 
+    def test_custom_agent_follows_the_cli_lookup_order(self, tmp_path, monkeypatch):
+        """User agents first, then .github/agents and .claude/agents from the working folder up to the Git
+        root, deepest first; a <plugin>:<agent> name is the agents folder of that installed plugin."""
+        home = tmp_path / "copilot-home"
+        monkeypatch.setenv("COPILOT_HOME", str(home))
+        repo = _repo(tmp_path)
+        work = repo / "pkg" / "sub"
+        for folder, file in (
+            (home / "agents", "mine.agent.md"),
+            (repo / ".github" / "agents", "mine.agent.md"),
+            (repo / ".github" / "agents", "shared.agent.md"),
+            (repo / "pkg" / ".github" / "agents", "shared.agent.md"),
+            (repo / ".claude" / "agents", "claude-only.md"),
+            (tmp_path / ".github" / "agents", "outside.agent.md"),
+            (home / "installed-plugins" / "market" / "toolkit" / "agents", "planner.md"),
+        ):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / file).write_text("x\n")
+        assert custom_agent_file(str(repo), "mine", str(work)) == str(home / "agents" / "mine.agent.md")
+        assert custom_agent_file(str(repo), "shared", str(work)) == str(repo / "pkg" / ".github" / "agents" / "shared.agent.md")
+        assert custom_agent_file(str(repo), "claude-only", str(work)) == str(repo / ".claude" / "agents" / "claude-only.md")
+        # Above the Git root is not searched.
+        assert custom_agent_file(str(repo), "outside", str(work)) == ""
+        plugin_agent = home / "installed-plugins" / "market" / "toolkit" / "agents" / "planner.md"
+        assert custom_agent_file(str(repo), "toolkit:planner", str(work)) == str(plugin_agent)
+        assert custom_agent_file(str(repo), "other:planner", str(work)) == ""
+        # Outside a repository, only the working folder itself.
+        loose = tmp_path / "loose"
+        (loose / ".github" / "agents").mkdir(parents=True)
+        (loose / ".github" / "agents" / "solo.agent.md").write_text("x\n")
+        assert custom_agent_file("", "solo", str(loose)) == str(loose / ".github" / "agents" / "solo.agent.md")
+
+    def test_user_instruction_files_are_named_in_the_system_prompt(self, tmp_path, monkeypatch):
+        """~/.copilot/copilot-instructions.md, ~/.copilot/instructions and COPILOT_CUSTOM_INSTRUCTIONS_DIRS
+        are loaded in every session; their text in the system prompt is named by its file."""
+        from aictl.ingesters import context_items
+
+        home = tmp_path / "copilot-home"
+        extra_dir = tmp_path / "team-rules"
+        monkeypatch.setenv("COPILOT_HOME", str(home))
+        monkeypatch.setenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", str(extra_dir))
+        user_file = home / "copilot-instructions.md"
+        scoped = home / "instructions" / "py.instructions.md"
+        team = extra_dir / "AGENTS.md"
+        for path, prefix in ((user_file, "user"), (scoped, "scoped"), (team, "team")):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("\n".join(_lines(prefix, 6)) + "\n")
+        content = "".join(f"<custom_instruction>\n{chr(10).join(_lines(p, 6))}\n</custom_instruction>\n"
+                          for p in ("user", "scoped", "team"))
+        named = {item.name for item in context_items.copilot_system_prompt(content, "") if item.kind == "instruction_file"}
+        assert named == {str(user_file), str(scoped), str(team)}
+
     def test_half_of_the_lines_rule(self, tmp_path):
         repo = _repo(tmp_path)
         instructions = repo / ".github" / "copilot-instructions.md"

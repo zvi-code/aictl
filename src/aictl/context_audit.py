@@ -36,7 +36,15 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .platforms import IS_WINDOWS, claude_global_dir, config_dir, copilot_global_dir, run_bounded, vscode_user_dir
+from .platforms import (
+    IS_WINDOWS,
+    claude_global_dir,
+    config_dir,
+    copilot_cache_dir,
+    copilot_global_dir,
+    run_bounded,
+    vscode_user_dir,
+)
 from .secret_mask import SECRET_VALUE_RE, URL_CRED_RE, redact
 from .tools import PRUNE_DIRS, _expand_home, _params_to_glob, get_registry
 from .utils import estimate_tokens_from_size
@@ -1361,6 +1369,28 @@ _USER_SKILL_FOLDERS = (
 _MAX_PARENT_FOLDERS = 8
 
 
+def _version_key(text: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", text))
+
+
+def copilot_builtin_skills(env: dict[str, str] | None = None) -> tuple[str, Path] | None:
+    """(version, folder) of the skills that ship with the Copilot CLI, or None.
+
+    The CLI runs the newest package its auto-update put in ``<cache>/pkg/<platform>/<version>/``, whose
+    ``builtin-skills`` folder holds them. A CLI that never updated itself runs its installed package,
+    which is not looked for here.
+    """
+    env = dict(os.environ) if env is None else env
+    found: list[tuple[tuple[int, ...], str, Path]] = []
+    for folder in glob.glob(str(copilot_cache_dir(env) / "pkg" / "*" / "*" / "builtin-skills")):
+        version = Path(folder).parent.name
+        found.append((_version_key(version), version, Path(folder)))
+    if not found:
+        return None
+    _key, version, folder = max(found)
+    return version, folder
+
+
 def _copilot_skill_settings(home: Path, projects: Iterable[str]) -> tuple[list[str], set[str], list[str]]:
     """``skillDirectories``, ``disabledSkills`` and ``ignoredSkillsLocations`` from the settings files."""
     files = [home / "settings.json"]
@@ -1459,6 +1489,11 @@ def skill_locations(name: str, projects: Iterable[str], env: dict[str, str] | No
             add(Path(_expand_home(folder.strip())), "custom", _COPILOT_TERMINAL_TOOLS, "COPILOT_SKILLS_DIRS")
     for folder in extra:
         add(Path(_expand_home(folder)), "custom", _COPILOT_TERMINAL_TOOLS, "skillDirectories")
+    # Last in the CLI's order: the skills that ship with it (github-pr-media, customize-cloud-agent, ...).
+    builtin = copilot_builtin_skills(env)
+    if builtin is not None:
+        version, folder = builtin
+        add(folder, "builtin", ("copilot-cli",), f"Copilot CLI {version}")
     rows = list(found.values())
     _mark_later_copies(rows)
     return rows
