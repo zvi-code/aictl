@@ -25,8 +25,8 @@ from .tables import TABLES, IngestionMode, Table
 log = logging.getLogger(__name__)
 _BATCH_BYTES = 900_000  # Fits one request on all three ingestion backends.
 _BATCH_ROWS = 1000
-# How long ``pace`` holds a producer for a crowded queue to drain before it says the store does not keep up.
-PACE_WAIT_S = 30.0
+# How long ``pace`` holds a producer while the sender sends no batch, before it says the store does not keep up.
+PACE_WAIT_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -155,6 +155,7 @@ class KustoWriter:
         self._lock = threading.Lock()
         # Notified whenever a batch was sent or failed: ``pace`` waits on it, never on the network.
         self._sent = threading.Condition(self._lock)
+        self._batches_sent = 0
         # True while a thread of its own flushes this writer (orchestrator.run_history_loop).
         self.sender_running = False
         self._flush_lock = threading.Lock()
@@ -266,10 +267,11 @@ class KustoWriter:
         """Hold the producer while a table's queue is at half its budget; fail if it stays crowded.
 
         With a sender thread (``sender_running``, set by ``orchestrator.run_history_loop``) this only
-        waits for that thread, up to *wait* seconds, and sends nothing itself. A producer that flushed
-        here (the session reader does, through ``ToolCalls.record`` and ``SessionFacts.write``) waited
-        behind the sender's lock and then for each crowded table's own store calls and retries: while
-        the cluster did not answer, the history read stopped for as long as those calls took.
+        waits for that thread and sends nothing itself: as long as it sends a batch every *wait*
+        seconds, and until a crowded table's send fails again. A producer that flushed here (the
+        session reader does, through ``ToolCalls.record`` and ``SessionFacts.write``) waited behind
+        the sender's lock and then for each crowded table's own store calls and retries: while the
+        cluster did not answer, the history read stopped for as long as those calls took.
         """
         if not self._capture or self._ingester is None:
             return
@@ -285,18 +287,25 @@ class KustoWriter:
             return
         deadline = time.monotonic() + wait
         with self._sent:
+            # A table that failed before this wait is sent again by the next pass: its error says
+            # nothing of now (after an outage it is left until the sender reaches that table).
+            failures = {name: q.failures for name, q in self._queues.items()}
             while True:
                 crowded = [(name, q) for name, q in self._queues.items() if self._crowded(q)]
                 if not crowded:
                     return
                 for name, q in crowded:
-                    if q.error:
+                    if q.error and q.failures != failures.get(name, 0):
                         raise StoreError(f"{name}: {q.error}")
                 left = deadline - time.monotonic()
                 if left <= 0:
                     raise StoreError("the store does not take rows as fast as they come: "
-                                     f"{', '.join(name for name, _ in crowded)} at half the queue budget")
+                                     f"{', '.join(f'{name} ({q.error})' if q.error else name for name, q in crowded)}"
+                                     " at half the queue budget")
+                batches = self._batches_sent
                 self._sent.wait(left)
+                if self._batches_sent != batches:
+                    deadline = time.monotonic() + wait  # the sender is draining: keep waiting
 
     def flush(self) -> None:
         """Submit rows queued at entry. Keep failed batches for the next flush."""
@@ -366,6 +375,7 @@ class KustoWriter:
                 if sent:
                     queue.last_sent_at = time.time()
                 queue.error = None
+                self._batches_sent += 1
                 self._sent.notify_all()
             if batch[-1] is tail:
                 return

@@ -34,6 +34,21 @@ def event(n):
     return {"ts": 1_800_000_000.0 + n, "kind": "x", "project": "", "source_key": f"k{n}"}
 
 
+def sender_pass_while_waiting(writer):
+    """Stand in for the history-writer thread: one pass of it each time pace() waits."""
+    lock = writer._lock
+
+    def wait(_timeout=None):
+        lock.release()
+        try:
+            writer.flush()
+        finally:
+            lock.acquire()
+        return True
+
+    writer._sent.wait = wait
+
+
 def test_pace_sends_nothing_from_the_producer_while_a_sender_thread_runs(monkeypatch):
     monkeypatch.setattr(C.time, "sleep", lambda _s: None)
     ingester = Unreachable()
@@ -44,9 +59,33 @@ def test_pace_sends_nothing_from_the_producer_while_a_sender_thread_runs(monkeyp
     sent_by_sender = ingester.attempts
     # The session reader paces itself after each tool row: it must not wait on the network itself.
     with pytest.raises(StoreError, match="events"):
-        writer.pace()
+        writer.pace(wait=0)
     assert ingester.attempts == sent_by_sender
     assert writer.health()["tables"]["events"]["queue_depth"] == 2
+
+
+def test_pace_stops_once_the_sender_fails_again(monkeypatch):
+    monkeypatch.setattr(C.time, "sleep", lambda _s: None)
+    ingester = Unreachable()
+    writer = KustoWriter(ingester, node_id="n1", max_rows=4)
+    writer.sender_running = True
+    writer.append("events", [event(1), event(2)])
+    writer.flush()  # failed before the producer came: the next pass may well succeed
+    sender_pass_while_waiting(writer)
+    with pytest.raises(StoreError, match="events: "):
+        writer.pace()
+    assert ingester.attempts == 2  # one more pass of the sender, none of the producer
+
+
+def test_pace_waits_while_the_sender_drains_the_queue(monkeypatch):
+    sent = []
+    writer = KustoWriter(SimpleNamespace(ingest_lines=lambda table, lines: sent.append(len(lines))),
+                         node_id="n1", max_rows=4)
+    writer.sender_running = True
+    writer.append("events", [event(1), event(2)])
+    sender_pass_while_waiting(writer)
+    writer.pace()
+    assert sent == [2]
 
 
 def test_pace_says_the_store_does_not_keep_up_when_the_queue_does_not_drain():
