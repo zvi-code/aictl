@@ -669,78 +669,79 @@ def bounded_timeout(timeout: Any) -> tuple[float, float]:
     return connect, read
 
 
-def _bounded_adapter(socket_options: list | None, pool_maxsize: int) -> Any:
+def _guard_adapter(adapter: Any, socket_options: list | None) -> None:
+    """Bound every wait of one SDK HTTP adapter, in place, and close its pool when the network failed under it.
+
+    In place, not a new adapter mounted over it: a test or another library that patched the
+    adapter's ``send`` keeps its patch, under the bounds.
+    """
     import requests
 
-    class BoundedAdapter(requests.adapters.HTTPAdapter):
-        """Bounds every wait of one request and drops the pool when the network failed under it."""
+    classes = _fresh_pool_classes()
+    if socket_options is not None:
+        adapter.socket_options = socket_options  # the SDK's adapter passes these to every new pool
+    adapter.init_poolmanager(adapter._pool_connections, adapter._pool_maxsize, block=adapter._pool_block,
+                             **({"socket_options": socket_options} if socket_options is not None else {}))
+    adapter.poolmanager.pool_classes_by_scheme = classes
+    proxy_manager_for, send = adapter.proxy_manager_for, adapter.send
 
-        def __init__(self) -> None:
-            self.socket_options = socket_options
-            super().__init__(pool_maxsize=pool_maxsize)
+    def bounded_proxy_manager_for(proxy: str, **proxy_kwargs: Any) -> Any:
+        fresh = proxy not in adapter.proxy_manager
+        if fresh and socket_options is not None:
+            proxy_kwargs.setdefault("socket_options", socket_options)
+        manager = proxy_manager_for(proxy, **proxy_kwargs)
+        if fresh:
+            manager.pool_classes_by_scheme = classes
+        return manager
 
-        def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
-            if self.socket_options is not None:
-                kwargs["socket_options"] = self.socket_options
-            super().init_poolmanager(*args, **kwargs)
-            self.poolmanager.pool_classes_by_scheme = _fresh_pool_classes()
+    def drop_connections() -> None:
+        """Close every pooled connection: after one failed, the others went through the same network."""
+        adapter.poolmanager.clear()
+        for manager in list(adapter.proxy_manager.values()):
+            manager.clear()
 
-        def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
-            fresh = proxy not in self.proxy_manager
-            if fresh and self.socket_options is not None:
-                proxy_kwargs.setdefault("socket_options", self.socket_options)
-            manager = super().proxy_manager_for(proxy, **proxy_kwargs)
-            if fresh:
-                manager.pool_classes_by_scheme = _fresh_pool_classes()
-            return manager
+    def bounded_send(request: Any, stream: bool = False, timeout: Any = None, **kwargs: Any) -> Any:
+        from urllib.parse import urlsplit
 
-        def drop_connections(self) -> None:
-            """Close every pooled connection: after one failed, the others went through the same network."""
-            self.poolmanager.clear()
-            for manager in list(self.proxy_manager.values()):
-                manager.clear()
+        state = _reachability(urlsplit(request.url).hostname or "")
+        probe = state.enter()
+        started = time.monotonic()
+        try:
+            response = send(request, stream=stream, timeout=bounded_timeout(timeout), **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            counted = state.leave(probe, exc, started)
+            if counted:
+                drop_connections()
+            if probe and counted:
+                raise StoreUnreachable(f"{state.host} still does not answer: {_brief(exc)}") from exc
+            raise
+        except BaseException:
+            if probe:
+                state.release()
+            raise
+        state.leave(probe, None)
+        return response
 
-        def send(self, request: Any, stream: bool = False, timeout: Any = None, **kwargs: Any) -> Any:
-            from urllib.parse import urlsplit
-
-            state = _reachability(urlsplit(request.url).hostname or "")
-            probe = state.enter()
-            started = time.monotonic()
-            try:
-                response = super().send(request, stream=stream, timeout=bounded_timeout(timeout), **kwargs)
-            except (requests.ConnectionError, requests.Timeout) as exc:
-                counted = state.leave(probe, exc, started)
-                if counted:
-                    self.drop_connections()
-                if probe and counted:
-                    raise StoreUnreachable(f"{state.host} still does not answer: {_brief(exc)}") from exc
-                raise
-            except BaseException:
-                if probe:
-                    state.release()
-                raise
-            state.leave(probe, None)
-            return response
-
-    return BoundedAdapter()
+    adapter.proxy_manager_for = bounded_proxy_manager_for
+    adapter.send = bounded_send
+    adapter.drop_connections = drop_connections
+    adapter._aictl_guarded = True
 
 
 def guard_session(client: Any) -> None:
-    """Mount bounded adapters on an SDK client's requests session (KustoClient._session); idempotent."""
+    """Bound the adapters of an SDK client's requests session (KustoClient._session); idempotent."""
     session = getattr(client, "_session", None)
-    if session is None or getattr(session, "_aictl_guarded", False):
+    if session is None:
         return
-    pool_maxsize = getattr(client, "_max_pool_size", 10)
     try:
         from urllib3.connection import HTTPConnection
 
         options = list(HTTPConnection.default_socket_options or []) + _keepalive_options()
     except Exception:  # noqa: BLE001 - without keepalive the other bounds still hold
         options = None
-    adapter = _bounded_adapter(options, pool_maxsize)
-    session.mount("http://", adapter)
-    session.mount("https://", adapter)
-    session._aictl_guarded = True
+    for adapter in {id(a): a for a in session.adapters.values()}.values():
+        if not getattr(adapter, "_aictl_guarded", False):
+            _guard_adapter(adapter, options)
 
 
 def connection_string(settings: KustoSettings, *, cluster: str | None = None) -> Any:
