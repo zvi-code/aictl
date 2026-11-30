@@ -28,6 +28,8 @@ export type Reference = { field: 'step_key' | 'turn_id' | 'request_id' | 'messag
  * `callAt`: open Flow at the model call of this time (seconds), as a thinking search result names it. */
 export type AgentEntry = Extract<DrawerEntry, { type: 'agent' }> & {
   flowRef?: Reference; turnId?: string; failedAt?: number; callAt?: number
+  /** Open Flow at the prompt of the turn that started at this time (seconds), as the Turns tab lists it. */
+  promptAt?: number
 }
 export type TabProps = {
   shell: DrawerProps

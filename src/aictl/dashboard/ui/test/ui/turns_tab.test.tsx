@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DetailAgent } from '../../src/data/contract.gen'
 import type { TabProps } from '../../src/drawer/shared'
@@ -6,10 +7,9 @@ import Turns from '../../src/drawer/tabs/Turns'
 import { numberedTurns } from '../../src/drawer/turnModel'
 import { wallTimes } from '../../src/drawer/turnTimeModel'
 import type { DrawerProps } from '../../src/shell/drawerTypes'
-import { bodyRows, installDom, layoutHeaders, mount } from './dom'
+import { installDom, layoutHeaders, mount } from './dom'
 
-const cells = (row: Element) => Array.from(row.querySelectorAll('td')).map(td => td.textContent)
-const heads = (host: Element) => Array.from(host.querySelectorAll('thead th')).map(th => th.textContent?.replace(/\s*↕$/, '').trim())
+const block = (host: Element, n: number) => host.querySelector(`li[data-turn="${n}"]`)!
 
 const base = new Date(2026, 10, 16, 14, 51, 0).getTime() / 1000
 const long = 'answering your 4 questions: for now, either the database takes care of writing to a new location, or we use fork so the freeze happens on the source'
@@ -30,25 +30,27 @@ describe('DRW-TN-01 · The Turns tab', () => {
     expect(numberedTurns(null, 3)).toBeUndefined()
   })
 
-  it('shows the turn number, the time to the second, the summed model time as a duration and the subagent model calls', () => {
+  it('shows each turn as a block: its number, the time to the second, its model, cost, tools, subagent calls and summed model time', () => {
     const { host, dispose } = mount(() => <Turns {...props(detail)} />)
-    expect(heads(host).slice(0, 8)).toEqual(['Turn', 'Time', 'Prompt', 'Model', 'Wall time', 'Model time, summed across agents',
-      'Subagent model calls', 'Tool calls'])
-    const rows = bodyRows(host).map(cells)
-    expect(rows[0].slice(0, 2)[0]).toBe('7')
-    expect(rows[0][1]).toMatch(/:40$/)
-    expect(rows[0].slice(3, 7)).toEqual(['gemini-4-argon', 'n/aNot available from this source', '41 min', '155'])
-    expect(rows[1].at(-1)).toBe('n/aNot available from this source')
-    expect(rows[1][5]).toBe('n/aNot available from this source')
-    expect(rows[0].at(-1)).toBe('$8.74')
+    expect(Array.from(host.querySelectorAll('li[data-turn] > div > button')).map(button => button.textContent)).toEqual(['Turn 7', 'Turn 6'])
+    const newest = block(host, 7).textContent!
+    expect(newest).toMatch(/:40/)
+    expect(newest).toContain('gemini-4-argon')
+    expect(newest).toContain('$8.74')
+    expect(newest).toContain('155 subagent model calls')
+    expect(newest).toContain('model time 41 min, summed across agents')
+    // A turn without a reported cost or model time says nothing of them, rather than "n/a".
+    expect(block(host, 6).textContent).not.toMatch(/\$|model time|n\/a/)
     dispose()
   })
 
-  it('gives the whole prompt and the whole model name on hover', () => {
+  it('gives the whole prompt, two lines of it until a click shows all of it', () => {
     const { host, dispose } = mount(() => <Turns {...props(detail)} />)
-    const first = bodyRows(host)[0]
-    expect(first.querySelector('td[data-col="text"]')?.getAttribute('title')).toBe(long)
-    expect(first.querySelector('td[data-col="model"]')?.getAttribute('title')).toBe('gemini-4-argon')
+    const prompt = block(host, 7).querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    expect(prompt.textContent).toBe(long)
+    prompt.click()
+    flush()
+    expect(block(host, 7).querySelector('button[aria-expanded]')?.getAttribute('aria-expanded')).toBe('true')
     dispose()
   })
 })
@@ -65,20 +67,21 @@ describe('DRW-TN-02 · A turn takes its wall time', () => {
 
   it('shows 16 h of wall time, and labels the summed model time and the subagent model calls as such', () => {
     const { host, dispose } = mount(() => <Turns {...props(session)} />)
-    const row = bodyRows(host)[0]
-    expect(row.querySelector('td[data-col="wall_ms"]')?.textContent).toBe('16 h')
-    expect(row.querySelector('td[data-col="wall_ms"]')?.getAttribute('title')).toMatch(/to the end of the session$/)
-    expect(heads(host)).toContain('Model time, summed across agents')
-    expect(heads(host)).not.toContain('Reply time')
-    expect(heads(host)).not.toContain('Subagent calls')
+    const wall = Array.from(block(host, 1).querySelectorAll('[title]')).find(node => /to the end of the session$/.test(node.getAttribute('title')!))
+    expect(wall?.textContent).toBe('16 h')
+    expect(block(host, 1).textContent).toContain('model time 2 d 5 h, summed across agents')
+    expect(block(host, 1).textContent).toContain('11,418 subagent model calls')
+    expect(host.textContent).not.toContain('Reply time')
     dispose()
   })
 
-  it('gives the token parts a legend with their totals', () => {
+  it('gives the token kinds a legend with their totals, on one scale for every turn', () => {
     const { host, dispose } = mount(() => <Turns {...props(detail)} />)
-    const chart = host.querySelector('[data-chart="turn-tokens"]')!
-    expect(chart.querySelector('[aria-label$="legend"]')?.textContent).toBe('Input 9.7 kOutput 1.2 kCache read 285 kCache write 0')
-    expect(Array.from(chart.querySelectorAll('li[data-row] button[data-open]')).map(button => button.textContent)).toEqual(['Turn 7', 'Turn 6'])
+    const legend = host.querySelector('[aria-label="Tokens by kind, all turns"]')!.textContent!
+    expect(legend).toContain('Input9,666')
+    expect(legend).toContain('Output1,164')
+    expect(legend).toContain('Cache read284,906')
+    expect(legend).toContain('Cache write0')
     dispose()
   })
 })

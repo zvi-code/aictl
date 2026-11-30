@@ -383,12 +383,15 @@ export const countsAsFailure = (event: FlowEvent) => event.type === 'error'
 /**
  * Whether an event is what a reference from another tab names. `failed_at` is the time of a failure the Failures tab lists:
  * the failed call or request that happened then. `call_at` is the time of a model call a thinking search result names.
+ * `prompt_at` is the time of a turn's prompt, as the Turns tab lists it (the two records of a prompt can differ by a moment).
  */
 export const matchesReference = (event: FlowEvent, reference: { field: string; id: string; traceId?: string }) =>
   reference.field === 'failed_at'
     ? countsAsFailure(event) && Math.abs(event.ts - Number(reference.id)) < 1e-3
     : reference.field === 'call_at'
     ? event.type === 'api_call' && Math.abs(event.ts - Number(reference.id)) < 1e-3
+    : reference.field === 'prompt_at'
+    ? event.type === 'user_message' && Math.abs(event.ts - Number(reference.id)) < 1
     : (event as unknown as Record<string, unknown>)[reference.field] === reference.id && (!reference.traceId || event.trace_id === reference.traceId)
 
 export function totalsOf(steps: readonly Step[]): Totals {
