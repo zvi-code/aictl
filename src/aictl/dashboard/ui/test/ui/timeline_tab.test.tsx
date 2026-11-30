@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
 import Timeline from '../../src/drawer/tabs/Timeline'
@@ -58,6 +59,35 @@ describe('DRW-TM-02 · Filter chips by kind', () => {
     const groups = Array.from(host.querySelectorAll('[data-group]'))
     expect(groups.map(group => group.querySelector('strong')?.textContent)).toEqual(['Agents · 1', 'Models · 1', 'Tools · 3', 'Events · 1'])
     expect(Array.from(groups[2].querySelectorAll('button')).map(button => button.textContent)).toEqual(['bash 2', 'view 1'])
+    dispose()
+  })
+
+  // A Copilot CLI session: a subagent's start names its role in `to`, its end in `from`, and the reply text carries no
+  // model. The Agents group listed "subagent_end 10" as if it were an agent, and the replies as "Model".
+  it('names a subagent by its role at its start and its end, and every other kind of event in words', () => {
+    const copilot = [
+      event('subagent', base, { from: 'copilot-cli', to: 'docs-writer' }),
+      event('task_prompt', base + 1, { from: 'parent', to: 'a1' }),
+      event('session_command', base + 2, { name: 'model_change' }),
+      event('api_response', base + 3, { from: 'api', to: 'copilot-cli' }),
+      event('subagent_end', base + 4, { from: 'docs-writer', to: 'copilot-cli', outcome: 'completed' }),
+      event('tool_use', base + 5, { to: 'docs-writer' }),
+      event('session_end', base + 6),
+    ]
+    expect(chipGroups(copilot).map(group => [group.group, group.entities.map(entity => `${entity.name} ${entity.count}`)])).toEqual([
+      ['Agents', ['docs-writer 2']], ['Models', ['Reply text 1']], ['Tools', ['docs-writer 1']],
+      ['Events', ['Model change 1', 'Session end 1', 'Subagent prompt 1']]])
+    const { tab } = harness({ '/api/board/agent/flow': () => ({ turns: copilot, summary: { duration_s: 6, omitted_events: 0 } }) }, { tab: 'timeline' })
+    const { host, dispose } = mount(() => <Timeline {...tab} />)
+    const rows = Array.from(host.querySelectorAll('button[aria-describedby] > span:first-child')).map(row => row.textContent!.replace(/ at .*/, ''))
+    expect(rows).toEqual(expect.arrayContaining(['docs-writer started', 'docs-writer completed']))
+    // Hiding the agent leaves the tool of the same name in place.
+    const agents = host.querySelector('[data-group="Agents"]')!
+    agents.querySelector('button')!.click()
+    flush()
+    const left = Array.from(host.querySelectorAll('button[aria-describedby] > span:first-child')).map(row => row.textContent!)
+    expect(left.some(row => row.startsWith('docs-writer started'))).toBe(false)
+    expect(left.some(row => /^docs-writer at /.test(row))).toBe(true)
     dispose()
   })
 })

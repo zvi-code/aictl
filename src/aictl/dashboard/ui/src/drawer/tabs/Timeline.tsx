@@ -7,7 +7,7 @@ import { Tooltip } from '../../ui/Tooltip'
 import { describe, flowModel } from '../flowModel'
 import { watchedDetail } from '../liveAgent'
 import { agentPath, openAgent, Resource, Section, Stats, type TabProps } from '../shared'
-import { chipGroups, entityOf, measureOf, scales, slotsOf, tokensFor, type Measure, type TokenMode } from '../timelineModel'
+import { chipGroups, chipKey, measureOf, rowLabel, scales, slotsOf, tokensFor, type Measure, type TokenMode } from '../timelineModel'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
 
@@ -24,8 +24,8 @@ export default function Timeline(props: TabProps) {
   })
   return <Resource read={read}>{data => {
     const events = createMemo(() => flowModel(data().turns, data().summary).events)
-    const entities = createMemo(() => [...new Set(events().map(entityOf))].sort())
-    const shown = createMemo(() => events().filter(event => !hidden().has(entityOf(event))))
+    const entities = createMemo(() => [...new Set(events().map(chipKey))])
+    const shown = createMemo(() => events().filter(event => !hidden().has(chipKey(event))))
     const rows = createMemo(() => slotsOf(shown()))
     const groups = createMemo(() => chipGroups(events()))
     const top = createMemo(() => scales(shown(), mode()))
@@ -47,10 +47,10 @@ export default function Timeline(props: TabProps) {
       <For each={groups()} keyed={group => group.group}>{group =>
         <div class={styles.timeGroup} role="group" aria-label={`Show or hide ${group().group.toLowerCase()}`} data-group={group().group}>
           <strong>{`${group().group} · ${fmtN(group().events)}`}</strong>
-          <For each={group().entities} keyed={entity => entity.name}>{entity =>
-            <button type="button" class={styles.button} aria-pressed={hidden().has(entity().name) ? 'false' : 'true'}
+          <For each={group().entities} keyed={entity => entity.key}>{entity =>
+            <button type="button" class={styles.button} aria-pressed={hidden().has(entity().key) ? 'false' : 'true'}
               title={`${fmtN(entity().count)} ${entity().count === 1 ? 'event' : 'events'} of ${entity().name}`}
-              onClick={() => toggle(entity().name)}>{`${entity().name} ${fmtN(entity().count)}`}</button>
+              onClick={() => toggle(entity().key)}>{`${entity().name} ${fmtN(entity().count)}`}</button>
           }</For>
         </div>
       }</For>
@@ -69,7 +69,7 @@ export default function Timeline(props: TabProps) {
             fallback={<div class={styles.gap}>{'gap' in slot() && fmtDur((slot() as { gap: number }).gap)} without events</div>}>{event => {
             const measure = () => measureOf(event(), mode())
             const cached = () => mode() === 'all' && measure()?.unit === 'tokens' ? tokensFor(event(), 'cached') : undefined
-            const label = () => `${entityOf(event())} at ${stamp(event().ts, true)}`
+            const label = () => `${rowLabel(event())} at ${stamp(event().ts, true)}`
             return <div class={styles.timeRow}><Tooltip text={describe(event())} class={styles.timeBar}
               label={`${label()}, ${measure() == null ? 'not measured' : measure()!.unit === 'ms' ? `took ${show(measure())}` : `${show(measure())} tokens`}`}
               onClick={() => openAgent(props, props.entry.id, 'flow', event().step_key

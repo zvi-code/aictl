@@ -3,17 +3,30 @@ import { eventIdentity } from './flowModel'
 
 export type TokenMode = 'all' | 'fresh' | 'cached'
 
+const words = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replace(/_/g, ' ')
+
+/** What a row is about: the subagent's role, the model, the tool, or the kind of event in words. */
 export function entityOf(event: FlowEvent) {
+  if (event.type.startsWith('subagent')) return event.agent_name || (event.type === 'subagent_end' ? event.from : event.to) || 'Subagent'
   switch (event.type) {
     case 'user_message': return 'Prompt'
-    case 'api_call': case 'api_response': return event.model || 'Model'
+    case 'task_prompt': return 'Subagent prompt'
+    case 'api_call': return event.model || 'Model call'
+    case 'api_response': return event.model || 'Reply text'
     case 'tool_use': return event.to || event.name || 'Tool'
-    case 'subagent': return event.to || 'Subagent'
     case 'compaction': return 'Compaction'
     case 'error': return 'Error'
     case 'hook': return event.hook_name || 'Hook'
-    default: return event.type
+    case 'session_command': return event.name ? words(event.name) : 'Session command'
+    default: return words(event.type)
   }
+}
+
+/** A row's own label: its entity, and for a subagent whether it started or ended. */
+export function rowLabel(event: FlowEvent) {
+  if (event.type === 'subagent_end') return `${entityOf(event)} ${event.outcome || 'ended'}`
+  if (event.type.startsWith('subagent')) return `${entityOf(event)} started`
+  return entityOf(event)
 }
 
 export function tokensFor(event: FlowEvent, mode: TokenMode) {
@@ -35,6 +48,9 @@ export function groupOf(event: FlowEvent): Group {
   return 'Events'
 }
 
+/** The filter key of an event: its group and its entity, so a tool and an agent of one name are separate chips. */
+export const chipKey = (event: FlowEvent) => `${groupOf(event)}\u0000${entityOf(event)}`
+
 /** Each group's entities with their event counts, the busiest first; a group with no event is left out. */
 export function chipGroups(events: readonly FlowEvent[]) {
   const groups = new Map<Group, Map<string, number>>()
@@ -47,6 +63,7 @@ export function chipGroups(events: readonly FlowEvent[]) {
   }
   return GROUPS.filter(group => groups.has(group)).map(group => {
     const entities = [...groups.get(group)!].map(([name, count]) => ({ name, count }))
+      .map(entity => ({ ...entity, key: `${group}\u0000${entity.name}` }))
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
     return { group, entities, events: entities.reduce((total, entity) => total + entity.count, 0) }
   })
