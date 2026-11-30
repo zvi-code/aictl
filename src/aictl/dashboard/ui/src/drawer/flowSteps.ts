@@ -115,7 +115,7 @@ export function endOf(event: FlowEvent) {
 
 function newStep(event: PlacedEvent, id: string): Step {
   return {
-    id, n: event.step ?? undefined, kind: leadKinds[event.type] ?? 'other', agent: agentOf(event), ts: event.ts,
+    id, n: event.step_n ?? undefined, kind: leadKinds[event.type] ?? 'other', agent: agentOf(event), ts: event.ts,
     start: startOf(event), end: endOf(event), events: [], lead: event, tools: [], modelChanged: false, modelShown: false, failed: false,
     skills: [], folded: 0,
   }

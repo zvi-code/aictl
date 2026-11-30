@@ -8,14 +8,18 @@ const all: FlowEvent[] = Array.from({ length: 30 }, (_, i) => ({ ts: 1000 + i, t
 const position = (i: number) => i - 20
 let read = -5 // the oldest position the server has read
 const reads: number[] = []
+const wholeReads: number[] = []
 
-function window(offset: number, limit: number, epoch = 'e1'): DetailAgentFlow {
-  // The server reads older segments (five events each) until the window's start is read.
+function window(offset: number, limit: number, epoch = 'e1', whole = false): DetailAgentFlow {
+  // The server reads older segments (five events each) until the window's start is read; asked for all, it reads all.
   while (read > offset && read > -20) read -= 5
+  if (whole) read = -20
   const start = Math.max(offset, read)
   const events = all.filter((_, i) => position(i) >= start && position(i) < offset + limit)
+  // Its totals count what it has read: the head's summary knows less of the session than a later window's.
   return { turns: events, summary: { offset: start, first_offset: read, matched_events: 10, older_events: read > -20,
-    complete: read <= -20, flow_epoch: epoch } } as unknown as DetailAgentFlow
+    complete: read <= -20, flow_epoch: epoch, total_steps: 10 - read, step_numbers: read <= -20,
+    session_requests: 30 } } as unknown as DetailAgentFlow
 }
 
 vi.mock('../src/panels/data', () => ({
@@ -23,7 +27,8 @@ vi.mock('../src/panels/data', () => ({
     const params = new URL(url, 'http://x').searchParams
     const offset = Number(params.get('offset')), limit = Number(params.get('limit'))
     reads.push(offset)
-    return window(offset, limit)
+    if (params.get('load') === 'all') wholeReads.push(offset)
+    return window(offset, limit, 'e1', params.get('load') === 'all')
   },
 }))
 
@@ -89,6 +94,56 @@ describe('FLOW-PAGES · a flow read newest first', () => {
     expect(pages.dropped()).toBe(false)
     await pages.loadOlder()
     expect(reads.length).toBe(asked + 1)
+    dispose()
+  })
+
+  it('loads all with one whole read, shows how far it is, and reads the head again at the end', async () => {
+    // Load all asked window by window, and the server read one more segment for each: minutes for a long session.
+    const { flowPages } = await import('../src/drawer/flowPages')
+    read = -5
+    reads.length = 0
+    wholeReads.length = 0
+    let refreshed = 0
+    const { pages, dispose } = createRoot(dispose => {
+      const [head] = createSignal<DetailAgentFlow | undefined>(window(5, 5))
+      return { pages: flowPages(createMemo(() => head()), () => 'k',
+        (offset, limit, whole) => `/flow?offset=${offset}&limit=${limit}${whole ? '&load=all' : ''}`, () => refreshed++), dispose }
+    })
+    flush()
+    expect(pages.progress()).toBeUndefined()
+    const loading = pages.loadAll()
+    flush()
+    expect(pages.progress()).toEqual({ loaded: 5 })  // the server is reading: how many there are is not known yet
+    await loading
+    flush()
+    expect(wholeReads).toEqual([reads[0]])  // only the first window asks for the whole session
+    expect(pages.oldest()).toBe(-20)
+    expect(pages.more()).toBe(false)
+    expect(pages.events()).toHaveLength(all.length)
+    expect(pages.progress()).toBeUndefined()
+    expect(refreshed).toBe(1)
+    dispose()
+  })
+
+  it('takes the totals from the newest summary, so the loaded count never passes the total', async () => {
+    // "Loaded 970 of 103 steps": the line kept the head's total, counted when the server had read only its newest
+    // segment, while the older windows loaded after it held hundreds more steps.
+    const { flowPages } = await import('../src/drawer/flowPages')
+    const { loadedLine } = await import('../src/drawer/flowModel')
+    read = -5
+    const { pages, dispose } = createRoot(dispose => {
+      const [head] = createSignal<DetailAgentFlow | undefined>(window(5, 5))
+      return { pages: flowPages(createMemo(() => head()), () => 'k', (offset, limit) => `/flow?offset=${offset}&limit=${limit}`), dispose }
+    })
+    flush()
+    expect(pages.summary()?.total_steps).toBe(15)
+    expect(loadedLine({ steps: 5, requests: 3 }, pages.summary(), false)).toBe('Loaded 5 steps · 3 of 30 requests')
+    await pages.loadOlder(-Infinity)
+    flush()
+    expect(pages.summary()?.total_steps).toBe(30)
+    expect(loadedLine({ steps: 30, requests: 30 }, pages.summary(), false)).toBe('Loaded 30 of 30 steps')
+    expect(loadedLine({ steps: 31, requests: 31 }, pages.summary(), false)).toBe('Loaded 30 of 30 steps')
+    expect(loadedLine({ steps: 4, requests: 2 }, pages.summary(), true)).toBe('Loaded 4 matching steps')
     dispose()
   })
 })

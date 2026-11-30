@@ -34,12 +34,25 @@ describe('DRW-FL-03 · Flow steps', () => {
     expect(local.map(step => step.tools.map(tool => tool.to))).toEqual([['Bash'], ['Grep']])
     // A window that starts in the middle of step 7 still puts its tool calls under step 7.
     const paged = stepsOf(placed([
-      event('tool_use', 3, { to: 'Read', step: 7 }), event('api_call', 4, { model: 'm', step: 8, request_n: 5 }),
-      event('tool_use', 4, { to: 'Bash', step: 8 }), event('tool_use', 4.2, { to: 'Bash', step: 8 }),
+      event('tool_use', 3, { to: 'Read', step: 7, step_n: 7 }), event('api_call', 4, { model: 'm', step: 8, step_n: 8, request_n: 5 }),
+      event('tool_use', 4, { to: 'Bash', step: 8, step_n: 8 }), event('tool_use', 4.2, { to: 'Bash', step: 8, step_n: 8 }),
     ]))
     expect(paged.map(step => [step.n, step.kind, step.tools.length])).toEqual([[7, 'tool', 1], [8, 'round', 2]])
     expect(paged[1].call?.request_n).toBe(5)
     expect(callMetrics(paged[1].call!).map(metric => metric.text).join(' ')).not.toMatch(/req/)
+  })
+
+  it('groups by the step identity and shows only the number counted from the session start', () => {
+    // Older windows of a flow not read from its start carry identities of zero and below and no step_n: the steps
+    // are grouped as the server grouped them, and their number is not shown ("#–"), never as 0 or -22.
+    const steps = stepsOf(placed([
+      event('api_call', 1, { model: 'm', step: -3, request_n: 40 }), event('tool_use', 1.5, { to: 'Bash', step: -3 }),
+      event('user_message', 2, { step: 0, turn_index: 12 }), event('api_call', 3, { model: 'm', step: 1, request_n: 41 }),
+    ]))
+    expect(steps.map(step => [step.id, step.n, step.events.length])).toEqual([['step:-3', undefined, 2], ['step:0', undefined, 1],
+      ['step:1', undefined, 1]])
+    const numbered = stepsOf(placed([event('api_call', 1, { model: 'm', step: -3, step_n: 15372 })]))
+    expect(numbered[0].n).toBe(15372)
   })
 
   it('marks a model change and leaves a repeated model quiet', () => {

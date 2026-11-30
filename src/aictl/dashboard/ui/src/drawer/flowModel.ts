@@ -62,6 +62,29 @@ export function flowModel(raw: readonly FlowEvent[], summary?: Pick<FlowSummary,
   return { events, turnGroups: [...new Set(events.map(event => event._turnIndex))].filter(index => index > 0) }
 }
 
+/** Steps among loaded events, counted as the server counts them: one per step identity (`step`) of the flow. */
+export function loadedSteps(events: readonly FlowEvent[], fallback: number) {
+  const steps = new Set<number>()
+  for (const event of events) if (event.step != null) steps.add(event.step)
+  return steps.size || fallback
+}
+
+/**
+ * The line that says what of the session is loaded: "Loaded 970 of 15,372 steps" once the server has read the
+ * session from its start (its step count is then the session's); before that the session's step count is not
+ * known, so the line counts what is: the loaded steps, and the loaded requests of all the session's requests.
+ * Never more loaded than the total: the loaded counts are of events the server sent, and its totals count those.
+ */
+export function loadedLine(loaded: { steps: number; requests: number }, summary: FlowSummary | undefined, filtered: boolean) {
+  if (filtered) return `Loaded ${fmtN(loaded.steps)} matching steps`
+  if (summary?.step_numbers && summary.total_steps != null) {
+    return `Loaded ${fmtN(Math.min(loaded.steps, summary.total_steps))} of ${fmtN(summary.total_steps)} steps`
+  }
+  const requests = summary?.session_requests
+  return requests == null ? `Loaded ${fmtN(loaded.steps)} steps`
+    : `Loaded ${fmtN(loaded.steps)} steps · ${fmtN(Math.min(loaded.requests, requests))} of ${fmtN(requests)} requests`
+}
+
 export const skillPhase = (phase?: string | null) => ({
   loaded: 'Loaded', invoked: 'Invoked', reported: 'Reported in context', resolved: 'Resolved',
 } as Record<string, string>)[phase ?? ''] ?? (phase || 'Not reported')

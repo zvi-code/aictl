@@ -8,8 +8,9 @@ import {
   arrangeColumns, clampWidth, COL_MAX, COL_MIN, columnGrid, hideColumn, moveColumn, readWidths, resolveWidths, writeWidths,
 } from '../src/drawer/flowWidths'
 
+// A flow read from the session's start: each step's number (step_n) is its identity (step).
 const event = (type: string, ts: number, extra: Partial<FlowEvent> = {}): FlowEvent =>
-  ({ type, ts, source: 'store', rt_tokens: null, cum_tokens: null, ...extra })
+  ({ type, ts, source: 'store', rt_tokens: null, cum_tokens: null, ...extra, ...extra.step != null ? { step_n: extra.step } : {} })
 const placed = (events: FlowEvent[]) => flowModel(events).events
 
 // The shape of a turn that starts two subagents with a task tool: the first fails at once, the second runs.

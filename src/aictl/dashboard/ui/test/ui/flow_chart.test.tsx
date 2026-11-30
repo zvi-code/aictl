@@ -14,8 +14,9 @@ import { rowsOf, stepsOf } from '../../src/drawer/flowSteps'
 import { resolveWidths } from '../../src/drawer/flowWidths'
 import { installDom, mount } from './dom'
 
+// A flow read from the session's start: each step's number (step_n) is its identity (step).
 const event = (type: string, ts: number, extra: Partial<FlowEvent> = {}): FlowEvent =>
-  ({ type, ts, source: 'store', rt_tokens: null, cum_tokens: null, ...extra })
+  ({ type, ts, source: 'store', rt_tokens: null, cum_tokens: null, ...extra, ...extra.step != null ? { step_n: extra.step } : {} })
 const tokens = { input: 2, output: 383, cache_read: 225_000, cache_creation: 1_200 }
 
 const events = [

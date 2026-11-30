@@ -6,6 +6,7 @@ import { CodeView } from '../ui/CodeView'
 import { Icon, type Glyph } from '../ui/Icon'
 import { moveFocus } from '../ui/keyboard'
 import { clockTime, durationOf, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
+import type { LoadProgress } from './flowPages'
 import {
   approvalOf, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolTarget, turnName, waitLabel,
   type FlowRow, type Metric, type Step, type StepKind,
@@ -379,6 +380,14 @@ export function StepInspector(props: {
 type Paging = {
   more: () => boolean; complete: () => boolean; loading: () => boolean; dropped: () => boolean; unloaded: () => number
   loadOlder: (target?: number) => Promise<void> | undefined
+  loadAll: () => Promise<void> | undefined
+  progress: () => LoadProgress | undefined
+}
+
+/** How far a Load all has come: the server's read of the session, then the events loaded of all of them. */
+export function loadProgressText(progress: LoadProgress) {
+  return progress.total == null ? `Reading the whole session in the store (${fmtN(progress.loaded)} events loaded so far)…`
+    : `Loading the whole session: ${fmtN(Math.min(progress.loaded, progress.total))} of ${fmtN(progress.total)} events…`
 }
 
 /** The buttons that read older events. They are not offered while a dropped window waits for a retry. */
@@ -387,7 +396,8 @@ export function OlderButtons(props: { pages: Paging }) {
   return <Show when={pages().more() && !pages().dropped()}>
     <button type="button" class={styles.button} disabled={pages().loading()} onClick={() => void pages().loadOlder()}>
       <Icon glyph="up" small />{pages().complete() ? `Load older (${fmtN(pages().unloaded())} events not loaded)` : 'Load older'}</button>
-    <button type="button" class={styles.button} disabled={pages().loading()} onClick={() => void pages().loadOlder(-Infinity)}>Load all</button>
+    <button type="button" class={styles.button} disabled={pages().loading()} onClick={() => void pages().loadAll()}
+      title="Read every event of the session, from its start">Load all</button>
   </Show>
 }
 

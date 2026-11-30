@@ -13,6 +13,8 @@ function paging(dropped = false) {
     asked, setDropped, dropped: isDropped,
     more: () => true, complete: () => false, loading: () => false, unloaded: () => 0,
     loadOlder: (target?: number) => { asked.push(target); return Promise.resolve() },
+    loadAll: () => { asked.push(-Infinity); return Promise.resolve() },
+    progress: () => undefined,
   }
 }
 
@@ -23,6 +25,9 @@ describe('FLOW-DROPPED · A dropped window is said, and no button does nothing',
     expect([...host.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Load older', 'Load all'])
     host.querySelector('button')!.click()
     expect(pages.asked).toEqual([undefined])
+    // Load all asks the server for the whole session at once, not window by window.
+    host.querySelectorAll('button')[1].click()
+    expect(pages.asked).toEqual([undefined, -Infinity])
     pages.setDropped(true)
     flush()
     expect(host.querySelectorAll('button')).toHaveLength(0)

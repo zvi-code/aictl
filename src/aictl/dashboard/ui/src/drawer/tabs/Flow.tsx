@@ -8,8 +8,8 @@ import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
 import { json } from '../../panels/data'
-import { flowBounds, flowModel, skillPhase, type PlacedEvent } from '../flowModel'
-import { createHover, DroppedNotice, HoverCard, OlderButtons, StepInspector, StepList, TurnScrubber } from '../FlowParts'
+import { flowBounds, flowModel, loadedLine, loadedSteps, skillPhase, type PlacedEvent } from '../flowModel'
+import { createHover, DroppedNotice, HoverCard, loadProgressText, OlderButtons, StepInspector, StepList, TurnScrubber } from '../FlowParts'
 import { ThinkingBlocks } from '../ThinkingBlocks'
 import { FLOW_PAGE, flowPages, readDownTo } from '../flowPages'
 import { countedSteps, definitions, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
@@ -104,7 +104,8 @@ export default function Flow(props: TabProps) {
   const read = watchedDetail(untrack(() => props.shell.ctx), 'flow', createMemo(() => props.entry.id),
     createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE, ...applied() })), createMemo(() => !filtered()), untrack(() => props.ended))
   const pages = flowPages(createMemo(() => read()?.data), createMemo(() => agentPath(props, '/flow', applied())),
-    (offset, limit) => untrack(() => agentPath(props, '/flow', { ...applied(), offset, limit })))
+    (offset, limit, all) => untrack(() => agentPath(props, '/flow', { ...applied(), offset, limit, load: all ? 'all' : undefined })),
+    () => read.retry())
   const hover = createHover()
   const scope = () => read()?.data?.scope
   const summary = () => read()?.data?.summary
@@ -305,7 +306,7 @@ export default function Flow(props: TabProps) {
 
     <Show when={summary() && (filtered() || !pages.complete() || pages.more())}>
       <p class={styles.loaded} title="The same numbers for the steps loaded below. Load older steps to widen the range.">
-        <strong>Loaded {fmtN(countedSteps(steps()))}{!filtered() && summary()!.total_steps != null ? ` of ${fmtN(summary()!.total_steps)}` : ''} steps</strong>
+        <strong>{loadedLine({ steps: loadedSteps(model().events, countedSteps(steps())), requests: loaded().requests }, pages.summary(), filtered())}</strong>
         <span>{loadedFigures(loaded())}</span>
       </p>
     </Show>
@@ -440,7 +441,7 @@ export default function Flow(props: TabProps) {
           </div>
           <BoxControls boxes={boxes} id="chart" label="Steps" />
         </div>}>
-        <Show when={pages.loading()}><p class={styles.notice} role="status"><Icon glyph="refresh" small />Loading older events…</p></Show>
+        <Show when={pages.loading()}><p class={styles.notice} role="status"><Icon glyph="refresh" small />{pages.progress() ? loadProgressText(pages.progress()!) : 'Loading older events…'}</p></Show>
         <DroppedNotice dropped={pages.dropped} retry={() => { pages.retry(); read.retry() }} />
         <Show when={pages.problem()}><p class={styles.problem} role="alert">Could not load older events: {pages.problem()}</p></Show>
         <Show when={missing()}><p class={styles.notice} role="status">No event matches this reference.</p></Show>

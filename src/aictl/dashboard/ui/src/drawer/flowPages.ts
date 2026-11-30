@@ -1,14 +1,16 @@
 import { createEffect, createMemo, createSignal, type Accessor } from 'solid-js'
-import type { DetailAgentFlow, FlowEvent } from '../data/contract.gen'
+import type { DetailAgentFlow, FlowEvent, FlowSummary } from '../data/contract.gen'
 import { json } from '../panels/data'
 import { eventIdentity } from './flowModel'
 
 /** Events in the newest window, and in each older window read while the reader scrolls back. */
 export const FLOW_PAGE = 500
 /** The largest window the server returns in one read (MAX_FLOW_EVENTS). */
-const FLOW_CHUNK = 5000
+export const FLOW_CHUNK = 10000
 
 type Older = { key: string; epoch: string; from: number; first: number; more: boolean; events: readonly FlowEvent[] }
+/** How far a Load all has come: `total` is unknown while the server reads the session's older events. */
+export type LoadProgress = { loaded: number; total?: number }
 const windowStart = (data: DetailAgentFlow) => data.summary?.offset ?? data.summary?.omitted_events ?? 0
 /** The position of the oldest event the server has read, and whether it has older ones still to read. */
 const firstOf = (data: DetailAgentFlow) => data.summary?.first_offset ?? 0
@@ -25,19 +27,32 @@ const epochOf = (data: DetailAgentFlow) => data.summary?.flow_epoch ?? ''
  * Older windows are read by position and kept below the head, so the loaded events always cover
  * one unbroken range that ends at the newest event. A new `flow_epoch` means the server started
  * the flow again (its positions start over): the older windows are dropped.
+ *
+ * `summary` is the newest summary of the flow the server sent, with the head or with an older window: the server
+ * counts what it has read, so a window read after the head knows more of the session than the head does.
+ * `loadAll` reads every older event: the server reads them all at once (`endpoint(..., true)`), then the windows
+ * follow, FLOW_CHUNK at a time; `progress` says how far it is, and `refresh` reads the head again at the end,
+ * so the newest events get the numbers the server could give only once it had read the session from its start.
  */
 export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Accessor<string>,
-  endpoint: (offset: number, limit: number) => string) {
+  endpoint: (offset: number, limit: number, all?: boolean) => string, refresh?: () => void) {
   const [older, setOlder] = createSignal<Older>()
   const [loading, setLoading] = createSignal(false)
   const [problem, setProblem] = createSignal('')
   /** A requested window was dropped: it came from another read of the flow than the newest one. */
   const [dropped, setDropped] = createSignal(false)
+  const [progress, setProgress] = createSignal<LoadProgress>()
+  const [latest, setLatest] = createSignal<{ key: string; epoch: string; summary: FlowSummary }>()
   let last: { key: string; epoch: string; start: number; events: readonly FlowEvent[] } | undefined
   let running: Promise<void> | undefined
 
+  const heard = (current: string, data: DetailAgentFlow) => {
+    if (data.summary) setLatest({ key: current, epoch: epochOf(data), summary: data.summary })
+  }
+
   createEffect(() => ({ data: head(), key: key() }), ({ data, key: current }) => {
     if (!data) return
+    heard(current, data)
     const start = windowStart(data)
     const epoch = epochOf(data)
     const previous = last?.key === current && last.epoch === epoch ? last : undefined
@@ -71,6 +86,10 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
   }
   /** Events read by the server but not loaded here; older events it has not read are not counted. */
   const unloaded = () => Math.max(0, oldest() - first())
+  const summary = () => {
+    const known = latest(), data = head()
+    return known && known.key === key() && (!data || known.epoch === epochOf(data)) ? known.summary : data?.summary
+  }
   const events = createMemo(() => {
     const merged = new Map<string, FlowEvent>()
     for (const event of below()?.events ?? []) merged.set(eventIdentity(event), event)
@@ -79,8 +98,8 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
   })
 
   /** Read older windows down to position `target`, or one more window when no target is given.
-   * `-Infinity` reads the whole flow. */
-  function loadOlder(target?: number) {
+   * `-Infinity` reads the whole flow; `all` asks the server to read all of it before the first window. */
+  function loadOlder(target?: number, all = false) {
     if (running || dropped()) return running ?? Promise.resolve()
     const current = key()
     const epoch = head() ? epochOf(head()!) : ''
@@ -92,9 +111,11 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
       try {
         let firstKnown = first()
         let moreKnown = more()
+        let whole = all
         while (from > until && moreKnown && key() === current) {
           const offset = Math.max(until, from - FLOW_CHUNK)
-          const data = await json<DetailAgentFlow>(endpoint(offset, from - offset))
+          const data = await json<DetailAgentFlow>(endpoint(offset, from - offset, whole))
+          whole = false
           if (key() !== current) return
           if (epochOf(data) !== epoch) {
             // The server started this flow again: its positions are new, so the window does not fit.
@@ -103,6 +124,7 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
             setDropped(true)
             return
           }
+          heard(current, data)
           const start = windowStart(data)
           firstKnown = firstOf(data)
           moreKnown = start > firstKnown || moreOf(data)
@@ -115,6 +137,7 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
           setOlder({ key: current, epoch, from: start, first: firstKnown, more: moreOf(data),
             events: [...data.turns, ...kept?.events ?? []] })
           from = start
+          if (progress()) setProgress({ loaded: matched() - start, total: moreOf(data) ? undefined : matched() - firstKnown })
         }
       } catch (error) {
         if (key() === current) setProblem(error instanceof Error ? error.message : String(error))
@@ -126,10 +149,22 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
     return running
   }
 
+  /** Read every older event: the server reads the rest of the session at once, then the windows follow. */
+  function loadAll() {
+    if (running || dropped() || !head() || !more()) return running ?? Promise.resolve()
+    const current = key()
+    setProgress({ loaded: matched() - oldest() })
+    return loadOlder(-Infinity, true).then(() => {
+      setProgress(undefined)
+      if (key() === current && !problem() && !dropped() && !more()) refresh?.()
+    })
+  }
+
   /** Forget a dropped window, so older events can be asked for again. */
   const retry = () => { setDropped(false); setProblem('') }
 
-  return { events, oldest, first, more, complete, unloaded, matched, loading, problem, dropped, retry, loadOlder }
+  return { events, oldest, first, more, complete, unloaded, matched, summary, loading, progress, problem, dropped, retry,
+    loadOlder: (target?: number) => loadOlder(target), loadAll }
 }
 
 /**
