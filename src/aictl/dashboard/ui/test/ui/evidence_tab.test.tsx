@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
+import { flush } from 'solid-js'
 import Evidence from '../../src/drawer/tabs/Evidence'
-import { harness } from './drawer_harness'
+import { cell, harness, headers } from './drawer_harness'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
 
 beforeEach(() => { installDom(); layoutHeaders() })
@@ -11,17 +12,45 @@ const page = (rows: object[], extra: object = {}) => ({ session_id: 'sess-1', ro
 const routes = (rows: object[], counts: object) => ({
   '/api/session-evidence': (query: URLSearchParams) => query.get('counts') ? counts : page(rows),
 })
-const options = (host: Element) => Array.from(host.querySelectorAll('option')).map(option => option.textContent)
+const chips = (host: Element) => Array.from(host.querySelectorAll('[aria-label="Steps by kind"] button'))
 
 describe('EVI-UI · Source steps tab', () => {
-  it('counts the steps and offers the kinds the session has, with the count of each', () => {
-    const { tab } = harness(routes([step('round', 1), step('agent_prompt', 2)],
-      page([], { total: 190, kinds: [{ kind: 'round', steps: 120 }, { kind: 'agent_prompt', steps: 60 }, { kind: 'agent', steps: 10 }] })))
+  it('counts the steps with thousands grouped and offers the kinds the session has as a legend that filters', () => {
+    const { tab, asked } = harness(routes([step('round', 1), step('agent_prompt', 2)],
+      page([], { total: 12190, kinds: [{ kind: 'round', steps: 12120 }, { kind: 'agent_prompt', steps: 60 }, { kind: 'agent', steps: 10 }] })))
     const { host, dispose } = mount(() => <Evidence {...tab} />)
-    expect(host.querySelector('h3')?.textContent).toBe('Source steps · 190')
-    expect(options(host)).toEqual(['All kinds', 'round · 120', 'agent prompt · 60', 'agent · 10'])
-    expect(host.textContent).toContain('Rows 1–2 of 190')
+    expect(host.querySelector('h3')?.textContent).toBe('Source steps · 12,190')
+    expect(chips(host).map(chip => chip.textContent)).toEqual(['All kinds 12,190', 'round 12,120', 'agent prompt 60', 'agent 10'])
+    expect(chips(host)[0].getAttribute('aria-pressed')).toBe('true')
+    expect(host.textContent).toContain('Rows 1–2 of 12,190')
     expect(bodyRows(host).length).toBe(2)
+    ;(chips(host)[1] as HTMLElement).click()
+    flush()
+    expect(chips(host)[1].getAttribute('aria-pressed')).toBe('true')
+    expect(asked.some(path => path.includes('kind=round'))).toBe(true)
+    expect(host.textContent).toContain('of 12,120')
+    dispose()
+  })
+
+  it('opens a step from its Step cell, which merges kind and phase with the source on hover, and drops columns no row fills', () => {
+    const rows = [
+      { ...step('message', 1), phase: 'final_answer', source: 'assistant.message', agent_name: 'writer', name: 'edit', model: 'm1',
+        input_tokens: 1200, output_tokens: 34, duration_ms: 1500, ts: 1_800_000_007 },
+      { ...step('turn', 2), phase: 'started', source: 'assistant.turn_start', agent_name: 'checker', name: 'view', model: 'm2', ts: 1_800_000_009 },
+    ]
+    const { tab, opened } = harness(routes(rows, page([], { total: 2, kinds: [] })))
+    const { host, dispose } = mount(() => <Evidence {...tab} />)
+    expect(headers(host)).toEqual(['ts', 'step', 'agent_name', 'name', 'model', 'tokens', 'duration_ms'])
+    const [first] = bodyRows(host)
+    expect(cell(first, 'step')?.textContent).toBe('message · final answer')
+    expect(cell(first, 'step')?.getAttribute('title')).toBe('Source: assistant.message')
+    expect(cell(first, 'tokens')?.textContent).toBe('1.2 k')
+    expect(cell(first, 'tokens')?.getAttribute('title')).toBe('Input 1,200 · output 34 tokens')
+    expect(cell(first, 'ts')?.textContent).toMatch(/\d\d:\d\d:\d\d$/)
+    ;(cell(first, 'step')?.querySelector('button') as HTMLElement).click()
+    flush()
+    expect(host.textContent).toContain('Back to source steps')
+    expect(opened).toEqual([])
     dispose()
   })
 

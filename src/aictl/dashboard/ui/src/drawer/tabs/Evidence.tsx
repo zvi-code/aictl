@@ -1,12 +1,21 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailSessionEvidence, SessionEvidenceRow } from '../../data/contract.gen'
+import { fmtNum } from '../../design/format'
 import { CodeView } from '../../ui/CodeView'
 import { PanelState } from '../../ui/PanelState'
+import { varyingColumns } from '../columnModel'
+import { retained, stepRows, tokenDetail, type StepRow } from '../evidenceModel'
 import { openAgent, Resource, Rows, Section, sessionPath, Stats, type Reference, type TabProps } from '../shared'
 import styles from '../drawer.module.css'
+import summary from '../summary.module.css'
 
 const refs: readonly Reference['field'][] = ['turn_id', 'round_id', 'request_id', 'message_id', 'tool_call_id', 'span_id', 'trace_id']
-const retained = (row: SessionEvidenceRow) => row.text_status === 'captured' || row.text_status === 'truncated'
+type Column = readonly [string, string, ('timeSec' | 'number' | 'ms')?]
+const stepColumns: readonly Column[] = [['ts', 'Time', 'timeSec'], ['step', 'Step'], ['agent_name', 'Agent'], ['name', 'Tool'], ['model', 'Model'],
+  ['tokens', 'Tokens', 'number'], ['duration_ms', 'Duration', 'ms'], ['preview', 'Preview'], ['text_status', 'Text status']]
+const contextColumns: readonly Column[] = [['ts', 'Time', 'timeSec'], ['step', 'Step'], ['model', 'Model'], ['context_tokens', 'Context tokens', 'number'],
+  ['before_tokens', 'Before tokens', 'number'], ['after_tokens', 'After tokens', 'number'], ['input_tokens', 'Input tokens', 'number'],
+  ['output_tokens', 'Output tokens', 'number'], ['cache_read_tokens', 'Cache read tokens', 'number'], ['reasoning_tokens', 'Reasoning tokens', 'number']]
 
 export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; contextOnly?: boolean }) {
   const [offset, setOffset] = createSignal(0)
@@ -37,28 +46,37 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
     step() ? sessionPath(props.tab, '/api/session-evidence', { step_key: step(), offset: 0, limit: 100 }) : undefined))
   const link = (row: SessionEvidenceRow, field: Reference['field'], id: string) =>
     openAgent(props.tab, props.tab.entry.id, 'evidence', { flowRef: { field, id, traceId: field === 'span_id' ? row.trace_id ?? undefined : undefined } })
-  return <Section title={props.contextOnly ? 'Context measurements' : total() == null ? 'Source steps' : `Source steps · ${total()}`}>
+  // How many steps the list holds as filtered, when the counts say: every step, or every step of the chosen kind.
+  const of = () => query() ? undefined : kind() ? counts()?.data?.kinds?.find(item => item.kind === kind())?.steps : total()
+  const choose = (value: string) => { setKind(old => old === value ? '' : value); setOffset(0) }
+  return <Section title={props.contextOnly ? 'Context measurements' : total() == null ? 'Source steps' : `Source steps · ${fmtNum(total())}`}>
     <Show when={props.tab.session()} fallback={<PanelState state="unavailable" message="A native session ID is not available from this source." />}>
       <Show when={step()} fallback={<>
         <form class={styles.bar} role="search" aria-label="Source steps filters" onSubmit={event => {
           event.preventDefault(); setQuery(draft().trim()); setOffset(0)
         }}>
           <label class={styles.field}>Search retained text<input type="search" value={draft()} onInput={event => setDraft(event.currentTarget.value)} /></label>
-          <Show when={!props.contextOnly}><label class={styles.field}>Kind<select value={kind()} onChange={event => { setKind(event.currentTarget.value); setOffset(0) }}>
-            <option value="">All kinds</option><For each={kinds()}>{item => <option value={item.kind}>{item.kind.replaceAll('_', ' ')}{item.steps == null ? '' : ` · ${item.steps}`}</option>}</For>
-          </select></label></Show>
           <button type="submit" class={styles.button}>Search</button>
         </form>
+        <Show when={!props.contextOnly}>
+          <div class={summary.chips} role="group" aria-label="Steps by kind">
+            <button type="button" class={summary.chip} aria-pressed={kind() ? 'false' : 'true'} onClick={() => choose('')}>
+              All kinds<Show when={total() != null}> <span>{fmtNum(total())}</span></Show></button>
+            <For each={kinds()}>{item => <button type="button" class={summary.chip} aria-pressed={kind() === item.kind ? 'true' : 'false'}
+              onClick={() => choose(item.kind)}>{item.kind.replaceAll('_', ' ')}<Show when={item.steps != null}> <span>{fmtNum(item.steps)}</span></Show></button>}</For>
+          </div>
+        </Show>
         <Resource read={read}>{data => <>
-          <Rows label="Source steps" rows={data().rows.map(row => ({ ...row, text_preview: retained(row) ? (row.text_preview || '—') : '—' }))} identity={['step_key']}
-            columns={props.contextGroup ? [['ts', 'Time', 'time'], 'source', 'model', 'phase', 'kind', 'context_tokens',
-              'before_tokens', 'after_tokens', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'reasoning_tokens'] :
-              [['ts', 'Time', 'time'], 'kind', 'source', 'phase', ['text_preview', 'Preview'], 'text_status']}
-            empty={total() === 0 && !query() && !kind() ? 'Source steps are not imported for this session.' : 'No matching source steps.'} action={{ label: row => `Inspect step ${row.step_key}`, run: row => setStep(row.step_key) }} />
+          <Show when={stepRows(data().rows)}>{rows => <Rows label="Source steps" rows={rows()} identity={['step_key']}
+            columns={varyingColumns(props.contextGroup ? contextColumns : stepColumns, rows(), ['ts', 'step'])}
+            hints={{ step: (row: StepRow) => `Source: ${row.source}`, tokens: tokenDetail }}
+            empty={total() === 0 && !query() && !kind() ? 'Source steps are not imported for this session.' : 'No matching source steps.'}
+            actionColumn="step" action={{ label: row => `Inspect step ${row.step_key}`, run: row => setStep(row.step_key) }} />}</Show>
           <div class={styles.bar}>
-            <span class={styles.muted}>{data().rows.length ? `Rows ${data().offset + 1}–${data().offset + data().rows.length}${total() != null && !query() && !kind() ? ` of ${total()}` : ''}` : '0 rows'}</span>
+            <span class={styles.muted}>{data().rows.length ? `Rows ${fmtNum(data().offset + 1)}–${fmtNum(data().offset + data().rows.length)}${of() != null ? ` of ${fmtNum(of())}` : ''}` : '0 rows'}</span>
             <button type="button" class={styles.button} disabled={!offset()} onClick={() => setOffset(old => Math.max(0, old - data().limit))}>Newer</button>
             <button type="button" class={styles.button} disabled={!data().has_more} onClick={() => setOffset(old => old + data().limit)}>Older</button>
+            <Show when={data().has_more || data().offset > 0}><span class={styles.muted}>Sorting a column orders only the rows of this page.</span></Show>
           </div>
         </>}</Resource>
       </>}>

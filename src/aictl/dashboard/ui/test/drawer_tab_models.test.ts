@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import type { BoardAgentRow } from '../src/data/contract.gen'
+import type { BoardAgentRow, SessionEvidenceRow } from '../src/data/contract.gen'
 import { existence, folderGroups, TOP_FOLDER, viewable } from '../src/drawer/artifactModel'
 import { sharedValues, uniformColumns, varyingColumns } from '../src/drawer/columnModel'
+import { stepLabel, stepRows, stepTokens, tokenDetail } from '../src/drawer/evidenceModel'
 import { NO_ROLE, roleGroups, sessionCost } from '../src/drawer/teamModel'
 
 describe('Drawer columns · empty and constant columns', () => {
@@ -85,5 +86,29 @@ describe('Artifacts · folders of the listed rows', () => {
     expect([existence(true), existence(false), existence(null)]).toEqual(['yes', 'missing', 'not checked'])
     expect([viewable({ viewable: true }), viewable({}), viewable({ viewable: false }), viewable({ viewable: true, exists: false })])
       .toEqual([true, true, false, false])
+  })
+})
+
+describe('Source steps · one Step column', () => {
+  const step = (extra: Partial<SessionEvidenceRow>) =>
+    ({ step_key: 'k', session_id: 's', kind: 'message', source: 'assistant.message', tool: 'copilot-cli', ts: 1, text_status: 'not_reported', text_preview: null, ...extra }) as SessionEvidenceRow
+
+  it('names a step by its kind and phase, in words, and by its kind alone when it has no phase', () => {
+    expect(stepLabel(step({ kind: 'session_command', phase: 'final_answer' }))).toBe('session command · final answer')
+    expect(stepLabel(step({ phase: null }))).toBe('message')
+  })
+
+  it('adds input and output tokens, and keeps a step that reports neither without a count', () => {
+    expect(stepTokens(step({ input_tokens: 10, output_tokens: 5 }))).toBe(15)
+    expect(stepTokens(step({ input_tokens: 10 }))).toBe(10)
+    expect(stepTokens(step({}))).toBeUndefined()
+    expect(tokenDetail(step({ input_tokens: 1200 }))).toBe('Input 1,200 · output not reported tokens')
+    expect(tokenDetail(step({}))).toBeUndefined()
+  })
+
+  it('shows a preview only of text the source kept', () => {
+    const [kept, dropped] = stepRows([step({ text_status: 'captured', text_preview: 'hello' }), step({ text_preview: 'hidden' })])
+    expect([kept.preview, dropped.preview]).toEqual(['hello', '—'])
+    expect(kept.step).toBe('message')
   })
 })
