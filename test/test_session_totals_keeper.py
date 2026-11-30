@@ -61,3 +61,13 @@ def test_a_cut_answer_writes_nothing():
     with pytest.raises(StoreError):
         TotalsKeeper(_Reader([_row("requests"), _row(WATERMARK)], truncated=True), writer).keep_once()
     assert writer.calls == []
+
+
+def test_the_keeper_reads_the_node_of_the_store_writer():
+    # The daemon starts the keeper with the store's own writer; a writer without a public node_id left the keeper
+    # unstarted, with no error, while the fake writer above had one.
+    from aictl.stores.kusto.writer import KustoWriter
+
+    reader = _Reader([])
+    TotalsKeeper(reader, KustoWriter(None, node_id="node-b", capture=False)).keep_once()
+    assert reader.asked == [(VIEW, {"requested_node": "node-b", "limit": 400_000})]

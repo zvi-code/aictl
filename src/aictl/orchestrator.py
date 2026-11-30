@@ -1011,8 +1011,10 @@ def start_server(
 
         server.index_publisher = Publisher(server, writer).start()
         # Views read this node's sessions from their kept totals (stores/kusto/session_totals.py).
+        from .stores.kusto.writer import KustoWriter
+
         reader = getattr(store.history_store, "reader", None)
-        if reader is not None and getattr(writer, "node_id", None):
+        if reader is not None and isinstance(writer, KustoWriter):
             from .stores.kusto.session_totals import TotalsKeeper
 
             server.totals_keeper = TotalsKeeper(reader, writer).start()

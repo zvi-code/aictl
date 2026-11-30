@@ -160,6 +160,11 @@ class KustoWriter:
         self.sender_running = False
         self._flush_lock = threading.Lock()
 
+    @property
+    def node_id(self) -> str:
+        """The node this writer writes for: the ``node_id`` of every row it stores."""
+        return self._node_id
+
     def append(self, table: str, rows: Iterable[Row]) -> None:
         self._enqueue(table, rows, delete=False)
 
