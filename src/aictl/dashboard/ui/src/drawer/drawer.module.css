@@ -63,8 +63,25 @@ form.bar { align-items: flex-end; }
 .laneEvent { composes: button from "../ui/control.module.css"; grid-row: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-inline-size: 0; z-index: 1; }
 .laneEvent[aria-pressed="true"] { border-color: var(--color-accent); }
 .gap { color: var(--color-muted); font-size: var(--text-sm); border-block-end: var(--border-size) dashed var(--color-border); }
-.timeBar { composes: button from "../ui/control.module.css"; display: grid; grid-template-columns: minmax(12ch, 1fr) minmax(4ch, 2fr) minmax(5ch, auto); align-items: center; gap: var(--space-2); inline-size: 100%; text-align: start; font-variant-numeric: tabular-nums; }
-.timeTrack { background: var(--color-raised); block-size: var(--space-3); border-radius: var(--radius-sm); }
+/* A timeline row is a grid of its own, not a composed .button: .button's inline-flex, inside the tooltip's inline-flex
+   wrapper, sized the row to its text and left the empty track at zero width. .timeRow stretches the wrapper to the row. */
+.timeRow { display: grid; min-inline-size: 0; }
+.timeBar {
+  composes: focus from "../ui/control.module.css";
+  display: grid; grid-template-columns: minmax(12ch, 1fr) minmax(4ch, 2fr) minmax(5ch, auto); align-items: center; gap: var(--space-2);
+  inline-size: 100%; min-block-size: var(--control-size-sm); margin: 0; padding: var(--space-1) var(--space-2);
+  border: var(--border-size) solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--color-text);
+  font: inherit; font-size: var(--text-sm); text-align: start; font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.timeBar:hover { background: var(--color-hover); }
+.timeBar > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeTrack { display: block; min-inline-size: 4ch; background: var(--color-raised); block-size: var(--space-3); border-radius: var(--radius-sm); }
+.timeTrack[data-unit="ms"] .timeValue { background: var(--color-chart-3); }
+.timeSwatch { display: inline-block; inline-size: .75em; block-size: .75em; margin-inline-end: var(--space-2); border-radius: var(--radius-sm); vertical-align: middle; background: var(--color-chart-1); }
+.timeSwatch[data-unit="cached"] { background: var(--color-chart-2); }
+.timeSwatch[data-unit="ms"] { background: var(--color-chart-3); }
+.timeGroup { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-inline-size: 0; }
+.timeGroup > strong { font-size: var(--text-sm); margin-inline-end: var(--space-2); }
 .timeValue, .timeValue span { display: block; block-size: 100%; border-radius: inherit; background: var(--color-chart-1); }
 .timeValue span { background: var(--color-chart-2); }
 .agentLane { display: grid; grid-template-columns: minmax(12ch, 1fr) 3fr; align-items: center; gap: var(--space-3); }

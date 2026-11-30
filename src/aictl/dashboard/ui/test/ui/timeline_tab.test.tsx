@@ -1,0 +1,88 @@
+// @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { beforeEach, describe, expect, it } from 'vitest'
+import type { FlowEvent } from '../../src/data/contract.gen'
+import Timeline from '../../src/drawer/tabs/Timeline'
+import { chipGroups, measureOf } from '../../src/drawer/timelineModel'
+import { installDom, layoutHeaders, mount } from './dom'
+import { harness } from './drawer_harness'
+
+const base = new Date(2026, 10, 16, 14, 51, 0).getTime() / 1000
+const event = (type: string, ts: number, extra: Partial<FlowEvent> = {}): FlowEvent =>
+  ({ type, ts, source: 'store', rt_tokens: null, cum_tokens: null, ...extra })
+const events = [
+  event('user_message', base, { message: 'go' }),
+  event('api_call', base + 1, { model: 'gpt-6', tokens: { input: 900, output: 100, cache_read: 9000, cache_creation: 0 } }),
+  event('tool_use', base + 2, { name: 'bash', duration_ms: 4200, success: true }),
+  event('tool_use', base + 3, { name: 'bash', duration_ms: 120, success: true }),
+  event('tool_use', base + 4, { name: 'view', duration_ms: 30, success: true }),
+  event('subagent', base + 5, { to: 'Explore' }),
+]
+
+beforeEach(() => { installDom(); layoutHeaders() })
+
+describe('DRW-TM-01 · Timeline rows have a measure', () => {
+  it('measures a tool call by its duration, a model call by its tokens', () => {
+    expect(measureOf(events[2], 'all')).toEqual({ unit: 'ms', value: 4200 })
+    expect(measureOf(events[1], 'all')).toEqual({ unit: 'tokens', value: 10000 })
+    expect(measureOf(events[1], 'fresh')).toEqual({ unit: 'tokens', value: 1000 })
+    expect(measureOf(events[0], 'all')).toBeUndefined()
+  })
+
+  it('shows the duration of tool rows, each measure on its own scale, with a legend that carries the numbers', () => {
+    const { tab } = harness({ '/api/board/agent/flow': () => ({ turns: events, summary: { duration_s: 5, omitted_events: 0 } }) }, { tab: 'timeline' })
+    const { host, dispose } = mount(() => <Timeline {...tab} />)
+    const bars = Array.from(host.querySelectorAll('button[aria-describedby]'))
+    const bash = bars.find(bar => bar.textContent?.startsWith('bash'))!
+    expect(bash.lastElementChild?.textContent).toBe('4.2 s')
+    expect(bash.querySelector('[data-unit="ms"]')).not.toBeNull()
+    // The slowest tool call fills its track; the model call fills the token track.
+    expect((bash.querySelector('[data-unit] > span') as HTMLElement).style.width).toBe('100%')
+    const model = bars.find(bar => bar.textContent?.startsWith('gpt-6'))!
+    expect([model.lastElementChild?.textContent, (model.querySelector('[data-unit="tokens"] > span') as HTMLElement).style.width]).toEqual(['10 k', '100%'])
+    const legend = host.querySelector('[data-legend]')!
+    expect(legend.querySelector('[data-unit="tokens"]')?.textContent).toBe('Tokens: 1 rows, largest 10 k')
+    expect(legend.querySelector('[data-unit="ms"]')?.textContent).toMatch(/: 3 rows, longest 4\.2 s$/)
+    expect(host.textContent).not.toContain('Bars use a logarithmic token scale')
+    dispose()
+  })
+})
+
+describe('DRW-TM-02 · Filter chips by kind', () => {
+  it('groups the chips as Agents, Models, Tools and Events, each with its count', () => {
+    expect(chipGroups(events).map(group => [group.group, group.events, group.entities.map(entity => `${entity.name} ${entity.count}`)])).toEqual([
+      ['Agents', 1, ['Explore 1']], ['Models', 1, ['gpt-6 1']], ['Tools', 3, ['bash 2', 'view 1']], ['Events', 1, ['Prompt 1']]])
+    const { tab } = harness({ '/api/board/agent/flow': () => ({ turns: events, summary: { duration_s: 5, omitted_events: 0 } }) }, { tab: 'timeline' })
+    const { host, dispose } = mount(() => <Timeline {...tab} />)
+    const groups = Array.from(host.querySelectorAll('[data-group]'))
+    expect(groups.map(group => group.querySelector('strong')?.textContent)).toEqual(['Agents · 1', 'Models · 1', 'Tools · 3', 'Events · 1'])
+    expect(Array.from(groups[2].querySelectorAll('button')).map(button => button.textContent)).toEqual(['bash 2', 'view 1'])
+    dispose()
+  })
+})
+
+describe('DRW-TM-03 · The bars have width', () => {
+  // `.timeBar` composed `.button` (inline-flex) inside the tooltip's inline-flex wrapper: the row took the width of its
+  // text and the empty track collapsed to zero. jsdom has no layout, so the rule itself is checked.
+  const css = readFileSync(resolve(__dirname, '../../src/drawer/drawer.module.css'), 'utf8')
+  const rule = (name: string) => new RegExp(`^\\.${name} \\{([^}]*)\\}`, 'm').exec(css)?.[1] ?? ''
+
+  it('lays the row out as a grid of its own, stretched to the row, with a track that keeps a width', () => {
+    expect(rule('timeBar')).not.toMatch(/composes:[^;]*\bbutton\b/)
+    expect(rule('timeBar')).toMatch(/display: grid/)
+    expect(rule('timeRow')).toMatch(/display: grid/)
+    expect(rule('timeTrack')).toMatch(/display: block/)
+    expect(rule('timeTrack')).toMatch(/min-inline-size: 4ch/)
+  })
+
+  it('puts each bar in a row wrapper', () => {
+    const { tab } = harness({ '/api/board/agent/flow': () => ({ turns: events, summary: { duration_s: 5, omitted_events: 0 } }) }, { tab: 'timeline' })
+    const { host, dispose } = mount(() => <Timeline {...tab} />)
+    const bar = host.querySelector('button[aria-describedby]')!
+    // The tooltip's wrapper span is the row wrapper's child, so the grid stretches it to the full row.
+    expect(bar.parentElement?.parentElement?.className).toMatch(/timeRow/)
+    expect(bar.className).toMatch(/timeBar/)
+    dispose()
+  })
+})
