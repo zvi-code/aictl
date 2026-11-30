@@ -36,6 +36,8 @@ export type TabProps = {
   agent: Accessor<BoardAgentRow | undefined>
   runtime: Accessor<TopicRuntimeAgent | undefined>
   session: Accessor<string | undefined>
+  /** The session's recorded status is ended, failed or stopped: a read of it is settled (see DetailOptions). */
+  ended?: Accessor<boolean>
 }
 
 export function path(ctx: PanelContext, route: string, values: Record<string, string | number | boolean | null | undefined> = {}) {

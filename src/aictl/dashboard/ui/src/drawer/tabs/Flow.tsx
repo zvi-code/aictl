@@ -19,7 +19,7 @@ import { FlowMap } from '../FlowMap'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
-import { agentPath, labelOf, openAgent, Resource, sessionEnded, type TabProps } from '../shared'
+import { agentPath, labelOf, openAgent, Resource, type TabProps } from '../shared'
 import { kustoLink, saveFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
 import { flowStatus } from '../sessionSpan'
@@ -99,7 +99,7 @@ export default function Flow(props: TabProps) {
   const [usedEvidence, useEvidence] = createSignal(false)
   const filtered = createMemo(() => Object.values(applied() ?? {}).some(Boolean))
   const read = watchedDetail(untrack(() => props.shell.ctx), 'flow', createMemo(() => props.entry.id),
-    createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE, ...applied() })), createMemo(() => !filtered()), () => sessionEnded(props))
+    createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE, ...applied() })), createMemo(() => !filtered()), untrack(() => props.ended))
   const pages = flowPages(createMemo(() => read()?.data), createMemo(() => agentPath(props, '/flow', applied())),
     (offset, limit) => untrack(() => agentPath(props, '/flow', { ...applied(), offset, limit })))
   const hover = createHover()

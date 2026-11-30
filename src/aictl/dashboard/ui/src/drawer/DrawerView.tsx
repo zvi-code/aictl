@@ -76,13 +76,15 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const ctx = untrack(() => props.shell.ctx)
   const endpoint = createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id }))
   // A session that has ended is read once: a tab opened again shows what it showed (Refresh reads again).
-  const ended = (): boolean => sessionEnded({ agent: () => agent(), runtime: () => runtime() })
+  // The status is remembered: while a tab switch moves the detail from one read to the other, the session is
+  // not known for a moment, and that moment is when the next read asks whether it has ended.
+  const [ended, rememberEnded] = createSignal(false)
   const detail = watchedDetail(ctx, 'detail', createMemo(() => props.entry.id),
     createMemo(() => agentView(props.entry.tab) === 'detail' ? endpoint() : undefined),
-    createMemo(() => agentView(props.entry.tab) === 'detail'), ended)
+    createMemo(() => agentView(props.entry.tab) === 'detail'), createMemo(() => ended()))
   // Flow, Transcript, Timeline and KQL read their own routes. The header and the tab counts come from the
   // agent detail, so it is read for them too, once, when the tab does not already watch it.
-  const header = ctx.detail<DetailAgent>(createMemo(() => agentView(props.entry.tab) === 'detail' ? undefined : endpoint()), undefined, { settled: ended })
+  const header = ctx.detail<DetailAgent>(createMemo(() => agentView(props.entry.tab) === 'detail' ? undefined : endpoint()), undefined, { settled: () => ended() })
   const known = () => detail()?.data ?? header()?.data
   const agent = createMemo(() => known()?.agent ?? ctx.board('agents')?.find(row => row.id === props.entry.id))
   // Until the first answer about the session arrives, the header says it is being read: nothing is known to be missing yet.
@@ -98,6 +100,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
       if (current.id === storedId() || current.native_session_id === storedId()) return current
     }
   })
+  createEffect(() => agent() ? sessionEnded({ agent, runtime }) : undefined, value => { if (value !== undefined) rememberEnded(value) })
   const session = () => evidenceSessionId(agent(), runtime())
   const loaded = createMemo(() => {
     if (ctx.scope() !== 'local') return
@@ -117,7 +120,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
     id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events',
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
     content: () => <Loading fallback={pending()}>
-      <div class={styles.body}><Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} /></div>
+      <div class={styles.body}><Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} /></div>
     </Loading>,
   }))
   return <Drawer id="drawer" open title={name()} onClose={props.shell.close} onEscape={props.shell.back} resizable

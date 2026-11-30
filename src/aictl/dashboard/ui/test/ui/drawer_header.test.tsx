@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flush, type Accessor } from 'solid-js'
+import { createSignal, flush, type Accessor } from 'solid-js'
 import type { PanelContext } from '../../src/panels/types'
 import type { DrawerProps } from '../../src/shell/drawerTypes'
 import { installDom, mount } from './dom'
 
 vi.mock('../../src/drawer/tabs/Flow', () => ({ default: () => <p>flow body</p> }))
+vi.mock('../../src/drawer/tabs/Overview', () => ({ default: () => <p>overview body</p> }))
 const { default: DrawerView } = await import('../../src/drawer/DrawerView')
 
 const ID = '1f4c8ec7-7a9a-44a9-b1b5-056b06402d35'
@@ -20,6 +21,9 @@ const detail = {
 function harness(tab: string, observations = 0, answered = true, status = 'idle') {
   const asked: string[] = []
   const settled: (() => boolean)[] = []
+  // Whether each read was settled at the moment its path was asked for, as the cache asks at acquire.
+  const acquired: boolean[] = []
+  const [tabNow, setTab] = createSignal(tab)
   const ctx = {
     scope: () => 'local', nodeId: () => null, stopped: () => false, copy() {}, stopAgent() {},
     board: (name: string) => name === 'agents' ? [] : name === 'tool_labels' ? { 'copilot-cli': 'Copilot CLI' } : undefined,
@@ -28,10 +32,13 @@ function harness(tab: string, observations = 0, answered = true, status = 'idle'
         evidence: Array.from({ length: observations }, (_, index) => ({ key: `k${index}`, source: 'usage', value: 'v', observed_at: 1795437926 })) } }]])
       : undefined, meta: { capabilities: { topics: {} } } }, status: { error: null, connected: true }, resync() {} },
     detail: <T,>(target: Accessor<string | undefined>, _format?: 'text', options?: { settled?: boolean | (() => boolean) }) => {
-      settled.push(() => typeof options?.settled === 'function' ? options.settled() : !!options?.settled)
+      const now = () => typeof options?.settled === 'function' ? options.settled() : !!options?.settled
+      settled.push(now)
+      let had = false
       const read = () => {
         const value = target()
-        if (!value) return undefined
+        if (!value) { had = false; return undefined }
+        if (!had) { had = true; acquired.push(now()) }
         if (!asked.includes(value)) asked.push(value)
         return answered ? { data: { ...detail, agent: { ...detail.agent, status } } as T, status: 'ready' as const, error: null }
           : { data: undefined, status: 'loading' as const, error: null }
@@ -39,8 +46,8 @@ function harness(tab: string, observations = 0, answered = true, status = 'idle'
       return Object.assign(read, { retry: () => {} })
     },
   } as unknown as PanelContext
-  const shell = { ctx, stack: [{ type: 'agent', id: ID, tab }], open() {}, back() {}, close() {}, changeTab() {} } as unknown as DrawerProps
-  return { asked, shell, settled }
+  const shell = { ctx, get stack() { return [{ type: 'agent', id: ID, tab: tabNow() }] }, open() {}, back() {}, close() {}, changeTab() {} } as unknown as DrawerProps
+  return { asked, shell, settled, acquired, setTab }
 }
 
 beforeEach(() => { installDom() })
@@ -102,5 +109,22 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
       expect(settled.map(read => read()), status).toEqual(settled.map(() => expected))
       dispose()
     }
+  })
+
+  it('still knows an ended session has ended at the moment a tab switch moves its detail to another read', async () => {
+    const { shell, acquired, setTab } = harness('flow', 0, true, 'ended')
+    const { dispose } = mount(() => <DrawerView {...shell} />)
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    // The first read of the session cannot know its status yet.
+    expect(acquired).toEqual([false])
+    // Flow to Overview: the header read lets the detail go and the tab's read takes it. For that moment no read
+    // holds the session, and the tab's read must still be settled, or the whole session is read again.
+    setTab('overview')
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    setTab('flow')
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    expect(acquired.slice(1).every(Boolean)).toBe(true)
+    expect(acquired.length).toBeGreaterThan(1)
+    dispose()
   })
 })
