@@ -1,7 +1,7 @@
 import type { FlowEvent } from '../data/contract.gen'
 import { estTokensFromSize, fmtBytes, fmtMs, fmtN, fmtUsd, toolDisplayName } from '../design/format'
 import type { Glyph } from '../ui/glyphs'
-import { failedEvent, type PlacedEvent } from './flowModel'
+import { failedEvent, skillPhase, type PlacedEvent } from './flowModel'
 import { commandText, isShellTool, programLabel, programOf } from './shellCommand'
 
 /**
@@ -37,6 +37,28 @@ export interface Step {
   modelChanged: boolean
   /** The model label shows on this round: the first loaded round of its agent, or a change. */
   modelShown: boolean
+  failed: boolean
+  /** The skills this step used: one entry per skill, with every piece of evidence the store holds for the use. */
+  skills: SkillUse[]
+  /** Steps of the server's count that are drawn inside this one (the skill records of its own Skill calls). */
+  folded: number
+}
+
+/**
+ * One use of a skill. A tool records a use more than once: the model's call of the Skill tool, the tool's own
+ * "invoked" record, the skill file read into the context, a count in the telemetry. They are one use, shown once.
+ */
+export interface SkillUse {
+  name: string
+  /** The evidence, in the order recorded: `call` for the Skill tool call, else the phase the source reports. */
+  phases: string[]
+  /** Where each record came from, as the store names it. */
+  sources: string[]
+  /** The Skill tool call that started the use, when the step holds it. */
+  call?: PlacedEvent
+  /** The skill records folded into this use. */
+  records: PlacedEvent[]
+  ts: number
   failed: boolean
 }
 
@@ -95,6 +117,7 @@ function newStep(event: PlacedEvent, id: string): Step {
   return {
     id, n: event.step ?? undefined, kind: leadKinds[event.type] ?? 'other', agent: agentOf(event), ts: event.ts,
     start: startOf(event), end: endOf(event), events: [], lead: event, tools: [], modelChanged: false, modelShown: false, failed: false,
+    skills: [], folded: 0,
   }
 }
 
@@ -143,8 +166,89 @@ export function stepsOf(events: readonly PlacedEvent[]): Step[] {
     step.modelShown = before !== step.model
     lastModel.set(step.agent, step.model)
   }
-  return steps
+  return foldSkills(steps)
 }
+
+/** A skill record belongs to a Skill call made at most this many seconds before it. */
+export const SKILL_FOLD_S = 20
+/** How far back, in steps of any agent, the call of a skill record is looked for. */
+const SKILL_FOLD_STEPS = 24
+
+const sameSkill = (a: string, b: string) => {
+  const x = a.trim().toLowerCase(), y = b.trim().toLowerCase()
+  return x === y || x.endsWith(`:${y}`) || y.endsWith(`:${x}`)
+}
+
+function record(use: SkillUse, event: PlacedEvent) {
+  use.records.push(event)
+  const phase = event.phase || 'not reported'
+  if (!use.phases.includes(phase)) use.phases.push(phase)
+  if (event.source && !use.sources.includes(event.source)) use.sources.push(event.source)
+}
+
+/**
+ * Give every step the skills it used, and draw each use once. A round that calls the Skill tool names the skill in
+ * the call; the record the tool writes right after it ("invoked", the file loaded) is the same use, so it joins the
+ * round instead of taking a row of its own. Records of one skill that follow each other with no call join into one
+ * step. A record with no call near it keeps its row: the skill was used and the store holds no call for it.
+ */
+export function foldSkills(steps: Step[]): Step[] {
+  const kept: Step[] = []
+  for (const step of steps) {
+    for (const tool of step.tools) {
+      const name = skillOfCall(tool)
+      if (name) step.skills.push({ name, phases: ['call'], sources: [], call: tool, records: [], ts: tool.ts, failed: failedEvent(tool) })
+    }
+    const lead = step.lead
+    if (step.kind !== 'skill' || !lead.name || step.call || step.tools.length) { kept.push(step); continue }
+    let owner: SkillUse | undefined, home: Step | undefined
+    for (let back = kept.length - 1; back >= 0 && back >= kept.length - SKILL_FOLD_STEPS && !owner; back--) {
+      const before = kept[back]
+      if (before.agent !== step.agent) continue
+      owner = before.skills.find(use => sameSkill(use.name, lead.name!) && lead.ts - use.ts >= -1 && lead.ts - use.ts <= SKILL_FOLD_S
+        && !use.records.some(old => old.phase === lead.phase && old.source === lead.source))
+      if (owner) home = before
+    }
+    if (owner && home) {
+      for (const event of step.events) { record(owner, event); home.events.push(event) }
+      home.folded += 1 + step.folded
+      continue
+    }
+    const use: SkillUse = { name: lead.name, phases: [], sources: [], records: [], ts: lead.ts, failed: false }
+    for (const event of step.events) record(use, event)
+    step.skills.push(use)
+    kept.push(step)
+  }
+  return kept
+}
+
+const skillSources: Record<string, string> = {
+  otel: 'counted in the telemetry of the tool',
+  session_loaded_files: 'its file was read into the context',
+  skill_uses: 'recorded as a skill use',
+}
+const phaseWords: Record<string, string> = { call: 'called by the model' }
+
+/** "called by the model · invoked": the evidence of one skill use, in the order recorded. */
+export function skillEvidence(use: SkillUse) {
+  return use.phases.map(phase => phaseWords[phase] ?? skillPhase(phase).toLowerCase()).join(' · ')
+}
+
+/** Every record of one skill use, a line each, for a hover text. */
+export function skillTitle(use: SkillUse) {
+  const lines = [`Skill ${use.name}`]
+  if (use.call) lines.push(`The model called the Skill tool${use.call.duration_ms ? ` (${fmtMs(use.call.duration_ms)})` : ''}${use.failed ? '; the call failed' : ''}.`)
+  for (const event of use.records) {
+    const from = event.source ? skillSources[event.source] ?? `source ${event.source}` : 'source not reported'
+    const spans = event.reported_spans != null ? `, ${fmtN(event.reported_spans)} spans` : ''
+    lines.push(`${skillPhase(event.phase)}: ${from}${spans}.`)
+  }
+  if (!use.call) lines.push('The store holds no Skill tool call for this use.')
+  return lines.join('\n')
+}
+
+/** Steps as the server counts them: the rows drawn, and the skill records drawn inside another row. */
+export const countedSteps = (steps: readonly Step[]) => steps.reduce((total, step) => total + 1 + step.folded, 0)
 
 /** The first line of a text, cut to `limit` characters with an ellipsis. */
 export function firstLine(text: string | null | undefined, limit = PROMPT_LINE) {
@@ -464,8 +568,11 @@ export function stepTitle(step: Step) {
   const lead = step.lead
   switch (step.kind) {
     case 'round': case 'tool': {
-      const tools = groupText(step.tools)
-      return tools ? `${tools}${step.tools.length === 1 && toolTarget(step.tools[0]) ? ` · ${toolTarget(step.tools[0])}` : ''}`
+      const called = step.skills.filter(use => use.call)
+      const others = step.tools.filter(tool => !called.some(use => use.call === tool))
+      const skills = called.length ? `${called.length === 1 ? 'Skill' : 'Skills'} ${called.map(use => use.name).join(', ')}` : ''
+      const tools = [skills, groupText(others)].filter(Boolean).join(' · ')
+      return tools ? `${tools}${!skills && step.tools.length === 1 && toolTarget(step.tools[0]) ? ` · ${toolTarget(step.tools[0])}` : ''}`
         : step.reply?.response_preview ? `Reply · ${step.reply.response_preview}`
           // The model stopped to call tools, and the store has none for this round: they were not read, not absent.
           : /tool/i.test(step.call?.finish_reason ?? '') ? 'Tool calls not recorded' : 'Answer without tool calls'
@@ -480,7 +587,7 @@ export function stepTitle(step: Step) {
       return `Subagent ${outcome}${took}`
     }
     case 'compaction': return `Context compacted${lead.before_tokens != null && lead.after_tokens != null ? ` · ${fmtN(lead.before_tokens)} → ${fmtN(lead.after_tokens)} tokens` : ''}`
-    case 'skill': return `Skill · ${lead.name || 'Not reported'}`
+    case 'skill': return step.skills.length ? `Skill ${step.skills[0].name} · ${skillEvidence(step.skills[0])}` : `Skill · ${lead.name || 'Not reported'}`
     case 'error': return `Error · ${lead.error_type || lead.error_message || 'Not reported'}`
     case 'hook': return `Hook · ${lead.hook_name || 'Not reported'}`
     default: return [lead.type.replaceAll('_', ' '), lead.name, lead.phase].filter(Boolean).join(' · ')

@@ -5,10 +5,10 @@ import { Icon } from '../ui/Icon'
 import { clockTime } from './flowModel'
 import {
   aliveAt, barLength, barShare, firstTokenShare, resultOf, rowOffsets, rowRange, segmentTitle, stepContext, stepHeadline, timingOf, workLabels,
-  type ChartRow, type Run, type Scale, type Scales, type Segment, type Tracks, type Work,
+  type ChartRow, type Run, type Scale, type Scales, type Segment, type Tracks, type TurnFacts,
 } from './chartModel'
 import { GapRow, SpanRow, StepPreview, stepColor, stepKindLabels, type GapRowData, type Hover, type SpanRowData } from './FlowParts'
-import { stepTitle, type Step } from './flowSteps'
+import { skillTitle, stepTitle, type Step } from './flowSteps'
 import { columnGrid, type Column } from './flowWidths'
 import styles from './flow.module.css'
 
@@ -30,11 +30,11 @@ export function chartColumns(scales: Scales, tracks: number): ChartColumn[] {
     { id: 'time', name: 'Time', width: 8, min: 8, max: 12, label: 'Time', title: 'When the step was recorded: a model round when its reply arrived (its bar starts when the request was sent), any other step at its time. Hover a row for both.' },
     ...tracks > 1 ? [{ id: 'agents', name: 'Agents', width: Math.ceil((tracks * TRACK_PX + 10) / 7), fixed: true, label: '', title:
       'Agents: the main agent on the first track, each subagent on its own track from its first step to its handback. A dot marks the agent of the row.' }] : [],
-    { id: 'step', name: 'Step', width: 30, min: 12, label: 'Step', title: 'What the step did: the program and its first argument, the tool and its target, the prompt, or the reply.' },
-    { id: 'duration', name: 'Took', width: 22, min: 12, flex: true, label: `Took ≤ ${seconds(scales.time.cap)}`, title:
-      `Time of the step: the model's reply from when the request was sent, then each tool call from its start, coloured by kind; calls that overlap take a line each. ${capText(scales.time, seconds)}` },
+    { id: 'step', name: 'Step', width: 34, min: 12, flex: true, label: 'Step', title: 'What the step did: the skills it used, the program and its first argument, the tool and what it worked on, the prompt, or the reply. The square is the kind of work, in the colours of the map above.' },
+    { id: 'duration', name: 'Took', width: 22, min: 12, label: `Took ≤ ${seconds(scales.time.cap)}`, title:
+      `Who had the clock in this step: first the wait for the model's reply (its lighter start is the wait for the first token), then each tool call from its start, in the colour of its kind; calls that overlap take a line each. ${capText(scales.time, seconds)}` },
     { id: 'context', name: 'Context', width: 13, label: `Context ≤ ${fmtN(scales.context.cap)}`, title:
-      `Context: the tokens the model read for the request (input, cache read and cache write), or what a compaction left. ${capText(scales.context, fmtN)}` },
+      `Context: the tokens the model read for the request (input, cache read and cache write), or what a compaction left. The dark end of a bar is what this request added since the request before it. ${capText(scales.context, fmtN)}` },
     { id: 'output', name: 'Output', width: 10, label: 'Output', title: `Output tokens the model wrote. ${capText(scales.output, fmtN)}` },
     { id: 'result', name: 'Result', width: 10, label: 'Result', title: `Size of what the tool calls returned, in bytes. ${capText(scales.result, fmtBytes)}` },
     { id: 'cost', name: 'Cost', width: 7, label: 'Cost', title: 'Cost of the request in US dollars, as priced by aictl from the token counts.' },
@@ -42,14 +42,17 @@ export function chartColumns(scales: Scales, tracks: number): ChartColumn[] {
 }
 
 /** A bar to a column's scale; a dashed box when the value was not reported (never a zero-length bar). */
-function Bar(props: { value: number | null | undefined; scale: Scale; text: string; title: string; mark?: number; missing?: string }) {
+function Bar(props: { value: number | null | undefined; scale: Scale; text: string; title: string; mark?: number; missing?: string; added?: number }) {
   const share = () => barShare(props.value, props.scale)
+  const before = () => props.added && props.value != null ? barShare(props.value - props.added, props.scale) : undefined
   // An unreported value is said in words across the cell, never drawn as a bar of any length.
   return <Show when={share()} fallback={<span class={styles.cellBar} title={props.missing ? 'The source did not report this value; it is not zero.' : props.title}>
     <span class={styles.value} data-missing="true">{props.missing ?? ''}</span></span>}>{bar =>
     <span class={styles.cellBar} title={props.title}>
       <span class={styles.barTrack}>
         <span class={styles.fill} data-cut={bar().cut ? 'true' : undefined} style={{ 'inline-size': barLength(bar().share) }} />
+        <Show when={before()}>{old => <span class={styles.fillAdded} data-added
+          style={{ 'inset-inline-start': pct(old().share), 'inline-size': barLength(Math.max(0, bar().share - old().share)) }} />}</Show>
         <Show when={props.mark != null && barShare(props.mark, props.scale)}>{mark =>
           <span class={styles.tick} style={{ 'inset-inline-start': pct(mark().share) }} />}</Show>
       </span>
@@ -98,7 +101,22 @@ function Tracks(props: { tracks: Tracks; step: Step; scopeAgent: string }) {
   </span>
 }
 
-/** What the row says it did: a swatch of its kind of work, its title, and whether it failed, repeated or retried. */
+/** How many skills of one step a row names before "+2". */
+const SKILLS_SHOWN = 3
+
+/** The skills a step used, each a chip in the colour kept for skills; its hover lists every record of the use. */
+function SkillChips(props: { step: Step }) {
+  return <>
+    <For each={props.step.skills.slice(0, SKILLS_SHOWN)}>{use =>
+      <span class={styles.skillChip} data-skill data-failed={use.failed ? 'true' : undefined} title={skillTitle(use)}><i class={styles.diamond} />{use.name}</span>
+    }</For>
+    <Show when={props.step.skills.length > SKILLS_SHOWN}>
+      <span class={styles.keyCount} title={props.step.skills.slice(SKILLS_SHOWN).map(use => use.name).join(', ')}>+{props.step.skills.length - SKILLS_SHOWN}</span>
+    </Show>
+  </>
+}
+
+/** What the row says it did: a swatch of its kind of work, the skills it used, its title, and whether it failed, repeated or retried. */
 function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean } }) {
   const headline = createMemo(() => stepHeadline(props.step))
   return <span class={styles.stepCell} data-work={headline().work}>
@@ -108,8 +126,18 @@ function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean 
       <span class={styles.repeat} title={repeat().retry ? 'Retry: the same calls as the step before, which failed'
         : `Repeat ${repeat().count}: the same calls with the same arguments as the step before`}>{repeat().retry ? 'retry' : `↻${repeat().count}`}</span>}</Show>
     <Show when={props.step.modelChanged}><span class={styles.modelLabel} data-changed="true" title={`Model changed to ${props.step.model}`}>{props.step.model}</span></Show>
+    <SkillChips step={props.step} />
     <span class={styles.headline}>{headline().text}</span>
+    <Show when={headline().detail}><span class={styles.headDetail}>{headline().detail}</span></Show>
   </span>
+}
+
+const count = (value: number, one: string, many: string) => `${fmtN(value)} ${value === 1 ? one : many}`
+/** "9 min 58 s · 27 requests · 121 tool calls · 5 skills · 2 failed · $8.20": what one turn did. */
+export function turnText(facts: TurnFacts) {
+  return [seconds(facts.seconds), count(facts.requests, 'request', 'requests'), count(facts.tools, 'tool call', 'tool calls'),
+    facts.skills ? count(facts.skills, 'skill', 'skills') : '', facts.failed ? `${fmtN(facts.failed)} failed` : '',
+    facts.cost == null ? '' : facts.cost < 0.01 ? '<$0.01' : fmtUsd(facts.cost)].filter(Boolean).join(' · ')
 }
 
 const costText = (step: Step) => step.call ? step.call.cost_usd == null ? '' : step.call.cost_usd < 0.01 ? '<$0.01' : fmtUsd(step.call.cost_usd) : ''
@@ -123,9 +151,11 @@ function stepCell(id: string, step: Step, props: ChartProps) {
     case 'context': {
       const value = stepContext(step)
       const compaction = step.kind === 'compaction'
-      return <Bar value={value} scale={props.scales.context} mark={compaction ? step.lead.before_tokens ?? undefined : undefined}
+      const added = props.growth?.get(step.id)
+      return <Bar value={value} scale={props.scales.context} mark={compaction ? step.lead.before_tokens ?? undefined : undefined} added={added}
         text={compaction && step.lead.before_tokens != null ? `↓${fmtN(value)}` : fmtN(value)}
-        title={value == null ? '' : compaction ? `Compacted from ${fmtN(step.lead.before_tokens)} to ${fmtN(value)} tokens` : `Context ${value.toLocaleString('en-US')} tokens`}
+        title={value == null ? '' : compaction ? `Compacted from ${fmtN(step.lead.before_tokens)} to ${fmtN(value)} tokens`
+          : `Context ${value.toLocaleString('en-US')} tokens${added ? `; ${added.toLocaleString('en-US')} more than the request before it` : ''}`}
         missing={step.call && value == null ? 'not reported' : undefined} />
     }
     case 'output': {
@@ -196,6 +226,22 @@ function RunLine(props: { run: Run; chart: ChartProps; style: JSX.CSSProperties 
 
 function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties }) {
   const step = () => props.item.step
+  const turn = () => props.item.span ? undefined : props.chart.turns?.get(step().id)
+  // A prompt of the main agent starts a turn: its row spans the columns, with the prompt and what the turn did.
+  return <Show when={turn()} fallback={<StepColumns item={props.item} chart={props.chart} style={props.style} />}>{facts =>
+    <button type="button" class={styles.turnRow} data-step-row data-turn-row data-kind="prompt"
+      aria-pressed={props.chart.selected === step().id ? 'true' : 'false'}
+      aria-label={`Turn ${facts().turn} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}. ${turnText(facts())}`}
+      {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
+      <time class={styles.clock}>{clockTime(step().ts)}</time>
+      <strong class={styles.turnNo}>Turn {facts().turn}</strong>
+      <span class={styles.turnPrompt}>{stepTitle(step())}</span>
+      <span class={styles.turnFacts} title="What this turn did, counted over the loaded steps from this prompt to the next.">{turnText(facts())}</span>
+    </button>}</Show>
+}
+
+function StepColumns(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties }) {
+  const step = () => props.item.step
   const request = () => step().call?.request_n
   return <button type="button" class={styles.chartRow} data-step-row data-kind={stepColor(step())} data-span={props.item.span?.place}
     aria-pressed={props.chart.selected === step().id ? 'true' : 'false'} style={props.style}
@@ -208,6 +254,10 @@ function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProp
 export interface ChartProps {
   rows: readonly ChartRow[]; columns: readonly ChartColumn[]; widths: Record<string, number>
   tracks: Tracks; scales: Scales; repeats: ReadonlyMap<string, { count: number; retry: boolean }>; scopeAgent: string
+  /** What each turn did, by the id of its prompt's step: such a row spans the columns as the head of its turn. */
+  turns?: ReadonlyMap<string, TurnFacts>
+  /** What each request added to the context since the request before it, by step id. */
+  growth?: ReadonlyMap<string, number>
   selected?: string; select: (id: string) => void; hover: Hover; reveal?: { id: string }
   onStart: () => void; onRange: (first: number, last: number) => void; initial: (rows: readonly ChartRow[]) => number | undefined
   toggleSpan: (agent: string) => void; toggleRun: (id: string) => void; close: () => void
@@ -394,15 +444,4 @@ export function FlowChart(props: ChartProps) {
       </div>
     </div>
   </div>
-}
-
-/** The colour key: each kind of work in view with its count of calls. */
-export function WorkKey(props: { counts: readonly { work: Work; count: number }[]; failed: number }) {
-  return <ul class={styles.workKey} aria-label="Kinds of work">
-    <For each={props.counts}>{item =>
-      <li title={item.work === 'model' ? 'Model requests: the time from sending a request to its reply' : `Tool calls: ${workLabels[item.work]}`}>
-        <span class={styles.swatch} data-work={item.work} />{workLabels[item.work]} <strong>{fmtN(item.count)}</strong></li>
-    }</For>
-    <Show when={props.failed}><li title="Failed requests and tool calls"><span class={styles.swatch} data-work="failed" />failed <strong>{fmtN(props.failed)}</strong></li></Show>
-  </ul>
 }

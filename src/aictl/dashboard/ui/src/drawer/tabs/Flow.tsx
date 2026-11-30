@@ -12,9 +12,10 @@ import { flowBounds, flowModel, skillPhase, type PlacedEvent } from '../flowMode
 import { createHover, DroppedNotice, HoverCard, OlderButtons, StepInspector, StepList, TurnScrubber } from '../FlowParts'
 import { ThinkingBlocks } from '../ThinkingBlocks'
 import { FLOW_PAGE, flowPages, readDownTo } from '../flowPages'
-import { definitions, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
-import { collapseRuns, repeatsOf, scalesOf, tracksOf, workCounts, type ChartRow } from '../chartModel'
-import { chartColumns, FlowChart, WorkKey } from '../FlowChart'
+import { countedSteps, definitions, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
+import { collapseRuns, contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts, type ChartRow } from '../chartModel'
+import { chartColumns, FlowChart } from '../FlowChart'
+import { FlowMap } from '../FlowMap'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
@@ -127,7 +128,8 @@ export default function Flow(props: TabProps) {
   const tracks = createMemo(() => tracksOf(steps(), scopeAgent()))
   const scales = createMemo(() => scalesOf(steps()))
   const repeats = createMemo(() => repeatsOf(steps()))
-  const counts = createMemo(() => workCounts(steps()))
+  const turns = createMemo(() => turnFacts(steps(), scopeAgent()))
+  const growth = createMemo(() => contextGrowth(steps()))
   const collapsing = () => runs() === 'collapsed'
   const chartRows = createMemo<readonly ChartRow[]>(() => collapsing() ? collapseRuns(rows(), expandedRuns()) : rows())
   const shownRows = (): readonly ChartRow[] => mode() === 'chart' ? chartRows() : rows()
@@ -272,6 +274,16 @@ export default function Flow(props: TabProps) {
           <span class={styles.live} data-state={status().state}>{status().label}</span>
         </Show>
       </div>
+      <Show when={!filtered() && summary()}>{totals =>
+        <dl class={styles.inlineFigures} aria-label={totalsLabel()} data-flow-figures>
+          <For each={scopeFigures(totals(), agentScope())}>{figure =>
+            <div title={figure.title}><dt>{figure.label.toLowerCase()}</dt><dd data-tone={figure.tone}>{figure.value}</dd></div>
+          }</For>
+          <Show when={totals().ttft_ms != null}>
+            <div title={`${definitions.ttft} Median over ${fmtN(totals().ttft_calls)} requests.`}><dt>first token</dt><dd>{fmtMs(totals().ttft_ms)}</dd></div>
+          </Show>
+        </dl>
+      }</Show>
       <div class={styles.actions}>
         <HiddenBoxes boxes={boxes} />
         <Show when={kustoLink(read()?.data?.session_kql_url)}>{href =>
@@ -286,6 +298,13 @@ export default function Flow(props: TabProps) {
       </div>
     </header>
 
+    <Show when={summary() && (filtered() || !pages.complete() || pages.more())}>
+      <p class={styles.loaded} title="The same numbers for the steps loaded below. Load older steps to widen the range.">
+        <strong>Loaded {fmtN(countedSteps(steps()))}{!filtered() && summary()!.total_steps != null ? ` of ${fmtN(summary()!.total_steps)}` : ''} steps</strong>
+        <span>{loadedFigures(loaded())}</span>
+      </p>
+    </Show>
+
     <Show when={flowScope()?.subagent}>
       <p class={styles.scopeNote} role="status">
         <Icon glyph="agents" small />
@@ -299,23 +318,6 @@ export default function Flow(props: TabProps) {
       </p>
     </Show>
 
-    <Show when={summary()}>{totals =>
-      <Box boxes={boxes} id="totals" label={totalsLabel()} class={styles.strip} controls={['fold', 'hide']} corner>
-        <dl class={styles.figures} aria-label={totalsLabel()}>
-          <For each={scopeFigures(totals(), agentScope())}>{figure =>
-            <div title={figure.title}><dt>{figure.label}</dt><dd data-tone={figure.tone}>{figure.value}</dd></div>
-          }</For>
-          <Show when={totals().ttft_ms != null}>
-            <div title={`${definitions.ttft} Median over ${fmtN(totals().ttft_calls)} requests.`}><dt>First token</dt><dd>{fmtMs(totals().ttft_ms)}</dd></div>
-          </Show>
-        </dl>
-        <p class={styles.loaded} title="The same numbers for the steps loaded below. Load older steps to widen the range.">
-          <strong>Loaded {fmtN(steps().length)}{!filtered() && totals().total_steps != null ? ` of ${fmtN(totals().total_steps)}` : ''} steps</strong>
-          <span>{loadedFigures(loaded())}</span>
-        </p>
-      </Box>
-    }</Show>
-
     <Show when={!agentScope() && summary() && requestsOnlyNote(summary()!)}>{note =>
       <p class={styles.scopeNote} role="status" data-requests-only><Icon glyph="sources" small /><span>{note()}</span></p>
     }</Show>
@@ -327,10 +329,10 @@ export default function Flow(props: TabProps) {
     <div class={styles.flow} hidden={evidence()}>
       <Box boxes={boxes} id="filters" label="Filters" class={styles.cornerBox} controls={['fold', 'hide']} corner>
       <form class={styles.filters} role="search" aria-label="Flow filters" onSubmit={submit}>
-        <div class={styles.pills} role="group" aria-label="Event types"><For each={quick}>{([value, label]) =>
-          <button type="button" class={styles.pill} aria-pressed={pressed(value) ? 'true' : 'false'} onClick={() => preset(value)}>{label}</button>
-        }</For></div>
         <div class={styles.filterRow}>
+          <div class={styles.pills} role="group" aria-label="Event types"><For each={quick}>{([value, label]) =>
+            <button type="button" class={styles.pill} aria-pressed={pressed(value) ? 'true' : 'false'} onClick={() => preset(value)}>{label}</button>
+          }</For></div>
           <label class={styles.search}>
             <Icon glyph="search" small />
             <input class={styles.searchInput} type="search" maxlength={160} value={draft().q}
@@ -338,7 +340,7 @@ export default function Flow(props: TabProps) {
               placeholder={draft().category === 'prompts' ? 'Search prompt text' : 'Search events, tools, models and messages'}
               onInput={event => update('q', event.currentTarget.value)} />
           </label>
-          <button type="submit" class={styles.primary}>Apply filters</button>
+          <button type="submit" class={styles.primary}>Apply</button>
           <button type="button" class={styles.toggle} aria-expanded={more() ? 'true' : 'false'} aria-controls={`${id}-more`}
             onClick={() => setMore(value => !value)}><Icon glyph="filter" small />More filters</button>
           <Show when={Object.entries(applied() ?? {}).some(([key, value]) => key !== 'whole' && value)}>
@@ -383,8 +385,15 @@ export default function Flow(props: TabProps) {
       </Box>
 
       <Resource read={read}>{() => <>
-        <Show when={marks().length > 1}>
-          <Box boxes={boxes} id="turns" label="Turn overview" class={styles.cornerBox} controls={['fold', 'hide']} corner>
+        <Show when={steps().length}>
+          <Box boxes={boxes} id="map" label="Session map" class={styles.cornerBox} controls={['fold', 'hide']} corner>
+            <FlowMap steps={steps()} scopeAgent={scopeAgent()} visible={visible()} selected={selected()} partial={pages.more()}
+              pick={id => { uncover(id); select(id); setReveal({ id }) }} openSkill={name => props.shell.open({ type: 'skill', name })} />
+          </Box>
+        </Show>
+        {/* The turns of the whole flow, to reach one whose steps are not loaded yet. */}
+        <Show when={marks().length > 1 && pages.more()}>
+          <Box boxes={boxes} id="turns" label="Turns not loaded yet" class={styles.cornerBox} controls={['fold', 'hide']} corner>
             <TurnScrubber marks={marks()} loadedFrom={pages.oldest()} visible={visible()} hover={hover} pick={mark => void pick(mark)} />
           </Box>
         </Show>
@@ -427,7 +436,6 @@ export default function Flow(props: TabProps) {
         <DroppedNotice dropped={pages.dropped} retry={() => { pages.retry(); read.retry() }} />
         <Show when={pages.problem()}><p class={styles.problem} role="alert">Could not load older events: {pages.problem()}</p></Show>
         <Show when={missing()}><p class={styles.notice} role="status">No event matches this reference.</p></Show>
-        <Show when={mode() === 'chart' && steps().length}><WorkKey counts={counts()} failed={loaded().failures} /></Show>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
           <Show when={mode() === 'chart' && rows().length} fallback={
             <StepList rows={rows()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
@@ -435,7 +443,7 @@ export default function Flow(props: TabProps) {
               onStart={older} onRange={range} empty={filtered() ? 'No events match these filters.' : 'No events reported for this flow.'} />
           }>
             <FlowChart rows={chartRows()} columns={arranged().shown} widths={widths()} tracks={tracks()} scales={scales()} repeats={repeats()}
-              scopeAgent={scopeAgent()} selected={selected()} select={select} hover={hover} reveal={reveal()} onStart={older} onRange={range}
+              scopeAgent={scopeAgent()} turns={turns()} growth={growth()} selected={selected()} select={select} hover={hover} reveal={reveal()} onStart={older} onRange={range}
               initial={opening} toggleSpan={toggleSpan} toggleRun={toggleRun} close={() => select(undefined)}
               moveColumn={placeColumn} hideColumn={id => showColumn(id, false)} resize={resize} />
           </Show>

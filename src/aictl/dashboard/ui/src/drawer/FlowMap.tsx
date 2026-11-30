@@ -1,0 +1,222 @@
+import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
+import { fmtDur, fmtN, stampSec } from '../design/format'
+import { Icon } from '../ui/Icon'
+import { workLabels, type Work } from './chartModel'
+import { stepKindLabels } from './FlowParts'
+import { clockTime } from './flowModel'
+import {
+  axisOf, binsOf, contextPath, contextPoints, failureMarks, labelMarks, placeSteps, skillMarks, skillsUsed, spanBars, stepAt, ticksOf, turnsOf,
+  workTotals, type WorkTotal,
+} from './mapModel'
+import { stepTitle, waitLabel, type Step } from './flowSteps'
+import styles from './flow.module.css'
+
+const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFixed(3)}%`
+/** How many of a skill's uses are listed by their time before "+n more". */
+const USES_SHOWN = 4
+/** The width of one character of the lane text, in px: how many characters of a label fit before the next mark. */
+const CHAR_PX = 6.4
+
+/**
+ * The session map: the loaded steps on one time axis. Lanes, top to bottom: the turns with their prompts, the skills
+ * used, the subagents, who had the clock (the model or a kind of tool), the context of each request, and the
+ * failures. The pointer reads the step under it; a click selects that step in the rows below.
+ */
+export function FlowMap(props: {
+  steps: readonly Step[]; scopeAgent: string; visible?: readonly [number, number]; selected?: string
+  pick: (id: string) => void; openSkill?: (name: string) => void
+  /** Older steps of the flow are not loaded: the map says it shows the loaded ones. */
+  partial?: boolean
+}) {
+  const axis = createMemo(() => axisOf(props.steps))
+  const bins = createMemo(() => binsOf(props.steps, axis()))
+  const totals = createMemo(() => workTotals(props.steps))
+  const turns = createMemo(() => turnsOf(props.steps, axis(), props.scopeAgent))
+  const [width, setWidth] = createSignal(760)
+  const capacity = () => width() / CHAR_PX
+  const skills = createMemo(() => labelMarks(skillMarks(props.steps, axis()), capacity()))
+  const failures = createMemo(() => failureMarks(props.steps, axis()))
+  const spans = createMemo(() => spanBars(props.steps, axis(), props.scopeAgent))
+  const context = createMemo(() => contextPoints(props.steps, axis(), props.scopeAgent))
+  const contextMax = createMemo(() => Math.max(0, ...context().map(point => point.value)))
+  const placed = createMemo(() => placeSteps(props.steps, axis()))
+  const used = createMemo(() => skillsUsed(props.steps))
+  const ticks = createMemo(() => ticksOf(axis()))
+  const oneDay = () => {
+    const first = axis().pieces[0], last = axis().pieces.at(-1)
+    return !first || !last || new Date(first.from * 1000).toDateString() === new Date(last.to * 1000).toDateString()
+  }
+  const time = (ts: number) => oneDay() ? clockTime(ts) : stampSec(ts)
+
+  let plot!: HTMLDivElement
+  let observer: ResizeObserver | undefined
+  onCleanup(() => observer?.disconnect())
+  const [hot, setHot] = createSignal<number>()
+  const at = (event: MouseEvent) => {
+    const box = plot.getBoundingClientRect()
+    return box.width ? Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) : 0
+  }
+  const under = createMemo(() => hot() == null ? undefined : stepAt(placed(), hot()!))
+  const chosen = createMemo(() => placed().find(item => item.step.id === props.selected))
+  const shade = createMemo(() => {
+    if (!props.visible) return undefined
+    const from = axis().x(props.visible[0]), to = axis().x(props.visible[1])
+    return { x: from, w: Math.max(0, to - from) }
+  })
+  const lanes = createMemo(() => [
+    ...turns().length ? [{ id: 'turns', name: 'Turns', title: 'Each turn from its prompt to the next prompt. Select one to go to its prompt.' }] : [],
+    ...skills().length ? [{ id: 'skills', name: 'Skills', title: 'Where a skill was used: the model called the Skill tool, or the tool recorded the skill as loaded or invoked.' }] : [],
+    ...spans().length ? [{ id: 'agents', name: 'Subagents', title: 'Each subagent from its first loaded step to its last.' }] : [],
+    ...bins().length ? [{ id: 'work', name: 'Working', title: 'Who had the clock: the share of each moment spent waiting for the model and inside each kind of tool call. Empty height is time with nothing running.' }] : [],
+    ...context().length ? [{ id: 'context', name: 'Context', title: 'Tokens the model read for each request (input, cache read and cache write). A drop is a compaction.' }] : [],
+    ...failures().length ? [{ id: 'failed', name: 'Failed', title: 'Failed model requests and tool calls.' }] : [],
+  ])
+  const pauses = () => axis().breaks.length
+  const split = () => totals().some(total => total.work === 'first')
+  const keyLabel = (total: WorkTotal) => total.work === 'first' ? 'model, until the first token'
+    : total.work === 'model' && split() ? 'model, writing the reply' : workLabels[total.work as Work]
+  const keyTitle = (total: WorkTotal) => {
+    const what = total.work === 'first' ? 'Model requests: the time from sending each request until the first token of its reply arrived'
+      : total.work === 'model' ? (split() ? 'Model requests: the time from the first token of each reply to its end (the whole request when no first token is reported)'
+        : 'Model requests: the time from sending each request to its reply')
+        : `Tool calls: ${workLabels[total.work as Work]}`
+    const unit = total.work === 'first' || total.work === 'model' ? 'requests' : 'calls'
+    return `${what}, summed over ${fmtN(total.count)} ${unit}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.`
+  }
+  const readout = () => {
+    const step = under()
+    if (step) {
+      const took = step.end > step.start ? ` · ${fmtDur(step.end - step.start)}` : ''
+      return `${time(step.start)} · ${stepKindLabels[step.kind]} · ${stepTitle(step)}${took}`
+    }
+    return [`${fmtDur(axis().active)} of activity`,
+      pauses() ? `${waitLabel(axis().paused)} paused in ${fmtN(pauses())} ${pauses() === 1 ? 'pause' : 'pauses'} over 30 s, drawn as narrow breaks` : '',
+      props.partial ? 'the loaded steps only' : ''].filter(Boolean).join(' · ')
+  }
+
+  return <section class={styles.map} aria-label="Session map">
+    <div class={styles.mapGrid}>
+      <div class={styles.laneNames} aria-hidden="true">
+        <For each={lanes()}>{lane => <span class={styles.laneName} data-lane={lane.id} data-lane-name title={lane.title}>{lane.name}</span>}</For>
+      </div>
+      <div ref={node => {
+        plot = node
+        if (typeof ResizeObserver === 'function') {
+          observer = new ResizeObserver(entries => { const box = entries[0]?.contentRect; if (box?.width) setWidth(box.width) })
+          observer.observe(node)
+        }
+      }} class={styles.mapPlot} role="group" aria-label="Session map lanes" data-map-plot
+        onPointerMove={event => { if (event.pointerType !== 'touch') setHot(at(event)) }} onPointerLeave={() => setHot(undefined)}
+        onClick={event => {
+          if ((event.target as Element).closest('button')) return
+          const step = stepAt(placed(), at(event))
+          if (step) props.pick(step.id)
+        }}>
+        <Show when={turns().length}>
+          <div class={styles.lane} data-lane="turns">
+            <For each={turns()}>{turn =>
+              <button type="button" class={styles.mapTurn} data-map-turn style={{ 'inset-inline-start': pct(turn.x), 'inline-size': pct(turn.w) }}
+                title={`Turn ${turn.turn} · ${time(turn.ts)}\n${turn.text}\nClick: go to this prompt`}
+                aria-label={`Turn ${turn.turn} at ${time(turn.ts)}: ${turn.text}`} onClick={() => props.pick(turn.step)}>
+                <strong>{turn.turn}</strong><span>{turn.text}</span></button>
+            }</For>
+          </div>
+        </Show>
+        <Show when={skills().length}>
+          <div class={styles.lane} data-lane="skills">
+            <For each={skills()}>{mark =>
+              <button type="button" class={styles.mapSkill} data-map-skill data-side={mark.side}
+                style={mark.side === 'start' ? { 'inset-inline-end': pct(1 - mark.x) } : { 'inset-inline-start': pct(mark.x) }}
+                title={`${mark.count === 1 ? 'Skill' : `${mark.count} skill uses`} at ${time(mark.ts)}: ${mark.names.join(', ')}\nClick: go to the step`}
+                aria-label={`${mark.count === 1 ? 'Skill' : `${mark.count} skill uses`} at ${time(mark.ts)}: ${mark.names.join(', ')}`}
+                onClick={() => props.pick(mark.step)}>
+                <i class={styles.diamond} /><Show when={mark.label}><span>{mark.label}</span></Show></button>
+            }</For>
+          </div>
+        </Show>
+        <Show when={spans().length}>
+          <div class={styles.lane} data-lane="agents">
+            <For each={spans()}>{span =>
+              <button type="button" class={styles.mapSpan} data-outcome={span.outcome} style={{ 'inset-inline-start': pct(span.x), 'inline-size': `max(3px, ${pct(span.w)})` }}
+                title={`Subagent ${span.agent.slice(0, 8)} · ${span.outcome}\n${span.text}\nClick: go to its start`}
+                aria-label={`Subagent ${span.agent.slice(0, 8)}, ${span.outcome}: ${span.text}`} onClick={() => props.pick(span.step)} />
+            }</For>
+          </div>
+        </Show>
+        <Show when={bins().length}>
+          <div class={styles.lane} data-lane="work">
+            <svg class={styles.mapSvg} viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              <For each={bins()}>{bin => {
+                let top = 100
+                return <For each={bin.parts}>{part => {
+                  const height = part.share * 100
+                  top -= height
+                  return <rect class={styles.mapPart} data-work={part.work} x={+(bin.x * 1000).toFixed(2)} y={+top.toFixed(2)}
+                    width={+(bin.w * 1000 + 0.3).toFixed(2)} height={+height.toFixed(2)} />
+                }}</For>
+              }}</For>
+            </svg>
+          </div>
+        </Show>
+        <Show when={context().length}>
+          <div class={styles.lane} data-lane="context">
+            <svg class={styles.mapSvg} viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              <path class={styles.mapContext} d={contextPath(context(), contextMax())} />
+            </svg>
+            <span class={styles.mapMax} title="The largest context of a request in the loaded steps">max {fmtN(contextMax())}</span>
+          </div>
+        </Show>
+        <Show when={failures().length}>
+          <div class={styles.lane} data-lane="failed">
+            <For each={failures()}>{mark =>
+              <button type="button" class={styles.mapFail} data-map-fail style={{ 'inset-inline-start': pct(mark.x) }}
+                title={`${mark.count === 1 ? 'A failed step' : `${mark.count} failed steps`} at ${time(mark.ts)}\nClick: go to the step`}
+                aria-label={`${mark.count === 1 ? 'A failed step' : `${mark.count} failed steps`} at ${time(mark.ts)}`}
+                onClick={() => props.pick(mark.step)}><Icon glyph="warn" small /><Show when={mark.count > 1}><span>{mark.count}</span></Show></button>
+            }</For>
+          </div>
+        </Show>
+        <For each={axis().breaks}>{pause =>
+          <span class={styles.mapBreak} style={{ 'inset-inline-start': pct(pause.x), 'inline-size': pct(pause.w) }}
+            title={`Paused ${waitLabel(pause.seconds)}: no step was recorded`} />
+        }</For>
+        <Show when={chosen()}>{item => <span class={styles.mapChosen} aria-hidden="true" style={{ 'inset-inline-start': pct(item().x0) }} />}</Show>
+        <Show when={hot() != null}><span class={styles.mapCursor} aria-hidden="true" style={{ 'inset-inline-start': pct(hot()!) }} /></Show>
+      </div>
+      <span />
+      <div class={styles.mapAxis} aria-hidden="true">
+        <Show when={shade()}>{range =>
+          <span class={styles.mapShade} title="The rows in view below" style={{ 'inset-inline-start': pct(range().x), 'inline-size': `max(3px, ${pct(range().w)})` }} />}</Show>
+        <For each={ticks()}>{tick => <time data-end={tick.end ? 'true' : undefined} style={{ 'inset-inline-start': tick.end ? undefined : pct(tick.x) }}>{time(tick.ts)}</time>}</For>
+      </div>
+    </div>
+    <p class={styles.mapReadout} data-map-readout data-hot={under() ? 'true' : undefined}>{readout()}</p>
+    <ul class={styles.workKey} aria-label="Where the time went" data-work-key>
+      <For each={totals()}>{total =>
+        <li title={keyTitle(total)}>
+          <span class={styles.swatch} data-work={total.work} />{keyLabel(total)} <strong>{fmtDur(total.seconds)}</strong><span class={styles.keyCount}>· {fmtN(total.count)}</span></li>
+      }</For>
+      <Show when={pauses()}><li title="Time with no step recorded, in pauses longer than 30 s: waiting for a person, or the session was closed.">
+        <span class={styles.swatch} data-work="pause" />paused <strong>{waitLabel(axis().paused)}</strong></li></Show>
+    </ul>
+    <Show when={used().length}>
+      <div class={styles.skillLine} data-skills-used>
+        <strong title="Each skill used in the loaded steps. A use is counted once, whatever number of records the tool wrote for it.">
+          {fmtN(used().reduce((total, skill) => total + skill.uses.length, 0))} skill {used().reduce((total, skill) => total + skill.uses.length, 0) === 1 ? 'use' : 'uses'}</strong>
+        <For each={used()}>{skill =>
+          <span class={styles.skillItem}>
+            <Show when={props.openSkill} fallback={<span class={styles.skillChip}><i class={styles.diamond} />{skill.name}</span>}>
+              <button type="button" class={styles.skillChip} data-open-skill title={`Skill ${skill.name}\nClick: open the skill`}
+                onClick={() => props.openSkill!(skill.name)}><i class={styles.diamond} />{skill.name}</button>
+            </Show>
+            <For each={skill.uses.slice(0, USES_SHOWN)}>{use =>
+              <button type="button" class={styles.skillUse} data-skill-use data-failed={use.failed ? 'true' : undefined}
+                title={`Used at ${time(use.ts)}${use.failed ? '; the call failed' : ''}\nClick: go to the step`} onClick={() => props.pick(use.step)}>{time(use.ts)}</button>
+            }</For>
+            <Show when={skill.uses.length > USES_SHOWN}><span class={styles.keyCount}>+{fmtN(skill.uses.length - USES_SHOWN)} more</span></Show>
+          </span>
+        }</For>
+      </div>
+    </Show>
+  </section>
+}

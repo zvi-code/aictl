@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import { flowModel } from '../src/drawer/flowModel'
 import {
-  aliveAt, barLength, barShare, callHeadline, firstTokenShare, segmentTitle, collapseRuns, contextOf, MIN_MARK, packLines, repeatsOf, resultOf, ROW_PX, rowOffsets, rowRange,
-  scaleOf, scalesOf, stepHeadline, timingOf, tracksOf, workCounts, workOf, type Segment,
+  aliveAt, barLength, barShare, callHeadline, contextGrowth, firstTokenShare, segmentTitle, collapseRuns, contextOf, MIN_MARK, packLines, repeatsOf, resultOf, ROW_PX, rowOffsets, rowRange,
+  scaleOf, scalesOf, stepHeadline, timingOf, tracksOf, turnFacts, workOf, type Segment,
 } from '../src/drawer/chartModel'
 import { GAP_S, rowsOf, stepsOf } from '../src/drawer/flowSteps'
 
@@ -40,7 +40,48 @@ describe('DRW-FL-10 · Titles say what ran, not how the shell got there', () => 
 
   it('sorts tools into kinds of work by name', () => {
     expect(['Bash', 'powershell', 'Read', 'view', 'Edit', 'create', 'Grep', 'rg', 'WebFetch', 'mcp__x__y', 'Agent', 'task', 'TodoWrite']
-      .map(workOf)).toEqual(['run', 'run', 'read', 'read', 'edit', 'edit', 'search', 'search', 'web', 'mcp', 'agent', 'agent', 'other'])
+      .map(workOf)).toEqual(['run', 'run', 'read', 'read', 'edit', 'edit', 'read', 'read', 'web', 'mcp', 'agent', 'agent', 'other'])
+    // A skill is a kind of its own, in a colour used for nothing else.
+    expect(['Skill', 'skill'].map(workOf)).toEqual(['skill', 'skill'])
+  })
+
+  it('names what several calls of one tool worked on, and leaves the skills to their chips', () => {
+    const [views, skills, mixed] = steps([
+      event('api_call', 1, { step: 1, model: 'm' }),
+      ...['/repo/a.md', '/repo/b.md', '/repo/c.md', '/repo/d.md', '/repo/a.md'].map(target => event('tool_use', 1, { step: 1, to: 'view', target })),
+      event('api_call', 2, { step: 2, model: 'm' }),
+      event('tool_use', 2, { step: 2, to: 'skill', params: JSON.stringify({ skill: 'doc-types' }) }),
+      event('api_call', 3, { step: 3, model: 'm' }),
+      event('tool_use', 3, { step: 3, to: 'skill', params: JSON.stringify({ skill: 'doc-types' }) }),
+      event('tool_use', 3, { step: 3, to: 'view', target: '/repo/a.md' }),
+    ])
+    expect(stepHeadline(views)).toEqual({ text: 'view ×5', work: 'read', detail: 'a.md, b.md, c.md +1' })
+    expect(stepHeadline(skills)).toEqual({ text: '', work: 'skill' })
+    expect(stepHeadline(mixed)).toEqual({ text: 'view a.md', work: 'read' })
+  })
+})
+
+describe('DRW-FL-16 · What a turn did and what a request added', () => {
+  const session = () => steps([
+    event('user_message', 10, { step: 1, message: 'first' }),
+    event('api_call', 14, { step: 2, model: 'm', duration_ms: 3000, cost_usd: 0.5, tokens: { input: 10, output: 1, cache_read: 90, cache_creation: 0 } }),
+    event('tool_use', 14, { step: 2, to: 'skill', params: JSON.stringify({ skill: 'doc-types' }), duration_ms: 200 }),
+    event('tool_use', 14, { step: 2, to: 'view', target: 'a', duration_ms: 100, success: false }),
+    event('api_call', 20, { step: 3, model: 'm', duration_ms: 4000, cost_usd: 0.25, tokens: { input: 10, output: 1, cache_read: 190, cache_creation: 0 } }),
+    event('user_message', 100, { step: 4, message: 'second' }),
+    event('api_call', 104, { step: 5, model: 'm', duration_ms: 2000, tokens: { input: 10, output: 1, cache_read: 150, cache_creation: 0 } }),
+  ])
+
+  it('counts each turn from its prompt to the next prompt', () => {
+    const facts = turnFacts(session())
+    expect([...facts.keys()]).toEqual(['step:1', 'step:4'])
+    expect(facts.get('step:1')).toEqual({ turn: 1, seconds: 10, requests: 2, tools: 2, skills: 1, failed: 1, cost: 0.75 })
+    // A turn with no priced request has no cost: absent, not zero.
+    expect(facts.get('step:4')).toEqual({ turn: 2, seconds: 4, requests: 1, tools: 0, skills: 0, failed: 0 })
+  })
+
+  it('keeps what a request added to the context, and nothing for a first request or a smaller one', () => {
+    expect([...contextGrowth(session())]).toEqual([['step:3', 100]])
   })
 })
 
@@ -189,10 +230,5 @@ describe('DRW-FL-14 · Repeats, runs and rows', () => {
     expect(rowRange([0], 0, 100)).toEqual([0, -1])
     const many = rowOffsets(Array.from({ length: 20_000 }, () => ({ type: 'step' as const })))
     expect(rowRange(many, 240_000, 480, 3)).toEqual([9997, 10_022])
-  })
-
-  it('counts calls by kind of work for the colour key', () => {
-    const flow = steps([event('api_call', 1), bash(1, 'ls'), event('tool_use', 1, { to: 'Read' }), event('api_call', 2), bash(2, 'pwd')])
-    expect(workCounts(flow)).toEqual([{ work: 'model', count: 2 }, { work: 'run', count: 2 }, { work: 'read', count: 1 }])
   })
 })

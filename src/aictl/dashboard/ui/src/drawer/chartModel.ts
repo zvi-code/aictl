@@ -6,15 +6,19 @@
 import type { FlowEvent } from '../data/contract.gen'
 import { toolDisplayName } from '../design/format'
 import { failedEvent } from './flowModel'
-import { firstLine, stepTitle, toolName, type FlowRow, type Step } from './flowSteps'
+import { firstLine, skillEvidence, stepTitle, toolName, type FlowRow, type Step } from './flowSteps'
 import { commandText, isShellTool, programHeadline, programOf, withoutSetup } from './shellCommand'
 
 /** The kind of work a bar stands for; its colour. */
-export type Work = 'model' | 'run' | 'read' | 'edit' | 'search' | 'web' | 'mcp' | 'agent' | 'context' | 'other'
+export type Work = 'model' | 'skill' | 'run' | 'read' | 'edit' | 'web' | 'mcp' | 'agent' | 'context' | 'other'
 
-export const WORK_ORDER: readonly Work[] = ['model', 'run', 'read', 'edit', 'search', 'web', 'mcp', 'agent', 'context', 'other']
+/**
+ * Each colour answers one question: who had the clock. The model, or a tool of one of these kinds. Reading and
+ * searching files are one kind (looking at the code); a skill has a colour of its own, used for nothing else.
+ */
+export const WORK_ORDER: readonly Work[] = ['model', 'skill', 'run', 'read', 'edit', 'web', 'mcp', 'agent', 'context', 'other']
 export const workLabels: Record<Work, string> = {
-  model: 'model reply', run: 'run a command', read: 'read', edit: 'edit or write', search: 'search', web: 'web',
+  model: 'model reply', skill: 'skill', run: 'run a command', read: 'read or search', edit: 'edit or write', web: 'web',
   mcp: 'MCP tool', agent: 'subagent', context: 'context', other: 'other tool',
 }
 
@@ -30,9 +34,9 @@ export function workOf(name: string | null | undefined): Work {
   if (/^mcp__/.test(raw) || /^mcp_/.test(raw)) return 'mcp'
   if (isShellTool(raw)) return 'run'
   const key = raw.toLowerCase()
-  if (READ.test(key)) return 'read'
+  if (key === 'skill') return 'skill'
+  if (READ.test(key) || SEARCH.test(key)) return 'read'
   if (EDIT.test(key)) return 'edit'
-  if (SEARCH.test(key)) return 'search'
   if (WEB.test(key)) return 'web'
   if (AGENT.test(key)) return 'agent'
   return 'other'
@@ -69,25 +73,38 @@ const programName = (tool: FlowEvent) => {
   return programOf(commandText(tool.params, tool.target))?.program ?? toolName(tool)
 }
 
-/** What a row says a step did, and the kind of work it was. */
-export interface Headline { text: string; work: Work }
+/**
+ * What a row says a step did, and the kind of work it was. `detail` names what several calls of one tool worked on.
+ * The skills of the step are not in the text: the row draws each as a chip of its own.
+ */
+export interface Headline { text: string; work: Work; detail?: string }
+
+/** How many targets a row names after "view ×5" before it says "+2". */
+const TARGETS_NAMED = 3
 
 /**
- * One call: its title. Several calls of one tool (or one program): "view ×12". Several tools: each with its count,
- * in call order ("Read ×2 · Bash"). The calls stay apart in the bars and in the hover card; this is only the title.
+ * One call: its title. Several calls of one tool (or one program): "view ×12" and the first files it worked on.
+ * Several tools: each with its count, in call order ("Read ×2 · Bash"). Calls of the Skill tool are left to the
+ * skill chips. The calls stay apart in the bars and in the hover card; this is only the title.
  */
 export function stepHeadline(step: Step): Headline {
-  const tools = step.tools
+  const called = new Set(step.skills.map(use => use.call).filter(Boolean))
+  const tools = step.tools.filter(tool => !called.has(tool))
+  if (called.size && !tools.length) return { text: '', work: 'skill' }
   if (tools.length === 1) return { text: callHeadline(tools[0]), work: workOf(rawName(tools[0])) }
   if (tools.length > 1) {
     const groups = new Map<string, number>()
     for (const tool of tools) groups.set(programName(tool), (groups.get(programName(tool)) ?? 0) + 1)
     const works = new Set(tools.map(tool => workOf(rawName(tool))))
+    const targets = groups.size === 1 && !isShellTool(rawName(tools[0]))
+      ? [...new Set(tools.map(tool => tool.target ? shortTarget(tool.target) : '').filter(Boolean))] : []
     return {
       text: [...groups].map(([name, count]) => count > 1 ? `${name} ×${count}` : name).join(' · '),
       work: works.size === 1 ? [...works][0] : workOf(rawName(tools[0])),
+      detail: targets.length ? `${targets.slice(0, TARGETS_NAMED).join(', ')}${targets.length > TARGETS_NAMED ? ` +${targets.length - TARGETS_NAMED}` : ''}` : undefined,
     }
   }
+  if (step.kind === 'skill' && step.skills.length) return { text: skillEvidence(step.skills[0]), work: 'skill' }
   switch (step.kind) {
     case 'round': case 'reply': {
       const reply = step.reply?.response_preview ? firstLine(step.reply.response_preview, 160) : ''
@@ -213,15 +230,16 @@ export function resultOf(step: Step) {
 export interface Scales { time: Scale; context: Scale; output: Scale; result: Scale }
 
 /**
- * The scales of the loaded steps. Time is capped at the 90th percentile of the model rounds and tool calls (they span
- * four orders of magnitude: 20 ms calls and 18 min replies; a subagent's whole run, drawn on its end row, would set the
- * scale for nothing else); output and result size at their 95th percentile. Context is linear to its largest value, so
+ * The scales of the loaded steps. Time is capped at the 75th percentile of the model rounds and tool calls (they span
+ * four orders of magnitude: 20 ms calls and 18 min replies; a few long replies would shrink every other bar to a
+ * mark, and a subagent's whole run, drawn on its end row, would set the scale for nothing else); a longer step is
+ * drawn full and cut, with its time beside it. Output and result size are capped at their 95th percentile. Context is linear to its largest value, so
  * its trace shows growth and every compaction as they are.
  */
 export function scalesOf(steps: readonly Step[]): Scales {
   const timed = steps.map(step => step.call || step.tools.length ? timingOf(step).span : undefined)
   return {
-    time: scaleOf(timed, { quantile: 0.9, floor: 1 }),
+    time: scaleOf(timed, { quantile: 0.75, floor: 1 }),
     context: scaleOf([...steps.map(stepContext), ...steps.map(step => step.kind === 'compaction' ? step.lead.before_tokens : undefined)]),
     output: scaleOf(steps.map(step => step.call?.tokens?.output), { quantile: 0.95, floor: 100 }),
     result: scaleOf(steps.map(step => resultOf(step).bytes), { quantile: 0.95, floor: 1024 }),
@@ -345,17 +363,6 @@ export function rowRange(offsets: readonly number[], top: number, height: number
   return [Math.max(0, first - overscan), Math.min(count - 1, last + overscan)]
 }
 
-/** Calls per kind of work in these steps, for the key of the colours; model replies count requests. */
-export function workCounts(steps: readonly Step[]) {
-  const counts = new Map<Work, number>()
-  const add = (work: Work) => counts.set(work, (counts.get(work) ?? 0) + 1)
-  for (const step of steps) {
-    if (step.call) add('model')
-    for (const tool of step.tools) add(workOf(rawName(tool)))
-  }
-  return WORK_ORDER.filter(work => counts.has(work)).map(work => ({ work, count: counts.get(work)! }))
-}
-
 /** The share of a model reply spent waiting for its first token, when both times are reported. */
 export function firstTokenShare(segment: Segment) {
   const ttft = segment.event.type === 'api_call' ? segment.event.ttft_ms : undefined
@@ -373,4 +380,48 @@ export function segmentTitle(segment: Segment, fmt: { ms: (ms: number) => string
   }
   if (event.type === 'tool_use') return `${toolDisplayName(rawName(event) || 'tool name not reported')} · ${callHeadline(event)} · ${took}${segment.failed ? ' · failed' : ''}`
   return `${workLabels[segment.work]} · ${took}`
+}
+
+/** What one turn did, for the row of its prompt: counted over the loaded steps from the prompt to the next prompt. */
+export interface TurnFacts { turn: number; seconds: number; requests: number; tools: number; skills: number; failed: number; cost?: number }
+
+/** The facts of each turn of the main agent's prompts, by the id of the prompt's step. Subagent steps count in the turn that ran them. */
+export function turnFacts(steps: readonly Step[], scopeAgent = ''): Map<string, TurnFacts> {
+  const facts = new Map<string, TurnFacts>()
+  let current: TurnFacts | undefined, started = 0, number = 0
+  for (const step of steps) {
+    if (step.kind === 'prompt' && (step.agent || '') === scopeAgent) {
+      number = step.lead._turnIndex || number + 1
+      current = { turn: number, seconds: 0, requests: 0, tools: 0, skills: 0, failed: 0 }
+      started = step.ts
+      facts.set(step.id, current)
+      continue
+    }
+    if (!current) continue
+    current.seconds = Math.max(current.seconds, (step.kind === 'prompt' ? step.ts : step.end) - started)
+    current.requests += step.call ? 1 : 0
+    current.tools += step.tools.length
+    current.skills += step.skills.length
+    current.failed += step.failed ? 1 : 0
+    if (step.call?.cost_usd != null) current.cost = (current.cost ?? 0) + step.call.cost_usd
+  }
+  return facts
+}
+
+/**
+ * What each request added to the context: its context less the context of the request before it of the same agent.
+ * Only growth is kept; the first request of an agent and a request after a compaction have none.
+ */
+export function contextGrowth(steps: readonly Step[]): Map<string, number> {
+  const last = new Map<string, number>()
+  const growth = new Map<string, number>()
+  for (const step of steps) {
+    if (step.kind === 'compaction') { last.delete(step.agent); continue }
+    const value = step.call ? contextOf(step.call) : undefined
+    if (value == null) continue
+    const before = last.get(step.agent)
+    if (before != null && value > before) growth.set(step.id, value - before)
+    last.set(step.agent, value)
+  }
+  return growth
 }

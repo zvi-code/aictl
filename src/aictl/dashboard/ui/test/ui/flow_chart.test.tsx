@@ -2,7 +2,7 @@
 import { createSignal, flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
-import { repeatsOf, scalesOf, tracksOf } from '../../src/drawer/chartModel'
+import { contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts } from '../../src/drawer/chartModel'
 import { chartColumns, FlowChart } from '../../src/drawer/FlowChart'
 import { createHover } from '../../src/drawer/FlowParts'
 import { flowModel } from '../../src/drawer/flowModel'
@@ -24,8 +24,8 @@ const events = [
   event('api_call', 130, { step: 4, request_n: 8770, model: 'claude-opus-5-5', duration_ms: 4000, tokens, finish_reason: 'end_turn' }),
 ]
 
-function render(options: { selected?: string } = {}) {
-  const steps = stepsOf(flowModel(events).events)
+function render(options: { selected?: string; events?: FlowEvent[]; turns?: boolean } = {}) {
+  const steps = stepsOf(flowModel(options.events ?? events).events)
   const rows = rowsOf(steps)
   const scales = scalesOf(steps)
   const tracks = tracksOf(steps)
@@ -34,7 +34,7 @@ function render(options: { selected?: string } = {}) {
   let closed = 0
   const [selected, select] = createSignal(options.selected)
   const view = mount(() => <FlowChart rows={rows} columns={columns} widths={resolveWidths(columns, { widths: {} })} tracks={tracks} scales={scales}
-    repeats={repeatsOf(steps)} scopeAgent="" selected={selected()} select={id => { picked.push(id); select(id) }} hover={createHover()}
+    repeats={repeatsOf(steps)} scopeAgent="" turns={options.turns ? turnFacts(steps) : undefined} growth={contextGrowth(steps)} selected={selected()} select={id => { picked.push(id); select(id) }} hover={createHover()}
     onStart={() => {}} onRange={() => {}} initial={() => 0} toggleSpan={() => {}} toggleRun={() => {}} close={() => { closed++ }}
     moveColumn={() => {}} hideColumn={() => {}} resize={() => {}} />)
   return { ...view, picked, closed: () => closed, steps }
@@ -103,6 +103,49 @@ describe('DRW-FL-15 · The Flow chart', () => {
     expect(stepRows(host)[0].getAttribute('aria-pressed')).toBe('true')
     key(stepRows(host)[0], 'Escape')
     expect(closed()).toBe(1)
+    dispose()
+  })
+
+  it('names the skills a step used as chips, once each, with the evidence on hover', () => {
+    const { host, dispose } = render({ events: [
+      event('user_message', 100, { step: 1, message: 'Review it' }),
+      event('api_call', 110, { step: 2, model: 'm', duration_ms: 6000, tokens }),
+      event('tool_use', 110, { step: 2, to: 'skill', params: JSON.stringify({ skill: 'doc-types' }), duration_ms: 260 }),
+      event('tool_use', 110, { step: 2, to: 'skill', params: JSON.stringify({ skill: 'work-list' }), duration_ms: 260 }),
+      event('skill_event', 110.3, { step: 3, name: 'doc-types', phase: 'invoked', source: 'skill.invoked' }),
+      event('skill_event', 110.3, { step: 4, name: 'work-list', phase: 'invoked', source: 'skill.invoked' }),
+      event('skill_event', 150, { step: 5, name: 'plain-writing', phase: 'loaded', source: 'session_loaded_files' }),
+    ] })
+    const rows = stepRows(host)
+    // Seven events, three rows: the records of the two calls are in the row of their round.
+    expect(rows).toHaveLength(3)
+    const chips = Array.from(rows[1].querySelectorAll<HTMLElement>('[data-skill]'))
+    expect(chips.map(chip => chip.textContent)).toEqual(['doc-types', 'work-list'])
+    expect(chips[0].getAttribute('title')).toBe('Skill doc-types\nThe model called the Skill tool (260 ms).\nInvoked: source skill.invoked.')
+    expect(rows[1].getAttribute('aria-label')).toContain('Skills doc-types, work-list')
+    // A skill with no call keeps its row and says what the store holds for it.
+    expect(rows[2].textContent).toContain('plain-writing')
+    expect(rows[2].textContent).toContain('loaded')
+    dispose()
+  })
+
+  it('heads each turn with its prompt and what the turn did, and marks what a request added to the context', () => {
+    const { host, dispose, picked } = render({ turns: true, events: [
+      ...events.slice(0, 3),
+      event('api_call', 120, { step: 3, request_n: 8769, model: 'claude-opus-5-5', duration_ms: 5000, tokens: { ...tokens, cache_read: 300_000 }, cost_usd: 0.03 }),
+    ] })
+    const head = host.querySelector<HTMLButtonElement>('[data-turn-row]')!
+    expect(head.textContent).toContain('Turn 1')
+    expect(head.textContent).toContain('Fix the flow chart')
+    expect(head.textContent).toContain('20 s · 2 requests · 1 tool call · $0.15')
+    head.click()
+    expect(picked).toEqual(['step:1'])
+    // The first request has nothing before it; the second added 75,000 tokens.
+    const rows = stepRows(host)
+    expect(rows[1].querySelector('[data-added]')).toBeNull()
+    expect(rows[2].querySelector('[data-added]')).not.toBeNull()
+    const titles = Array.from(rows[2].querySelectorAll<HTMLElement>('[title]')).map(node => node.getAttribute('title'))
+    expect(titles).toContain('Context 301,202 tokens; 75,000 more than the request before it')
     dispose()
   })
 })

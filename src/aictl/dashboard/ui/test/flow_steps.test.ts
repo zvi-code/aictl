@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import { flowModel } from '../src/drawer/flowModel'
 import {
-  callCount, callMetrics, callTitle, GAP_S, rowsOf, stepsOf, stepTitle, toolMetrics, totalsOf, waitLabel,
+  callCount, callMetrics, callTitle, countedSteps, GAP_S, matchesReference, rowsOf, skillEvidence, skillTitle, SKILL_FOLD_S, stepsOf, stepTitle, toolMetrics, totalsOf, waitLabel,
 } from '../src/drawer/flowSteps'
 
 const event = (type: string, ts: number, extra: Partial<FlowEvent> = {}): FlowEvent =>
@@ -131,5 +131,66 @@ describe('DRW-FL-09 · Calls titled by the program they ran', () => {
       event('api_call', 5, { model: 'claude-opus-5-5', agent_id: 'sub' }),
     ]))
     expect(steps.map(step => step.modelShown)).toEqual([true, false, true, false, true])
+  })
+})
+
+describe('DRW-FL-17 · A skill use is drawn once, with all its evidence', () => {
+  const call = (ts: number, step: number, skill: string, extra: Partial<FlowEvent> = {}) =>
+    event('tool_use', ts, { step, to: 'skill', params: JSON.stringify({ skill }), duration_ms: 260, ...extra })
+  const record = (ts: number, step: number, name: string, phase = 'invoked', source = 'skill.invoked') =>
+    event('skill_event', ts, { step, name, phase, source, step_key: `skill:${name}:${ts}:${phase}` })
+
+  it('folds the record a tool writes after a Skill call into the round that made the call', () => {
+    const steps = stepsOf(placed([
+      event('user_message', 1, { step: 1, message: 'Review it' }),
+      event('api_call', 5, { step: 2, model: 'm', duration_ms: 3000 }),
+      call(5, 2, 'doc-types'),
+      record(5.3, 3, 'doc-types'),
+      event('api_call', 9, { step: 4, model: 'm', duration_ms: 2000 }),
+      call(9, 4, 'design-document'), call(9, 4, 'work-list'),
+      record(9.3, 5, 'work-list'), record(9.3, 6, 'design-document'),
+    ]))
+    expect(steps.map(step => step.kind)).toEqual(['prompt', 'round', 'round'])
+    expect(steps[1].skills.map(use => [use.name, use.phases, use.sources])).toEqual([['doc-types', ['call', 'invoked'], ['skill.invoked']]])
+    expect(steps[2].skills.map(use => use.name)).toEqual(['design-document', 'work-list'])
+    expect(steps[2].skills.every(use => use.records.length === 1)).toBe(true)
+    // The server counts the folded records as steps: the count of loaded steps still matches its total.
+    expect(steps[1].folded).toBe(1)
+    expect(countedSteps(steps)).toBe(6)
+    // The row names the skills, not "Skill (2 calls)".
+    expect(stepTitle(steps[1])).toBe('Skill doc-types')
+    expect(stepTitle(steps[2])).toBe('Skills design-document, work-list')
+    expect(skillEvidence(steps[1].skills[0])).toBe('called by the model · invoked')
+    expect(skillTitle(steps[1].skills[0])).toContain('The model called the Skill tool (260 ms).')
+  })
+
+  it('still finds a folded record by a reference from another tab', () => {
+    const steps = stepsOf(placed([event('api_call', 5, { step: 2, model: 'm' }), call(5, 2, 'doc-types'), record(5.3, 3, 'doc-types')]))
+    const reference = { field: 'step_key', id: 'skill:doc-types:5.3:invoked' }
+    expect(steps.find(step => step.events.some(item => matchesReference(item, reference)))).toBe(steps[0])
+  })
+
+  it('gives each of two calls of one skill its own record', () => {
+    const [round] = stepsOf(placed([event('api_call', 5, { step: 2, model: 'm' }), call(5, 2, 'doc-types'), call(5, 2, 'doc-types'),
+      record(5.3, 3, 'doc-types'), record(5.3, 4, 'doc-types')]))
+    expect(round.skills.map(use => use.records.length)).toEqual([1, 1])
+  })
+
+  it('keeps the row of a skill with no call near it, and joins its records into that one row', () => {
+    const steps = stepsOf(placed([
+      event('api_call', 5, { step: 1, model: 'm' }),
+      record(6, 2, 'plain-writing', 'loaded', 'session_loaded_files'),
+      record(6.5, 3, 'plain-writing', 'invoked', 'skill_uses'),
+      // The same skill used again long after is another use.
+      record(6 + SKILL_FOLD_S + 30, 4, 'plain-writing', 'loaded', 'session_loaded_files'),
+      // A call of another agent is not the call of this record.
+      event('api_call', 200, { step: 5, model: 'm', agent_id: 'sub' }), call(200, 5, 'code-tool', { agent_id: 'sub' }),
+      record(200.2, 6, 'code-tool'),
+    ]))
+    expect(steps.map(step => [step.kind, step.skills.map(use => use.phases.join('+'))])).toEqual([
+      ['round', []], ['skill', ['loaded+invoked']], ['skill', ['loaded']], ['round', ['call']], ['skill', ['invoked']]])
+    expect(stepTitle(steps[1])).toBe('Skill plain-writing · loaded · invoked')
+    expect(skillTitle(steps[1].skills[0])).toContain('The store holds no Skill tool call for this use.')
+    expect(skillTitle(steps[1].skills[0])).toContain('Loaded: its file was read into the context.')
   })
 })
