@@ -8,7 +8,8 @@ import { contextGrowth, repeatsOf, ROW_PX, scalesOf, tracksOf, turnFacts } from 
 import { chartColumns, FlowChart } from '../../src/drawer/FlowChart'
 import { createHover } from '../../src/drawer/FlowParts'
 import { flowModel } from '../../src/drawer/flowModel'
-import { LANE_PREFS_KEY, lanesOf } from '../../src/drawer/diagramModel'
+import { LANE_PREFS_KEY, lanesOf, MODEL_WEIGHT } from '../../src/drawer/diagramModel'
+import { diagramWidth } from '../../src/drawer/FlowDiagram'
 import { rowsOf, stepsOf } from '../../src/drawer/flowSteps'
 import { resolveWidths } from '../../src/drawer/flowWidths'
 import { installDom, mount } from './dom'
@@ -239,6 +240,24 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     const label = rows[1].querySelector<HTMLElement>('[data-edge-model]')!
     expect(label.closest('[class*="dCell"]')?.querySelector('[data-node]')?.getAttribute('data-node')).toBe('run')
     expect(label.getAttribute('title')).toBe('Model claude-opus-5-5: the model that made this call')
+    // The arrow comes from the model, before the box in the row: the name is on that side of the box.
+    expect(label.dataset.side).toBe('start')
+    dispose()
+  })
+
+  it("writes a subagent's model on the arrow on the side it comes from, whole, beside the box it reaches", () => {
+    const { host, dispose } = render({ diagram: true, events: [
+      event('api_call', 1, { step: 1, model: 'claude-opus-5-5', duration_ms: 1000 }),
+      event('subagent', 2, { step: 2, agent_id: 'a1', model: 'gpt-6-astra', prompt: 'Find the tests' }),
+      event('api_call', 3, { step: 3, agent_id: 'a1', model: 'gpt-6-astra', duration_ms: 2000 }),
+      event('tool_use', 3, { step: 3, agent_id: 'a1', to: 'Read', target: '/a.ts', duration_ms: 3 }),
+    ] })
+    const labels = Array.from(host.querySelectorAll<HTMLElement>('[data-edge-model]'))
+    // The start of the subagent names its model in the Subagents lane; its first call, coming back from that lane, too.
+    expect(labels.map(label => [label.textContent, label.dataset.side])).toEqual([['gpt-6-astra', 'start'], ['gpt-6-astra', 'end']])
+    const css = readFileSync(resolve(__dirname, '../../src/drawer/flow.module.css'), 'utf8')
+    // The name is never cut to a letter: the box beside it gives way.
+    expect(css).toMatch(/\.dModel \{[^}]*flex: none;/)
     dispose()
   })
 
@@ -352,6 +371,12 @@ describe('DRW-FL-23 · Lanes the reader resizes and hides', () => {
     expect(Number(handle().getAttribute('aria-valuenow'))).toBe(before)
     expect(localStorage.getItem(LANE_PREFS_KEY)).toBeNull()
     dispose()
+  })
+
+  it('keeps the least width of seven busy lanes inside a drawer on a 1440 px screen', () => {
+    // The drawer's list is about 990 px wide at 1440 px; a character of the rows is about 7 px.
+    const busy = { ids: ['model', 'skill', 'run', 'read', 'edit', 'mcp', 'agent'] as const, weights: [MODEL_WEIGHT, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2] }
+    expect(parseFloat(diagramWidth({ ids: [...busy.ids], weights: busy.weights })) * 7).toBeLessThanOrEqual(990)
   })
 
   it('does not let the last lane be hidden', () => {

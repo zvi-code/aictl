@@ -12,8 +12,10 @@ import styles from './flow.module.css'
 
 const seconds = (value: number) => fmtMs(value * 1000)
 const exactN = (value: number) => value.toLocaleString('en-US')
-/** The least width of a diagram row: the time, the lanes, then what the step cost. */
-export const diagramWidth = (lanes: Lanes) => `${Math.round(8 + lanes.weights.reduce((total, weight) => total + weight, 0) * 7 + 13)}ch`
+/** Characters of the least width of a lane of weight 1: seven lanes in use still fit a drawer on a 1440 px screen. */
+export const LANE_CH = 6
+/** The least width of a diagram row: the time, the lanes, then how long the step took. */
+export const diagramWidth = (lanes: Lanes) => `${Math.round(8 + lanes.weights.reduce((total, weight) => total + weight, 0) * LANE_CH + 15)}ch`
 
 /** What a row, a box and an arrow of the diagram are, in one line above it. */
 export const DIAGRAM_CAPTION = 'Time goes down, one row per step. A box hangs on the line of who did it and says what was done; ' +
@@ -166,13 +168,18 @@ export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: strin
   const bar = () => barShare(took(), props.scales.time)
   // The last box of the row: nothing comes after it, so it may use the lanes after its own.
   const lastLane = createMemo(() => Math.max(-1, ...drawn().nodes.filter(node => !empty(node)).map(node => props.lanes.ids.indexOf(node.lane))))
-  const modelOn = (lane: LaneId) => drawn().edges.find(edge => edge.to === lane && edge.model && props.lanes.ids.includes(edge.from))?.model
+  // The arrow into a lane that names its model, and the side of the box it comes from.
+  const modelOn = (lane: LaneId) => {
+    const edge = drawn().edges.find(item => item.to === lane && item.model && props.lanes.ids.includes(item.from))
+    return edge && { model: edge.model!, side: props.lanes.ids.indexOf(edge.from) > props.lanes.ids.indexOf(lane) ? 'end' : 'start' }
+  }
   return <>
     <span class={styles.dLanes} style={{ 'grid-template-columns': laneColumns(props.lanes) }}>
       <For each={props.lanes.ids}>{(lane, index) =>
         <span class={styles.dCell} style={{ 'grid-column': index() + 1 }}>
-          <Show when={modelOn(lane)}>{model =>
-            <span class={styles.dModel} data-edge-model title={`Model ${model()}: the model that made this call`}>{modelShort(model())}</span>}</Show>
+          <Show when={modelOn(lane)}>{on =>
+            <span class={styles.dModel} data-edge-model data-side={on().side}
+              title={`Model ${on().model}: the model that made this call`}>{modelShort(on().model)}</span>}</Show>
           <For each={drawn().nodes.filter(node => node.lane === lane)}>{node =>
             <Show when={!empty(node)} fallback={<i class={styles.dDot} data-arrow={arrowSide(node, drawn().edges, props.lanes.ids)} />}>
               <Box node={node} side={arrowSide(node, drawn().edges, props.lanes.ids)}

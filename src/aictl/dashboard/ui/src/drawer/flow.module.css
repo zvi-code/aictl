@@ -555,13 +555,14 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .dReply { display: inline-flex; flex: none; margin-inline-end: calc(var(--space-2) * -1); color: var(--color-text); cursor: help; }
 /* The model that made a call, on the arrow where it changes. */
 .dModel {
-  position: relative; z-index: 2; flex: 0 1 auto; min-inline-size: 3ch; max-inline-size: 16ch; padding: 0 var(--space-2);
+  position: relative; z-index: 2; flex: none; max-inline-size: 16ch; padding: 0 var(--space-2);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--work-model) 14%, var(--color-surface)); box-shadow: inset 0 0 0 var(--border-size) var(--work-model);
   color: var(--color-text); font: var(--weight-medium) var(--text-xs)/1.5 var(--font-mono); cursor: help;
 }
 .dNode .dModel { box-shadow: none; }
-.dCell > .dModel + .dNode[data-arrow="start"] { margin-inline-start: var(--space-2); }
+/* On the arrow: before the box when the arrow comes from the start of the row, after it when it comes from the end. */
+.dCell > .dModel[data-side="end"] { order: 1; }
 .dHiddenMark { display: inline-flex; flex: none; color: var(--color-muted); cursor: help; }
 /* The arrow: one line from the line of the first lane it touches to the line of the last, behind the boxes; the head is on the box it reaches. */
 .dEdge {
