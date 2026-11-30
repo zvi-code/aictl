@@ -306,6 +306,20 @@ describe('INS-OPEN · the skill detail says whose files it read', () => {
   })
 })
 
+describe('INS-OPEN · a skill with no use says what was searched', () => {
+  it('names the scope, the chosen projects and tools, and tells a narrow period from no use at all', async () => {
+    const { skillSearchNote } = await import('../../src/drawer/OtherDetail')
+    const search = { scope: 'fleet', projects: [], repos: [], tools: null }
+    expect(skillSearchNote({ uses: 3, total_uses: 3 }, search)).toBeUndefined()
+    expect(skillSearchNote({ uses: 0, total_uses: 0 }, search)).toBe('No use of this skill is recorded in all nodes, in all stored history.')
+    expect(skillSearchNote({ uses: 0, total_uses: 0 }, { ...search, repos: ['C:\\OSS\\Azure-Kusto-Service'], projects: ['/w/MyWork'] }))
+      .toBe('No use of this skill is recorded in all nodes, in all stored history, the chosen 2 repositories and projects ' +
+        '(repository Azure-Kusto-Service, project MyWork).')
+    expect(skillSearchNote({ uses: 0, total_uses: 23 }, { ...search, scope: 'node', node: '[2]', tools: ['claude-code'] }))
+      .toBe('23 uses in all stored history of node [2]; none in the period shown, the coding tools claude-code.')
+  })
+})
+
 describe('INS-OPEN · no view is drawn without openers', () => {
   it('every Insights view builds its openers from the one map', () => {
     const folder = join(__dirname, '../../src/panels/insights')

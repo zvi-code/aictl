@@ -2,6 +2,7 @@ import { createMemo, createSignal, lazy, Loading, Match, Show, Switch, untrack }
 import type { DetailError, DetailExcerpt, DetailFile, DetailPrompt, DetailSkill, DetailTool } from '../data/contract.gen'
 import { boardQuery, windowOf } from '../data/filters'
 import { nodeTag } from '../data/nodeNames'
+import { fmtNum, projectName } from '../design/format'
 import type { Detail, PanelContext } from '../panels/types'
 import type { DrawerProps } from '../shell/drawerTypes'
 import { createBoxes, HiddenBoxes } from '../ui/Box'
@@ -126,6 +127,19 @@ export const skillFilesNote = (scope: string, serving: boolean) => scope === 'fl
   : scope === 'node' && !serving ? 'The skill files of another node are not read: only the node that serves this page reads its own disk.'
     : undefined
 
+/** What a skill's detail searched, said when it found no use there, so an empty answer is told from a narrow one. */
+export interface SkillSearch { scope: string; node?: string; projects: readonly string[]; repos: readonly string[]; tools: readonly string[] | null }
+export function skillSearchNote(counts: { uses: number; total_uses: number }, search: SkillSearch) {
+  if (counts.uses > 0) return undefined
+  const where = search.scope === 'fleet' ? 'all nodes' : search.scope === 'node' ? `node ${search.node ?? ''}` : 'this node'
+  const chosen = [...search.repos.map(repo => `repository ${projectName(repo)}`), ...search.projects.map(project => `project ${projectName(project)}`)]
+  const projects = chosen.length ? `, the chosen ${chosen.length === 1 ? chosen[0] : `${chosen.length} repositories and projects (${chosen.join(', ')})`}` : ''
+  const tools = search.tools ? `, ${search.tools.length ? `the coding tools ${search.tools.join(', ')}` : 'no coding tool chosen'}` : ''
+  return counts.total_uses > 0
+    ? `${fmtNum(counts.total_uses)} ${counts.total_uses === 1 ? 'use' : 'uses'} in all stored history of ${where}${projects}; none in the period shown${tools}.`
+    : `No use of this skill is recorded in ${where}, in all stored history${projects}.`
+}
+
 export function Skill(props: Props) {
   const ctx = untrack(() => props.shell.ctx)
   const read = ctx.detail<DetailSkill>(createMemo(() => path(ctx, '/api/board/skill', { ...rangeQuery(ctx), name: props.entry.name })))
@@ -133,10 +147,13 @@ export function Skill(props: Props) {
   // The text of the first file is shown without a click: a reader who opens a skill wants to read it.
   const location = () => picked() ?? read()?.data?.locations?.[0]?.path
   const note = () => skillFilesNote(ctx.scope(), nodeTag(ctx.nodeId()) === '[0]')
+  const searched = (counts: { uses: number; total_uses: number }) => skillSearchNote(counts, { scope: ctx.scope(), node: nodeTag(ctx.nodeId()),
+    projects: ctx.filters().projects, repos: ctx.filters().repos, tools: ctx.tools() })
   return <Resource read={read}>{data => <>
     <Section title="Skill usage">
       <Stats items={[{ label: 'Uses in range', value: data().uses }, { label: 'Total uses', value: data().total_uses },
         { label: 'Agents', value: data().agents }, { label: 'File reads', value: data().file_reads }]} />
+      <Show when={searched(data())}>{text => <p class={styles.muted} data-skill-search>{text()}</p>}</Show>
       <Rows label="Skill calls" rows={data().calls} identity={['agent_id', 'ts']} columns={[[ 'ts', 'Time', 'time' ], 'title', 'project', 'tool', 'trigger']}
         action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'flow', initialSkills: true }) }} />
     </Section>

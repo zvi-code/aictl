@@ -123,3 +123,28 @@ def test_keyed_history_record_routes_return_503_when_the_reader_is_missing():
         status, data = handle_get(f"/api/board/{path}", query, None, SimpleNamespace(history_store=Store()))
         assert status == 503
         assert json.loads(data) == {"error": "No store configured"}
+
+
+@pytest.mark.parametrize("path, query", [("skill", "name=work-list"), ("tool", "name=Read"), ("error", "key=api:error:")])
+def test_a_detail_of_all_stored_history_opens_in_a_node_scope(monkeypatch, path, query):
+    """A drawer opened from a view over all stored history asks since=all; in All nodes scope that was refused."""
+    import json
+
+    from aictl.dashboard import artifact_details
+
+    asked = {}
+
+    def detail(_db, _name, _now, *args, **kwargs):
+        asked["args"], asked["filters"] = args, kwargs.get("filters")
+        return 200, {}
+
+    monkeypatch.setattr(artifact_details, f"{path}_detail", detail)
+    reader = KustoReader(RecordedKustoClient(RECORDING), "aictl_perf_test")
+    params = {key: [value] for key, value in (pair.split("=", 1) for pair in f"{query}&since=all&until=1795134600".split("&"))}
+    status, data = route(None, Scope("fleet", None), f"/api/board/{path}", f"{query}&since=all&until=1795134600", params,
+                         1795134600, reader=reader)
+    assert status == 200, json.loads(data)
+    if path == "skill":
+        assert asked["args"][:2] == (0.0, 1795134600.0)
+    else:
+        assert asked["filters"].since == 0.0

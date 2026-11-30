@@ -151,7 +151,9 @@ def route(db, scope, path, query, params, now, *, reader=None):
 
     history = HistoryScope(reader, scope.node, qualified=True)
     try:
-        lo, hi = number("since"), number("until")
+        # "all" is the whole stored history, as on This node (board_filters.parse_filters): the period a drawer opened
+        # from a view over all history asks for.
+        lo, hi = (0.0 if one("since") == "all" else number("since")), number("until")
         if lo is not None and hi is not None and lo >= hi:
             raise ScopeError("since must be earlier than until")
         if endpoint in _aux_locks:
