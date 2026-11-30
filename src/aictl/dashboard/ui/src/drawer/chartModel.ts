@@ -10,23 +10,43 @@ import { firstLine, skillEvidence, stepTitle, toolName, type FlowRow, type Step 
 import { commandText, isShellTool, programHeadline, programOf, withoutSetup } from './shellCommand'
 
 /** The kind of work a bar stands for; its colour. */
-export type Work = 'model' | 'skill' | 'run' | 'read' | 'edit' | 'web' | 'mcp' | 'agent' | 'context' | 'other'
+export type Work = 'model' | 'skill' | 'run' | 'read' | 'edit' | 'web' | 'mcp' | 'agent' | 'context' | 'ask' | 'other'
 
 /**
  * Each colour answers one question: who had the clock. The model, or a tool of one of these kinds. Reading and
- * searching files are one kind (looking at the code); a skill has a colour of its own, used for nothing else.
+ * searching files are one kind (looking at the code); a skill has a colour of its own, used for nothing else. The
+ * agent's own notes (its todo list, intent, plan, memory) and the management of its context are one kind; a question
+ * to the person, which waits for the answer, is another.
  */
-export const WORK_ORDER: readonly Work[] = ['model', 'skill', 'run', 'read', 'edit', 'web', 'mcp', 'agent', 'context', 'other']
+export const WORK_ORDER: readonly Work[] = ['model', 'skill', 'run', 'read', 'edit', 'web', 'mcp', 'agent', 'context', 'ask', 'other']
 export const workLabels: Record<Work, string> = {
   model: 'model reply', skill: 'skill', run: 'run a command', read: 'read or search', edit: 'edit or write', web: 'web',
-  mcp: 'MCP tool', agent: 'subagent', context: 'context', other: 'other tool',
+  mcp: 'MCP tool', agent: 'subagent', context: 'own notes and context', ask: 'to the person', other: 'other tool',
 }
 
-const READ = /^(read|view|cat|read_?file|notebook_?read|ls|list_?dir(ectory)?|read_?notifications?|readmanyfiles|read_many_files)$/
-const EDIT = /^(edit|write|multi_?edit|create|create_?file|str_replace\w*|apply_?patch|notebook_?edit|edit_?file|write_?file|insert|replace)$/
-const SEARCH = /^(grep|glob|rg|search|find|codebase_?search|file_?search|grep_?search|tool_?search|semantic_?search|list_?code_?usages)$/
-const WEB = /^(web_?fetch|web_?search|fetch|fetch_?webpage|fetch_copilot_cli_documentation)$/
-const AGENT = /^(agent|task|task_?complete|subagent\w*|subagent_?handback|send_?message|read_?agent|list_?agents)$/
+const READ = /^(read|view|cat|read_?file|notebook_?read|ls|list_?dir(ectory)?|read_?notifications?|readmanyfiles|read_many_files|view_?image|show_?file|get_?errors|get_?changed_?files|read_?mcp_?resource\w*|list_?mcp_?resources\w*|list_?projects)$/
+const EDIT = /^(edit|write|multi_?edit|create|create_?file|create_?directory|str_replace\w*|apply_?patch|notebook_?edit|edit_?file|write_?file|insert|replace|insert_?edit_?into_?file|(multi_)?replace_?string_?in_?file)$/
+const SEARCH = /^(grep|glob|rg|search|find|codebase_?search|file_?search|grep_?search|semantic_?search|list_?code_?usages)$/
+/** The web: pages fetched or searched, a browser opened, a page published (Claude Code `Artifact`, `DesignSync`). */
+const WEB = /^(web_?fetch|web_?search|fetch|fetch_?webpage|fetch_copilot_cli_documentation|open_?simple_?browser|open_?browser_?page|github_?text_?search|artifact(_?comments|_?data)?|design_?sync)$/
+const AGENT = /^(agent|task|task_?complete|subagent\w*|subagent_?handback|send_?message|(read|write)_?agent|list_?agents|run_?subagent|workflow|structured_?output|report_?findings)$/
+/**
+ * Tools that wait on a command already started, or talk to it: reading a shell's output (Copilot CLI `read_bash`,
+ * `read_powershell`, which wait up to their delay for it), writing to its input, stopping it, listing shells, Claude
+ * Code's `BashOutput`, `Monitor` and `TaskOutput`, Codex's `write_stdin`, VS Code's terminal and Python environment
+ * tools. Their time is the command's time, so they are in the lane of commands.
+ */
+const SHELL_WAIT = /^((read|write|stop|list)_(bash|powershell|shell)|bash_?output|kill_?(shell|bash|terminal)|monitor|task_?output|task_?stop|write_?stdin|get_?terminal_?output|send_?to_?terminal|terminal_?last_?command|run_?task|get_?task_?output|configure_?python_?environment|get_?python_?executable_?details|install_?python_?packages)$/
+/**
+ * The agent's own notes and the management of its context: its todo list (`TodoWrite`, `update_todo`,
+ * `manage_todo_list`, the Copilot CLI session database `sql`), what it says it is doing (`report_intent`), its plan,
+ * memory it stores or recalls, the checkpoints and context tools of Copilot CLI (`session_artifacts`, `new_context`,
+ * `get_context_remaining`, `session_history`), its own schedule (`ScheduleWakeup`, `Cron*`), the session's name, and
+ * finding tools, skills or plugins to load (`ToolSearch`, `SearchSkills`, `SearchPlugins`).
+ */
+const CONTEXT = /^(todo_?write|todo_?read|update_?todo|manage_?todo_?list|task_?(create|update|list|get)|report_?intent|update_?plan|enter_?plan_?mode|think|store_?memory|vote_?memory|memory|session_?store_?sql|sql|session_?history|session_?artifacts|new_?context|get_?context_?remaining|tool_?search|search_?(skills|plugins)|schedule_?wakeup|cron_?(create|list|delete)|rename_?session)$/
+/** Tools that turn to the person: a question or a plan that waits for the answer, a file or a notice sent to them. */
+const ASK = /^(ask_?user(_?question)?|request_?user_?input|exit_?plan_?mode|(vscode_?)?ask_?questions?|send_?user_?file|push_?notification)$/
 
 /** The kind of work of a tool, by its name. MCP tools by their prefix; anything unknown is "other". */
 export function workOf(name: string | null | undefined): Work {
@@ -35,10 +55,13 @@ export function workOf(name: string | null | undefined): Work {
   if (isShellTool(raw)) return 'run'
   const key = raw.toLowerCase()
   if (key === 'skill') return 'skill'
+  if (SHELL_WAIT.test(key)) return 'run'
   if (READ.test(key) || SEARCH.test(key)) return 'read'
   if (EDIT.test(key)) return 'edit'
   if (WEB.test(key)) return 'web'
   if (AGENT.test(key)) return 'agent'
+  if (CONTEXT.test(key)) return 'context'
+  if (ASK.test(key)) return 'ask'
   return 'other'
 }
 
@@ -336,14 +359,19 @@ export function collapseRuns(rows: readonly FlowRow[], expanded: ReadonlySet<str
   return out
 }
 
-/** Row heights in px: fixed per kind of row, so the list places rows without measuring them. */
-export const ROW_PX = { step: 24, run: 24, span: 26, gap: 20 } as const
+/**
+ * Row heights in px: fixed per kind of row, so the list places rows without measuring them. A turn's row (the prompt
+ * that starts a turn) holds two lines of the prompt.
+ */
+export const ROW_PX = { step: 24, run: 24, span: 26, gap: 20, turn: 44 } as const
 
-/** The top of each row and, last, the height of all rows. */
-export function rowOffsets(rows: readonly { type: keyof typeof ROW_PX }[]) {
+type RowType = Exclude<keyof typeof ROW_PX, 'turn'>
+
+/** The top of each row and, last, the height of all rows. `height` gives a row another height than its kind's. */
+export function rowOffsets<Row extends { type: RowType }>(rows: readonly Row[], height?: (row: Row) => number | undefined) {
   const offsets = new Array<number>(rows.length + 1)
   offsets[0] = 0
-  for (let index = 0; index < rows.length; index++) offsets[index + 1] = offsets[index] + ROW_PX[rows[index].type]
+  for (let index = 0; index < rows.length; index++) offsets[index + 1] = offsets[index] + (height?.(rows[index]) ?? ROW_PX[rows[index].type])
   return offsets
 }
 
@@ -376,7 +404,11 @@ export function segmentTitle(segment: Segment, fmt: { ms: (ms: number) => string
 }
 
 /** What one turn did, for the row of its prompt: counted over the loaded steps from the prompt to the next prompt. */
-export interface TurnFacts { turn: number; seconds: number; requests: number; tools: number; skills: number; failed: number; cost?: number }
+export interface TurnFacts {
+  turn: number; seconds: number; requests: number; tools: number; skills: number; failed: number; cost?: number
+  /** The largest context of a request of the agent in view in this turn (a subagent's context is its own). */
+  context?: number
+}
 
 /** The facts of each turn of the main agent's prompts, by the id of the prompt's step. Subagent steps count in the turn that ran them. */
 export function turnFacts(steps: readonly Step[], scopeAgent = ''): Map<string, TurnFacts> {
@@ -397,6 +429,8 @@ export function turnFacts(steps: readonly Step[], scopeAgent = ''): Map<string, 
     current.skills += step.skills.length
     current.failed += step.failed ? 1 : 0
     if (step.call?.cost_usd != null) current.cost = (current.cost ?? 0) + step.call.cost_usd
+    const context = (step.agent || '') === scopeAgent ? contextOf(step.call) : undefined
+    if (context != null) current.context = Math.max(current.context ?? 0, context)
   }
   return facts
 }

@@ -4,14 +4,14 @@ import { fmtBytes, fmtMs, fmtN, fmtUsd } from '../design/format'
 import { Icon } from '../ui/Icon'
 import { clockTime } from './flowModel'
 import {
-  aliveAt, barLength, barShare, resultOf, rowOffsets, rowRange, segmentTitle, stepContext, stepHeadline, timingOf, workLabels,
+  aliveAt, barLength, barShare, resultOf, rowOffsets, rowRange, ROW_PX, segmentTitle, stepContext, stepHeadline, timingOf, workLabels,
   type ChartRow, type Run, type Scale, type Scales, type Segment, type Tracks, type TurnFacts,
 } from './chartModel'
 import { GapRow, SpanRow, StepPreview, stepColor, stepKindLabels, type GapRowData, type Hover, type SpanRowData } from './FlowParts'
 import { skillTitle, stepTitle, type Step } from './flowSteps'
 import { columnGrid, type Column } from './flowWidths'
-import { DiagramHead, DiagramStep, diagramWidth } from './FlowDiagram'
-import type { Lanes } from './diagramModel'
+import { DiagramHead, DiagramStep, diagramWidth, type LaneControls } from './FlowDiagram'
+import { emptyLanePrefs, hideLane, readLanePrefs, resizeLane, shownLanes, writeLanePrefs, type LanePrefs, type Lanes } from './diagramModel'
 import styles from './flow.module.css'
 
 /** One column of the chart: what it shows, its default width, and what its header says on hover. */
@@ -133,11 +133,20 @@ function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean 
 }
 
 const count = (value: number, one: string, many: string) => `${fmtN(value)} ${value === 1 ? one : many}`
-/** "9 min 58 s · 27 requests · 121 tool calls · 5 skills · 2 failed · $8.20": what one turn did. */
+/** "9 min 58 s · 27 requests · context up to 182 k · 121 tool calls · 5 skills · 2 failed · $8.20": what one turn did. */
 export function turnText(facts: TurnFacts) {
-  return [seconds(facts.seconds), count(facts.requests, 'request', 'requests'), count(facts.tools, 'tool call', 'tool calls'),
+  return [seconds(facts.seconds), count(facts.requests, 'request', 'requests'), facts.context != null ? `context up to ${fmtN(facts.context)}` : '',
+    count(facts.tools, 'tool call', 'tool calls'),
     facts.skills ? count(facts.skills, 'skill', 'skills') : '', facts.failed ? `${fmtN(facts.failed)} failed` : '',
     facts.cost == null ? '' : facts.cost < 0.01 ? '<$0.01' : fmtUsd(facts.cost)].filter(Boolean).join(' · ')
+}
+
+/** The longest prompt text a turn's row holds: two lines of the widest drawer. The step panel has all of it. */
+const TURN_PROMPT_CHARS = 600
+/** The prompt of a turn as its row shows it: the text on one line, its line breaks as spaces; else its first line. */
+export function turnPrompt(step: Step) {
+  const text = step.lead.redacted ? '' : (step.lead.message || step.lead.preview || '').replace(/\s+/g, ' ').trim()
+  return text ? (text.length > TURN_PROMPT_CHARS ? `${text.slice(0, TURN_PROMPT_CHARS - 1)}…` : text) : stepTitle(step)
 }
 
 const costText = (step: Step) => step.call ? step.call.cost_usd == null ? '' : step.call.cost_usd < 0.01 ? '<$0.01' : fmtUsd(step.call.cost_usd) : ''
@@ -202,15 +211,15 @@ function runCell(id: string, run: Run, props: ChartProps) {
 
 type StepItem = Extract<ChartRow, { type: 'step' }>
 
-/** One row of the chart: a pause, a subagent summary, a collapsed run, or a step. */
-function ChartLine(props: { row: ChartRow; chart: ChartProps; style: JSX.CSSProperties }) {
+/** One row of the chart: a pause, a subagent summary, a collapsed run, or a step. `lanes`: the diagram's lanes as drawn. */
+function ChartLine(props: { row: ChartRow; chart: ChartProps; style: JSX.CSSProperties; lanes?: Lanes }) {
   const run = () => props.row.type === 'run' ? props.row : undefined
   const item = () => props.row.type === 'step' ? props.row : undefined
   return <Switch>
     <Match when={props.row.type === 'gap'}><GapRow row={props.row as GapRowData} /></Match>
     <Match when={props.row.type === 'span'}><SpanRow row={props.row as SpanRowData} toggle={props.chart.toggleSpan} /></Match>
     <Match when={run()}>{current => <RunLine run={current()} chart={props.chart} style={props.style} />}</Match>
-    <Match when={item()}>{current => <StepLine item={current()} chart={props.chart} style={props.style} />}</Match>
+    <Match when={item()}>{current => <StepLine item={current()} chart={props.chart} style={props.style} lanes={props.lanes} />}</Match>
   </Switch>
 }
 
@@ -224,20 +233,22 @@ function RunLine(props: { run: Run; chart: ChartProps; style: JSX.CSSProperties 
   </button>
 }
 
-function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties }) {
+function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties; lanes?: Lanes }) {
   const step = () => props.item.step
   const turn = () => props.item.span ? undefined : props.chart.turns?.get(step().id)
   // A prompt of the main agent starts a turn: its row spans the columns, with the prompt and what the turn did.
-  return <Show when={turn()} fallback={<Show when={props.chart.diagram} fallback={<StepColumns item={props.item} chart={props.chart} style={props.style} />}>
-    {diagram => <DiagramLine item={props.item} chart={props.chart} lanes={diagram().lanes} />}</Show>}>{facts =>
+  return <Show when={turn()} fallback={<Show when={props.lanes} fallback={<StepColumns item={props.item} chart={props.chart} style={props.style} />}>
+    {lanes => <DiagramLine item={props.item} chart={props.chart} lanes={lanes()} />}</Show>}>{facts =>
     <button type="button" class={styles.turnRow} data-step-row data-turn-row data-kind="prompt"
       aria-pressed={props.chart.selected === step().id ? 'true' : 'false'}
       aria-label={`Turn ${facts().turn} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}. ${turnText(facts())}`}
       {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
       <time class={styles.clock}>{clockTime(step().ts)}</time>
       <strong class={styles.turnNo}>Turn {facts().turn}</strong>
-      <span class={styles.turnPrompt}>{stepTitle(step())}</span>
-      <span class={styles.turnFacts} title="What this turn did, counted over the loaded steps from this prompt to the next.">{turnText(facts())}</span>
+      {/* Two lines of the prompt; the whole text on hover, and a click opens the step panel with all of it. */}
+      <span class={styles.turnPrompt} data-turn-prompt title={step().lead.redacted ? stepTitle(step()) : step().lead.message || step().lead.preview || stepTitle(step())}>{turnPrompt(step())}</span>
+      <span class={styles.turnFacts} title={`What this turn did, counted over the loaded steps from this prompt to the next.${facts().context != null
+        ? ` The largest context of a request of this agent in the turn: ${facts().context!.toLocaleString('en-US')} tokens.` : ''}`}>{turnText(facts())}</span>
     </button>}</Show>
 }
 
@@ -312,7 +323,22 @@ export function FlowChart(props: ChartProps) {
   let scroller!: HTMLDivElement
   const [top, setTop] = createSignal(0)
   const [height, setHeight] = createSignal(600)
-  const offsets = createMemo(() => rowOffsets(props.rows))
+  // A turn's row holds two lines of its prompt: it is taller than a step's.
+  const isTurn = (row: ChartRow) => row.type === 'step' && !row.span && !!props.turns?.has(row.step.id)
+  const offsets = createMemo(() => rowOffsets(props.rows, row => isTurn(row) ? ROW_PX.turn : undefined))
+
+  // The reader's lanes of the diagram: widths and hidden lanes, kept per browser.
+  const storage = () => { try { return localStorage } catch { return undefined } }
+  const [lanePrefs, setLanePrefs] = createSignal<LanePrefs>(readLanePrefs(storage()))
+  const keepLanes = (next: LanePrefs) => { setLanePrefs(next); writeLanePrefs(storage(), next) }
+  const lanes = createMemo(() => props.diagram ? shownLanes(props.diagram.lanes, lanePrefs()) : undefined)
+  const controls: LaneControls = {
+    get hidden() { return lanes()?.hidden ?? [] },
+    get resized() { return Object.keys(lanePrefs().widths).length > 0 },
+    resize: (lane, weight) => keepLanes(resizeLane(lanePrefs(), lane, weight)),
+    hide: (lane, hide) => keepLanes(hideLane(lanePrefs(), lane, hide)),
+    reset: () => keepLanes({ ...emptyLanePrefs(), hidden: lanePrefs().hidden }),
+  }
   const range = createMemo(() => rowRange(offsets(), top(), height(), 6))
   const visible = createMemo(() => {
     const [first, last] = range()
@@ -437,7 +463,7 @@ export function FlowChart(props: ChartProps) {
   </div>
 
   const rowStyle = () => ({ 'grid-template-columns': grid().template, 'min-inline-size': grid().total })
-  return <div class={styles.chartBox} style={{ '--chart-width': props.diagram ? diagramWidth(props.diagram.lanes) : grid().total }}>
+  return <div class={styles.chartBox} style={{ '--chart-width': lanes() ? diagramWidth(lanes()!) : grid().total }}>
     <div ref={node => {
       scroller = node
       setHeight(node.clientHeight || 600)
@@ -447,14 +473,14 @@ export function FlowChart(props: ChartProps) {
         onCleanup(() => observer.disconnect())
       }
     }} class={styles.chartList} data-flow-scroll role="region" aria-label="Flow chart rows" tabindex={0} onScroll={onScroll} onKeyDown={keys}>
-      <Show when={props.diagram} fallback={header}>{diagram => <DiagramHead lanes={diagram().lanes} scales={props.scales} />}</Show>
+      <Show when={lanes()} fallback={header}>{shown => <DiagramHead lanes={shown()} scales={props.scales} controls={controls} />}</Show>
       <div role="list" aria-label="Flow steps" class={styles.chartRows} style={{ 'block-size': `${total()}px` }}>
         <For each={visible()} keyed={item => item.row.id}>{item => {
           const row = () => item().row
           return <div role="listitem" class={styles.chartItem} data-row-id={row().id} data-row-index={item().index}
             aria-posinset={item().index + 1} aria-setsize={props.rows.length}
             style={{ transform: `translateY(${offsets()[item().index]}px)`, 'block-size': `${offsets()[item().index + 1] - offsets()[item().index]}px` }}>
-            <ChartLine row={row()} chart={props} style={rowStyle()} />
+            <ChartLine row={row()} chart={props} style={rowStyle()} lanes={lanes()} />
           </div>
         }}</For>
       </div>

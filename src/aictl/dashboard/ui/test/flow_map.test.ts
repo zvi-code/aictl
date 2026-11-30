@@ -68,6 +68,23 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
       ['model', 140, 3, 0], ['skill', 3, 3, 0], ['run', 20, 1, 1], ['read', 50, 1, 0]])
   })
 
+  it('names the tools of each kind of work, so the time in a kind is never anonymous', () => {
+    const list = steps([
+      event('api_call', 10, { step: 1, model: 'm', duration_ms: 1000 }),
+      event('tool_use', 10, { step: 1, to: 'powershell', duration_ms: 2000 }),
+      // Waiting for a background command's output is the command's time, not "other".
+      event('tool_use', 12, { step: 1, to: 'read_powershell', duration_ms: 600_000 }),
+      event('tool_use', 12, { step: 1, to: 'read_powershell', duration_ms: 60_000 }),
+      event('tool_use', 13, { step: 1, to: 'mystery', duration_ms: 3000 }),
+    ])
+    const totals = workTotals(list)
+    expect(totals.map(total => total.work)).toEqual(['model', 'run', 'other'])
+    expect(totals.find(total => total.work === 'run')!.tools).toEqual([
+      { name: 'read_powershell', count: 2, seconds: 660 }, { name: 'powershell', count: 1, seconds: 2 }])
+    expect(totals.find(total => total.work === 'other')!.tools).toEqual([{ name: 'mystery', count: 1, seconds: 3 }])
+    expect(totals.find(total => total.work === 'model')!.tools).toEqual([])
+  })
+
   it('marks every skill use where it happened and names as many as fit', () => {
     const list = session()
     const axis = axisOf(list)

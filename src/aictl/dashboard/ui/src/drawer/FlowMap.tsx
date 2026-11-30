@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import { fmtDur, fmtN, stampSec } from '../design/format'
 import { Icon } from '../ui/Icon'
 import { workLabels } from './chartModel'
-import { laneText, type LaneId } from './diagramModel'
+import { laneText } from './diagramModel'
 import { stepKindLabels } from './FlowParts'
 import { clockTime } from './flowModel'
 import {
@@ -17,6 +17,8 @@ const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFix
 const USES_SHOWN = 4
 /** The width of one character of the lane text, in px: how many characters of a label fit before the next mark. */
 const CHAR_PX = 6.4
+/** How many tools of the Other kind the key names before "+n more"; its hover names all. */
+const OTHER_NAMED = 3
 
 /**
  * The session map: the loaded steps on one time axis. Lanes, top to bottom: the turns with their prompts, the skills
@@ -73,11 +75,15 @@ export function FlowMap(props: {
     ...failures().length ? [{ id: 'failed', name: 'Failed', title: 'Failed model requests and tool calls.' }] : [],
   ])
   const pauses = () => axis().breaks.length
-  // The key names each colour as the diagram names its lane, with the time that kind of work took.
-  const keyLabel = (total: WorkTotal) => total.work === 'context' ? workLabels.context : laneText[total.work as LaneId].name
+  // The key names each colour as the diagram names its lane, with the time that kind of work took. What remains in
+  // Other is named by its tools, so "other" never hides where the time went.
+  const keyLabel = (total: WorkTotal) => total.work === 'other' && total.tools.length
+    ? `${laneText.other.name}: ${total.tools.slice(0, OTHER_NAMED).map(tool => tool.name).join(', ')}${total.tools.length > OTHER_NAMED ? ` +${total.tools.length - OTHER_NAMED} more` : ''}`
+    : laneText[total.work].name
   const keyTitle = (total: WorkTotal) => {
     const model = total.work === 'model'
-    return `${model ? 'Model requests: the time from sending each request to its reply' : `Tool calls: ${workLabels[total.work]}`}, summed over ${fmtN(total.count)} ${model ? 'requests' : 'calls'}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.`
+    const tools = total.tools.length ? ` Tools: ${total.tools.map(tool => `${tool.name} ${fmtN(tool.count)} ${tool.count === 1 ? 'call' : 'calls'}, ${fmtDur(tool.seconds)}`).join('; ')}.` : ''
+    return `${model ? 'Model requests: the time from sending each request to its reply' : `Tool calls: ${workLabels[total.work]}`}, summed over ${fmtN(total.count)} ${model ? 'requests' : 'calls'}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.${tools}`
   }
   const readout = () => {
     const step = under()

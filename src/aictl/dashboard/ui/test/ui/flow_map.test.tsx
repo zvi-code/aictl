@@ -74,6 +74,23 @@ describe('DRW-FL-19 · The session map', () => {
     dispose()
   })
 
+  it('names the tools that remain in Other in the key, and every tool of a kind on hover', () => {
+    const { host, dispose } = render([
+      event('api_call', 10, { step: 1, model: 'm', duration_ms: 1000 }),
+      event('tool_use', 10, { step: 1, to: 'powershell', duration_ms: 2000 }),
+      event('tool_use', 12, { step: 1, to: 'read_powershell', duration_ms: 60_000 }),
+      ...['zeta', 'alpha', 'beta', 'gamma'].map((name, index) => event('tool_use', 13 + index, { step: 1, to: name, duration_ms: 1000 })),
+      event('tool_use', 20, { step: 1, to: 'zeta', duration_ms: 1000 }),
+    ])
+    const items = all(host, '[data-work-key] li')
+    const other = items.find(item => item.textContent?.startsWith('Other tools'))!
+    expect(other.textContent?.replace(/\s+/g, ' ').trim()).toBe('Other tools: zeta, alpha, beta +1 more 5 s· 5')
+    expect(other.getAttribute('title')).toContain('Tools: zeta 2 calls, 2 s; alpha 1 call, 1 s; beta 1 call, 1 s; gamma 1 call, 1 s.')
+    const run = items.find(item => item.textContent?.startsWith('Commands'))!
+    expect(run.getAttribute('title')).toContain('Tools: powershell 1 call, 2 s; read_powershell 1 call, 1 min.')
+    dispose()
+  })
+
   it('selects the step under a click on the lanes', () => {
     const { host, dispose, picked } = render()
     const plot = host.querySelector<HTMLElement>('[data-map-plot]')!

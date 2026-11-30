@@ -41,9 +41,39 @@ describe('DRW-FL-10 · Titles say what ran, not how the shell got there', () => 
 
   it('sorts tools into kinds of work by name', () => {
     expect(['Bash', 'powershell', 'Read', 'view', 'Edit', 'create', 'Grep', 'rg', 'WebFetch', 'mcp__x__y', 'Agent', 'task', 'TodoWrite']
-      .map(workOf)).toEqual(['run', 'run', 'read', 'read', 'edit', 'edit', 'read', 'read', 'web', 'mcp', 'agent', 'agent', 'other'])
+      .map(workOf)).toEqual(['run', 'run', 'read', 'read', 'edit', 'edit', 'read', 'read', 'web', 'mcp', 'agent', 'agent', 'context'])
     // A skill is a kind of its own, in a colour used for nothing else.
     expect(['Skill', 'skill'].map(workOf)).toEqual(['skill', 'skill'])
+  })
+
+  it('puts every known tool of Claude Code, Copilot CLI, Codex and VS Code in a kind, so Other is rare', () => {
+    const kinds: Record<string, string[]> = {
+      // A tool that waits on a command already started, or talks to it, is the command's time.
+      run: ['bash', 'powershell', 'read_bash', 'write_bash', 'stop_bash', 'list_bash', 'read_powershell', 'write_powershell', 'stop_powershell',
+        'list_powershell', 'BashOutput', 'KillShell', 'KillBash', 'Monitor', 'TaskOutput', 'TaskStop', 'exec_command', 'write_stdin', 'shell',
+        'run_in_terminal', 'get_terminal_output', 'send_to_terminal', 'kill_terminal', 'terminal_last_command', 'configure_python_environment',
+        'get_python_executable_details', 'install_python_packages'],
+      read: ['view', 'Read', 'LS', 'Glob', 'Grep', 'rg', 'glob', 'grep', 'view_image', 'show_file', 'read_file', 'list_dir', 'file_search', 'grep_search',
+        'semantic_search', 'get_errors', 'get_changed_files', 'NotebookRead', 'list_projects'],
+      edit: ['apply_patch', 'create', 'edit', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'str_replace_editor', 'create_file', 'create_directory',
+        'insert_edit_into_file', 'replace_string_in_file', 'multi_replace_string_in_file'],
+      web: ['web_fetch', 'web_search', 'WebFetch', 'WebSearch', 'fetch_webpage', 'fetch_copilot_cli_documentation', 'open_browser_page',
+        'github_text_search', 'Artifact', 'ArtifactComments', 'DesignSync'],
+      agent: ['task', 'Task', 'Agent', 'read_agent', 'write_agent', 'list_agents', 'task_complete', 'SendMessage', 'runSubagent', 'Workflow',
+        'StructuredOutput', 'ReportFindings'],
+      // The agent's own notes (todo, intent, plan, memory), its schedule and its context.
+      context: ['TodoWrite', 'update_todo', 'manage_todo_list', 'sql', 'report_intent', 'update_plan', 'EnterPlanMode', 'think', 'store_memory',
+        'vote_memory', 'memory', 'session_store_sql', 'session_history', 'session_artifacts', 'new_context', 'get_context_remaining', 'ToolSearch',
+        'SearchSkills', 'SearchPlugins', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'ScheduleWakeup', 'CronCreate', 'CronList', 'CronDelete',
+        'rename_session'],
+      // What turns to the person: a question that waits, a file or a notice sent.
+      ask: ['ask_user', 'AskUserQuestion', 'ExitPlanMode', 'exit_plan_mode', 'request_user_input', 'vscode_askQuestions', 'SendUserFile', 'PushNotification'],
+      mcp: ['mcp__github__search', 'mcp_pylance_x'],
+      skill: ['skill', 'Skill'],
+    }
+    for (const [work, names] of Object.entries(kinds)) expect(Object.fromEntries(names.map(name => [name, workOf(name)])), work).toEqual(Object.fromEntries(names.map(name => [name, work])))
+    // What no rule knows stays Other, and the Other lane names it.
+    expect(['some_new_tool', '', undefined].map(workOf)).toEqual(['other', 'other', 'other'])
   })
 
   it('names what several calls of one tool worked on, and leaves the skills to their chips', () => {
@@ -76,9 +106,10 @@ describe('DRW-FL-16 · What a turn did and what a request added', () => {
   it('counts each turn from its prompt to the next prompt', () => {
     const facts = turnFacts(session())
     expect([...facts.keys()]).toEqual(['step:1', 'step:4'])
-    expect(facts.get('step:1')).toEqual({ turn: 1, seconds: 10, requests: 2, tools: 2, skills: 1, failed: 1, cost: 0.75 })
+    // The largest context of the turn's requests: 200 tokens (input 10 and cache read 190), not the first request's 100.
+    expect(facts.get('step:1')).toEqual({ turn: 1, seconds: 10, requests: 2, tools: 2, skills: 1, failed: 1, cost: 0.75, context: 200 })
     // A turn with no priced request has no cost: absent, not zero.
-    expect(facts.get('step:4')).toEqual({ turn: 2, seconds: 4, requests: 1, tools: 0, skills: 0, failed: 0 })
+    expect(facts.get('step:4')).toEqual({ turn: 2, seconds: 4, requests: 1, tools: 0, skills: 0, failed: 0, context: 160 })
   })
 
   it('keeps what a request added to the context, and nothing for a first request or a smaller one', () => {
@@ -232,5 +263,9 @@ describe('DRW-FL-14 · Repeats, runs and rows', () => {
     expect(rowRange([0], 0, 100)).toEqual([0, -1])
     const many = rowOffsets(Array.from({ length: 20_000 }, () => ({ type: 'step' as const })))
     expect(rowRange(many, 240_000, 480, 3)).toEqual([9997, 10_022])
+    // A turn's row holds two lines of its prompt: taller than a step, still known without measuring.
+    const turns = rowOffsets(rows, row => row.type === 'step' && row.step.kind === 'prompt' ? ROW_PX.turn : undefined)
+    expect(turns.at(-1)).toBe(2 * ROW_PX.step + ROW_PX.gap + ROW_PX.turn)
+    expect(ROW_PX.turn).toBeGreaterThan(ROW_PX.step)
   })
 })

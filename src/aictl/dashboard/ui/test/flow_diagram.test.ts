@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
-import { arrowSide, callsText, diagramOf, edgeSpan, laneColumns, lanesOf, laneText, LANE_ORDER, roomFrom } from '../src/drawer/diagramModel'
+import {
+  arrowSide, callsText, diagramOf, edgeSpan, emptyLanePrefs, hiddenNodes, hideLane, laneColumns, lanesOf, laneText, laneToolsText, LANE_ORDER,
+  LANE_PREFS_KEY, LANE_WEIGHT, MODEL_WEIGHT, modelShort, readLanePrefs, resizeLane, roomFrom, shownLanes, writeLanePrefs,
+} from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
 import { stepsOf } from '../src/drawer/flowSteps'
 
@@ -27,26 +30,28 @@ const boxes = (step: ReturnType<typeof steps>[number], scope = '') =>
 const arrows = (step: ReturnType<typeof steps>[number], scope = '') => diagramOf(step, scope).edges.map(edge => `${edge.from}>${edge.to}`)
 
 describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', () => {
-  it('names every lane and says in its head what a box in it is', () => {
+  it('names every lane and says in its head what a box in it is; the person has no lane', () => {
     for (const lane of LANE_ORDER) {
       expect(laneText[lane].name, lane).toBeTruthy()
       expect(laneText[lane].what, lane).toBeTruthy()
     }
-    // Who asks, who decides, then what it used.
-    expect(LANE_ORDER.slice(0, 3)).toEqual(['person', 'model', 'skill'])
+    // Who decides, then what it used. A prompt heads its turn's row and a reply is a mark: a lane of the person
+    // would only repeat them.
+    expect(LANE_ORDER.slice(0, 2)).toEqual(['model', 'skill'])
+    expect(LANE_ORDER).not.toContain('person')
   })
 
-  it('draws a prompt as an arrow from the person to the model', () => {
+  it('draws a prompt of the agent in view as a note on the model, never a lane of its own', () => {
     const [prompt] = session()
-    expect(boxes(prompt)).toEqual([['person', 'actor', 'Review the design', null, false], ['model', 'target', '', null, false]])
-    expect(arrows(prompt)).toEqual(['person>model'])
+    expect(boxes(prompt)).toEqual([['model', 'note', 'Review the design', null, false]])
+    expect(arrows(prompt)).toEqual([])
   })
 
   it('draws a skill once, in the Skills lane, by its name, from the round that called it', () => {
     const list = session()
     // The record the Skill tool wrote is part of the round that called it: four steps, not five.
     expect(list).toHaveLength(4)
-    expect(boxes(list[1])).toEqual([['model', 'actor', 'm', 6000, false], ['skill', 'target', 'doc-types', 260, false]])
+    expect(boxes(list[1])).toEqual([['model', 'actor', '', 6000, false], ['skill', 'target', 'doc-types', 260, false]])
     expect(arrows(list[1])).toEqual(['model>skill'])
   })
 
@@ -60,10 +65,59 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
     expect(arrows(round)).toEqual(['model>run', 'model>read'])
   })
 
-  it('draws a reply with no call as an arrow from the model back to the person', () => {
+  it('marks a reply at the end of the model box, with no arrow and no box of the person', () => {
     const reply = session()[3]
-    expect(boxes(reply)).toEqual([['model', 'actor', '', 4000, false], ['person', 'target', 'Reply', null, false]])
-    expect(arrows(reply)).toEqual(['model>person'])
+    expect(boxes(reply)).toEqual([['model', 'actor', '', 4000, false]])
+    expect(arrows(reply)).toEqual([])
+    // The model ended its turn and the store has no text of the reply: the mark is there, with no text.
+    expect(diagramOf(reply).nodes[0].reply).toBe('')
+    const said = steps([event('api_call', 1, { step: 1, model: 'm', duration_ms: 900 }),
+      event('api_response', 1, { step: 1, response_preview: 'Done.\nAll tests pass.' })])[0]
+    expect(diagramOf(said).nodes[0]).toMatchObject({ lane: 'model', role: 'actor', reply: 'Done.' })
+    // A round that calls tools has no reply mark.
+    expect(diagramOf(session()[2]).nodes[0].reply).toBeUndefined()
+  })
+
+  it("draws the agent's task summary as a note with its text on the reply mark", () => {
+    const [summary] = steps([event('task_summary', 5, { preview: 'Fixed the parser.\nTwo tests added.' })])
+    expect(boxes(summary)).toEqual([['model', 'note', 'task summary', null, false]])
+    expect(diagramOf(summary).nodes[0].reply).toBe('Fixed the parser.')
+  })
+
+  it('writes the context of each request on its model box, with its parts', () => {
+    const [round] = steps([event('api_call', 1, { step: 1, model: 'm', duration_ms: 11_900, tokens: { input: 2, output: 10, cache_read: 180_000, cache_creation: 2_343 } })])
+    expect(diagramOf(round).nodes[0]).toMatchObject({ ms: 11_900, context: { total: 182_345, input: 2, cacheRead: 180_000, cacheWrite: 2_343 } })
+    // A request that reports no tokens has no context: absent, never zero.
+    expect(diagramOf(session()[1]).nodes[0].context).toBeUndefined()
+  })
+
+  it('names the model on the arrow of its first request and where it changes, and nowhere else', () => {
+    const list = steps([
+      event('api_call', 1, { step: 1, model: 'claude-opus-4.5', duration_ms: 1000 }), view(1, '/a', { step: 1 }),
+      event('api_call', 2, { step: 2, model: 'claude-opus-4.5', duration_ms: 1000 }), view(2, '/b', { step: 2 }),
+      event('api_call', 3, { step: 3, model: 'gpt-5.1', duration_ms: 1000 }), bash(3, 'ls', { step: 3 }), view(3, '/c', { step: 3 }),
+      // A reply with a new model and no call: the name is in the box, which has no arrow to carry it.
+      event('api_call', 4, { step: 4, model: 'claude-sonnet-4.5', duration_ms: 1000, finish_reason: 'stop' }),
+    ])
+    const named = list.map(step => diagramOf(step))
+    expect(named.map(drawn => drawn.edges.map(edge => edge.model ?? ''))).toEqual([['claude-opus-4.5'], [''], ['gpt-5.1', ''], []])
+    expect(named.map(drawn => drawn.nodes[0].model)).toEqual([undefined, undefined, undefined, 'claude-sonnet-4.5'])
+    expect(modelShort('claude-opus-4.5')).toBe('opus-4.5')
+    expect(modelShort('gpt-5.1-codex')).toBe('gpt-5.1-codex')
+  })
+
+  it("marks a subagent's model on the arrow that starts it, and a call made under another model on its arrow", () => {
+    const list = steps([
+      event('api_call', 1, { step: 1, model: 'opus', duration_ms: 1000 }),
+      event('subagent', 2, { step: 2, agent_id: 'a1', model: 'haiku', prompt: 'Find the tests' }),
+      event('api_call', 3, { step: 3, agent_id: 'a1', model: 'haiku', duration_ms: 2000 }), view(3, '/a', { step: 3, agent_id: 'a1' }),
+      event('api_call', 4, { step: 4, model: 'opus', duration_ms: 1000 }), view(4, '/b', { step: 4, model: 'sonnet' }),
+    ])
+    const start = list.find(step => step.kind === 'agent')!
+    expect(diagramOf(start).edges).toEqual([{ from: 'model', to: 'agent', model: 'haiku' }])
+    // The subagent's own first request names its model on its own arrow.
+    expect(diagramOf(list.find(step => step.agent === 'a1' && step.tools.length)!).edges).toEqual([{ from: 'agent', to: 'read', model: 'haiku' }])
+    expect(diagramOf(list.at(-1)!).edges).toEqual([{ from: 'model', to: 'read', model: 'sonnet' }])
   })
 
   it('says how many calls a box stands for in words, never as a bare multiplier', () => {
@@ -87,14 +141,35 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
     expect(arrows(round, 'a1')).toEqual(['model>read'])
   })
 
-  it('gives a lane to each actor the steps use, in lane order, the busy lanes and the Skills lane the most room', () => {
+  it("puts a wait on a command in the lane of commands, and the agent's own notes and questions in lanes of their own", () => {
+    const [round] = steps([
+      event('api_call', 1, { step: 1, model: 'm', duration_ms: 1000 }),
+      event('tool_use', 1, { step: 1, to: 'read_powershell', duration_ms: 600_000 }),
+      event('tool_use', 1, { step: 1, to: 'report_intent', duration_ms: 1 }),
+      event('tool_use', 1, { step: 1, to: 'ask_user', duration_ms: 90_000 }),
+      event('tool_use', 1, { step: 1, to: 'brand_new_tool', duration_ms: 5 }),
+    ])
+    expect(arrows(round)).toEqual(['model>run', 'model>context', 'model>ask', 'model>other'])
+    const lanes = lanesOf([round])
+    expect(lanes.ids).toEqual(['model', 'run', 'context', 'ask', 'other'])
+    // Each lane knows its tools by name, so its head says which tools it holds.
+    expect(lanes.tools?.run).toEqual([{ name: 'read_powershell', calls: 1 }])
+    expect(lanes.tools?.other).toEqual([{ name: 'brand_new_tool', calls: 1 }])
+    expect(laneToolsText([{ name: 'bash', calls: 4582 }, { name: 'read_bash', calls: 12 }], String)).toBe('bash (4582), read_bash (12)')
+    expect(laneToolsText([{ name: 'a', calls: 3 }, { name: 'b', calls: 2 }, { name: 'c', calls: 1 }], String, 2)).toBe('a (3), b (2) +1 more')
+  })
+
+  it('gives a lane to each actor the steps use, in lane order, the model a narrow lane, the busy lanes and the Skills lane the most room', () => {
     const lanes = lanesOf(session())
-    expect(lanes.ids).toEqual(['person', 'model', 'skill', 'run', 'read'])
+    expect(lanes.ids).toEqual(['model', 'skill', 'run', 'read'])
     const weight = (lane: string) => lanes.weights[lanes.ids.indexOf(lane as never)]
     // A lane used once has room for its box; no lane is more than about twice as wide.
     expect(Math.min(...lanes.weights)).toBeGreaterThanOrEqual(1)
     expect(Math.max(...lanes.weights)).toBeLessThanOrEqual(2.2)
-    expect(weight('model')).toBeGreaterThan(weight('run'))
+    // The model's box is its time and context: its lane keeps one narrow width however many requests there are.
+    expect(weight('model')).toBe(MODEL_WEIGHT)
+    expect(lanesOf([...session(), ...session(), ...session()]).weights[0]).toBe(MODEL_WEIGHT)
+    expect(weight('model')).toBeLessThan(weight('skill'))
     expect(weight('skill')).toBe(Math.max(...lanes.weights))
     expect(laneColumns(lanes).split(' minmax').length).toBe(lanes.ids.length)
     // A session with no call at all still has the model's lane.
@@ -103,15 +178,16 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
 
   it('runs the arrow from the first to the last lane it touches and puts the head on the side it comes from', () => {
     const list = session(), lanes = lanesOf(list)
-    const round = diagramOf(list[2]), reply = diagramOf(list[3])
-    expect(edgeSpan(round.edges, lanes)).toEqual({ first: 1, last: 4 })
-    expect(edgeSpan(reply.edges, lanes)).toEqual({ first: 0, last: 1 })
+    const round = diagramOf(list[2]), skill = diagramOf(list[1])
+    expect(edgeSpan(round.edges, lanes)).toEqual({ first: 0, last: 3 })
+    expect(edgeSpan(skill.edges, lanes)).toEqual({ first: 0, last: 1 })
     expect(edgeSpan([], lanes)).toBeUndefined()
     const side = (drawn: typeof round, lane: string) => arrowSide(drawn.nodes.find(node => node.lane === lane)!, drawn.edges, lanes.ids)
     expect(side(round, 'read')).toBe('start')
     expect(side(round, 'model')).toBeUndefined()
-    // The reply goes back toward the start of the row: its head is on the end side of the person's box.
-    expect(side(reply, 'person')).toBe('end')
+    // A subagent's result goes back toward the start of the row: its head is on the end side of the model's box.
+    const back = { nodes: [{ lane: 'model' as const, role: 'target' as const, text: 'result', calls: 0, failed: false }], edges: [{ from: 'agent' as const, to: 'model' as const }] }
+    expect(arrowSide(back.nodes[0], back.edges, ['model', 'agent'])).toBe('end')
   })
 
   it('lets the last box of a row run over the lanes after it, and no further', () => {
@@ -120,5 +196,64 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
     const run = lanes.ids.indexOf('run')
     expect(roomFrom(lanes, run)).toBeCloseTo((lanes.weights[run] + lanes.weights[run + 1]) / lanes.weights[run], 2)
     expect(roomFrom(lanes, 0)).toBeCloseTo(lanes.weights.reduce((total, value) => total + value, 0) / lanes.weights[0], 1)
+  })
+})
+
+describe('DRW-FL-22 · The reader resizes and hides lanes, kept per browser', () => {
+  class Memory {
+    data = new Map<string, string>()
+    getItem(key: string) { return this.data.get(key) ?? null }
+    setItem(key: string, value: string) { this.data.set(key, value) }
+    removeItem(key: string) { this.data.delete(key) }
+  }
+
+  it('leaves a hidden lane out of the columns, so no empty column stays, and knows the calls it holds', () => {
+    const list = session(), lanes = lanesOf(list)
+    const shown = shownLanes(lanes, hideLane(emptyLanePrefs(), 'read'))
+    expect(shown.ids).toEqual(['model', 'skill', 'run'])
+    expect(shown.weights).toHaveLength(3)
+    expect(laneColumns(shown).split(' minmax')).toHaveLength(3)
+    expect(shown.hidden).toEqual(['read'])
+    // The row still knows the calls of the hidden lane, to name them.
+    const round = diagramOf(list[2])
+    expect(hiddenNodes(round, shown).map(node => node.lane)).toEqual(['read'])
+    expect(hiddenNodes(round, lanes)).toEqual([])
+    // An arrow to a hidden lane ends at the last lane shown.
+    expect(edgeSpan(round.edges, shown)).toEqual({ first: 0, last: 2 })
+    // Showing it again brings back the lane at its place.
+    expect(shownLanes(lanes, hideLane(hideLane(emptyLanePrefs(), 'read'), 'read', false)).ids).toEqual(lanes.ids)
+  })
+
+  it('never hides the last lane, and draws no arrow head from a hidden lane', () => {
+    const lanes = lanesOf(session())
+    const all = lanes.ids.reduce((prefs, lane) => hideLane(prefs, lane), emptyLanePrefs())
+    expect(shownLanes(lanes, all).ids).toEqual(['model'])
+    const round = diagramOf(session()[2])
+    const read = round.nodes.find(node => node.lane === 'read')!
+    expect(arrowSide(read, round.edges, ['read', 'run'])).toBeUndefined()
+  })
+
+  it('resizes a lane within its bounds and keeps the choice, reading back only what it knows', () => {
+    const lanes = lanesOf(session())
+    const wide = resizeLane(emptyLanePrefs(), 'run', 3.456)
+    expect(shownLanes(lanes, wide).weights[lanes.ids.indexOf('run')]).toBe(3.46)
+    expect(resizeLane(emptyLanePrefs(), 'run', 100).widths.run).toBe(LANE_WEIGHT.max)
+    expect(resizeLane(emptyLanePrefs(), 'run', -4).widths.run).toBe(LANE_WEIGHT.min)
+    const storage = new Memory()
+    writeLanePrefs(storage, hideLane(wide, 'skill'))
+    expect(JSON.parse(storage.getItem(LANE_PREFS_KEY)!)).toEqual({ widths: { run: 3.46 }, hidden: ['skill'] })
+    expect(readLanePrefs(storage)).toEqual({ widths: { run: 3.46 }, hidden: ['skill'] })
+    // Back to the defaults: nothing is kept.
+    writeLanePrefs(storage, emptyLanePrefs())
+    expect(storage.getItem(LANE_PREFS_KEY)).toBeNull()
+    // A stored value from another version, or none, or storage that throws: the default lanes, no error.
+    storage.setItem(LANE_PREFS_KEY, JSON.stringify({ widths: { person: 2, run: 'x', read: 2 }, hidden: ['person', 'mcp', 7] }))
+    expect(readLanePrefs(storage)).toEqual({ widths: { read: 2 }, hidden: ['mcp'] })
+    storage.setItem(LANE_PREFS_KEY, '{not json')
+    expect(readLanePrefs(storage)).toEqual(emptyLanePrefs())
+    const broken = { getItem: () => { throw new Error('denied') }, setItem: () => { throw new Error('denied') }, removeItem: () => { throw new Error('denied') } }
+    expect(readLanePrefs(broken)).toEqual(emptyLanePrefs())
+    expect(() => writeLanePrefs(broken, wide)).not.toThrow()
+    expect(readLanePrefs(undefined)).toEqual(emptyLanePrefs())
   })
 })

@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { createSignal, flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
-import { contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts } from '../../src/drawer/chartModel'
+import { contextGrowth, repeatsOf, ROW_PX, scalesOf, tracksOf, turnFacts } from '../../src/drawer/chartModel'
 import { chartColumns, FlowChart } from '../../src/drawer/FlowChart'
 import { createHover } from '../../src/drawer/FlowParts'
 import { flowModel } from '../../src/drawer/flowModel'
-import { lanesOf } from '../../src/drawer/diagramModel'
+import { LANE_PREFS_KEY, lanesOf } from '../../src/drawer/diagramModel'
 import { rowsOf, stepsOf } from '../../src/drawer/flowSteps'
 import { resolveWidths } from '../../src/drawer/flowWidths'
 import { installDom, mount } from './dom'
@@ -138,7 +140,8 @@ describe('DRW-FL-15 · The Flow chart', () => {
     const head = host.querySelector<HTMLButtonElement>('[data-turn-row]')!
     expect(head.textContent).toContain('Turn 1')
     expect(head.textContent).toContain('Fix the flow chart')
-    expect(head.textContent).toContain('20 s · 2 requests · 1 tool call · $0.15')
+    // The turn says the largest context of its requests: 301,202 tokens.
+    expect(head.textContent).toContain('20 s · 2 requests · context up to 301 k · 1 tool call · $0.15')
     head.click()
     expect(picked).toEqual(['step:1'])
     // The first request has nothing before it; the second added 75,000 tokens.
@@ -156,11 +159,24 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
 
   it('heads the diagram with a lane per actor, each named with what a box in it is, and no column of the table', () => {
     const { host, dispose } = render({ diagram: true })
+    // No lane of the person: the prompt heads its turn and a reply is a mark on the model's box.
     expect(texts(host, '[data-lane-head]')).toEqual([
-      'Personprompts and replies', 'Modeltime each request took', 'Commandsshell commands it ran', 'Read and searchfiles it read or searched'])
+      'Modeleach request: its time · its context', 'Commandsshell commands, and waits on their output', 'Read and searchfiles it read or searched'])
     expect(host.querySelector('[data-diagram-head]')?.textContent).toContain('Step took')
+    // A lane head names the tools it holds on hover.
+    expect(host.querySelector('[data-lane-head=run]')?.getAttribute('title')).toContain('Tools here: Bash (1).')
     expect(host.querySelector('[class*="chartHeader"]')).toBeNull()
     expect(render().host.querySelector('[class*="chartHeader"]')).not.toBeNull()
+    dispose()
+  })
+
+  it('names what remains in Other in its head, so an unknown tool is never a bare "other"', () => {
+    const { host, dispose } = render({ diagram: true, events: [
+      event('api_call', 1, { step: 1, model: 'm', duration_ms: 1000 }),
+      event('tool_use', 1, { step: 1, to: 'brand_new_tool', duration_ms: 5 }), event('tool_use', 1, { step: 1, to: 'brand_new_tool', duration_ms: 5 }),
+      event('tool_use', 1, { step: 1, to: 'odd_one', duration_ms: 5 }),
+    ] })
+    expect(host.querySelector('[data-lane-head=other] small')?.textContent).toBe('brand_new_tool (2), odd_one (1)')
     dispose()
   })
 
@@ -169,18 +185,60 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
     expect(rows).toHaveLength(4)
     const drawn = (row: Element) => Array.from(row.querySelectorAll<HTMLElement>('[data-node]')).map(node => [node.dataset.node, node.dataset.role, node.textContent, node.dataset.arrow ?? ''])
-    // The prompt: the person's box, and the arrow ends on the model's line.
-    expect(drawn(rows[0])[0].slice(0, 2)).toEqual(['person', 'actor'])
-    // A command over a second writes its time; the arrow reaches it from the model, before it in the row.
-    expect(drawn(rows[1])).toEqual([['model', 'actor', 'claude-opus-5-56 s', ''], ['run', 'target', 'python3 check.py1.3 s', 'start']])
+    // A prompt that is not the head of a turn is a note on the model's line: no lane of the person.
+    expect(drawn(rows[0])).toEqual([['model', 'note', 'Fix the flow chart', '']])
+    // The model's box is its time and its context; a command over a second writes its time; the arrow reaches it
+    // from the model, before it in the row.
+    expect(drawn(rows[1])).toEqual([['model', 'actor', '6 s226 k', ''], ['run', 'target', 'python3 check.py1.3 s', 'start']])
     // A read of 20 ms says what was read, and its time only on hover.
-    expect(drawn(rows[2])).toEqual([['model', 'actor', '5 s', ''], ['read', 'target', 'Read a.ts', 'start']])
+    expect(drawn(rows[2])).toEqual([['model', 'actor', '5 s226 k', ''], ['read', 'target', 'Read a.ts', 'start']])
     expect(rows[2].querySelector('[data-node=read]')?.getAttribute('title')).toBe('Read and search · Read a.ts · took 20 ms')
-    // The reply goes back to the person: the head is on the end side of that box.
-    expect(drawn(rows[3])).toEqual([['person', 'target', 'Reply', 'end'], ['model', 'actor', '4 s', '']])
-    for (const row of rows) expect(row.querySelectorAll('[data-edge]'), row.textContent ?? '').toHaveLength(1)
+    // The reply is a mark at the end of the model's box: no arrow, no other box.
+    expect(drawn(rows[3])).toEqual([['model', 'actor', '4 s226 k', '']])
+    expect(rows.slice(1, 3).map(row => row.querySelectorAll('[data-edge]').length)).toEqual([1, 1])
+    expect(rows[3].querySelectorAll('[data-edge]')).toHaveLength(0)
     // No bare multiplier and no running number anywhere in the diagram.
     expect(rows.map(row => row.textContent).join(' ')).not.toMatch(/×|8768|8769/)
+    dispose()
+  })
+
+  it('writes the context on each model box in compact form, with the exact tokens on hover', () => {
+    const { host, dispose } = render({ diagram: true })
+    const model = host.querySelectorAll<HTMLElement>('[data-diagram-row]')[1].querySelector<HTMLElement>('[data-node=model]')!
+    expect(model.querySelector('[data-context]')?.textContent).toBe('226 k')
+    expect(model.querySelector('[data-context]')?.getAttribute('title')).toBe('context 226,202 tokens (input 2 · cache read 225,000 · cache write 1,200)')
+    expect(model.getAttribute('title')).toBe('Model · took 6 s · context 226,202 tokens (input 2 · cache read 225,000 · cache write 1,200)')
+    dispose()
+  })
+
+  it('marks a reply at the end of the model box, its text on hover', () => {
+    const { host, dispose } = render({ diagram: true, events: [
+      ...events,
+      event('api_call', 140, { step: 5, model: 'claude-opus-5-5', duration_ms: 3000, tokens }),
+      event('api_response', 140, { step: 5, response_preview: 'The chart is fixed.\nTests pass.' }),
+    ] })
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
+    const marks = rows.map(row => row.querySelector<HTMLElement>('[data-node=model] [data-reply]'))
+    // Only the rounds that answered with no call carry the mark; it is the last thing in the model's box.
+    expect(marks.map(mark => !!mark)).toEqual([false, false, false, true, true])
+    expect(marks[3]!.getAttribute('title')).toBe('The model answered here; the text of its reply is not stored.')
+    expect(marks[4]!.getAttribute('title')).toBe('Reply: The chart is fixed.')
+    expect(marks[4]!.getAttribute('aria-label')).toBe('Reply')
+    expect(marks[4]!.parentElement!.lastElementChild).toBe(marks[4])
+    dispose()
+  })
+
+  it('names the model on the arrow of the first request and where it changes, and not on the others', () => {
+    const { host, dispose } = render({ diagram: true, events: [
+      ...events.slice(0, 5),
+      event('api_call', 125, { step: 5, model: 'claude-sonnet-5', duration_ms: 1000 }), event('tool_use', 125, { step: 5, to: 'Read', target: '/b.ts', duration_ms: 3 }),
+    ] })
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
+    expect(rows.map(row => row.querySelector('[data-edge-model]')?.textContent ?? '')).toEqual(['', 'opus-5-5', '', 'sonnet-5'])
+    // The model's name sits in the lane the arrow reaches, before the box, with the full name on hover.
+    const label = rows[1].querySelector<HTMLElement>('[data-edge-model]')!
+    expect(label.closest('[class*="dCell"]')?.querySelector('[data-node]')?.getAttribute('data-node')).toBe('run')
+    expect(label.getAttribute('title')).toBe('Model claude-opus-5-5: the model that made this call')
     dispose()
   })
 
@@ -193,12 +251,113 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     dispose()
   })
 
+  it('heads a turn with two lines of its prompt in a taller row, the whole prompt on hover, never wider than the list', () => {
+    const prompt = 'Fix the flow chart.\nThe person column is a waste of time; the prompt of a turn should be bigger.'
+    const { host, dispose } = render({ diagram: true, turns: true, events: [event('user_message', 100, { step: 1, message: prompt }), ...events.slice(1)] })
+    const row = host.querySelector<HTMLElement>('[data-turn-row]')!
+    const text = row.querySelector<HTMLElement>('[data-turn-prompt]')!
+    // The prompt's lines run on as one text the row clamps to two lines; the first line alone would hide the rest.
+    expect(text.textContent).toBe('Fix the flow chart. The person column is a waste of time; the prompt of a turn should be bigger.')
+    expect(text.getAttribute('title')).toBe(prompt)
+    expect(row.closest<HTMLElement>('[data-row-id]')!.style.blockSize).toBe(`${ROW_PX.turn}px`)
+    expect(host.querySelectorAll<HTMLElement>('[data-row-id]')[1].style.blockSize).toBe(`${ROW_PX.step}px`)
+    const css = readFileSync(resolve(__dirname, '../../src/drawer/flow.module.css'), 'utf8')
+    expect(css).toMatch(/\.turnPrompt \{[^}]*-webkit-line-clamp: 2;[^}]*font-size: var\(--text-md\)/)
+    expect(css).toMatch(/\.chartItem > \.turnRow \{[^}]*inline-size: min\(100%, 100cqi\)/)
+    dispose()
+  })
+
   it('selects a step from its diagram row as the table does', () => {
     const { host, dispose, picked, steps } = render({ diagram: true })
     host.querySelectorAll<HTMLElement>('[data-diagram-row]')[2].click()
     flush()
     expect(picked).toEqual([steps[2].id])
     expect(host.querySelectorAll('[data-diagram-row][aria-pressed=true]')).toHaveLength(1)
+    dispose()
+  })
+})
+
+describe('DRW-FL-23 · Lanes the reader resizes and hides', () => {
+  const columns = (host: Element, selector: string) => host.querySelector<HTMLElement>(selector)!.style.gridTemplateColumns.split(' minmax').length
+  const stored = () => JSON.parse(localStorage.getItem(LANE_PREFS_KEY) ?? 'null')
+  const pointer = (target: Element, type: string, clientX: number) =>
+    target.dispatchEvent(new PointerEvent(type, { clientX, bubbles: true, cancelable: true, pointerId: 1 }))
+
+  it('hides a lane from its head with no empty column left, names its calls on the row, and shows it again from the menu', () => {
+    const { host, dispose } = render({ diagram: true })
+    expect(columns(host, '[data-diagram-head] [class*="dLanes"]')).toBe(3)
+    host.querySelector<HTMLButtonElement>('[data-lane-hide=read]')!.click()
+    flush()
+    expect(host.querySelector('[data-lane-head=read]')).toBeNull()
+    // Head and every row lose the column: no empty column stays.
+    expect(columns(host, '[data-diagram-head] [class*="dLanes"]')).toBe(2)
+    const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
+    expect(rows.every(row => row.querySelectorAll('[class*="dCell"]').length === 2)).toBe(true)
+    expect(stored()).toEqual({ widths: {}, hidden: ['read'] })
+    // The read of row 3 still counts in the row's time and is named on the row's mark.
+    expect(rows[2].querySelector('[data-node=read]')).toBeNull()
+    expect(rows[2].querySelector('[data-hidden-calls]')?.getAttribute('title')).toBe('In hidden lanes, counted in this step\'s time: Read and search: Read a.ts, took 20 ms')
+    expect(rows[2].querySelector('[class*="dTime"] [class*="value"]')?.textContent).toBe('5.2 s')
+    // The lanes menu under Time says how many are hidden and brings one back.
+    const menu = host.querySelector<HTMLElement>('[data-lane-menu]')!
+    expect(menu.querySelector('button')?.textContent).toBe('1 hidden')
+    const show = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role=menuitem]')).find(item => item.textContent === 'Show Read and search')!
+    show.click()
+    flush()
+    expect(host.querySelector('[data-lane-head=read]')).not.toBeNull()
+    expect(columns(host, '[data-diagram-head] [class*="dLanes"]')).toBe(3)
+    expect(localStorage.getItem(LANE_PREFS_KEY)).toBeNull()
+    dispose()
+  })
+
+  it('keeps hidden lanes and widths across a reload', () => {
+    localStorage.setItem(LANE_PREFS_KEY, JSON.stringify({ widths: { run: 3 }, hidden: ['read'] }))
+    const { host, dispose } = render({ diagram: true })
+    expect(Array.from(host.querySelectorAll<HTMLElement>('[data-lane-head]')).map(head => head.dataset.laneHead)).toEqual(['model', 'run'])
+    expect(host.querySelector<HTMLElement>('[data-diagram-head] [class*="dLanes"]')!.style.gridTemplateColumns).toBe('minmax(0, 1.6fr) minmax(0, 3fr)')
+    expect(host.querySelector('[data-lane-resize=run]')?.getAttribute('aria-valuenow')).toBe('3')
+    dispose()
+  })
+
+  it('resizes a lane with the arrow keys and by dragging its edge, and resets the widths from the menu', () => {
+    const { host, dispose } = render({ diagram: true })
+    const head = () => host.querySelector<HTMLElement>('[data-diagram-head] [class*="dLanes"]')!.style.gridTemplateColumns
+    const handle = () => host.querySelector<HTMLElement>('[data-lane-resize=run]')!
+    const before = Number(handle().getAttribute('aria-valuenow'))
+    handle().focus()
+    key(handle(), 'ArrowRight')
+    flush()
+    expect(Number(handle().getAttribute('aria-valuenow'))).toBeCloseTo(before + 0.2, 2)
+    key(handle(), 'ArrowLeft'); flush()
+    key(handle(), 'ArrowLeft'); flush()
+    flush()
+    expect(Number(handle().getAttribute('aria-valuenow'))).toBeCloseTo(before - 0.2, 2)
+    // A row follows its head: the same columns.
+    expect(host.querySelector<HTMLElement>('[data-diagram-row] [class*="dLanes"]')!.style.gridTemplateColumns).toBe(head())
+    // Dragging: a lane not laid out counts 50 px a share, so 100 px wider is two shares more.
+    const start = Number(handle().getAttribute('aria-valuenow'))
+    pointer(handle(), 'pointerdown', 200)
+    pointer(handle(), 'pointermove', 300)
+    pointer(handle(), 'pointerup', 300)
+    flush()
+    expect(Number(handle().getAttribute('aria-valuenow'))).toBeCloseTo(start + 2, 2)
+    pointer(handle(), 'pointermove', 500)
+    flush()
+    // After the button is let go, moving does nothing.
+    expect(Number(handle().getAttribute('aria-valuenow'))).toBeCloseTo(start + 2, 2)
+    expect(stored().widths.run).toBeCloseTo(start + 2, 2)
+    const reset = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-lane-menu] [role=menuitem]')).find(item => item.textContent === 'Reset lane widths')!
+    reset.click()
+    flush()
+    expect(Number(handle().getAttribute('aria-valuenow'))).toBe(before)
+    expect(localStorage.getItem(LANE_PREFS_KEY)).toBeNull()
+    dispose()
+  })
+
+  it('does not let the last lane be hidden', () => {
+    const { host, dispose } = render({ diagram: true, events: [event('api_call', 1, { step: 1, model: 'm', duration_ms: 1000, finish_reason: 'stop' })] })
+    expect(Array.from(host.querySelectorAll<HTMLElement>('[data-lane-head]')).map(head => head.dataset.laneHead)).toEqual(['model'])
+    expect(host.querySelector<HTMLButtonElement>('[data-lane-hide=model]')!.disabled).toBe(true)
     dispose()
   })
 })

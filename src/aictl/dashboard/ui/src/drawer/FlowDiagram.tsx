@@ -1,30 +1,111 @@
 import { createMemo, For, Show } from 'solid-js'
-import { fmtMs } from '../design/format'
+import { fmtMs, fmtN } from '../design/format'
 import { Icon } from '../ui/Icon'
+import { Menu } from '../ui/Menu'
 import { barLength, barShare, timingOf, type Scales } from './chartModel'
-import { arrowSide, diagramOf, edgeSpan, laneColumns, laneText, roomFrom, type DiagramNode, type Lanes } from './diagramModel'
+import {
+  arrowSide, diagramOf, edgeSpan, hiddenNodes, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort, roomFrom,
+  type DiagramNode, type LaneId, type Lanes,
+} from './diagramModel'
 import type { Step } from './flowSteps'
 import styles from './flow.module.css'
 
 const seconds = (value: number) => fmtMs(value * 1000)
+const exactN = (value: number) => value.toLocaleString('en-US')
 /** The least width of a diagram row: the time, the lanes, then what the step cost. */
 export const diagramWidth = (lanes: Lanes) => `${Math.round(8 + lanes.weights.reduce((total, weight) => total + weight, 0) * 7 + 13)}ch`
 
 /** What a row, a box and an arrow of the diagram are, in one line above it. */
 export const DIAGRAM_CAPTION = 'Time goes down, one row per step. A box hangs on the line of who did it and says what was done; ' +
-  'an arrow goes from who acted to what it called or answered. The model\'s box is how long it took to reply; a call writes its time when it took a second or more.'
+  'an arrow goes from who acted to what it called. The model\'s box is how long its request took and the context it read; ' +
+  'the model is named on an arrow where it changes; a reply is the mark at the end of the model\'s box. A call writes its time when it took a second or more.'
+
+/** What the reader can do to the lanes from the head of the diagram. */
+export interface LaneControls {
+  /** The lanes the reader hid, in lane order. */
+  hidden: readonly LaneId[]
+  /** The reader changed a width. */
+  resized: boolean
+  resize: (lane: LaneId, weight: number) => void
+  hide: (lane: LaneId, hide: boolean) => void
+  reset: () => void
+}
+
+/** How much one press of an arrow key widens or narrows a lane, in shares of the row. */
+const KEY_STEP = 0.2
+
+function LaneResizer(props: { lane: LaneId; weight: number; resize: (lane: LaneId, weight: number) => void }) {
+  return <span role="separator" tabindex={0} class={styles.resizer} data-lane-resize={props.lane} aria-orientation="vertical"
+    aria-label={`Resize lane ${laneText[props.lane].name}`} aria-valuemin={LANE_WEIGHT.min} aria-valuemax={LANE_WEIGHT.max} aria-valuenow={props.weight}
+    title={`Resize lane ${laneText[props.lane].name}: drag, or press the left and right arrow keys`}
+    onPointerDown={event => {
+      const handle = event.currentTarget
+      const head = handle.parentElement
+      const px = head?.getBoundingClientRect().width || 0
+      // Pixels per share of the row, from the lane as drawn now; a lane not laid out (no width) counts 50 px a share.
+      const perShare = px > 0 && props.weight > 0 ? px / props.weight : 50
+      const startX = event.clientX, start = props.weight
+      handle.setPointerCapture?.(event.pointerId)
+      const move = (next: PointerEvent) => props.resize(props.lane, start + (next.clientX - startX) / perShare)
+      const up = () => { handle.removeEventListener('pointermove', move); handle.removeEventListener('pointerup', up) }
+      handle.addEventListener('pointermove', move)
+      handle.addEventListener('pointerup', up)
+      event.preventDefault()
+      event.stopPropagation()
+    }}
+    onKeyDown={event => {
+      const delta = event.key === 'ArrowLeft' ? -KEY_STEP : event.key === 'ArrowRight' ? KEY_STEP : 0
+      if (!delta) return
+      event.preventDefault()
+      event.stopPropagation()
+      props.resize(props.lane, props.weight + delta * (event.shiftKey ? 3 : 1))
+    }} />
+}
+
+/** The head of one lane: its name, what a box in it is (the Other lane: which tools it holds), hide and resize. */
+function LaneHead(props: { lane: LaneId; weight: number; lanes: Lanes; controls?: LaneControls }) {
+  const text = () => laneText[props.lane]
+  const tools = () => props.lanes.tools?.[props.lane]
+  const named = () => laneToolsText(tools(), fmtN)
+  // What remains in Other is named in its head: a reader sees which tools have no kind, not a bare "other".
+  const small = () => props.lane === 'other' && tools()?.length ? laneToolsText(tools(), fmtN, 3) : text().what
+  const only = () => props.lanes.ids.length <= 1
+  return <span class={styles.dLaneHead} data-lane-head={props.lane}
+    title={`${text().name}: ${text().what}.${named() ? ` Tools here: ${named()}.` : ''} An arrow goes from the lane that acted to the lane it called.`}>
+    <strong><i class={styles.swatch} data-work={props.lane} />{text().name}</strong>
+    <small>{small()}</small>
+    <Show when={props.controls}>{controls => <>
+      <button type="button" class={styles.laneHide} data-lane-hide={props.lane} disabled={only()}
+        aria-label={`Hide lane ${text().name}`} title={only() ? 'The last lane cannot be hidden' : `Hide lane ${text().name}; show it again from the lanes menu under Time`}
+        onClick={event => { event.stopPropagation(); controls().hide(props.lane, true) }}><Icon glyph="eyeOff" small /></button>
+      <LaneResizer lane={props.lane} weight={props.weight} resize={controls().resize} />
+    </>}</Show>
+  </span>
+}
 
 /** The head of the diagram: each lane by name, with what a box in it is, and how long the step took at the end of a row. */
-export function DiagramHead(props: { lanes: Lanes; scales: Scales }) {
+export function DiagramHead(props: { lanes: Lanes; scales: Scales; controls?: LaneControls }) {
+  const menu = () => {
+    const controls = props.controls
+    if (!controls) return []
+    return [
+      ...controls.hidden.map(lane => ({ id: lane, label: `Show ${laneText[lane].name}`, onSelect: () => controls.hide(lane, false) })),
+      ...controls.hidden.length > 1 ? [{ id: '#all', label: 'Show all lanes', onSelect: () => { for (const lane of controls.hidden) controls.hide(lane, false) } }] : [],
+      ...controls.resized ? [{ id: '#widths', label: 'Reset lane widths', onSelect: () => controls.reset() }] : [],
+    ]
+  }
   return <div class={styles.dHead} data-diagram-head style={{ 'min-inline-size': diagramWidth(props.lanes) }}>
-    <span class={styles.dHeadCell} title="When the step was recorded. Time goes down the page.">Time</span>
-    <span class={styles.dLanes} style={{ 'grid-template-columns': laneColumns(props.lanes) }}>
-      <For each={props.lanes.ids}>{lane =>
-        <span class={styles.dLaneHead} data-lane-head={lane}
-          title={`${laneText[lane].name}: ${laneText[lane].what}. An arrow goes from the lane that acted to the lane it called or answered.`}>
-          <strong><i class={styles.swatch} data-work={lane} />{laneText[lane].name}</strong>
-          <small>{laneText[lane].what}</small>
+    <span class={styles.dHeadCell} title="When the step was recorded. Time goes down the page.">
+      <strong>Time</strong>
+      <Show when={menu().length}>
+        <span class={styles.laneMenu} data-lane-menu>
+          <Menu label={props.controls!.hidden.length ? `${props.controls!.hidden.length} hidden` : 'Lanes'} items={menu()} />
         </span>
+      </Show>
+    </span>
+    <span class={styles.dLanes} style={{ 'grid-template-columns': laneColumns(props.lanes) }}>
+      <For each={props.lanes.ids}>{(lane, index) =>
+        <LaneHead lane={lane} weight={props.lanes.weights[index()]} lanes={props.lanes} controls={props.controls} />
       }</For>
     </span>
     <span class={styles.dHeadCell} title={`How long the whole step took, from its request to its last result. The bar is full at ${seconds(props.scales.time.cap)}; a longer step is cut.`}>
@@ -35,40 +116,63 @@ export function DiagramHead(props: { lanes: Lanes; scales: Scales }) {
 /** A call shorter than this, in ms, does not write its time in its box: only the calls that took time say so. */
 const TIME_WRITTEN_MS = 1000
 
+/** "Context 182,345 tokens: input 2 · cache read 180,000 · cache write 2,343". */
+function contextTitle(context: NonNullable<DiagramNode['context']>) {
+  const parts = [context.input != null ? `input ${exactN(context.input)}` : '', context.cacheRead != null ? `cache read ${exactN(context.cacheRead)}` : '',
+    context.cacheWrite != null ? `cache write ${exactN(context.cacheWrite)}` : ''].filter(Boolean)
+  return `context ${exactN(context.total)} tokens${parts.length ? ` (${parts.join(' · ')})` : ''}`
+}
+
+const replyTitle = (reply: string) => reply ? `Reply: ${reply}` : 'The model answered here; the text of its reply is not stored.'
+
 function Box(props: { node: DiagramNode; side?: 'start' | 'end'; room?: number }) {
   const exact = () => props.node.ms != null ? fmtMs(props.node.ms) : ''
-  // The model's box is its time; a call's box is what it did, and its time when that is worth reading.
+  // The model's box is its time and its context; a call's box is what it did, and its time when that is worth reading.
   const took = () => props.node.ms != null && (props.node.role === 'actor' || props.node.ms >= TIME_WRITTEN_MS) ? exact() : ''
-  const text = () => props.node.text || (props.node.role === 'actor' && props.node.lane === 'model' && !took() ? 'request' : '')
-  const title = () => [laneText[props.node.lane].name, props.node.text, exact() && `took ${exact()}`, props.node.failed ? 'failed' : ''].filter(Boolean).join(' · ')
+  const context = () => props.node.context
+  const text = () => props.node.text || (props.node.role === 'actor' && props.node.lane === 'model' && !took() && !context() && !props.node.model ? 'request' : '')
+  const title = () => [laneText[props.node.lane].name, props.node.model && `model ${props.node.model}`, props.node.text, exact() && `took ${exact()}`,
+    context() && contextTitle(context()!), props.node.failed ? 'failed' : '', props.node.reply != null ? replyTitle(props.node.reply) : ''].filter(Boolean).join(' · ')
   return <span class={styles.dNode} data-node={props.node.lane} data-work={props.node.lane} data-role={props.node.role}
     data-arrow={props.side} data-failed={props.node.failed ? 'true' : undefined} title={title()}
     data-wide={props.room ? 'true' : undefined} style={props.room ? { '--room': `${props.room}` } : undefined}>
     <Show when={props.node.failed}><Icon glyph="warn" small /></Show>
     <Show when={props.node.lane === 'skill'}><i class={styles.diamond} /></Show>
+    <Show when={props.node.model}>{model => <span class={styles.dModel} data-model title={`Model ${model()}`}>{modelShort(model())}</span>}</Show>
     <Show when={text()}><span class={styles.dText}>{text()}</span></Show>
     <Show when={took()}><span class={styles.dTook}>{took()}</span></Show>
+    <Show when={context()}>{value => <span class={styles.dContext} data-context title={contextTitle(value())}>{fmtN(value().total)}</span>}</Show>
+    <Show when={props.node.reply != null}>
+      <span class={styles.dReply} data-reply role="img" aria-label="Reply" title={replyTitle(props.node.reply!)}><Icon glyph="reply" small /></span>
+    </Show>
   </span>
 }
 
-/** A box with nothing to say (the model's end of an arrow from the person) is a dot on the lane's line. */
-const empty = (node: DiagramNode) => !node.text && node.ms == null && !(node.role === 'actor' && node.lane === 'model')
+/** A box with nothing to say (the model's end of an arrow to a subagent) is a dot on the lane's line. */
+const empty = (node: DiagramNode) => !node.text && node.ms == null && !node.context && node.reply == null && !node.model && !(node.role === 'actor' && node.lane === 'model')
+
+/** "Commands: git status, took 1.3 s": a box of a hidden lane, for the row's mark. */
+const hiddenText = (node: DiagramNode) => `${laneText[node.lane].name}: ${[node.text, node.ms != null ? `took ${fmtMs(node.ms)}` : ''].filter(Boolean).join(', ')}`
 
 /**
  * One step of the diagram, inside its row: a box in the lane of each actor, an arrow from the one that acted to what
- * it called or answered, then how long the step took, the context it read and what it cost.
+ * it called (the model named on it where it changes), then how long the step took.
  */
 export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: string; scales: Scales }) {
   const drawn = createMemo(() => diagramOf(props.step, props.scopeAgent))
   const span = createMemo(() => edgeSpan(drawn().edges, props.lanes))
   const took = createMemo(() => timingOf(props.step).span)
+  const hidden = createMemo(() => hiddenNodes(drawn(), props.lanes))
   const bar = () => barShare(took(), props.scales.time)
   // The last box of the row: nothing comes after it, so it may use the lanes after its own.
   const lastLane = createMemo(() => Math.max(-1, ...drawn().nodes.filter(node => !empty(node)).map(node => props.lanes.ids.indexOf(node.lane))))
+  const modelOn = (lane: LaneId) => drawn().edges.find(edge => edge.to === lane && edge.model && props.lanes.ids.includes(edge.from))?.model
   return <>
     <span class={styles.dLanes} style={{ 'grid-template-columns': laneColumns(props.lanes) }}>
       <For each={props.lanes.ids}>{(lane, index) =>
         <span class={styles.dCell} style={{ 'grid-column': index() + 1 }}>
+          <Show when={modelOn(lane)}>{model =>
+            <span class={styles.dModel} data-edge-model title={`Model ${model()}: the model that made this call`}>{modelShort(model())}</span>}</Show>
           <For each={drawn().nodes.filter(node => node.lane === lane)}>{node =>
             <Show when={!empty(node)} fallback={<i class={styles.dDot} data-arrow={arrowSide(node, drawn().edges, props.lanes.ids)} />}>
               <Box node={node} side={arrowSide(node, drawn().edges, props.lanes.ids)}
@@ -79,6 +183,10 @@ export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: strin
         <i class={styles.dEdge} data-edge style={{ 'grid-column': `${line().first + 1} / ${line().last + 1}` }} />}</Show>
     </span>
     <span class={styles.dTime} title={took() == null ? 'The source did not report how long this step took.' : `From the start of the step to its last result: ${seconds(took()!)}`}>
+      <Show when={hidden().length}>
+        <span class={styles.dHiddenMark} data-hidden-calls title={`In hidden lanes, counted in this step's time: ${hidden().map(hiddenText).join('; ')}`}>
+          <Icon glyph="eyeOff" small /></span>
+      </Show>
       <span class={styles.barTrack}><Show when={bar()}>{value =>
         <span class={styles.fill} data-cut={value().cut ? 'true' : undefined} style={{ 'inline-size': barLength(value().share) }} />}</Show></span>
       <span class={styles.value}>{took() == null ? '' : seconds(took()!)}</span>

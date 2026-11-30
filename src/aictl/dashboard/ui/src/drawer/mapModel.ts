@@ -112,23 +112,42 @@ export function binsOf(steps: readonly Step[], axis: Axis, count = 240): Bin[] {
   return bins
 }
 
-/** The time of each kind of work, summed over its requests or calls, and how many there were. */
-export interface WorkTotal { work: Work; seconds: number; count: number; failed: number }
+/** One tool of a kind of work: its name, its calls and their summed time. */
+export interface ToolTotal { name: string; count: number; seconds: number }
+
+/**
+ * The time of each kind of work, summed over its requests or calls, how many there were, and the tools of the kind
+ * (most calls first), so a key can say which tools a colour holds.
+ */
+export interface WorkTotal { work: Work; seconds: number; count: number; failed: number; tools: ToolTotal[] }
 
 export function workTotals(steps: readonly Step[]): WorkTotal[] {
   const totals = new Map<Work, WorkTotal>()
+  const tools = new Map<Work, Map<string, ToolTotal>>()
   for (const step of steps) {
     for (const segment of timingOf(step).segments) {
       // A subagent's whole run, drawn on its end row, is its steps' time counted again: the steps are already here.
       if (segment.event.type !== 'api_call' && segment.event.type !== 'tool_use') continue
-      const total = totals.get(segment.work) ?? { work: segment.work, seconds: 0, count: 0, failed: 0 }
-      total.seconds += segment.to == null ? 0 : Math.max(0, segment.to - segment.from)
+      const total = totals.get(segment.work) ?? { work: segment.work, seconds: 0, count: 0, failed: 0, tools: [] }
+      const took = segment.to == null ? 0 : Math.max(0, segment.to - segment.from)
+      total.seconds += took
       total.count += 1
       total.failed += segment.failed ? 1 : 0
       totals.set(segment.work, total)
+      if (segment.event.type === 'tool_use') {
+        const name = segment.event.to || segment.event.name || 'tool name not reported'
+        const named = tools.get(segment.work) ?? new Map<string, ToolTotal>()
+        const tool = named.get(name) ?? { name, count: 0, seconds: 0 }
+        tool.count += 1
+        tool.seconds += took
+        named.set(name, tool)
+        tools.set(segment.work, named)
+      }
     }
   }
-  return WORK_ORDER.filter(work => totals.has(work)).map(work => totals.get(work)!)
+  return WORK_ORDER.filter(work => totals.has(work)).map(work => ({
+    ...totals.get(work)!, tools: [...tools.get(work)?.values() ?? []].sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : 1)),
+  }))
 }
 
 /** A turn on the map: from its prompt to the next prompt. */

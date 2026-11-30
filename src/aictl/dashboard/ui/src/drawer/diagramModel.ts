@@ -1,36 +1,41 @@
 /**
- * The model of the Flow diagram: the steps of a session as a sequence diagram. Each actor has a lane (the person, the
- * model, the skills, each kind of tool, the subagents), time goes down, and an arrow goes from the one that acted to
- * what it called or answered. The lane says what a thing is, so no colour has to be decoded. Pure, tested without a browser.
+ * The model of the Flow diagram: the steps of a session as a sequence diagram. Each actor has a lane (the model, the
+ * skills, each kind of tool, the subagents), time goes down, and an arrow goes from the one that acted to what it
+ * called. The person has no lane: a prompt heads its turn's row, and a reply is a mark at the end of the model's box.
+ * The lane says what a thing is, so no colour has to be decoded. Pure, tested without a browser.
  */
 import type { FlowEvent } from '../data/contract.gen'
-import { callHeadline, programName, shortTarget, workOf } from './chartModel'
+import { callHeadline, contextOf, programName, shortTarget, workOf } from './chartModel'
 import { failedEvent } from './flowModel'
-import { firstLine, skillEvidence, stepTitle, type Step } from './flowSteps'
+import { firstLine, skillEvidence, stepTitle, toolKey, type Step } from './flowSteps'
 import { isShellTool } from './shellCommand'
 
-export type LaneId = 'person' | 'model' | 'skill' | 'run' | 'read' | 'edit' | 'web' | 'mcp' | 'other' | 'agent'
+export type LaneId = 'model' | 'skill' | 'run' | 'read' | 'edit' | 'web' | 'mcp' | 'context' | 'ask' | 'other' | 'agent'
 
-/** The lanes from the start of the row to its end: who asks, who decides, then what it used. */
-export const LANE_ORDER: readonly LaneId[] = ['person', 'model', 'skill', 'run', 'read', 'edit', 'web', 'mcp', 'other', 'agent']
+/** The lanes from the start of the row to its end: who decides, then what it used, then whom it handed work. */
+export const LANE_ORDER: readonly LaneId[] = ['model', 'skill', 'run', 'read', 'edit', 'web', 'mcp', 'context', 'ask', 'other', 'agent']
 
 /** The name of each lane and, in a few words, what a box in it is. Both are written in the lane's head. */
 export const laneText: Record<LaneId, { name: string; what: string }> = {
-  person: { name: 'Person', what: 'prompts and replies' },
-  model: { name: 'Model', what: 'time each request took' },
+  model: { name: 'Model', what: 'each request: its time · its context' },
   skill: { name: 'Skills', what: 'skills it invoked' },
-  run: { name: 'Commands', what: 'shell commands it ran' },
+  run: { name: 'Commands', what: 'shell commands, and waits on their output' },
   read: { name: 'Read and search', what: 'files it read or searched' },
   edit: { name: 'Edit and write', what: 'files it changed' },
-  web: { name: 'Web', what: 'pages it fetched or searched' },
+  web: { name: 'Web', what: 'pages it fetched, searched or published' },
   mcp: { name: 'MCP tools', what: 'calls to MCP servers' },
-  other: { name: 'Other tools', what: 'any other tool call' },
+  context: { name: 'Own notes', what: 'its todo list, intent, plan, memory and context' },
+  ask: { name: 'To the person', what: 'questions it waits on, files and notices it sends' },
+  other: { name: 'Other tools', what: 'tools of no kind above' },
   agent: { name: 'Subagents', what: 'work handed to them' },
 }
 
+/** The context of one request: the total the model read, and its parts when reported. */
+export interface NodeContext { total: number; input?: number; cacheRead?: number; cacheWrite?: number }
+
 /**
  * One box of a step. `actor`: the one that acted in this step (the model, or a subagent's model). `target`: what it
- * called or whom it answered. `note`: something that happened with no call (a compaction, an error, a session event).
+ * called. `note`: something that happened with no call (a compaction, an error, a session event).
  */
 export interface DiagramNode {
   lane: LaneId
@@ -41,10 +46,19 @@ export interface DiagramNode {
   /** How many calls the box stands for. */
   calls: number
   failed: boolean
+  /** The tokens the request read (input, cache read, cache write): on the box of a model request. */
+  context?: NodeContext
+  /** The model answered in this step: its reply, or '' when its text is not stored. A mark at the end of the box. */
+  reply?: string
+  /** The model named in the box: it changed here and the box has no arrow to carry the name. */
+  model?: string
 }
 
-/** An arrow of a step: from the lane that acted to the lane it called or answered. The head is at `to`. */
-export interface DiagramEdge { from: LaneId; to: LaneId }
+/**
+ * An arrow of a step: from the lane that acted to the lane it called. The head is at `to`. `model`: the model that
+ * made the call, written on the arrow where it changes (the first request of an agent, a new model, a subagent's model).
+ */
+export interface DiagramEdge { from: LaneId; to: LaneId; model?: string }
 
 export interface StepDiagram { nodes: DiagramNode[]; edges: DiagramEdge[] }
 
@@ -77,15 +91,25 @@ export function callsText(tools: readonly FlowEvent[]) {
   return `${count} · ${name}${named}`
 }
 
-const laneOfTool = (tool: FlowEvent): LaneId => {
+/** The lane of a tool call: the lane of its kind of work. */
+export const laneOfTool = (tool: FlowEvent): LaneId => {
   const work = workOf(rawName(tool))
-  return work === 'model' || work === 'context' ? 'other' : work
+  return work === 'model' ? 'other' : work
+}
+
+/** The context of a request, with its parts. */
+function contextOfCall(call: FlowEvent | undefined): NodeContext | undefined {
+  const total = contextOf(call)
+  if (total == null) return undefined
+  const tokens = call!.tokens!
+  return { total, input: tokens.input ?? undefined, cacheRead: tokens.cache_read ?? undefined, cacheWrite: tokens.cache_creation ?? undefined }
 }
 
 /**
- * The boxes and arrows of one step. A model round: the model's box, an arrow to a box in each lane it called, or to
- * the person when it answered with no call. A prompt: the person's box and an arrow to the model. A subagent's own
- * step acts from the Subagents lane. Steps with no call are a note on the lane of the agent they belong to.
+ * The boxes and arrows of one step. A model round: the model's box (its time and context), an arrow to a box in each
+ * lane it called, and a reply mark on its box when it answered with no call. A prompt heads its turn, so it draws only
+ * when it is a subagent's task. A subagent's own step acts from the Subagents lane. Steps with no call are a note on
+ * the lane of the agent they belong to.
  */
 export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
   const actor: LaneId = (step.agent || '') === scopeAgent ? 'model' : 'agent'
@@ -96,9 +120,10 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
   switch (step.kind) {
     case 'round': case 'tool': case 'reply': {
       const call = step.call
-      node(actor, 'actor', step.modelShown && step.model ? step.model : '', { ms: call?.duration_ms || undefined, failed: !!call?.is_error })
+      const shown = step.modelShown && step.model ? step.model : undefined
+      node(actor, 'actor', '', { ms: call?.duration_ms || undefined, failed: !!call?.is_error, context: contextOfCall(call) })
       const called = new Set(step.skills.map(use => use.call).filter(Boolean))
-      const lanes = new Map<LaneId, FlowEvent[]>()
+      const lanes = new Map<LaneId, Step['tools']>()
       for (const tool of step.tools) {
         const lane = called.has(tool) ? 'skill' : laneOfTool(tool)
         lanes.set(lane, [...lanes.get(lane) ?? [], tool])
@@ -106,34 +131,40 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
       for (const lane of LANE_ORDER) {
         const tools = lanes.get(lane)
         if (!tools) continue
-        const text = lane === 'skill'
-          ? step.skills.filter(use => use.call).map(use => use.name).join(', ')
-          : callsText(tools)
+        const skills = step.skills.filter(use => use.call && tools.includes(use.call)).map(use => use.name)
+        const rest = tools.filter(tool => !called.has(tool))
+        const text = [skills.join(', '), rest.length ? callsText(rest) : ''].filter(Boolean).join(' · ')
         if (lane === actor) { nodes[0].text = [nodes[0].text, text].filter(Boolean).join(' · '); nodes[0].calls = tools.length; continue }
         node(lane, 'target', text, { ms: spanMs(tools), calls: tools.length, failed: tools.some(failedEvent) })
-        edges.push({ from: actor, to: lane })
+        // A call made under another model than its request's says so on its arrow.
+        const other = tools.find(tool => tool.model && tool.model !== step.model)?.model
+        edges.push({ from: actor, to: lane, ...other ? { model: other } : {} })
+      }
+      if (shown) {
+        const first = edges.find(edge => !edge.model)
+        if (first) first.model = shown
+        else if (!edges.length) nodes[0].model = shown
       }
       if (!step.tools.length) {
         const reply = step.reply?.response_preview || (step.kind === 'reply' ? lead.response_preview : '') || ''
         const stopped = call?.finish_reason && !/tool/i.test(call.finish_reason)
-        if (reply || stopped || step.kind === 'reply') {
-          const to: LaneId = actor === 'model' ? 'person' : 'model'
-          node(to, 'target', reply ? `Reply: ${firstLine(reply, 120)}` : 'Reply', {})
-          edges.push({ from: actor, to })
-        } else if (call) nodes[0].text = [nodes[0].text, 'tool calls not recorded'].filter(Boolean).join(' · ')
+        if (reply || stopped || step.kind === 'reply') nodes[0].reply = firstLine(reply, 400)
+        else if (call) nodes[0].text = [nodes[0].text, 'tool calls not recorded'].filter(Boolean).join(' · ')
       }
       break
     }
     case 'prompt': {
-      const from: LaneId = actor === 'model' ? 'person' : 'model'
-      node(from, 'actor', stepTitle(step))
-      node(actor, 'target', '')
-      edges.push({ from, to: actor })
+      // A prompt of the agent in view heads its turn; one inside a subagent is the main model handing it work.
+      if (actor === 'model') node('model', 'note', stepTitle(step))
+      else { node('model', 'actor', ''); node('agent', 'target', stepTitle(step)); edges.push({ from: 'model', to: 'agent' }) }
       break
     }
     case 'task': case 'agent': {
       node('agent', 'target', stepTitle(step), { failed: step.failed })
-      if (actor === 'agent') { node('model', 'actor', ''); edges.push({ from: 'model', to: 'agent' }) }
+      if (actor === 'agent') {
+        node('model', 'actor', '')
+        edges.push({ from: 'model', to: 'agent', ...step.kind === 'agent' && lead.model ? { model: lead.model } : {} })
+      }
       break
     }
     case 'agent_end': {
@@ -148,31 +179,60 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
       edges.push({ from: actor, to: 'skill' })
       break
     }
-    default:
-      node(actor, 'note', stepTitle(step), { ms: step.kind === 'compaction' ? lead.duration_ms ?? undefined : undefined, failed: step.failed })
+    default: {
+      // What the agent said it achieved when it ended a task: its answer to the person, read on the mark.
+      const summary = lead.type === 'task_summary'
+      node(actor, 'note', summary ? 'task summary' : stepTitle(step), {
+        ms: step.kind === 'compaction' ? lead.duration_ms ?? undefined : undefined, failed: step.failed,
+        ...summary ? { reply: firstLine(lead.preview, 400) } : {},
+      })
+    }
   }
   return { nodes, edges }
 }
 
 /** The most a lane's width grows over the width of a lane used once. */
 const WEIGHT_MORE = 1.2
+/** The width of the model's lane: its box is the request's time and context, and only a changed model is named. */
+export const MODEL_WEIGHT = 1.6
 
-/** The lanes of a diagram and the share of the width each takes. */
-export interface Lanes { ids: LaneId[]; weights: number[] }
+/** One tool of a lane, with its calls in the loaded steps. */
+export interface LaneTool { name: string; calls: number }
+
+/** The lanes of a diagram, the share of the width each takes, and the tools each lane holds in these steps. */
+export interface Lanes { ids: LaneId[]; weights: number[]; tools?: Partial<Record<LaneId, LaneTool[]>> }
 
 /**
  * The lanes these steps use, in lane order, each with a width that follows how many boxes it holds: a lane used by
  * a hundred steps gets about twice the room of a lane used once, so the text of the busy lanes is read, and a lane
- * used once still has room for its box. The model's lane is always there.
+ * used once still has room for its box. The model's lane is always there, narrow. Each lane lists its tools by name.
  */
 export function lanesOf(steps: readonly Step[], scopeAgent = ''): Lanes {
   const used = new Map<LaneId, number>([['model', 0]])
+  const tools = new Map<LaneId, Map<string, number>>()
   for (const step of steps) {
-    for (const node of diagramOf(step, scopeAgent).nodes) if (node.text || node.ms != null) used.set(node.lane, (used.get(node.lane) ?? 0) + 1)
+    for (const node of diagramOf(step, scopeAgent).nodes) if (node.text || node.ms != null || node.context) used.set(node.lane, (used.get(node.lane) ?? 0) + 1)
+    for (const tool of step.tools) {
+      const lane = laneOfTool(tool), name = toolKey(tool) || 'tool name not reported'
+      const named = tools.get(lane) ?? new Map<string, number>()
+      named.set(name, (named.get(name) ?? 0) + 1)
+      tools.set(lane, named)
+    }
   }
   const ids = LANE_ORDER.filter(lane => used.has(lane))
-  // A skill is named in full wherever it is used: its lane always has the most room a lane gets.
-  return { ids, weights: ids.map(lane => lane === 'skill' ? 1 + WEIGHT_MORE : +(1 + Math.min(WEIGHT_MORE, Math.log10(1 + used.get(lane)!) * 0.6)).toFixed(2)) }
+  const weightOf = (lane: LaneId) => lane === 'model' ? MODEL_WEIGHT
+    // A skill is named in full wherever it is used: its lane always has the most room a lane gets.
+    : lane === 'skill' ? 1 + WEIGHT_MORE : +(1 + Math.min(WEIGHT_MORE, Math.log10(1 + used.get(lane)!) * 0.6)).toFixed(2)
+  const listed: Partial<Record<LaneId, LaneTool[]>> = {}
+  for (const [lane, named] of tools) listed[lane] = [...named].map(([name, calls]) => ({ name, calls })).sort((a, b) => b.calls - a.calls || (a.name < b.name ? -1 : 1))
+  return { ids, weights: ids.map(weightOf), tools: listed }
+}
+
+/** "bash (4,582), read_bash (12)": the tools of a lane, most calls first; `max` names that many and says how many more. */
+export function laneToolsText(tools: readonly LaneTool[] | undefined, count: (value: number) => string, max = Infinity) {
+  if (!tools?.length) return ''
+  const named = tools.slice(0, max).map(tool => `${tool.name} (${count(tool.calls)})`).join(', ')
+  return tools.length > max ? `${named} +${tools.length - max} more` : named
 }
 
 /** The grid columns of the lanes: each takes its weight of the width. */
@@ -180,7 +240,8 @@ export const laneColumns = (lanes: Lanes) => lanes.weights.map(weight => `minmax
 
 /** Where the arrow line of a row runs: from the line of the first lane it touches to the line of the last (0-based). */
 export function edgeSpan(edges: readonly DiagramEdge[], lanes: Lanes) {
-  const at = edges.flatMap(edge => [lanes.ids.indexOf(edge.from), lanes.ids.indexOf(edge.to)]).filter(index => index >= 0)
+  const at = edges.filter(edge => lanes.ids.includes(edge.from) && lanes.ids.includes(edge.to))
+    .flatMap(edge => [lanes.ids.indexOf(edge.from), lanes.ids.indexOf(edge.to)])
   if (at.length < 2) return undefined
   const first = Math.min(...at), last = Math.max(...at)
   return first === last ? undefined : { first, last }
@@ -193,9 +254,68 @@ export function edgeSpan(edges: readonly DiagramEdge[], lanes: Lanes) {
 export const roomFrom = (lanes: Lanes, index: number) =>
   +(lanes.weights.slice(index).reduce((total, weight) => total + weight, 0) / lanes.weights[index]).toFixed(2)
 
-/** The side of a box an arrow reaches it from: `start` when the lane that acted is before it in the row. */
+/**
+ * The side of a box an arrow reaches it from: `start` when the lane that acted is before it in the row. None when
+ * the lane that acted is hidden: no line reaches the box then.
+ */
 export function arrowSide(node: DiagramNode, edges: readonly DiagramEdge[], lanes: readonly LaneId[]) {
   const edge = edges.find(item => item.to === node.lane)
-  if (!edge) return undefined
+  if (!edge || !lanes.includes(edge.from)) return undefined
   return lanes.indexOf(edge.from) < lanes.indexOf(edge.to) ? 'start' as const : 'end' as const
+}
+
+/** The model's name as an arrow carries it: without the vendor's prefix ("claude-opus-4.5" → "opus-4.5"). */
+export const modelShort = (model: string) => model.replace(/^(models\/|anthropic\/|openai\/|google\/)/i, '').replace(/^claude-/i, '')
+
+// ─── The reader's lanes: widths and hidden lanes, kept per browser ─────────────────────────────────────────────────
+
+/** The reader's choice of lanes: a width (in shares of the row) for each lane resized, and the lanes hidden. */
+export interface LanePrefs { widths: Partial<Record<LaneId, number>>; hidden: LaneId[] }
+
+export const LANE_PREFS_KEY = 'aictl-pref-flow-lanes'
+/** The narrowest and widest a lane may be made, in shares of the row (a lane used once has 1). */
+export const LANE_WEIGHT = { min: 0.5, max: 6 } as const
+
+export const emptyLanePrefs = (): LanePrefs => ({ widths: {}, hidden: [] })
+const isLane = (value: unknown): value is LaneId => typeof value === 'string' && (LANE_ORDER as readonly string[]).includes(value)
+export const clampWeight = (weight: number) => +Math.min(LANE_WEIGHT.max, Math.max(LANE_WEIGHT.min, weight)).toFixed(2)
+
+/** The reader's lanes from storage; anything unreadable or unknown is left out, never an error. */
+export function readLanePrefs(storage: Pick<Storage, 'getItem'> | undefined): LanePrefs {
+  try {
+    const raw = JSON.parse(storage?.getItem(LANE_PREFS_KEY) ?? 'null') as { widths?: Record<string, unknown>; hidden?: unknown[] } | null
+    if (!raw || typeof raw !== 'object') return emptyLanePrefs()
+    const widths: Partial<Record<LaneId, number>> = {}
+    for (const [lane, weight] of Object.entries(raw.widths ?? {})) if (isLane(lane) && typeof weight === 'number' && Number.isFinite(weight)) widths[lane] = clampWeight(weight)
+    return { widths, hidden: Array.isArray(raw.hidden) ? [...new Set(raw.hidden.filter(isLane))] : [] }
+  } catch { return emptyLanePrefs() }
+}
+
+/** Keep the reader's lanes; a browser that keeps nothing (private mode, storage off) still draws them for now. */
+export function writeLanePrefs(storage: Pick<Storage, 'setItem' | 'removeItem'> | undefined, prefs: LanePrefs) {
+  try {
+    if (!Object.keys(prefs.widths).length && !prefs.hidden.length) storage?.removeItem(LANE_PREFS_KEY)
+    else storage?.setItem(LANE_PREFS_KEY, JSON.stringify(prefs))
+  } catch { /* not kept */ }
+}
+
+/** The lanes drawn: the hidden ones left out (no empty column stays), each at the reader's width or its own. */
+export function shownLanes(lanes: Lanes, prefs: LanePrefs): Lanes & { hidden: LaneId[] } {
+  const keep = lanes.ids.map((id, index) => ({ id, weight: prefs.widths[id] ?? lanes.weights[index] }))
+  const hidden = lanes.ids.filter(id => prefs.hidden.includes(id))
+  // The last lane is never hidden: a diagram with no lane would draw nothing.
+  const shown = keep.filter(item => !hidden.includes(item.id))
+  const list = shown.length ? shown : keep.slice(0, 1)
+  return { ids: list.map(item => item.id), weights: list.map(item => item.weight), tools: lanes.tools, hidden: shown.length ? hidden : hidden.slice(1) }
+}
+
+export const resizeLane = (prefs: LanePrefs, lane: LaneId, weight: number): LanePrefs =>
+  ({ ...prefs, widths: { ...prefs.widths, [lane]: clampWeight(weight) } })
+
+export const hideLane = (prefs: LanePrefs, lane: LaneId, hide = true): LanePrefs =>
+  ({ ...prefs, hidden: hide ? [...new Set([...prefs.hidden, lane])] : prefs.hidden.filter(id => id !== lane) })
+
+/** The boxes of a step that fall in hidden lanes: their calls still count in the row's time, and the row names them. */
+export function hiddenNodes(drawn: StepDiagram, lanes: Lanes) {
+  return drawn.nodes.filter(node => !lanes.ids.includes(node.lane) && (node.text || node.ms != null || node.context))
 }
