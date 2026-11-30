@@ -1,0 +1,1 @@
+import{ht as e}from"./index-B1AV7OWE.js";import{t}from"./OtelSections-GNTZ4QIa.js";import{n}from"./DrawerView-URXobD7z.js";function r(r){return e(n,{get read(){return r.detail},children:n=>e(t,{data:n})})}export{r as default};
