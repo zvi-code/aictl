@@ -1,227 +1,173 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
-import { fmtBytes, fmtN, stamp } from '../../design/format'
-import type { Row } from '../../panels/types'
+import { createMemo, createSignal, For, Show } from 'solid-js'
+import { baseName, fmtN, fmtNum, stamp } from '../../design/format'
 import { CodeView } from '../../ui/CodeView'
-import { Meter } from '../../ui/Meter'
-import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
-import { createBoxes, HiddenBoxes } from '../../ui/Box'
-import { Checkpoints } from '../MemoryViews'
-import { clip, number, openAgent, records, Resource, Rows, Section, Series, Stats, text, type TabProps } from '../shared'
-import { agentName, partLabel, TOOL_DEFINITIONS_TILE } from '../contextModel'
+import { additionsOf, agentsOf, compositionOf, curveOf, median, promptGroups, resultsOf, type Addition, type AgentContext, type Result } from '../contextView'
+import { bytes, Composition, ContextCurve, PromptParts, Ranked, when } from '../ContextViews'
+import { partLabel } from '../contextModel'
+import { fileDetail, number, openAgent, records, Resource, Section, text, type TabProps } from '../shared'
 import { EvidenceBrowser } from './Evidence'
-import styles from '../drawer.module.css'
+import css from '../steer.module.css'
 
 const groups = [{ id: 'measurements', label: 'Measurements' }, { id: 'model_input', label: 'Model input' },
   { id: 'skills_mcp', label: 'Skills and MCP' }, { id: 'changes', label: 'Changes' }]
-const shortChars = 600
-const shortLines = 12
+const share = (part: number, whole?: number | null) => whole ? `${Math.round(part / whole * 100)} %` : ''
+const plural = (n: number, noun: string) => `${fmtNum(n)} ${n === 1 ? noun : `${noun}s`}`
+const isPath = (value?: string) => !!value && /^(?:[A-Za-z]:)?[\\/]|^~[\\/]/.test(value) && !/\s/.test(value.trim())
+const READS = /^(view|read|read_file|cat|open|str_replace_based_edit_tool)$/i
 
-function shortText(value: string) {
-  const lines = value.split('\n')
-  const sliced = lines.slice(0, shortLines).join('\n')
-  const trimmed = sliced.length > shortChars ? sliced.slice(0, shortChars) : sliced
-  return trimmed.length < value.length ? `${trimmed}…` : value
+/** The sentence over the curve: what the last request sent, against the window, and how the context moved. */
+export type LeadFigures = { last?: number | null; first?: number | null; peak?: number | null; calls?: number | null; prompt_limit?: number | null }
+export function contextLead(context: LeadFigures, peakCall?: number, freed?: { count: number; tokens: number }) {
+  const parts: string[] = []
+  if (context.last != null) parts.push(`The last request sent ${fmtNum(context.last)} tokens${context.prompt_limit ? `, ${share(context.last, context.prompt_limit)} of the ${fmtNum(context.prompt_limit)}-token window` : ''}.`)
+  if (context.first != null && context.peak != null) {
+    parts.push(`Over ${plural(context.calls ?? 0, 'model call')} the context went from ${fmtNum(context.first)} to a peak of ${fmtNum(context.peak)}`
+      + `${peakCall ? ` around call ${fmtNum(peakCall)}` : ''}${context.prompt_limit ? ` (${share(context.peak, context.prompt_limit)} of the window)` : ''}`
+      + `${freed?.count ? `; ${freed.count === 1 ? 'a compaction' : `${freed.count} compactions`} freed ${fmtNum(freed.tokens)} tokens` : ''}.`)
+  }
+  return parts.join(' ')
 }
 
-function itemDetail(row: Row) {
-  return text(row.detail) || text(row.path) || (row.basis === 'call delta'
-    ? 'Estimated from model call growth' : row.estimated ? 'Estimated from section size' : 'Measured by tool')
-}
-
+/**
+ * What this agent's context held and how it moved: the curve over its model calls, what the last request carried, part
+ * by part, what grew it, the context of its subagents, and its compactions. Every name opens what it names.
+ */
 export default function Context(props: TabProps) {
   const [group, setGroup] = createSignal('measurements')
-  const [basis, setBasis] = createSignal('last')
-  const [category, selectCategory] = createSignal<string>()
-  const [pickedItem, setPickedItem] = createSignal<Row>()
-  const [fullItem, setFullItem] = createSignal(false)
-  const [pickedAddition, setPickedAddition] = createSignal<Row>()
-  const [fullAddition, setFullAddition] = createSignal(false)
-  const [pickedResponse, setPickedResponse] = createSignal<Row>()
-  const [fullResponse, setFullResponse] = createSignal(false)
-  createEffect(category, () => { setPickedItem(undefined); setFullItem(false) })
-  const boxes = createBoxes('aictl-pref-context-boxes')
+  const [basis, setBasis] = createSignal<'last' | 'reported'>('last')
+  const [picked, pick] = createSignal<string>()
+  const [summary, showSummary] = createSignal<number>()
+  const openFile = (path: string) => props.shell.open(fileDetail(props.shell.ctx, path, props.entry.id, 1))
   return <>
-    <HiddenBoxes boxes={boxes} />
     <Resource read={props.detail}>{data => {
       const context = () => data().context
-      const observed = () => data().otel?.context
-      const largest = createMemo(() => data().tool_calls?.filter(row => row.output_bytes != null)
-        .sort((a, b) => b.output_bytes! - a.output_bytes!).slice(0, 12))
-      const breakdown = () => context()?.breakdown
-      const report = () => {
-        const value = breakdown()?.reported
-        return value != null && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+      const curve = createMemo(() => curveOf(context()?.series, context()?.series_step ?? 1, context()?.calls))
+      const composition = createMemo(() => {
+        const read = compositionOf(data(), basis())
+        // A part says where its figure comes from: tool definitions of the last call, or of the session's split.
+        return { ...read, slices: read.slices.map(slice => slice.key === 'tool_definitions'
+          ? { ...slice, label: partLabel({ key: slice.key, label: slice.label, tokens: slice.tokens }, context()?.split) } : slice) }
+      })
+      const toolsNote = () => {
+        const last = context()?.tool_tokens, part = composition().slices.find(slice => slice.key === 'tool_definitions')
+        return last != null && part && part.tokens !== last ? `The last model call reported ${fmtNum(last)} tokens of tool definitions.` : ''
       }
-      const measures = () => basis() === 'reported' ? report() : breakdown()
-      const parts = () => records(measures()?.parts)
-      const denominator = () => Math.max(number(measures()?.limit) ?? 0, number(measures()?.total) ?? 0)
-      const selected = () => parts()?.find(row => row.key === category())
-      const items = createMemo((): Row[] | undefined => records(selected()?.items)?.map(row => ({ ...row, detail: itemDetail(row) })))
-      const heaviest = createMemo((): Row[] | undefined => records(breakdown()?.heaviest)?.map(row => ({
-        ...row, name: text(row.name) || text(row.kind) || 'Context addition',
-      })))
-      const matchAdditionText = (row: Row) => {
+      const reported = () => {
+        const value = context()?.breakdown?.reported
+        return value != null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+      }
+      const pickedKey = () => picked() ?? composition().slices.find(slice => slice.key === 'system_prompt' && slice.items.length)?.key
+        ?? composition().slices.find(slice => slice.items.length)?.key
+      const selected = () => composition().slices.find(slice => slice.key === pickedKey())
+      const additions = createMemo(() => additionsOf(data()))
+      const results = createMemo(() => resultsOf(data().tool_calls))
+      const agents = createMemo(() => agentsOf(data()))
+      const compactions = createMemo(() => (records(context()?.compactions) ?? []).map(row => {
         const ts = number(row.ts)
-        const name = text(row.name)
-        if (row.kind === 'Tool results') {
-          const call = data().tool_calls?.find(item => (!name || item.name === name) && (ts == null || Math.abs(item.ts - ts) <= 120))
-            ?? data().tool_calls?.find(item => item.name === name)
-          if (call) {
-            const parts = [
-              call.target ? `Target: ${call.target}` : '',
-              call.output_bytes != null ? `Output: ${fmtBytes(call.output_bytes)}` : '',
-              call.input_bytes != null ? `Input: ${fmtBytes(call.input_bytes)}` : '',
-              call.duration_ms != null ? `Duration: ${call.duration_ms} ms` : '',
-            ].filter(Boolean)
-            if (parts.length) return parts.join('\n')
-          }
+        const checkpoint = data().checkpoints?.find(item => ts != null && Math.abs(Number(item.ts) - ts) <= 300 && text(item.summary))
+        return { ts, trigger: text(row.trigger) ?? 'compaction', before: number(row.before), after: number(row.after),
+          freed: number(row.freed), summary: text(checkpoint?.summary), dropped: number(checkpoint?.dropped_messages) }
+      }))
+      const freed = () => ({ count: compactions().length || curve().drops.length,
+        tokens: compactions().length ? compactions().reduce((sum, row) => sum + (row.freed ?? 0), 0)
+          : curve().drops.reduce((sum, drop) => sum + drop.before - drop.after, 0) })
+      const targetLabel = (tool: string | undefined, target: string | undefined) => {
+        if (!target) return <span class={css.count} title="The call that made this addition is not among the listed calls">output</span>
+        if (isPath(target)) {
+          const name = baseName(target.replace(/[\\/]+$/, '')) || target
+          return READS.test(tool ?? '') || /\.\w{1,6}$/.test(name)
+            ? <button type="button" class={css.name} title={`Open ${target}`} onClick={() => openFile(target)}>{name}</button>
+            : <span title={target}>{name}</span>
         }
-        const turn = data().turns?.find(item => ts != null && Math.abs(item.ts - ts) <= 120)
-        if (turn?.text) return turn.text
-        return `${text(row.kind) ?? 'Context addition'}${name ? ` · ${name}` : ''} (+${fmtN(number(row.tokens))} tokens at ${stamp(ts, true)})`
+        return <span title={target}>{target}</span>
       }
+      const subPeaks = () => agents().subagents.map(row => row.peak)
       return <>
-        <Section title="Context size">
-          <Stats items={[
-            { label: 'Current', value: context()?.last, unit: 'tokens' }, { label: 'First', value: context()?.first, unit: 'tokens' },
-            { label: 'Peak', value: context()?.peak, unit: 'tokens' }, { label: 'Model calls', value: context()?.calls },
-            { label: TOOL_DEFINITIONS_TILE, value: context()?.tool_tokens, unit: 'tokens' },
-            ...context()?.prompt_limit ? [{ label: 'Context window', value: context()?.prompt_limit, unit: 'tokens' }] : [],
-            { label: 'Last request', value: context()?.request_bytes_last == null ? undefined : fmtBytes(context()?.request_bytes_last) },
-          ]} />
-          <Meter label="Context window used" value={context()?.prompt_limit ? context()?.last : undefined} max={context()?.prompt_limit ?? undefined}
-            display={context()?.last == null ? undefined : `${context()!.last?.toLocaleString()} tokens`}
-            tone={(context()?.limit_share ?? 0) > .85 ? 'warning' : 'neutral'} />
-          <Show when={number(observed()?.current) != null}>
-            <Meter label="Current context from OTel" value={number(observed()?.current)} max={number(observed()?.limit)}
-              display={`${number(observed()?.current)?.toLocaleString()} tokens`} />
-          </Show>
-          <Series label="Context sent by model call" values={context()?.series} unit="tokens" />
+        <Section title="Context of this agent">
+          <p class={css.lead} data-context-lead>{contextLead(context() ?? {}, curve().peak?.call, freed())}</p>
+          <ContextCurve curve={curve()} window={context()?.prompt_limit} />
+          <Show when={number(data().otel?.context?.current)}>{current =>
+            <p class={css.note}>OpenTelemetry reports {fmtNum(current())} tokens in the context now{number(data().otel?.context?.limit) ? ` of ${fmtNum(number(data().otel?.context?.limit)!)}` : ''}.</p>}</Show>
         </Section>
-        <Section title="Context breakdown">
-          <Show when={report()}>
-            <Segmented label="Context source" value={basis()} onChange={value => { setBasis(value); selectCategory(undefined) }}
+
+        <Section title="What the last request carried">
+          <Show when={reported()}>
+            <Segmented label="Context source" value={basis()} onChange={value => { setBasis(value as 'last' | 'reported'); pick(undefined) }}
               options={[{ id: 'last', label: 'Last model call' }, { id: 'reported', label: 'Tool context report' }]} />
-            <Show when={basis() === 'reported'}><p class={styles.muted}>{text(report()?.source)} · {text(report()?.model)} · {stamp(number(report()?.ts), true)}</p></Show>
           </Show>
-          <Show when={parts()?.length} fallback={<PanelState state={parts() ? 'empty' : 'unavailable'} />}>
-            <div class={styles.stats}><For each={parts()}>{row => <div class={styles.stack}>
-              <Meter label={partLabel(row, context()?.split)} value={number(row.tokens)}
-                max={denominator()} display={number(row.tokens)?.toLocaleString()} />
-              <Show when={records(row.items)?.length}><button type="button" class={styles.button} aria-pressed={category() === row.key ? 'true' : 'false'}
-                onClick={() => selectCategory(category() === row.key ? undefined : text(row.key))}>Inspect {text(row.label)}</button></Show>
-            </div>}</For></div>
-            <Show when={selected()}>{row => <>
-              <Rows label={text(row().label) ?? 'Context items'} rows={items()}
-                identity={['name', 'detail']} columns={['name', 'detail', 'tokens']} actionColumn="name"
-                action={{ label: item => `Inspect ${text(item.name) ?? 'context item'}`, run: item => {
-                  const same = pickedItem()?.name === item.name && pickedItem()?.detail === item.detail
-                  setPickedItem(same ? undefined : item)
-                  setFullItem(false)
-                } }} />
-              <Show when={pickedItem()}>{item => {
-                const body = () => text(item().text) || text(item().detail) || itemDetail(item())
-                const hasMore = () => shortText(body()) !== body()
-                return <Section title={`${text(item().name) ?? 'Context item'} · ${fmtN(number(item().tokens))} tokens`}>
-                  <Show when={text(item().path)}>{p => <p class={styles.muted}>{p()}</p>}</Show>
-                  <CodeView label={text(item().name) ?? 'Context item'} text={fullItem() ? body() : shortText(body())} wrap />
-                  <div class={styles.bar}>
-                    <Show when={hasMore()}>
-                      <button type="button" class={styles.button} aria-pressed={fullItem() ? 'true' : 'false'}
-                        onClick={() => setFullItem(v => !v)}>{fullItem() ? 'Show short preview' : 'Show full view'}</button>
-                    </Show>
-                    <Show when={props.shell.ctx.scope() === 'local' ? text(item().path) : undefined}>{p =>
-                      <button type="button" class={styles.button} onClick={() => props.shell.open({ type: 'file', path: p(), line: 1 })}>Open file</button>
-                    }</Show>
-                    <Show when={text(item().name)?.startsWith('Tool results')}>
-                      <button type="button" class={styles.button} onClick={() => props.shell.changeTab('tools')}>Open Tool calls</button>
-                    </Show>
-                    <Show when={text(item().name)?.startsWith('User prompts') || text(item().name)?.startsWith('Replies')}>
-                      <button type="button" class={styles.button} onClick={() => props.shell.changeTab('turns')}>Open Turns</button>
-                    </Show>
-                    <button type="button" class={styles.button} onClick={() => setPickedItem(undefined)}>Close preview</button>
-                  </div>
-                </Section>
-              }}</Show>
-            </>}</Show>
+          <Show when={composition().slices.length} fallback={<p class={css.note}>This tool did not report what its requests carried.</p>}>
+            <p class={css.note}>{composition().at ? `${stamp(composition().at, true)}: ` : ''}{fmtNum(composition().total)} tokens
+              {composition().window ? `, ${share(composition().total, composition().window)} of the window` : ''}. {toolsNote()} A part of the legend shows what it holds.</p>
+            <Composition slices={composition().slices} total={composition().total} window={composition().window} picked={pickedKey()} pick={key => pick(key)} />
+            <Show when={selected()}>{slice => slice().key === 'system_prompt'
+              ? <PromptParts groups={promptGroups(slice().items)} total={slice().tokens} colour={slice().colour} open={openFile} />
+              : <div class={css.group}><div class={css.groupHead}><h4>{slice().label}</h4>
+                  <span class={css.count}>{fmtNum(slice().tokens)} tokens · {plural(slice().items.length, 'part')}</span></div>
+                <Ranked rows={slice().items} first={12} colour={slice().colour}
+                  label={item => item.path ? <button type="button" class={css.name} title={`Open ${item.path}`} onClick={() => openFile(item.path!)}>{item.name}</button> : <span>{item.name}</span>}
+                  value={item => item.tokens} text={item => `${item.estimated ? '≈' : ''}${fmtNum(item.tokens)}`} /></div>}</Show>
           </Show>
-          <Rows label="Largest measured additions" rows={heaviest()} identity={['ts', 'name']}
-            columns={[[ 'ts', 'Time', 'time' ], 'kind', 'name', 'tokens']} actionColumn="name"
-            action={{ label: row => `Inspect ${text(row.name) || text(row.kind) || 'context addition'}`, run: row => {
-              const same = pickedAddition()?.ts === row.ts && pickedAddition()?.name === row.name
-              setPickedAddition(same ? undefined : row)
-              setFullAddition(false)
-            } }} />
-          <Show when={pickedAddition()}>{row => {
-            const body = () => matchAdditionText(row())
-            const hasMore = () => shortText(body()) !== body()
-            return <Section title={`${text(row().kind) ?? 'Addition'} · ${text(row().name)} · +${fmtN(number(row().tokens))} tokens`}>
-              <CodeView label={text(row().name) ?? 'Context addition'} text={fullAddition() ? body() : shortText(body())} wrap />
-              <div class={styles.bar}>
-                <Show when={hasMore()}>
-                  <button type="button" class={styles.button} aria-pressed={fullAddition() ? 'true' : 'false'}
-                    onClick={() => setFullAddition(v => !v)}>{fullAddition() ? 'Show short preview' : 'Show full view'}</button>
-                </Show>
-                <button type="button" class={styles.button}
-                  onClick={() => props.shell.changeTab(row().kind === 'Tool results' ? 'tools' : 'turns')}>
-                  {row().kind === 'Tool results' ? 'Open Tool calls' : 'Open Turns'}
-                </button>
-                <button type="button" class={styles.button} onClick={() => setPickedAddition(undefined)}>Close preview</button>
-              </div>
-            </Section>
-          }}</Show>
-          <Rows label="Context by agent" rows={context()?.by_agent?.map(row => ({ ...row, agent_id: agentName(row.agent_id, data().subagents?.find(item => item.id === row.address)?.title) }))} identity={['address']} columns={['agent_id', 'calls', 'first', 'peak', 'last']}
-            action={{ label: row => `Open ${row.agent_id}`, run: row => {
-              // The address carries the session: an agent id alone can name agents of several sessions.
-              const id = text(row.address) ?? text(row.agent_id)
-              if (id) openAgent(props, id, 'context')
-            } }} />
         </Section>
-        <Section title="Compactions">
-          <Rows label="Compactions" rows={context()?.compactions} identity={['ts', 'trigger']}
-            columns={[[ 'ts', 'Time', 'time' ], 'trigger', 'before', 'after', 'freed', ['duration_ms', 'Duration (ms)', 'number']]} />
+
+        <Section title="What grew the context">
+          <Show when={additions().length}>
+            <div class={css.group} data-additions><div class={css.groupHead}><h4>Largest additions the tool measured</h4>
+              <span class={css.note}>Tokens one step added to the context.</span></div>
+              <Ranked rows={additions()} colour="var(--color-series-3)"
+                label={(row: Addition) => row.tool ? <><span class={css.chip}>{row.tool}</span>{targetLabel(row.tool, row.target)}</> : <span>{row.kind}</span>}
+                value={row => row.tokens} text={row => `+${fmtNum(row.tokens)}`} sub={row => when(row.ts)}
+                title={row => `${row.kind}${row.tool ? ` of ${row.tool}` : ''}${row.target ? `: ${row.target}` : ''}`} /></div>
+          </Show>
+          <Show when={results().length}>
+            <div class={css.group} data-results><div class={css.groupHead}><h4>Largest tool results, by what they read</h4>
+              <span class={css.note}>Bytes returned into the context; a target read again is one row.</span></div>
+              <Ranked rows={results()} colour="var(--color-series-3)"
+                label={(row: Result) => <><span class={css.chip}>{row.tool}</span>{targetLabel(row.tool, row.target)}</>}
+                value={row => row.bytes} text={row => bytes(row.bytes)}
+                sub={row => `${row.reads === 1 ? when(row.last) : `${plural(row.reads, 'read')}, largest ${bytes(row.largest)}`}${row.failed ? `, ${fmtN(row.failed)} failed` : ''}`}
+                title={row => `${row.tool} ${row.target}`} /></div>
+          </Show>
+          <Show when={!additions().length && !results().length}><p class={css.note}>No addition or tool result size is recorded for this agent.</p></Show>
         </Section>
-        <Checkpoints tab={props} boxes={boxes} rows={data().checkpoints} />
-        <Section title="Largest tool responses">
-          <Rows label="Largest tool responses" rows={largest()} identity={['ts', 'name', 'target']}
-            columns={['name', 'target', 'output_bytes', 'input_bytes', ['ts', 'Time', 'time']]} actionColumn="name"
-            action={{ label: row => `Inspect ${row.name} (${clip(row.target, 40) || 'tool call'})`, run: row => {
-              const same = pickedResponse()?.ts === row.ts && pickedResponse()?.name === row.name && pickedResponse()?.target === row.target
-              setPickedResponse(same ? undefined : row)
-              setFullResponse(false)
-            } }} />
-          <Show when={pickedResponse()}>{row => {
-            const outBytes = () => number(row().output_bytes)
-            const inBytes = () => number(row().input_bytes)
-            const name = () => text(row().name) ?? 'Tool call'
-            const body = () => [
-              row().target ? `Target: ${String(row().target)}` : '',
-              outBytes() != null ? `Output: ${fmtBytes(outBytes()!)}` : '',
-              inBytes() != null ? `Input: ${fmtBytes(inBytes()!)}` : '',
-              row().result_summary ? `Result:\n${String(row().result_summary)}` : '',
-              row().input ? `Input:\n${String(row().input)}` : '',
-            ].filter(Boolean).join('\n\n') || name()
-            const hasMore = () => shortText(body()) !== body()
-            return <Section title={`${name()} · ${outBytes() == null ? '' : fmtBytes(outBytes()!)}`}>
-              <CodeView label={name()} text={fullResponse() ? body() : shortText(body())} wrap />
-              <div class={styles.bar}>
-                <Show when={hasMore()}>
-                  <button type="button" class={styles.button} aria-pressed={fullResponse() ? 'true' : 'false'}
-                    onClick={() => setFullResponse(v => !v)}>{fullResponse() ? 'Show short preview' : 'Show full view'}</button>
-                </Show>
-                <button type="button" class={styles.button} onClick={() => props.shell.changeTab('tools')}>Open Tool calls</button>
-                <button type="button" class={styles.button} onClick={() => setPickedResponse(undefined)}>Close preview</button>
-              </div>
-            </Section>
-          }}</Show>
-        </Section>
+
+        <Show when={agents().subagents.length}>
+          <Section title="Context of the subagents">
+            <p class={css.lead} data-subagents-lead>{plural(agents().subagents.length, 'subagent')}: median peak {fmtNum(median(subPeaks()) ?? 0)} tokens,
+              {' '}{fmtN(subPeaks().filter(peak => peak >= 100_000).length)} above 100,000; the highest, {fmtNum(agents().subagents[0].peak)}, is {agents().subagents[0].name}'s.</p>
+            <Ranked rows={agents().subagents} first={12} colour="var(--color-series-1)" max={Math.max(1, agents().subagents[0].peak, context()?.prompt_limit ?? 0)}
+              label={(row: AgentContext) => <button type="button" class={css.name} title={`Open ${row.name}'s context`}
+                onClick={() => openAgent(props, row.address, 'context')}>{row.name}</button>}
+              value={row => row.peak} text={row => fmtNum(row.peak)} sub={row => plural(row.calls, 'call')}
+              title={row => `${row.name}: ${plural(row.calls, 'model call')}, first ${fmtNum(row.first)}, peak ${fmtNum(row.peak)}, last ${fmtNum(row.last)} tokens`} />
+          </Section>
+        </Show>
+
+        <Show when={compactions().length}>
+          <Section title="Compactions">
+            <ul class={css.ranked} data-compactions>
+              <For each={compactions()}>{(row, index) => <li>
+                <span class={css.label}><span class={css.chip}>{row.trigger}</span><span>{when(row.ts)}</span></span>
+                <span class={css.size} title={`${fmtNum(row.before ?? 0)} → ${fmtNum(row.after ?? 0)} tokens`}>
+                  <i class={css.fill} style={{ 'inline-size': `${(row.after ?? 0) / Math.max(1, row.before ?? 1) * 100}%`, '--swatch': 'var(--color-series-1)' }} /></span>
+                <span class={css.value}>{fmtNum(row.before ?? 0)} → {fmtNum(row.after ?? 0)}<span class={css.sub}> · freed {fmtNum(row.freed ?? 0)}
+                  {row.dropped != null ? `, ${plural(row.dropped, 'message')} dropped` : ''}</span>
+                  <Show when={row.summary}>{' '}<button type="button" class={css.name} aria-expanded={summary() === index() ? 'true' : 'false'}
+                    onClick={() => showSummary(summary() === index() ? undefined : index())}>what it kept</button></Show></span>
+              </li>}</For>
+            </ul>
+            <Show when={summary() != null ? compactions()[summary()!]?.summary : undefined}>{body => <CodeView label="Compaction summary" text={body()} wrap />}</Show>
+          </Section>
+        </Show>
       </>
     }}</Resource>
-    <Section title="Context history">
-      <Segmented label="Context history group" options={groups} value={group()} onChange={setGroup} />
-      <Show keyed when={group()}>{value => <EvidenceBrowser tab={props} contextOnly={value === 'measurements'}
-        contextGroup={value === 'measurements' ? undefined : value} />}</Show>
+    <Section title="Context records">
+      <details class={css.details}>
+        <summary>The source records behind these figures</summary>
+        <Segmented label="Context history group" options={groups} value={group()} onChange={setGroup} />
+        <Show keyed when={group()}>{value => <EvidenceBrowser tab={props} contextOnly={value === 'measurements'}
+          contextGroup={value === 'measurements' ? undefined : value} />}</Show>
+      </details>
     </Section>
   </>
 }

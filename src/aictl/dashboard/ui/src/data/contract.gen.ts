@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 2593d2bb941292cc4aa506a08120f209164f2305f2b4fd414b961e7dc1d68249
+// Schema digest: 48be1150a8c9b3365c4183059785faf0199c00f4d2d4c860bdae73a4d79240ab
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1158,6 +1158,7 @@ export type DetailAgent = {
     peak: number | null;
     drops: number | null;
     series: Array<number | null>;
+    series_step?: number;
     by_agent: Array<{
       agent_id: string;
       address: string;

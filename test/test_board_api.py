@@ -2734,6 +2734,18 @@ class TestAgentSkillsAndContext:
         ctx = session_details._agent_context(db, "ctx", "ctx", True, facts=facts)
         assert (ctx["first"], ctx["last"], ctx["peak"], ctx["calls"], ctx["drops"]) == (1000, 2000, 9000, 4, 1)
 
+    def test_the_sampled_context_keeps_the_peak_of_each_run_of_calls(self, db, monkeypatch):
+        """A long agent's curve is sampled; every step-th call missed a peak between samples (the chart showed a lower
+        peak than the figure above it, and could miss a compaction's fall)."""
+        from aictl.dashboard.projections.history import typed_rows
+
+        self._seed(db)
+        monkeypatch.setattr(session_details, "_CONTEXT_POINTS", 1)
+        facts = typed_rows(board_projection.HistoryScope.local(db).read("sequence.context", sid="ctx"))
+        ctx = session_details._agent_context(db, "ctx", "ctx", True, facts=facts)
+        # The main agent's calls are 1000, 5000, 9000, 2000: one point for the four, at their highest.
+        assert (ctx["series"], ctx["series_step"], ctx["peak"]) == ([9000], 4, 9000)
+
     def test_context_by_agent_summarises_the_main_agent_and_each_subagent(self, db):
         from aictl.dashboard.projections.history import typed_rows
 

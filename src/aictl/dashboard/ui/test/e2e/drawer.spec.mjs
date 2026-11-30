@@ -433,10 +433,10 @@ test('DRW-AR-01, DRW-CM-01 and DRW-IN-01: guard artifact reads, identify observe
   await expect(drawer(page).getByRole('heading', { name: 'Retained artifact' })).toBeVisible();
   expect(reads).toEqual([file]);
   await selectTab(page, 'Instructions');
-  await expect(drawer(page).getByRole('table', { name: 'Observed loads' })).toContainText('Project');
-  await drawer(page).getByRole('searchbox', { name: 'Filter files by name or folder' }).fill('agents');
-  await expect(drawer(page).getByRole('table', { name: 'Instruction files' })).toContainText('Observed');
-  await expect(drawer(page).getByRole('table', { name: 'Instruction files' })).not.toContainText('large.log');
+  // The files that steer the agent, grouped by what they are; an artifact of the session is not one of them.
+  await expect(drawer(page).locator('[data-files-lead]')).toBeVisible();
+  await expect(drawer(page).locator('[data-file-kind]').first()).toBeVisible();
+  await expect(drawer(page).locator('[data-file-kind]').first()).not.toContainText('large.log');
   await selectTab(page, 'Commits');
   await drawer(page).getByRole('button', { name: 'Inspect commit 1234567' }).click();
   await expect(drawer(page).getByRole('link', { name: '#42 Review replay · merged' })).toHaveAttribute('href', 'https://github.com/example/project/pull/42');

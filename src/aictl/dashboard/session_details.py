@@ -968,7 +968,10 @@ def _agent_context(conn: Any, sid: str, agent: str, root: bool, *,
         "last": values[-1],
         "peak": max(values),
         "drops": sum(1 for before, after in zip(values, values[1:]) if after < before / 2),
-        "series": values[::step][:_CONTEXT_POINTS + 1],
+        # The highest context of each run of `step` calls: a sample of every step-th call could miss the peak and
+        # the fall of a compaction. `series_step` lets the chart name the calls a point stands for.
+        "series": [max(values[i:i + step]) for i in range(0, len(values), step)][:_CONTEXT_POINTS + 1],
+        "series_step": step,
     }
     if by_agent is not None:
         result["by_agent"] = by_agent

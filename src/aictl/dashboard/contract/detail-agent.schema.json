@@ -482,6 +482,7 @@
             "peak": {"type": ["integer", "null"]},
             "drops": {"type": ["integer", "null"]},
             "series": {"type": "array", "items": {"type": ["integer", "null"]}},
+            "series_step": {"type": "integer", "minimum": 1},
             "by_agent": {
               "type": "array",
               "items": {
