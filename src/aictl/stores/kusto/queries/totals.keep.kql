@@ -6,12 +6,9 @@ declare query_parameters(requested_node:string, row_limit:long);
 // How far before the watermark the next run looks again: rows committed after a run's snapshot with an earlier
 // ingestion time (session_totals.py).
 let margin = 5m;
-// session_totals has no tombstone: its keys are filtered on any column and reduced as every current view is.
-let session_totals_current_rows = session_totals_current
-    | where node_id == requested_node and fact == 'watermark';
-let session_totals_crossed = session_totals_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let watermark = toscalar(union (session_totals_current_rows | where dedup_key !in (session_totals_crossed)),
-        (session_totals_current_rows | where dedup_key in (session_totals_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+let watermark = toscalar(session_totals_current
+    | where node_id == requested_node and fact == 'watermark'
+    | invoke current_rows()
     | summarize max(computed_at));
 // Before the first run every row counts: one comparison either way, so old extents are skipped.
 let since = iff(isnull(watermark), datetime(1970-01-01), watermark - margin);
@@ -31,26 +28,18 @@ let first_hour = toscalar(hours | summarize min(event_hour));
 let last_hour = toscalar(hours | summarize max(event_hour));
 // Their keys are read in every hour they can sit in: one more either side. A filter on session_id and event_hour
 // keeps each tombstone with its row: both are in every tombstone's scope (session_prompts takes none).
-let requests_current_rows = requests_current
+let requests_rows = requests_current
     | where node_id == requested_node and session_id in (changed_sessions)
-        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let requests_rows = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false));
-let tool_invocations_current_rows = tool_invocations_current
+        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h
+    | invoke current_rows();
+let tool_invocations_rows = tool_invocations_current
     | where node_id == requested_node and session_id in (changed_sessions)
-        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_rows = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false));
-let session_prompts_current_rows = session_prompts_current
+        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h
+    | invoke current_rows();
+let session_prompts_rows = session_prompts_current
     | where node_id == requested_node and session_id in (changed_sessions)
-        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h;
-let session_prompts_crossed = session_prompts_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let session_prompts_rows = union (session_prompts_current_rows | where dedup_key !in (session_prompts_crossed)),
-        (session_prompts_current_rows | where dedup_key in (session_prompts_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key);
+        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h
+    | invoke current_rows();
 let groups = union
     (requests_rows
         | summarize calls=count(), errors=countif(is_error), input_tokens=sum(coalesce(input_tokens, long(0))),
