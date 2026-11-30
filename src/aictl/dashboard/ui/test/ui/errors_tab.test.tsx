@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { flush } from 'solid-js'
 import type { DetailAgent, FlowEvent } from '../../src/data/contract.gen'
+import { failureKinds } from '../../src/drawer/failureKindsModel'
 import { matchesReference } from '../../src/drawer/flowSteps'
 import type { TabProps } from '../../src/drawer/shared'
 import Errors from '../../src/drawer/tabs/Errors'
@@ -62,5 +63,49 @@ describe('DRW-ER-02 · A failure time names a Flow event', () => {
   it('still matches an event by a plain reference field', () => {
     expect(matchesReference(event('tool_use', 1, { tool_call_id: 'tc1' }), { field: 'tool_call_id', id: 'tc1' })).toBe(true)
     expect(matchesReference(event('tool_use', 1, { tool_call_id: 'tc2' }), { field: 'tool_call_id', id: 'tc1' })).toBe(false)
+  })
+})
+
+// A Copilot CLI session: 373 failures, of which the newest 200 are listed.
+describe('DRW-ER-03 · Failure kinds, ranked', () => {
+  const listed = [
+    ...Array.from({ length: 150 }, (_, index) => ({ ts: base + 100 + index, key: 'tool:bash:Exit code #', detail: `Exit code ${index % 3 + 1}` })),
+    ...Array.from({ length: 50 }, (_, index) => ({ ts: base + 10 + index, key: 'api:rate_limited:', detail: 'rate_limited' })),
+  ]
+  const session = { agent: { id: 's', failures: 373 }, errors: listed, loop: null,
+    tool_totals: [{ name: 'bash', mcp_server: null, calls: 9000, failed: 300 }] } as unknown as DetailAgent
+  const mountWith = (data: DetailAgent) => {
+    const { opened, tab } = harness()
+    return { opened, ...mount(() => <Errors {...tab} detail={Object.assign(() => ({ data, status: 'ready' as const, error: null }), { retry() {} })} />) }
+  }
+
+  it('says how many of the session\'s failures are listed', () => {
+    const { host, dispose } = mountWith(session)
+    const failures = Array.from(host.querySelectorAll('dl')).find(item => item.querySelector('dt')?.textContent === 'Failures')!
+    expect(Array.from(failures.querySelectorAll('dd')).map(dd => dd.textContent)).toEqual(['373', '200 of 373 listed'])
+    dispose()
+  })
+
+  it('groups the failures by kind, the most frequent first, with the tool\'s failures out of its calls', () => {
+    expect(failureKinds(listed, session.tool_totals)?.map(kind => [kind.key, kind.count, kind.first, kind.last, kind.toolFailed, kind.toolCalls]))
+      .toEqual([['tool:bash:Exit code #', 150, base + 100, base + 249, 300, 9000], ['api:rate_limited:', 50, base + 10, base + 59, undefined, undefined]])
+    const { host, opened, dispose } = mountWith(session)
+    const kinds = Array.from(host.querySelectorAll('li[data-kind]'))
+    expect(kinds.map(kind => kind.querySelector('[data-count]')?.textContent)).toEqual(['150', '50'])
+    expect(kinds[0].querySelector('[data-share]')?.textContent).toBe('300 of 9.0 k bash calls failed')
+    kinds[0].querySelector<HTMLButtonElement>('[data-open]')!.click(); flush()
+    kinds[0].querySelector<HTMLButtonElement>('[data-tool] [data-open]')!.click(); flush()
+    expect(opened).toEqual([{ type: 'error', key: 'tool:bash:Exit code #' }, { type: 'tool', name: 'bash' }])
+    // Each failure is still there, behind an expand.
+    expect(host.querySelector('details summary')?.textContent).toBe('Each listed failure (200 of 373 listed)')
+    expect(host.querySelector('details')?.hasAttribute('open')).toBe(false)
+    dispose()
+  })
+
+  it('says in one line that no loop was detected', () => {
+    const { host, dispose } = mountWith(session)
+    expect(host.textContent).toContain('No loop detected')
+    expect(Array.from(host.querySelectorAll('dt')).map(dt => dt.textContent)).not.toContain('Loop')
+    dispose()
   })
 })
