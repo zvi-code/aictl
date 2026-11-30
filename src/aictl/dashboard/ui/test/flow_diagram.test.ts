@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import {
-  arrowSide, callsText, diagramOf, keepModelNames, edgeSpan, emptyLanePrefs, hiddenNodes, hideLane, laneColumns, lanesOf, laneText, laneToolsText, LANE_ORDER,
+  arrowSide, callsText, diagramOf, MODEL_LEAST, keepModelNames, edgeSpan, emptyLanePrefs, hiddenNodes, hideLane, laneColumns, lanesOf, laneText, laneToolsText, LANE_ORDER,
   LANE_PREFS_KEY, LANE_WEIGHT, MODEL_WEIGHT, modelShort, readLanePrefs, resizeLane, roomFrom, shownLanes, writeLanePrefs,
 } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
@@ -172,6 +172,10 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
     expect(weight('model')).toBeLessThan(weight('skill'))
     expect(weight('skill')).toBe(Math.max(...lanes.weights))
     expect(laneColumns(lanes).split(' minmax').length).toBe(lanes.ids.length)
+    // In a narrow row the lanes of requests (the model's, the subagents') keep room for a box of time and context;
+    // the other lanes may narrow to nothing.
+    const columns = laneColumns(lanes).split(' minmax')
+    lanes.ids.forEach((lane, index) => expect(columns[index].startsWith(`${index ? '' : 'minmax'}(${['model', 'agent'].includes(lane) ? MODEL_LEAST : 0},`)).toBe(true))
     // A session with no call at all still has the model's lane.
     expect(lanesOf([]).ids).toEqual(['model'])
   })

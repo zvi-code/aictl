@@ -131,7 +131,8 @@ export function contextFacts(detail: DetailAgent | undefined, events: readonly F
   const skillsReported = new Set<string>()
   const modelsLoaded = new Map<string, number>()
   for (const event of events) {
-    if (event.type === 'tool_use' && event.name) bump(toolsLoaded, event.name)
+    // A stored tool call names its tool in `to`; a telemetry one in `name` (as chartModel.workOf reads them).
+    if (event.type === 'tool_use' && (event.to || event.name)) bump(toolsLoaded, (event.to || event.name)!)
     else if (event.type === 'skill_event' && event.name) {
       if (event.phase === 'invoked') bump(skillsLoaded, event.name)
       else if (event.phase === 'reported' || event.phase === 'loaded') skillsReported.add(event.name)

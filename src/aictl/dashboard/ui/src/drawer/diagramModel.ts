@@ -235,8 +235,13 @@ export function laneToolsText(tools: readonly LaneTool[] | undefined, count: (va
   return tools.length > max ? `${named} +${tools.length - max} more` : named
 }
 
-/** The grid columns of the lanes: each takes its weight of the width. */
-export const laneColumns = (lanes: Lanes) => lanes.weights.map(weight => `minmax(0, ${weight}fr)`).join(' ')
+/** The least width of a lane whose box is a request's time and context, "22.5 s · 412 k" with a reply mark or a model
+ * name: the model's lane and the subagents' lane. Such a box is never cut or run over by its arrow. */
+export const MODEL_LEAST = '8.5rem'
+const LEAST_LANES: readonly LaneId[] = ['model', 'agent']
+/** The grid columns of the lanes: each takes its weight of the width; when the row is narrow, the lanes of the
+ * requests keep room for their boxes and the other lanes narrow (their text is cut, the whole text is on hover). */
+export const laneColumns = (lanes: Lanes) => lanes.weights.map((weight, index) => `minmax(${LEAST_LANES.includes(lanes.ids[index]) ? MODEL_LEAST : 0}, ${weight}fr)`).join(' ')
 
 /** Where the arrow line of a row runs: from the line of the first lane it touches to the line of the last (0-based). */
 export function edgeSpan(edges: readonly DiagramEdge[], lanes: Lanes) {

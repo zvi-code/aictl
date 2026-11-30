@@ -190,6 +190,17 @@ describe('FCP-03 · the pane keeps the flow in place', () => {
 })
 
 describe('FCP-04 · contextFacts', () => {
+  it('counts a stored tool call by the tool it names in `to`, as the flow does', () => {
+    // Stored calls carry their tool in `to` (telemetry in `name`): the pane read only `name` and said
+    // "0 called" for a session of 36 k tool calls.
+    const stored = [
+      { type: 'tool_use', to: 'Bash', ts: 1, source: 'store', rt_tokens: null, cum_tokens: null },
+      { type: 'tool_use', to: 'Bash', ts: 2, source: 'store', rt_tokens: null, cum_tokens: null },
+      { type: 'tool_use', to: 'view', ts: 3, source: 'store', rt_tokens: null, cum_tokens: null },
+    ] as FlowEvent[]
+    expect(contextFacts(undefined, stored).tools.map(tool => [tool.name, tool.loaded])).toEqual([['Bash', 2], ['view', 1]])
+  })
+
   it('counts the loaded steps alone before the detail is read', () => {
     const facts = contextFacts(undefined, events)
     expect(facts.whole).toBe(false)

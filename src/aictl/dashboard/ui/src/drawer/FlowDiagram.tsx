@@ -15,7 +15,11 @@ const exactN = (value: number) => value.toLocaleString('en-US')
 /** Characters of the least width of a lane of weight 1: seven lanes in use still fit a drawer on a 1440 px screen. */
 export const LANE_CH = 6
 /** The least width of a diagram row: the time, the lanes, then how long the step took. */
-export const diagramWidth = (lanes: Lanes) => `${Math.round(8 + lanes.weights.reduce((total, weight) => total + weight, 0) * LANE_CH + 15)}ch`
+/** The width a row of these lanes wants, in ch: the time column, the lanes by their weights, the step's time. */
+export const diagramChars = (lanes: Lanes) => Math.round(8 + lanes.weights.reduce((total, weight) => total + weight, 0) * LANE_CH + 15)
+/** A row's width: what it wants, never wider than the drawer. With many lanes they narrow and their text is cut (the
+ * whole text is on hover) rather than the last lanes, often the Subagents lane that acts, running out of sight. */
+export const diagramWidth = (lanes: Lanes) => `min(${diagramChars(lanes)}ch, 100%)`
 
 /** What a row, a box and an arrow of the diagram are, in one line above it. */
 export const DIAGRAM_CAPTION = 'Time goes down, one row per step. A box hangs on the line of who did it and says what was done; ' +

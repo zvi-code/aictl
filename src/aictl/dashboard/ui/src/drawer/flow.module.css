@@ -550,6 +550,8 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .dNode[data-failed] .dTook { color: inherit; }
 /* The context the request read, after its time: "11.9 s · 182 k". */
 .dContext { flex: none; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+/* A box narrower than its time and context cuts the context rather than spill its text over the arrow. */
+.dNode > .dContext { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .dTook + .dContext::before { content: '· '; }
 /* A reply: a mark at the end of the model's box; its text is on hover. */
 .dReply { display: inline-flex; flex: none; margin-inline-end: calc(var(--space-2) * -1); color: var(--color-text); cursor: help; }

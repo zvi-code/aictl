@@ -9,7 +9,7 @@ import { chartColumns, FlowChart } from '../../src/drawer/FlowChart'
 import { createHover } from '../../src/drawer/FlowParts'
 import { flowModel } from '../../src/drawer/flowModel'
 import { LANE_PREFS_KEY, lanesOf, MODEL_WEIGHT } from '../../src/drawer/diagramModel'
-import { diagramWidth } from '../../src/drawer/FlowDiagram'
+import { diagramChars, diagramWidth } from '../../src/drawer/FlowDiagram'
 import { rowsOf, stepsOf } from '../../src/drawer/flowSteps'
 import { resolveWidths } from '../../src/drawer/flowWidths'
 import { installDom, mount } from './dom'
@@ -334,7 +334,7 @@ describe('DRW-FL-23 · Lanes the reader resizes and hides', () => {
     localStorage.setItem(LANE_PREFS_KEY, JSON.stringify({ widths: { run: 3 }, hidden: ['read'] }))
     const { host, dispose } = render({ diagram: true })
     expect(Array.from(host.querySelectorAll<HTMLElement>('[data-lane-head]')).map(head => head.dataset.laneHead)).toEqual(['model', 'run'])
-    expect(host.querySelector<HTMLElement>('[data-diagram-head] [class*="dLanes"]')!.style.gridTemplateColumns).toBe('minmax(0, 1.6fr) minmax(0, 3fr)')
+    expect(host.querySelector<HTMLElement>('[data-diagram-head] [class*="dLanes"]')!.style.gridTemplateColumns).toBe('minmax(8.5rem, 1.6fr) minmax(0, 3fr)')
     expect(host.querySelector('[data-lane-resize=run]')?.getAttribute('aria-valuenow')).toBe('3')
     dispose()
   })
@@ -377,7 +377,9 @@ describe('DRW-FL-23 · Lanes the reader resizes and hides', () => {
   it('keeps the least width of seven busy lanes inside a drawer on a 1440 px screen', () => {
     // The drawer's list is about 990 px wide at 1440 px; a character of the rows is about 7 px.
     const busy = { ids: ['model', 'skill', 'run', 'read', 'edit', 'mcp', 'agent'] as const, weights: [MODEL_WEIGHT, 2.2, 2.2, 2.2, 2.2, 2.2, 2.2] }
-    expect(parseFloat(diagramWidth({ ids: [...busy.ids], weights: busy.weights })) * 7).toBeLessThanOrEqual(990)
+    expect(diagramChars({ ids: [...busy.ids], weights: busy.weights }) * 7).toBeLessThanOrEqual(990)
+    // However many lanes, a row is never wider than the drawer: its lanes narrow instead of running out of sight.
+    expect(diagramWidth({ ids: [...busy.ids], weights: busy.weights })).toMatch(/^min\(\d+ch, 100%\)$/)
   })
 
   it('does not let the last lane be hidden', () => {
