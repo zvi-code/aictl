@@ -7,7 +7,8 @@ import {
   aliveAt, barLength, barShare, resultOf, rowOffsets, rowRange, ROW_PX, segmentTitle, stepContext, stepHeadline, timingOf, workLabels,
   type ChartRow, type Run, type Scale, type Scales, type Segment, type Tracks, type TurnFacts,
 } from './chartModel'
-import { GapRow, SpanRow, StepPreview, stepColor, stepKindLabels, type GapRowData, type Hover, type SpanRowData } from './FlowParts'
+import { GapRow, MemoryChip, memoryAria, SpanRow, StepPreview, stepColor, stepKindLabels, type GapRowData, type Hover, type SpanRowData } from './FlowParts'
+import type { MemoryMark } from './memoryMarks'
 import { skillTitle, stepTitle, type Step } from './flowSteps'
 import { columnGrid, type Column } from './flowWidths'
 import { DiagramHead, DiagramStep, diagramWidth, type LaneControls } from './FlowDiagram'
@@ -117,7 +118,7 @@ function SkillChips(props: { step: Step }) {
 }
 
 /** What the row says it did: a swatch of its kind of work, the skills it used, its title, and whether it failed, repeated or retried. */
-function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean } }) {
+function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean }; memory?: readonly MemoryMark[] }) {
   const headline = createMemo(() => stepHeadline(props.step))
   return <span class={styles.stepCell} data-work={headline().work}>
     <span class={styles.swatch} data-work={headline().work} title={workLabels[headline().work]} />
@@ -127,6 +128,7 @@ function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean 
         : `Repeat ${repeat().count}: the same calls with the same arguments as the step before`}>{repeat().retry ? 'retry' : `↻${repeat().count}`}</span>}</Show>
     <Show when={props.step.modelChanged}><span class={styles.modelLabel} data-changed="true" title={`Model changed to ${props.step.model}`}>{props.step.model}</span></Show>
     <SkillChips step={props.step} />
+    <Show when={props.memory}>{marks => <MemoryChip marks={marks()} />}</Show>
     <span class={styles.headline}>{headline().text}</span>
     <Show when={headline().detail}><span class={styles.headDetail}>{headline().detail}</span></Show>
   </span>
@@ -155,7 +157,7 @@ function stepCell(id: string, step: Step, props: ChartProps) {
   switch (id) {
     case 'time': return <time class={styles.clock} title={step.call?.duration_ms ? `Request sent ${clockTime(step.start)}, reply ${clockTime(step.call.ts)}` : `At ${clockTime(step.ts)}`}>{clockTime(step.ts)}</time>
     case 'agents': return <Tracks tracks={props.tracks} step={step} scopeAgent={props.scopeAgent} />
-    case 'step': return <StepCell step={step} repeat={props.repeats.get(step.id)} />
+    case 'step': return <StepCell step={step} repeat={props.repeats.get(step.id)} memory={props.memory?.get(step.id)} />
     case 'duration': return <TimeBars step={step} scale={props.scales.time} />
     case 'context': {
       const value = stepContext(step)
@@ -184,6 +186,12 @@ function stepCell(id: string, step: Step, props: ChartProps) {
   }
 }
 
+/** The memory updates of the steps of a collapsed run, in their order. */
+const runMemory = (run: Run, props: ChartProps) => {
+  const marks = run.steps.flatMap(step => props.memory?.get(step.id) ?? [])
+  return marks.length ? marks : undefined
+}
+
 function runCell(id: string, run: Run, props: ChartProps) {
   const sum = (read: (step: Step) => number | undefined) => {
     const values = run.steps.map(read).filter((value): value is number => value != null)
@@ -196,6 +204,7 @@ function runCell(id: string, run: Run, props: ChartProps) {
       <Icon glyph={run.expanded ? 'down' : 'chev'} small />
       <span class={styles.swatch} data-work={run.work} title={workLabels[run.work]} />
       <Show when={run.failed}><span class={styles.failMark} role="img" aria-label={`${run.failed} failed`} title={`${run.failed} of ${run.steps.length} steps failed`}><Icon glyph="warn" small /></span></Show>
+      <Show when={runMemory(run, props)}>{marks => <MemoryChip marks={marks()} />}</Show>
       <span class={styles.headline}>{run.title}</span></span>
     case 'duration': {
       const total = sum(step => timingOf(step).span)
@@ -227,7 +236,7 @@ function RunLine(props: { run: Run; chart: ChartProps; style: JSX.CSSProperties 
   const run = () => props.run
   return <button type="button" class={styles.chartRow} data-step-row aria-expanded={run().expanded ? 'true' : 'false'}
     data-kind={run().failed ? 'error' : 'tool'} style={props.style}
-    aria-label={`${run().title}: ${run().steps.length} similar steps from ${clockTime(run().steps[0].start)}${run().failed ? `, ${run().failed} failed` : ''}; ${run().expanded ? 'collapse' : 'expand'}`}
+    aria-label={`${run().title}: ${run().steps.length} similar steps from ${clockTime(run().steps[0].start)}${run().failed ? `, ${run().failed} failed` : ''}${memoryAria(runMemory(run(), props.chart))}; ${run().expanded ? 'collapse' : 'expand'}`}
     onClick={() => props.chart.toggleRun(run().id)}>
     <For each={props.chart.columns}>{column => runCell(column.id, run(), props.chart)}</For>
   </button>
@@ -236,17 +245,19 @@ function RunLine(props: { run: Run; chart: ChartProps; style: JSX.CSSProperties 
 function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties; lanes?: Lanes }) {
   const step = () => props.item.step
   const turn = () => props.item.span ? undefined : props.chart.turns?.get(step().id)
+  const memory = () => props.chart.memory?.get(step().id)
   // A prompt of the main agent starts a turn: its row spans the columns, with the prompt and what the turn did.
   return <Show when={turn()} fallback={<Show when={props.lanes} fallback={<StepColumns item={props.item} chart={props.chart} style={props.style} />}>
     {lanes => <DiagramLine item={props.item} chart={props.chart} lanes={lanes()} />}</Show>}>{facts =>
     <button type="button" class={styles.turnRow} data-step-row data-turn-row data-kind="prompt"
       aria-pressed={props.chart.selected === step().id ? 'true' : 'false'}
-      aria-label={`Turn ${facts().turn ?? '(number not known)'} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}. ${turnText(facts())}`}
-      {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
+      aria-label={`Turn ${facts().turn ?? '(number not known)'} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}${memoryAria(memory())}. ${turnText(facts())}`}
+      {...props.chart.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.chart.select(step().id)}>
       <time class={styles.clock}>{clockTime(step().ts)}</time>
       <strong class={styles.turnNo} title={facts().turn == null ? 'The turns before the loaded ones could not be counted: Load all numbers them' : undefined}>Turn {facts().turn ?? '–'}</strong>
       {/* Two lines of the prompt; the whole text on hover, and a click opens the step panel with all of it. */}
       <span class={styles.turnPrompt} data-turn-prompt title={step().lead.redacted ? stepTitle(step()) : step().lead.message || step().lead.preview || stepTitle(step())}>{turnPrompt(step())}</span>
+      <Show when={memory()}>{marks => <MemoryChip marks={marks()} />}</Show>
       <span class={styles.turnFacts} title={`What this turn did, counted over the loaded steps from this prompt to the next.${facts().context != null
         ? ` The largest context of a request of this agent in the turn: ${facts().context!.toLocaleString('en-US')} tokens.` : ''}`}>{turnText(facts())}</span>
     </button>}</Show>
@@ -255,10 +266,11 @@ function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProp
 function StepColumns(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties }) {
   const step = () => props.item.step
   const request = () => step().call?.request_n
+  const memory = () => props.chart.memory?.get(step().id)
   return <button type="button" class={styles.chartRow} data-step-row data-kind={stepColor(step())} data-span={props.item.span?.place}
     aria-pressed={props.chart.selected === step().id ? 'true' : 'false'} style={props.style}
-    aria-label={`Step ${step().n ?? ''}${request() != null ? `, request ${request()}` : ''} at ${clockTime(step().start)}: ${stepKindLabels[step().kind]}${props.item.span ? `, subagent ${props.item.span.agent}` : ''}, ${stepTitle(step())}`}
-    {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
+    aria-label={`Step ${step().n ?? ''}${request() != null ? `, request ${request()}` : ''} at ${clockTime(step().start)}: ${stepKindLabels[step().kind]}${props.item.span ? `, subagent ${props.item.span.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
+    {...props.chart.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.chart.select(step().id)}>
     <For each={props.chart.columns}>{column => stepCell(column.id, step(), props.chart)}</For>
   </button>
 }
@@ -267,12 +279,14 @@ function StepColumns(props: { item: StepItem; chart: ChartProps; style: JSX.CSSP
 function DiagramLine(props: { item: StepItem; chart: ChartProps; lanes: Lanes }) {
   const step = () => props.item.step
   const request = () => step().call?.request_n
+  const memory = () => props.chart.memory?.get(step().id)
   return <button type="button" class={styles.dRow} data-step-row data-diagram-row data-kind={stepColor(step())} data-span={props.item.span?.place}
     aria-pressed={props.chart.selected === step().id ? 'true' : 'false'} style={{ 'min-inline-size': diagramWidth(props.lanes) }}
-    aria-label={`Step ${step().n ?? ''}${request() != null ? `, request ${request()}` : ''} at ${clockTime(step().start)}: ${stepKindLabels[step().kind]}${props.item.span ? `, subagent ${props.item.span.agent}` : ''}, ${stepTitle(step())}`}
-    {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
+    aria-label={`Step ${step().n ?? ''}${request() != null ? `, request ${request()}` : ''} at ${clockTime(step().start)}: ${stepKindLabels[step().kind]}${props.item.span ? `, subagent ${props.item.span.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
+    {...props.chart.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.chart.select(step().id)}>
     <time class={styles.clock}>{clockTime(step().ts)}</time>
-    <DiagramStep step={step()} lanes={props.lanes} scopeAgent={props.chart.scopeAgent} scales={props.chart.scales} />
+    <DiagramStep step={step()} lanes={props.lanes} scopeAgent={props.chart.scopeAgent} scales={props.chart.scales}
+      memory={memory() && <MemoryChip marks={memory()!} />} />
   </button>
 }
 
@@ -285,6 +299,8 @@ export interface ChartProps {
   growth?: ReadonlyMap<string, number>
   /** Draw the steps as a diagram of lanes and arrows (FlowDiagram), not as columns of numbers. */
   diagram?: { lanes: Lanes }
+  /** The memory and instruction file updates of each step, by step id (memoryMarks). */
+  memory?: ReadonlyMap<string, readonly MemoryMark[]>
   selected?: string; select: (id: string) => void; hover: Hover; reveal?: { id: string }
   onStart: () => void; onRange: (first: number, last: number) => void; initial: (rows: readonly ChartRow[]) => number | undefined
   toggleSpan: (agent: string) => void; toggleRun: (id: string) => void; close: () => void

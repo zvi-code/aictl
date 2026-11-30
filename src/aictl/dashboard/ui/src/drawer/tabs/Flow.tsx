@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, Loading, Show, untrack } from 'solid-js'
-import type { DetailAgentFlow, FlowSummary, TurnMark } from '../../data/contract.gen'
+import type { DetailAgent, DetailAgentFlow, FlowSummary, TurnMark } from '../../data/contract.gen'
 import { fmtDur, fmtMs, fmtN, fmtUsd } from '../../design/format'
 import { Box, BoxControls, createBoxes, HiddenBoxes } from '../../ui/Box'
 import { Icon } from '../../ui/Icon'
@@ -21,7 +21,9 @@ import { DIAGRAM_CAPTION } from '../FlowDiagram'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
-import { agentPath, labelOf, openAgent, Resource, type TabProps } from '../shared'
+import { agentPath, labelOf, openAgent, Resource, type Reference, type TabProps } from '../shared'
+import { changeKey, memoryMarks, nextChange, type MemoryChange } from '../memoryMarks'
+import { StepMemory } from '../MemoryViews'
 import { kustoLink, saveFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
 import { FlowContextPane } from '../FlowContextPane'
@@ -120,6 +122,14 @@ export default function Flow(props: TabProps) {
       session_turns: pages.summary()?.session_turns ?? totals.session_turns })
   })
   const steps = createMemo(() => stepsOf(model().events))
+  // The session's memory and instruction file changes, read once beside the flow after its first answer (reads that run
+  // at once slow each other on the store; an ended session's read is settled): each is marked on the step of the tool
+  // call that made it, found by the call's id.
+  const memoryRead = untrack(() => props.shell.ctx).detail<DetailAgent>(createMemo(() => read()?.data != null
+    ? agentPath(props, '', { part: 'memory' }) : undefined), undefined, { settled: () => props.ended?.() ?? false })
+  const changes = createMemo(() => memoryRead()?.data?.memory_changes)
+  const memory = createMemo(() => memoryMarks(steps(), changes(), { complete: !pages.more() }))
+  const [memoryAt, setMemoryAt] = createSignal<MemoryChange>()
   // In a subagent's own flow every step is the subagent's: no span to draw.
   const scopeAgent = () => agentScope() ? steps()[0]?.agent ?? '' : ''
   const [collapsedSpans, setCollapsedSpans] = createSignal<ReadonlySet<string>>(new Set())
@@ -198,7 +208,9 @@ export default function Flow(props: TabProps) {
       setLocating(false)
     }
   }
-  const reference = createMemo(() => props.entry.flowRef ?? (props.entry.failedAt != null ? { field: 'failed_at', id: String(props.entry.failedAt) }
+  // A jump to a memory update whose tool call is not loaded yet reads older windows down to it, as a reference does.
+  const [jump, setJump] = createSignal<Reference>()
+  const reference = createMemo(() => jump() ?? props.entry.flowRef ?? (props.entry.failedAt != null ? { field: 'failed_at', id: String(props.entry.failedAt) }
     : props.entry.callAt != null ? { field: 'call_at', id: String(props.entry.callAt) }
     : props.entry.promptAt != null ? { field: 'prompt_at', id: String(props.entry.promptAt) } : undefined))
   createEffect(() => ({ reference: reference(), events: model().events, more: pages.more(),
@@ -247,6 +259,47 @@ export default function Flow(props: TabProps) {
     show(events.find(event => event.type === 'user_message' && Math.abs(event.ts - mark.ts) < 1e-3)
       ?? events.find(event => event.ts >= mark.ts))
   }
+  /** Select a step, opening its subagent span or collapsed run so it has a row. */
+  const showStep = (id: string) => {
+    const step = steps().find(item => item.id === id)
+    if (step?.agent && collapsedSpans().has(step.agent)) toggleSpan(step.agent)
+    uncover(id); select(id); setReveal({ id })
+  }
+  /** Go to the step of a memory update: read older windows down to its turn when it is not loaded, then select it. */
+  const goToChange = async (change: MemoryChange) => {
+    setMemoryAt(change)
+    const key = changeKey(change)
+    const mark = marks().filter(item => item.ts <= change.ts).at(-1)
+    for (let attempt = 0; attempt < 4 && !memory().stepOf.has(key) && mark && mark.offset < pages.oldest() && !pages.problem(); attempt++) {
+      await pages.loadOlder(mark.offset)
+    }
+    const id = memory().stepOf.get(key)
+    if (id) { setMissing(false); showStep(id) }
+    else if (change.tool_call_id) setJump({ field: 'tool_call_id', id: change.tool_call_id })
+    else setMissing(true)
+  }
+  /** The memory update gone to last, while its step is the one selected. */
+  const currentChange = () => {
+    const change = memoryAt()
+    return change && memory().stepOf.get(changeKey(change)) === selected() ? change : undefined
+  }
+  /** The memory update after (or before) the one shown, else after (before) the selected step, in time order. */
+  const jumpMemory = (direction: 1 | -1) => {
+    const list = changes()
+    const id = selected()
+    const from = currentChange()?.ts ?? (id ? steps().find(step => step.id === id)?.ts : undefined)
+    const change = list && nextChange(list, from, direction)
+    if (change) void goToChange(change)
+  }
+  // A marker in the Turns tab opens Flow at its memory update.
+  let opened: string | undefined
+  createEffect(() => ({ key: props.entry.memoryKey, list: changes(), ready: read()?.data != null }), current => {
+    if (!current.key || !current.ready || !current.list || opened === current.key) return
+    opened = current.key
+    const change = current.list.find(item => changeKey(item) === current.key)
+    if (change) void goToChange(change)
+    else setMissing(true)
+  })
   const older = () => { if (pages.more() && !pages.loading() && !pages.problem() && !pages.dropped()) void pages.loadOlder() }
   const range = (first: number, last: number) => {
     const list = shownRows()
@@ -291,6 +344,10 @@ export default function Flow(props: TabProps) {
           <Show when={totals().ttft_ms != null}>
             <div title={`${definitions.ttft} Median over ${fmtN(totals().ttft_calls)} requests.`}><dt>first token</dt><dd>{fmtMs(totals().ttft_ms)}</dd></div>
           </Show>
+          <Show when={changes()}>{list =>
+            <div title={`Changes to memory and instruction files (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) in this session${agentScope() ? ' made by this subagent' : ''}. Each is marked on the step that made it, in the colour of memory updates.${memory().unplaced ? ` ${fmtN(memory().unplaced)} of them are on steps not loaded or not shown.` : ''}`}
+              data-memory-figure><dt>memory updates</dt><dd data-memory>{fmtN(list().length)}</dd></div>
+          }</Show>
         </dl>
       }</Show>
       <div class={styles.actions}>
@@ -396,7 +453,7 @@ export default function Flow(props: TabProps) {
       <Resource read={read}>{() => <>
         <Show when={steps().length}>
           <Box boxes={boxes} id="map" label="Session map" class={styles.cornerBox} controls={['fold', 'hide']} corner>
-            <FlowMap steps={steps()} scopeAgent={scopeAgent()} visible={visible()} selected={selected()} partial={pages.more()}
+            <FlowMap steps={steps()} scopeAgent={scopeAgent()} visible={visible()} selected={selected()} partial={pages.more()} memory={memory().placed}
               pick={id => { uncover(id); select(id); setReveal({ id }) }} openSkill={name => props.shell.open({ type: 'skill', name })} />
           </Box>
         </Show>
@@ -434,6 +491,18 @@ export default function Flow(props: TabProps) {
           <span class={styles.count} aria-live="polite">{pages.complete()
             ? `${fmtN(Math.max(0, pages.matched() - pages.oldest()))} of ${fmtN(pages.matched() - pages.first())} ${filtered() ? 'matching ' : ''}events loaded`
             : `${fmtN(Math.max(0, pages.matched() - pages.oldest()))} ${filtered() ? 'matching ' : ''}events loaded; older events are read on demand`}</span>
+          <Show when={changes()?.length}>
+            <span class={styles.memoryNav} data-memory-nav>
+              <span class={styles.memorySwatch} aria-hidden="true" />
+              <span title="Memory and instruction file updates: the steps that made them carry a mark in this colour">{currentChange()
+                ? `memory update ${fmtN(changes()!.filter(change => change.ts < currentChange()!.ts).length + 1)} of ${fmtN(changes()!.length)}`
+                : `${fmtN(changes()!.length)} memory ${changes()!.length === 1 ? 'update' : 'updates'}`}</span>
+              <Tooltip label="Previous memory update" text="Go to the step of the memory update before this one" class={styles.iconButton}
+                onClick={() => jumpMemory(-1)}><Icon glyph="prev" small /></Tooltip>
+              <Tooltip label="Next memory update" text="Go to the step of the next memory update" class={styles.iconButton}
+                onClick={() => jumpMemory(1)}><Icon glyph="next" small /></Tooltip>
+            </span>
+          </Show>
           <div class={styles.paging}>
             <OlderButtons pages={pages} />
             <Tooltip label="Jump to newest" text="Scroll to the newest step" class={styles.iconButton}
@@ -453,17 +522,18 @@ export default function Flow(props: TabProps) {
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
           <Show when={mode() !== 'timeline' && rows().length} fallback={
             <StepList rows={rows()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
-              initial={opening} toggleSpan={toggleSpan}
+              initial={opening} toggleSpan={toggleSpan} memory={memory().byStep}
               onStart={older} onRange={range} empty={filtered() ? 'No events match these filters.' : 'No events reported for this flow.'} />
           }>
             <FlowChart rows={chartRows()} columns={arranged().shown} widths={widths()} tracks={tracks()} scales={scales()} repeats={repeats()}
-              scopeAgent={scopeAgent()} turns={turns()} growth={growth()} selected={selected()} select={select} hover={hover} reveal={reveal()} onStart={older} onRange={range}
+              scopeAgent={scopeAgent()} turns={turns()} growth={growth()} memory={memory().byStep} selected={selected()} select={select} hover={hover} reveal={reveal()} onStart={older} onRange={range}
               initial={opening} toggleSpan={toggleSpan} toggleRun={toggleRun} close={() => select(undefined)}
               moveColumn={placeColumn} hideColumn={id => showColumn(id, false)} resize={resize}
               diagram={mode() === 'diagram' ? { lanes: lanes() } : undefined} />
           </Show>
           <Show when={picked()}>{step =>
             <StepInspector step={step()} close={() => select(undefined)} evidence={openSource} openAgent={goToAgent} open={detail => props.shell.open(detail)}
+              memory={current => <Show when={memory().byStep.get(current.id)}>{marks => <StepMemory tab={props} marks={marks()} />}</Show>}
               thinking={call => <Show when={read()?.data?.session_id}>{session =>
                 <ThinkingBlocks ctx={props.shell.ctx} session={session()} call={call} />}</Show>} />
           }</Show>

@@ -19,7 +19,9 @@ const turn = (extra: object) => ({ ts: base, text: 'prompt', tools: 3, model: 'g
   cost_usd: 0.029731, subagent_calls: 0, reply_ms: 15733, ...extra })
 const detail = { agent: { id: 's', msgs: { user: 7 } }, turns: [turn({ ts: base + 40, text: long, cost_usd: 8.744495, subagent_calls: 155, reply_ms: 2468517 }),
   turn({ ts: base + 20, reply_ms: null, cost_usd: null })] } as unknown as DetailAgent
-const props = (data: DetailAgent) => ({ shell: { ctx: { copy() {}, scope: () => 'local', nodeId: () => null } } as unknown as DrawerProps,
+// The Turns tab reads the session's memory changes beside its turns: these tests have none.
+const props = (data: DetailAgent) => ({ shell: { ctx: { copy() {}, scope: () => 'local', nodeId: () => null,
+  detail: () => Object.assign(() => undefined, { retry() {} }) } } as unknown as DrawerProps,
   entry: { type: 'agent', id: 's', tab: 'turns' }, detail: Object.assign(() => ({ data, status: 'ready' as const, error: null }), { retry() {} }),
   agent: () => data.agent, runtime: () => undefined, session: () => 's' } as unknown as TabProps)
 

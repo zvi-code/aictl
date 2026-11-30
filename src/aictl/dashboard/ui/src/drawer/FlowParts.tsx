@@ -11,6 +11,7 @@ import {
   approvalOf, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolTarget, turnName, waitLabel,
   type FlowRow, type Metric, type Step, type StepKind,
 } from './flowSteps'
+import { changeTitle, linesText, memoryFiles, type MemoryMark } from './memoryMarks'
 import { clip } from './shared'
 import { VirtualList } from './VirtualList'
 import styles from './flow.module.css'
@@ -121,6 +122,38 @@ export type GapRowData = Extract<FlowRow, { type: 'gap' }>
 export type SpanRowData = Extract<FlowRow, { type: 'span' }>
 export const stepOfRow = (row: FlowRow) => row.type === 'step' ? row : undefined
 
+/** The changes of a step's memory marks, by file, with their lines added and removed summed. */
+function memoryLine(marks: readonly MemoryMark[]) {
+  const files = memoryFiles(marks.map(mark => mark.change))
+  const sum = (key: 'added' | 'removed') => files.some(file => file[key] != null) ? files.reduce((total, file) => total + (file[key] ?? 0), 0) : undefined
+  return { files, name: files.length > 1 ? `${files[0].name} +${files.length - 1}` : files[0]?.name ?? '', lines: linesText(sum('added'), sum('removed')) }
+}
+const updates = (count: number) => `${count} memory ${count === 1 ? 'update' : 'updates'}`
+
+/** ", updated memory: MEMORY.md +2 −1": what a step row's accessible name adds for its memory updates. */
+export function memoryAria(marks: readonly MemoryMark[] | undefined) {
+  if (!marks?.length) return ''
+  const line = memoryLine(marks)
+  return `, updated memory: ${line.files.map(file => file.name).join(', ')}${line.lines ? ` ${line.lines}` : ''}`
+}
+
+/** Every change of a step on hover: its full path, memory, operation, who made it, its size before and after. */
+export const memoryTitle = (marks: readonly MemoryMark[]) =>
+  `${updates(marks.length)}\n\n${marks.map(mark => changeTitle(mark.change, mark.byTime)).join('\n\n')}\n\nSelect the step for the diff`
+
+/**
+ * The mark of a step that updated a memory or instruction file: its file name and the lines added and removed, in the
+ * colour kept for memory updates. Inside a row it is not a control of its own: selecting the row shows the diff.
+ */
+export function MemoryChip(props: { marks: readonly MemoryMark[] }) {
+  const line = createMemo(() => memoryLine(props.marks))
+  return <span class={styles.memoryChip} data-memory data-by-time={props.marks.every(mark => mark.byTime) ? 'true' : undefined}
+    title={memoryTitle(props.marks)}>
+    <Icon glyph="book" small /><span class={styles.memoryName}>{line().name}</span>
+    <Show when={line().lines}><span class={styles.memoryLines}>{line().lines}</span></Show>
+  </span>
+}
+
 /** An icon that names what a value is: its label is the accessible name and the hover text. */
 export function Sign(props: { glyph: Glyph; label: string; title?: string }) {
   return <span class={styles.sign} role="img" aria-label={props.label} title={props.title ?? props.label}>
@@ -183,7 +216,7 @@ export function stepKeys(event: KeyboardEvent) {
 
 const TOOL_LINES = 5
 
-export function StepPreview(props: { step: Step }) {
+export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] }) {
   const step = () => props.step
   return <>
     <div class={styles.hoverHead} data-kind={stepColor(step())}>
@@ -197,6 +230,9 @@ export function StepPreview(props: { step: Step }) {
       <span class={styles.hoverTool}><strong>{callTitle(tool)}</strong>{callTitle(tool) !== toolName(tool) ? ` (${toolName(tool)})` : ''} {clip(toolTarget(tool), 80)} <Metrics items={toolMetrics(tool)} /></span>
     }</For>
     <Show when={step().tools.length > TOOL_LINES}><span class={styles.hoverHint}>{TOOL_LINES} of {step().tools.length} tool calls shown</span></Show>
+    <Show when={props.memory?.length}>
+      <For each={props.memory}>{mark => <span class={styles.hoverMemory} data-memory>{changeTitle(mark.change, mark.byTime)}</span>}</For>
+    </Show>
     <span class={styles.hoverHint}>Select to inspect</span>
   </>
 }
@@ -206,6 +242,8 @@ export function StepList(props: {
   rows: readonly FlowRow[]; selected?: string; select: (id: string) => void; hover: Hover; compact: boolean
   reveal?: { id: string }; onStart: () => void; onRange: (first: number, last: number) => void; empty: string
   initial: (rows: readonly FlowRow[]) => number | undefined; toggleSpan: (agent: string) => void
+  /** The memory updates of each step, by step id (memoryMarks). */
+  memory?: ReadonlyMap<string, readonly MemoryMark[]>
 }) {
   return <Show when={props.rows.length} fallback={<div class={styles.list}><p class={styles.empty}>{props.empty}</p></div>}>
     <VirtualList label="Flow steps" class={styles.list} rows={props.rows} identity={row => row.id} estimate={props.compact ? 40 : 76} end
@@ -214,10 +252,11 @@ export function StepList(props: {
         : <SpanRow row={row() as SpanRowData} toggle={props.toggleSpan} />}>{item => {
         const step = () => item().step
         const tools = () => props.compact ? [] : step().tools.slice(0, TOOL_LINES)
+        const memory = () => props.memory?.get(step().id)
         return <button type="button" class={styles.step} data-kind={stepColor(step())} data-density={props.compact ? 'compact' : 'comfortable'}
           data-span={item().span?.place} data-step-row aria-pressed={props.selected === step().id ? 'true' : 'false'} onKeyDown={stepKeys}
-          aria-label={`Step ${step().n ?? ''} at ${clockTime(step().ts)}: ${stepKindLabels[step().kind]}${item().span ? `, subagent ${item().span!.agent}` : ''}, ${stepTitle(step())}`}
-          {...props.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.select(step().id)}>
+          aria-label={`Step ${step().n ?? ''} at ${clockTime(step().ts)}: ${stepKindLabels[step().kind]}${item().span ? `, subagent ${item().span!.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
+          {...props.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.select(step().id)}>
           <span class={styles.stepGutter}><strong>{stepLabel(step())}</strong><time>{clockTime(step().ts)}</time></span>
           <span class={styles.chip} title={stepKindLabels[step().kind]}><Icon glyph={stepGlyph(step())} small label={stepKindLabels[step().kind]} /></span>
           <span class={styles.stepMain}>
@@ -225,7 +264,8 @@ export function StepList(props: {
               <Show when={item().span}>{span => <AgentTag agent={span().agent} />}</Show>
               <Show when={step().modelShown}><ModelLabel step={step()} /></Show>
               <Show when={step().modelShown && step().tools.length}><span class={styles.edge} aria-hidden="true">→</span></Show>
-              <strong title={stepTitle(step())}>{clip(stepTitle(step()), 200)}</strong></span>
+              <strong title={stepTitle(step())}>{clip(stepTitle(step()), 200)}</strong>
+              <Show when={memory()}>{marks => <MemoryChip marks={marks()} />}</Show></span>
             <Metrics items={stepMetrics(step())} />
             <For each={tools()}>{tool =>
               <span class={styles.toolLine} data-failed={failedEvent(tool) ? 'true' : 'false'}>
@@ -299,6 +339,8 @@ export function StepInspector(props: {
   open?: (detail: { type: 'skill' | 'tool'; name: string }) => void
   /** The thinking text of the step's model call, read when the call is shown. */
   thinking?: (call: PlacedEvent) => JSX.Element
+  /** The memory and instruction file changes of the step, with their diffs. */
+  memory?: (step: Step) => JSX.Element
 }) {
   const step = () => props.step
   const sourced = (event: PlacedEvent) => !!props.evidence && !!(event.step_key || event.turn_id)
@@ -323,6 +365,7 @@ export function StepInspector(props: {
         'How the subagent ended, from its transcript. The store keeps no failure reason.'],
       ['Started by', step().kind === 'agent' && step().lead.spawned_by_ts != null ? `tool call at ${clockTime(step().lead.spawned_by_ts!)}` : undefined],
     ]} />
+    {props.memory?.(step())}
     <Show when={step().call}>{request => <>
       <h4 class={styles.inspectorSection}>Model request</h4>
       <Facts items={requestFacts(request())} />

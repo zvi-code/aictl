@@ -10,24 +10,22 @@ import { PanelState } from '../ui/PanelState'
 import { Table } from '../ui/Table'
 import type { Field } from '../ui/tableModel'
 import { fileDetail, openAgent, path, Resource, rowId, type TabProps } from './shared'
+import { actorLabel, changeKey, changeTitle, linesText, mechanismLabel, MECHANISMS, NOT_REPORTED, shortName, type MemoryChange, type MemoryMark } from './memoryMarks'
+import { Icon } from '../ui/Icon'
+import flow from './flow.module.css'
 import styles from './drawer.module.css'
 
-export type MemoryChange = NonNullable<DetailAgent['memory_changes']>[number]
+export type { MemoryChange } from './memoryMarks'
+export { actorLabel, shortName } from './memoryMarks'
 export type Checkpoint = NonNullable<DetailAgent['checkpoints']>[number]
 type Recall = DetailMemoryRecalls['recalls'][number]
 type Version = DetailMemoryVersions['versions'][number]
 type RewindFile = DetailCheckpointFiles['files'][number]
 type Side = DetailMemoryDiff['first']
 
-export const NOT_REPORTED = 'not reported'
+export { NOT_REPORTED }
 // A column of a checkpoint that a memory recall does not have.
 const NOT_APPLICABLE = 'n/a'
-const MECHANISMS: Record<string, string> = {
-  claude_auto_memory: 'Claude Code auto memory', claude_md: 'CLAUDE.md', agents_md: 'AGENTS.md',
-  copilot_instructions: 'Copilot instructions', copilot_store_memory: 'Copilot memory', vscode_memory: 'VS Code memory',
-  codex_memory: 'Codex memory',
-}
-const ACTORS: Record<string, string> = { agent: 'Main agent', subagent: 'Subagent', outside_session: 'Outside the session' }
 const KINDS: Record<string, string> = {
   compaction: 'Compaction', rewind_point: 'Rewind point', checkpoint: 'Checkpoint', truncation: 'Truncation',
   context_reset: 'Context reset', memory_recall: 'Memory recall',
@@ -41,17 +39,50 @@ const STATES: Record<Side['state'], string> = {
 }
 
 const known = (value: string | null | undefined, labels: Record<string, string>) => value ? labels[value] ?? value : NOT_REPORTED
-export const actorLabel = (actor: string | null | undefined) => actor ? ACTORS[actor] ?? actor : 'not known'
 const count = (value: number | null | undefined) => value == null ? NOT_REPORTED : fmtN(value)
 const size = (value: number | null | undefined) => value == null ? NOT_REPORTED : fmtBytes(value)
 const lines = (added: number | null | undefined, removed: number | null | undefined) =>
   added == null && removed == null ? NOT_REPORTED : `+${count(added)} −${count(removed)}`
 const turn = (index: number | null | undefined) => index == null ? NOT_REPORTED : `Turn ${fmtN(index)}`
-/** The file name of a path or of a memory address (copilot-memory://scope/repo/subject). */
-export function shortName(value: string) {
-  const name = value.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || value
-  try { return decodeURIComponent(name) } catch { return name }
+/**
+ * Flow's step inspector: the memory and instruction file changes the step made. Each names its file (opens the file),
+ * says what changed and who made it, shows its diff on demand, and opens its row in the Changes tab.
+ */
+export function StepMemory(props: { tab: TabProps; marks: readonly MemoryMark[] }) {
+  const ctx = untrack(() => props.tab.shell.ctx)
+  const [shown, show] = createSignal<string>()
+  return <section class={flow.stack} aria-label="Memory updates of this step" data-step-memory>
+    <h4 class={flow.inspectorSection}>Memory updates · {fmtN(props.marks.length)}</h4>
+    <For each={props.marks}>{mark => {
+      const row = mark.change
+      const key = changeKey(row)
+      const lines = linesText(row.lines_added, row.lines_removed)
+      return <div class={flow.memoryUpdate} data-by-time={mark.byTime ? 'true' : undefined} data-memory-update>
+        <div class={flow.memoryUpdateHead}>
+          <button type="button" class={flow.button} title={`Open ${row.path}`}
+            onClick={() => props.tab.shell.open(fileDetail(ctx, row.path, props.tab.entry.id))}>
+            <Icon glyph="book" small />{shortName(row.path)}</button>
+          <Show when={lines}><span>{lines}</span></Show>
+          <time>{stamp(row.ts, true)}</time>
+        </div>
+        <p class={styles.muted} title={row.path}>{changeTitle(row, mark.byTime).split('\n').slice(1).join(' · ')}</p>
+        <div class={flow.memoryActions}>
+          <button type="button" class={flow.button} aria-expanded={shown() === key ? 'true' : 'false'}
+            onClick={() => show(old => old === key ? undefined : key)}>{shown() === key ? 'Hide diff' : 'Show diff'}</button>
+          <button type="button" class={flow.button} data-open-change
+            onClick={() => openAgent(props.tab, props.tab.entry.id, 'changes', { memoryKey: key })}>
+            <Icon glyph="changes" small />Open in Changes</button>
+        </div>
+        <Show when={shown() === key}>
+          <MemoryDiff ctx={ctx} label={`Diff of ${row.path}`} first={row.before_hash} second={row.after_hash}
+            absent={row.before_source === 'absent' ? 'first' : row.after_source === 'absent' ? 'second' : undefined}
+            sources={{ first: row.before_source, second: row.after_source }} />
+        </Show>
+      </div>
+    }}</For>
+  </section>
 }
+
 /** A side's missing content in words: the capture's own reason ("unknown: …") first. */
 export function missingReason(side: Side, source?: string | null) {
   if (source?.startsWith('unknown: ')) return `Not known: ${source.slice('unknown: '.length)}`
@@ -104,19 +135,18 @@ function StoredContent(props: { ctx: PanelContext; label: string; hash: string }
 const pickToggle = <T,>(set: (update: (old: string | undefined) => string | undefined) => void, key: (row: T) => string) =>
   (row: T) => set(old => old === key(row) ? undefined : key(row))
 
-const changeKey = (row: MemoryChange) => rowId(row.ts, row.path, row.tool_call_id, row.after_hash, row.agent_id)
-
 /** Changes tab: every memory and instruction file change of the session, newest first, with its diff on demand. */
 export function MemoryChanges(props: { tab: TabProps; boxes: Boxes; rows?: DetailAgent['memory_changes'] }) {
   const ctx = untrack(() => props.tab.shell.ctx)
-  const [picked, pick] = createSignal<string>()
+  // A marker in Flow or Turns opens the Changes tab at its change, with the diff shown.
+  const [picked, pick] = createSignal<string | undefined>(untrack(() => props.tab.entry.memoryKey))
   const rows = createMemo(() => props.rows ? [...props.rows].sort((a, b) => b.ts - a.ts) : undefined)
   const toggle = pickToggle(pick, changeKey)
   const fields: Field<MemoryChange>[] = [
     { id: 'ts', label: 'Time', read: row => row.ts, format: value => stamp(Number(value), true) },
     { id: 'path', label: 'File', read: row => shortName(row.path), hint: row => row.path,
       action: { label: row => `Open ${row.path}`, run: row => props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id)) } },
-    { id: 'mechanism', label: 'Memory', read: row => known(row.mechanism, MECHANISMS), hint: row => row.mechanism || undefined },
+    { id: 'mechanism', label: 'Memory', read: row => mechanismLabel(row.mechanism), hint: row => row.mechanism || undefined },
     { id: 'operation', label: 'Operation', read: row => row.operation || NOT_REPORTED, hint: row => row.tool_name || undefined },
     { id: 'actor', label: 'Who', read: row => actorLabel(row.actor) },
     { id: 'agent', label: 'Agent', read: row => row.agent_id || 'Main agent' },

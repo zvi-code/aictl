@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { flush, type Accessor } from 'solid-js'
 import type { DetailAgent } from '../../src/data/contract.gen'
 import { Checkpoints, MemoryChanges, MemoryVersions, type Checkpoint, type MemoryChange } from '../../src/drawer/MemoryViews'
+import { changeKey } from '../../src/drawer/memoryMarks'
 import type { TabProps } from '../../src/drawer/shared'
 import type { PanelContext } from '../../src/panels/types'
 import type { DrawerEntry, DrawerProps } from '../../src/shell/drawerTypes'
@@ -81,6 +82,17 @@ describe('MEM-UI-10 · memory and instruction changes in the Changes tab', () =>
     const code = host.querySelector('pre')?.textContent ?? ''
     expect(code).toContain('− old')
     expect(code).toContain('+ new')
+    dispose()
+  })
+
+  it('opens at the change a Flow or Turns marker names, with its diff shown', () => {
+    const { tab, asked } = harness({ '/api/board/memory/diff': diff })
+    const rows = [change({ ts: 2000, after_hash: 'other' }), change({})]
+    const marked = { ...tab, entry: { ...tab.entry, memoryKey: changeKey(rows[1]) } }
+    const { host, dispose } = mount(() => { const boxes = createBoxes('t9'); return <MemoryChanges tab={marked} boxes={boxes} rows={rows} /> })
+    flush()
+    expect(asked).toEqual(['/api/board/memory/diff?first=b1&second=a1'])
+    expect(host.querySelector('section[aria-label^="Diff of"] pre')?.textContent).toContain('+ new')
     dispose()
   })
 

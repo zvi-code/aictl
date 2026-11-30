@@ -30,6 +30,8 @@ export type AgentEntry = Extract<DrawerEntry, { type: 'agent' }> & {
   flowRef?: Reference; turnId?: string; failedAt?: number; callAt?: number
   /** Open Flow at the prompt of the turn that started at this time (seconds), as the Turns tab lists it. */
   promptAt?: number
+  /** A memory or instruction file change (memoryMarks.changeKey): Flow opens at its step, Changes at its row with its diff. */
+  memoryKey?: string
 }
 export type TabProps = {
   shell: DrawerProps

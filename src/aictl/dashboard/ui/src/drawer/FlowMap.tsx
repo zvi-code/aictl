@@ -30,6 +30,8 @@ export function FlowMap(props: {
   pick: (id: string) => void; openSkill?: (name: string) => void
   /** Older steps of the flow are not loaded: the map says it shows the loaded ones. */
   partial?: boolean
+  /** The memory and instruction file updates marked on the loaded steps: the key names their colour. */
+  memory?: number
 }) {
   const axis = createMemo(() => axisOf(props.steps))
   const bins = createMemo(() => binsOf(props.steps, axis()))
@@ -201,6 +203,8 @@ export function FlowMap(props: {
       }</For>
       <Show when={pauses()}><li title="Time with no step recorded, in pauses longer than 30 s: waiting for a person, or the session was closed.">
         <span class={styles.swatch} data-work="pause" />paused <strong>{waitLabel(axis().paused)}</strong></li></Show>
+      <Show when={props.memory}><li data-memory-key title="Steps that updated a memory or instruction file (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) carry a mark in this colour with the file name and the lines added and removed. A dashed mark: no tool call of the flow made the change, so it is shown at its time.">
+        <span class={styles.memorySwatch} />memory update <strong>{fmtN(props.memory)}</strong></li></Show>
     </ul>
     <Show when={used().length}>
       <div class={styles.skillLine} data-skills-used>

@@ -1,4 +1,5 @@
 import { createMemo, For, Show } from 'solid-js'
+import type { JSX } from '@solidjs/web'
 import { fmtMs, fmtN } from '../design/format'
 import { Icon } from '../ui/Icon'
 import { Menu } from '../ui/Menu'
@@ -164,7 +165,7 @@ const hiddenText = (node: DiagramNode) => `${laneText[node.lane].name}: ${[node.
  * One step of the diagram, inside its row: a box in the lane of each actor, an arrow from the one that acted to what
  * it called (the model named on it where it changes), then how long the step took.
  */
-export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: string; scales: Scales }) {
+export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: string; scales: Scales; memory?: JSX.Element }) {
   const drawn = createMemo(() => keepModelNames(diagramOf(props.step, props.scopeAgent), props.lanes.ids))
   const span = createMemo(() => edgeSpan(drawn().edges, props.lanes))
   const took = createMemo(() => timingOf(props.step).span)
@@ -193,7 +194,10 @@ export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: strin
       <Show when={span()}>{line =>
         <i class={styles.dEdge} data-edge style={{ 'grid-column': `${line().first + 1} / ${line().last + 1}` }} />}</Show>
     </span>
-    <span class={styles.dTime} title={took() == null ? 'The source did not report how long this step took.' : `From the start of the step to its last result: ${seconds(took()!)}`}>
+    <span class={styles.dTime} data-memory-step={props.memory ? 'true' : undefined}
+      title={took() == null ? 'The source did not report how long this step took.' : `From the start of the step to its last result: ${seconds(took()!)}`}>
+      {/* A step that updated a memory file says so in place of its time bar: the time stays as a number. */}
+      {props.memory}
       <Show when={hidden().length}>
         <span class={styles.dHiddenMark} data-hidden-calls title={`In hidden lanes, counted in this step's time: ${hidden().map(hiddenText).join('; ')}`}>
           <Icon glyph="eyeOff" small /></span>

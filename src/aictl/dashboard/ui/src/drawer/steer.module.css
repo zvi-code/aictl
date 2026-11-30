@@ -93,3 +93,15 @@
 .turnBar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); font-size: var(--text-xs); }
 .turnBar .stack { block-size: .75rem; }
 .turnText { max-block-size: var(--overlay-sm, 20rem); overflow: auto; font-size: var(--text-sm); }
+/* The memory and instruction files a turn updated: the colour of memory updates (--color-memory) and the book glyph. */
+.memory { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); min-inline-size: 0; }
+.memoryChip {
+  composes: focus from "../ui/control.module.css";
+  display: inline-flex; align-items: center; gap: var(--space-2); min-inline-size: 0; max-inline-size: 28ch; box-sizing: border-box;
+  padding: 0 var(--space-3) 0 var(--space-2); border: var(--border-size) solid var(--color-memory); border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--color-memory) 16%, var(--color-surface)); color: var(--color-text);
+  font: var(--weight-medium) var(--text-xs)/1.5 var(--font-ui); white-space: nowrap; cursor: pointer;
+}
+.memoryChip:hover { background: color-mix(in srgb, var(--color-memory) 30%, var(--color-surface)); }
+.memoryChip > svg { flex: none; color: var(--color-memory); }
+.memoryName { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
