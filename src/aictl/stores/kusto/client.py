@@ -75,6 +75,8 @@ def query_memory_error(exc: BaseException) -> bool:
 
 def _transient(exc: BaseException) -> bool:
     """Whether the service itself says the request may succeed when repeated."""
+    if unreachable_cause(exc) is not None:
+        return False  # the cluster is known not to answer: repeating at once only waits again
     if _throttled(exc):
         return True
     if type(exc).__name__ == "KustoAuthenticationError" and "failed to invoke the azure cli" in str(exc).lower():
@@ -452,6 +454,258 @@ def _ensure_azcli_token_cache() -> None:
         AzCliTokenProvider._get_token_from_cache_impl = _cached
         AzCliTokenProvider._get_token_impl = _get_token_impl
         _azcli_patched = True
+
+
+# ── bounds of one HTTP request ───────────────────────────────────────
+#
+# The SDK gives requests one number for both waits: the server timeout plus 30 s for a query
+# (90 s for ours), and 1 h 1 min for a management command. A connection that the network left
+# behind (sleep, a Wi-Fi or VPN change, a load balancer that forgot an idle flow) gives no error;
+# a request sent on it waits that whole time, and each other dead connection kept in the pool
+# costs the next request the same again. These bounds are set on every SDK session (guard_session).
+
+# Opening a connection, through a proxy's CONNECT too.
+CONNECT_TIMEOUT_S = 10.0
+# The longest wait for an answer on an open connection, whatever the SDK asks for. A request with a
+# server timeout below it keeps its own (server timeout + 30 s). A command the client stops waiting
+# for still runs to its end in the cluster.
+READ_TIMEOUT_MAX_S = 300.0
+# A pooled connection left unused this long is not used again: the network may have changed under
+# it (a laptop that slept), and Azure's load balancers forget idle flows after 4 minutes without
+# saying so. Measured on both the monotonic and the wall clock, as only the wall clock counts a sleep.
+POOL_IDLE_MAX_S = 60.0
+# TCP keepalive on every connection: a peer that stops answering is found in about
+# KEEPALIVE_IDLE_S + KEEPALIVE_INTERVAL_S * KEEPALIVE_COUNT seconds even while a request waits.
+# It sees only the first hop: through a proxy, the proxy answers it.
+KEEPALIVE_IDLE_S = 15
+KEEPALIVE_INTERVAL_S = 5
+KEEPALIVE_COUNT = 3
+
+
+class StoreUnreachable(ConnectionError):
+    """The cluster did not answer the last request at the connection level, and has not since.
+
+    While a host is unreachable one request at a time goes to it (a probe); the others fail at
+    once with this error instead of each waiting out its own timeout. It is not transient for
+    ``retrying``: the caller learns at once that the store does not answer.
+    """
+
+
+def unreachable_cause(exc: BaseException | None) -> StoreUnreachable | None:
+    seen = 0
+    while exc is not None and seen < 10:
+        if isinstance(exc, StoreUnreachable):
+            return exc
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return None
+
+
+class _Reachability:
+    """Whether one host answered its last request; at most one request goes to it while it did not."""
+
+    def __init__(self, host: str) -> None:
+        self.host = host
+        self.lock = threading.Lock()
+        self.down_since: float | None = None  # wall clock
+        self.last_error: str | None = None
+        self.last_error_at: float | None = None
+        self.probing = False
+
+    def enter(self) -> bool:
+        """Return whether this request is the probe of an unreachable host; raise when another one is."""
+        with self.lock:
+            if self.down_since is None:
+                return False
+            if self.probing:
+                raise StoreUnreachable(
+                    f"{self.host} has not answered since {time.strftime('%H:%M:%S', time.localtime(self.down_since))}"
+                    f" ({self.last_error}); one request at a time tries it again")
+            self.probing = True
+            return True
+
+    def release(self) -> None:
+        """End a probe that ended with no answer either way (an error not of the network)."""
+        with self.lock:
+            self.probing = False
+
+    def leave(self, probe: bool, error: BaseException | None) -> None:
+        with self.lock:
+            if probe:
+                self.probing = False
+            if error is None:
+                self.down_since = self.last_error = self.last_error_at = None
+                return
+            now = time.time()
+            if self.down_since is None:
+                self.down_since = now
+                log.warning("Kusto host %s does not answer: %s", self.host, _brief(error))
+            self.last_error, self.last_error_at = _brief(error), now
+
+
+def _brief(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {str(exc).splitlines()[0][:200] if str(exc) else ''}"
+
+
+_reach_lock = threading.Lock()
+_reach: dict[str, _Reachability] = {}
+
+
+def _reachability(host: str) -> _Reachability:
+    with _reach_lock:
+        state = _reach.get(host)
+        if state is None:
+            state = _reach[host] = _Reachability(host)
+        return state
+
+
+def transport_state() -> dict[str, Any] | None:
+    """The hosts that do not answer now, for the health payload; None when every host answered last."""
+    with _reach_lock:
+        states = list(_reach.values())
+    down = []
+    for state in states:
+        with state.lock:
+            if state.down_since is not None:
+                down.append((state.host, state.down_since, state.last_error, state.last_error_at))
+    if not down:
+        return None
+    host, since, error, at = min(down, key=lambda d: d[1])
+    return {"state": "unreachable", "hosts": sorted(d[0] for d in down), "since": since,
+            "last_error": f"Kusto cluster not reachable since {time.strftime('%H:%M:%S', time.localtime(since))}: "
+                          f"{host}: {error}",
+            "last_error_at": max(d[3] or 0 for d in down)}
+
+
+def _keepalive_options() -> list[tuple[int, int, int]]:
+    import socket
+
+    options = [(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)]
+    idle = getattr(socket, "TCP_KEEPIDLE", None) or getattr(socket, "TCP_KEEPALIVE", None)  # TCP_KEEPALIVE: macOS
+    for name, value in ((idle, KEEPALIVE_IDLE_S), (getattr(socket, "TCP_KEEPINTVL", None), KEEPALIVE_INTERVAL_S),
+                        (getattr(socket, "TCP_KEEPCNT", None), KEEPALIVE_COUNT)):
+        if name is not None:
+            options.append((socket.IPPROTO_TCP, name, value))
+    return options
+
+
+def _idle_for(conn: Any) -> float:
+    marks = getattr(conn, "_aictl_idle_since", None)
+    if marks is None:
+        return 0.0
+    return max(time.monotonic() - marks[0], time.time() - marks[1])
+
+
+_pool_classes: dict[str, type] | None = None
+
+
+def _fresh_pool_classes() -> dict[str, type]:
+    """urllib3 pools that do not hand out a connection idle longer than POOL_IDLE_MAX_S."""
+    global _pool_classes
+    if _pool_classes is None:
+        from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+
+        def make(base: type) -> type:
+            class Pool(base):  # type: ignore[valid-type, misc]
+                def _get_conn(self, timeout: float | None = None) -> Any:
+                    conn = super()._get_conn(timeout)
+                    if conn is not None and getattr(conn, "sock", None) is not None and _idle_for(conn) > POOL_IDLE_MAX_S:
+                        conn.close()  # it connects again when used
+                    return conn
+
+                def _put_conn(self, conn: Any) -> None:
+                    if conn is not None:
+                        conn._aictl_idle_since = (time.monotonic(), time.time())
+                    super()._put_conn(conn)
+
+            Pool.__name__ = f"Fresh{base.__name__}"
+            return Pool
+
+        _pool_classes = {"http": make(HTTPConnectionPool), "https": make(HTTPSConnectionPool)}
+    return _pool_classes
+
+
+def bounded_timeout(timeout: Any) -> tuple[float, float]:
+    """(connect, read) seconds for a request the SDK sent with *timeout* (a number, a pair or None)."""
+    if isinstance(timeout, tuple):
+        connect, read = timeout
+    else:
+        connect = read = timeout
+    connect = CONNECT_TIMEOUT_S if connect is None else min(float(connect), CONNECT_TIMEOUT_S)
+    read = READ_TIMEOUT_MAX_S if read is None else min(float(read), READ_TIMEOUT_MAX_S)
+    return connect, read
+
+
+def _bounded_adapter(socket_options: list | None, pool_maxsize: int) -> Any:
+    import requests
+
+    class BoundedAdapter(requests.adapters.HTTPAdapter):
+        """Bounds every wait of one request and drops the pool when the network failed under it."""
+
+        def __init__(self) -> None:
+            self.socket_options = socket_options
+            super().__init__(pool_maxsize=pool_maxsize)
+
+        def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+            if self.socket_options is not None:
+                kwargs["socket_options"] = self.socket_options
+            super().init_poolmanager(*args, **kwargs)
+            self.poolmanager.pool_classes_by_scheme = _fresh_pool_classes()
+
+        def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> Any:
+            fresh = proxy not in self.proxy_manager
+            if fresh and self.socket_options is not None:
+                proxy_kwargs.setdefault("socket_options", self.socket_options)
+            manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+            if fresh:
+                manager.pool_classes_by_scheme = _fresh_pool_classes()
+            return manager
+
+        def drop_connections(self) -> None:
+            """Close every pooled connection: after one failed, the others went through the same network."""
+            self.poolmanager.clear()
+            for manager in list(self.proxy_manager.values()):
+                manager.clear()
+
+        def send(self, request: Any, stream: bool = False, timeout: Any = None, **kwargs: Any) -> Any:
+            from urllib.parse import urlsplit
+
+            state = _reachability(urlsplit(request.url).hostname or "")
+            probe = state.enter()
+            try:
+                response = super().send(request, stream=stream, timeout=bounded_timeout(timeout), **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                self.drop_connections()
+                state.leave(probe, exc)
+                if probe:
+                    raise StoreUnreachable(f"{state.host} still does not answer: {_brief(exc)}") from exc
+                raise
+            except BaseException:
+                if probe:
+                    state.release()
+                raise
+            state.leave(probe, None)
+            return response
+
+    return BoundedAdapter()
+
+
+def guard_session(client: Any) -> None:
+    """Mount bounded adapters on an SDK client's requests session (KustoClient._session); idempotent."""
+    session = getattr(client, "_session", None)
+    if session is None or getattr(session, "_aictl_guarded", False):
+        return
+    pool_maxsize = getattr(client, "_max_pool_size", 10)
+    try:
+        from urllib3.connection import HTTPConnection
+
+        options = list(HTTPConnection.default_socket_options or []) + _keepalive_options()
+    except Exception:  # noqa: BLE001 - without keepalive the other bounds still hold
+        options = None
+    adapter = _bounded_adapter(options, pool_maxsize)
+    session.mount("http://", adapter)
+    session.mount("https://", adapter)
+    session._aictl_guarded = True
 
 
 def connection_string(settings: KustoSettings, *, cluster: str | None = None) -> Any:

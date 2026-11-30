@@ -231,6 +231,28 @@ class StreamingIngester:
                 send()
 
 
+# Queued ingestion uploads a blob and sends a queue message with the storage SDK, which has an HTTP
+# client of its own (client.guard_session does not reach it). Its defaults wait 20 s to connect and
+# 60 s for each answer, try 4 times with pauses of 15 to 24 s, and the ingest SDK does all that for
+# each of up to 3 storage accounts: by those defaults one batch can hold the history writer for about
+# half an hour while the network is gone. The writer keeps a failed batch and sends it again on its
+# next pass.
+STORAGE_CLIENT_BOUNDS = {"connection_timeout": 10, "read_timeout": 30, "retry_total": 0}
+
+
+def bound_storage_clients() -> None:
+    """Give the storage clients the queued ingest SDK creates STORAGE_CLIENT_BOUNDS; idempotent."""
+    import functools
+
+    from azure.kusto.ingest import ingest_client as module
+
+    if getattr(module, "_aictl_bounded", False):
+        return
+    for name in ("BlobServiceClient", "QueueServiceClient"):
+        setattr(module, name, functools.partial(getattr(module, name), **STORAGE_CLIENT_BOUNDS))
+    module._aictl_bounded = True
+
+
 @dataclass(frozen=True)
 class _QueuedSubmission:
     source_id: str
@@ -254,6 +276,7 @@ class QueuedIngester:
         if ingest_client is None:
             from azure.kusto.ingest import QueuedIngestClient
 
+            bound_storage_clients()
             ingest_client = QueuedIngestClient(
                 connection_string(settings, cluster=settings.ingestion_cluster), auto_correct_endpoint=False
             )
@@ -315,6 +338,10 @@ class QueuedIngester:
                         StreamDescriptor(stream, source_id=source_id, size=len(data)), props
                     )
                 except Exception as exc:  # noqa: BLE001 - log storage and SDK failures without resubmitting
+                    from .client import unreachable_cause
+
+                    if unreachable_cause(exc) is not None:
+                        raise  # the cluster does not answer: client.py said so once, when it started
                     log_failure(
                         exc,
                         cluster=self.cluster,

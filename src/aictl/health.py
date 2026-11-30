@@ -357,6 +357,10 @@ class ObservedKustoClient:
         self.commands = OperationStats()
         self.query_cpu = QueryCpuStats()
         self._responses = threading.local()
+        from .stores.kusto.client import guard_session
+
+        # Every SDK client the store uses passes here: each of its requests gets bounded waits.
+        guard_session(client)
         session = getattr(client, "_session", None)
         if session is not None:
             # The SDK discards the raw HTTP body when parsing a partial-query
@@ -386,7 +390,7 @@ class ObservedKustoClient:
         request: str | None = None,
         client_request_id: str | None = None,
     ) -> Any:
-        from .stores.kusto.client import query_memory_error
+        from .stores.kusto.client import query_memory_error, unreachable_cause
         from .stores.kusto.diagnostics import log_failure, log_memory_refusal
 
         self._responses.active = True
@@ -395,6 +399,10 @@ class ObservedKustoClient:
         try:
             return call()
         except Exception as exc:  # noqa: BLE001 - diagnostics must preserve every SDK failure
+            if unreachable_cause(exc) is not None:
+                # The cluster does not answer (client.py logs that once, when it starts): a full report
+                # of each request refused meanwhile would only bury the log.
+                raise
             if query_memory_error(exc):
                 # The cluster had no memory for this query just now. Every reader answers that itself (a smaller
                 # probe, a narrower read), so the request text and the traceback would only bury the log.
