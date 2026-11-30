@@ -240,6 +240,18 @@ def _aictl_environment_does_not_leak():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_tool_homes(monkeypatch):
+    """The running tool processes of this machine, and the folders they name, are not the test's:
+    their environment and open files point at the real tool homes. A test that needs homes from
+    processes patches scan_processes itself; the hourly folder search runs only when a test calls it."""
+    from aictl import tool_homes
+
+    monkeypatch.setattr(tool_homes, "scan_processes", lambda read_open_files=True: [])
+    monkeypatch.setattr(tool_homes, "BACKGROUND_SEARCH", False)
+    monkeypatch.setattr(tool_homes, "_finder", tool_homes._Finder())
+
+
+@pytest.fixture(autouse=True)
 def _discovery_not_lazy():
     """A test that starts the collection service turns on lazy discovery; the next test must not inherit it."""
     yield

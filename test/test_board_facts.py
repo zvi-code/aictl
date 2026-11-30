@@ -647,6 +647,28 @@ class TestCopilot:
         detail = json.loads(rows(db, "file_write_events")[0]["detail"])
         assert (detail["lines_added"], detail["lines_removed"]) == (4, 2)
 
+    def test_a_session_that_failed_at_start_is_stored_and_an_empty_one_is_not(self, db, tmp_path):
+        """A session whose only work is session.error (the CLI could not start its first turn) is a
+        session: it gets its row, and its error request with the kind and no text. One that started
+        and closed with no prompt, reply or error stays out."""
+        failed, empty = COPILOT_SID, DESKTOP_SID
+        write_lines(copilot_events(tmp_path, failed), [
+            ev("session.start", 500, {"context": {"cwd": "/work/proj"}, "selectedModel": MODEL}),
+            ev("session.error", 490, {"errorType": "authentication", "message": "secret words", "statusCode": 401}),
+            ev("session.shutdown", 480, {"shutdownType": "routine"}),
+        ])
+        write_lines(copilot_events(tmp_path, empty), [
+            ev("session.start", 500, {"context": {"cwd": "/work/proj"}}),
+            ev("session.shutdown", 480, {"shutdownType": "routine"}),
+        ])
+        make_ingester(db, tmp_path).poll()
+        stored = rows(db, "sessions", "session_id", "project_path", "end_reason")
+        assert stored == [{"session_id": failed, "project_path": "/work/proj", "end_reason": "transcript"}]
+        error = rows(db, "requests", "session_id", "is_error", "error_type", "http_status")
+        assert error == [{"session_id": failed, "is_error": 1, "error_type": "authentication", "http_status": 401}]
+        # The error's message text is kept nowhere.
+        assert "secret words" not in json.dumps([current(db.writer, t) for t in ("sessions", "requests", "context_events")])
+
     def test_a_multi_file_apply_patch_gets_line_counts_per_file(self, db, tmp_path):
         """The runtime passes the patch as one string, not as an object. Counts come from its text."""
         patch = "*** Begin Patch\n*** Update File: /work/a.py\n@@\n-old\n+new\n+more\n*** Add File: /work/b.py\n+one\n+two\n+three\n*** End Patch"

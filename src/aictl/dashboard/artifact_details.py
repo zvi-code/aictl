@@ -76,6 +76,8 @@ def _skill_reach(row: dict, git_state: str) -> str:
         return f"Anyone who installs the plugin {row['owner']} for the project {row['install_project']}, and only in that project."
     if row["scope"] == "plugin":
         return f"Anyone who installs the plugin {row['owner']}, in every project."
+    if row["scope"] == "home":
+        return f"Only Copilot sessions that run with the home {row['owner']} (COPILOT_HOME), on this machine."
     if row["scope"] == "builtin":
         return f"Everyone who runs {row['owner']}: the skill ships with it."
     if row["scope"] == "custom":

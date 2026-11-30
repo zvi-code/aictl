@@ -57,7 +57,7 @@ export const MISSING: Record<string, string> = {
   outside_window: 'Older than history_days: the reader does not read it',
   folder_only: 'Session folder without a transcript file (no events.jsonl)',
   database_no_row: 'Listed in the Copilot database, no stored row',
-  read_no_row: 'Read to its end, no stored row: the reader stores no row for a file with no turn and no usage',
+  read_no_row: 'Read to its end, no stored row: a session with no turn, no usage and no error (started and closed empty) is left out',
 }
 export const STORED_ONLY: Record<string, string> = {
   database: 'Taken from the Copilot database (session-store.db): no session file of it was found',

@@ -1373,6 +1373,13 @@ def _version_key(text: str) -> tuple[int, ...]:
     return tuple(int(n) for n in re.findall(r"\d+", text))
 
 
+def _other_copilot_homes() -> list[Path]:
+    """Every Copilot home aictl found (tool_homes): the default, COPILOT_HOME of processes, the folder search."""
+    from . import tool_homes
+
+    return [home.path for home in tool_homes.homes("copilot")]
+
+
 def copilot_builtin_skills(env: dict[str, str] | None = None) -> tuple[str, Path] | None:
     """(version, folder) of the skills that ship with the Copilot CLI, or None.
 
@@ -1435,6 +1442,8 @@ def skill_locations(name: str, projects: Iterable[str], env: dict[str, str] | No
     namespace, _, base = name.rpartition(":")
     if not re.fullmatch(r"[\w.\- ]+", base) or not base.strip(". "):
         return []
+    # Other Copilot homes (COPILOT_HOME of a harness, found by aictl) only for the real environment.
+    other_homes = _other_copilot_homes() if env is None else []
     env = dict(os.environ) if env is None else env
     projects = list(projects)
     copilot_home = _copilot_home(env)
@@ -1465,15 +1474,19 @@ def skill_locations(name: str, projects: Iterable[str], env: dict[str, str] | No
         for parent in list(Path(project).parents)[:_MAX_PARENT_FOLDERS]:
             add(parent / ".github" / "skills", "project", _COPILOT_TERMINAL_TOOLS, str(parent))
     add(copilot_home / "skills", "user", _COPILOT_APPS)
+    for home in other_homes:
+        if _path_key(home) != _path_key(copilot_home):
+            add(home / "skills", "home", _COPILOT_TERMINAL_TOOLS, str(home))
     for folder, tools in _USER_SKILL_FOLDERS:
         add(Path(_expand_home(folder)), "user", tools)
     # Skills that an account makes available arrive in synced/<account id>/<name>.
     for synced in glob.glob(_expand_home("~/.claude/skills/synced/*")):
         add(Path(synced), "user", ("claude-code",))
     wanted = namespace.lower()
-    for plugin, root in _copilot_plugin_roots(copilot_home):
-        if not wanted or plugin.lower().startswith(wanted):
-            add(root / "skills", "plugin", _COPILOT_APPS, plugin)
+    for home in [copilot_home, *other_homes]:
+        for plugin, root in _copilot_plugin_roots(home):
+            if not wanted or plugin.lower().startswith(wanted):
+                add(root / "skills", "plugin", _COPILOT_APPS, plugin)
     entries = _enabled_plugin_entries(projects)
     everywhere = {_path_key(root) for _plugin, root, entry in entries if entry.get("scope") not in ("project", "local")}
     for plugin, root, entry in entries:

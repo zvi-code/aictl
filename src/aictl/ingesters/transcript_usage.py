@@ -133,7 +133,7 @@ _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 READER_VERSIONS: dict[str, int] = {
     "claude-transcript": 2,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 1,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 3,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "copilot-events": 4,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
     "copilot-store-content": 1,
@@ -150,6 +150,10 @@ READER_VERSIONS: dict[str, int] = {
     # vscode-chat-session: each chat request is a session_turns row keyed by its requestId (prompt_id).
     # Version 3 of copilot-events: the skills a system prompt lists inside its <tools> section are stored
     # as skills (one item each), not as part of the other system prompt.
+    # Version 4 of copilot-events: a session that failed before its first turn (only session.error) is
+    # stored; the user's own instruction files (~/.copilot/copilot-instructions.md, ~/.copilot/instructions,
+    # COPILOT_CUSTOM_INSTRUCTIONS_DIRS) are named in the system prompt; a custom agent is found in every
+    # folder the CLI looks in (~/.copilot/agents, .github and .claude agents up to the Git root, plugins).
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
@@ -214,6 +218,9 @@ class SessionUsage:
     daily: dict[str, dict] = field(default_factory=dict)
     tool_calls: int = 0
     turns: int = 0
+    # Errors the session's own log reports (Copilot session.error). A session that failed before its
+    # first turn has nothing else, and is still a session.
+    errors: int = 0
     started_at: float = 0.0
     last_activity_at: float = 0.0
     # When the transcript itself records the session's end (Copilot session.shutdown); 0 = it does not.
@@ -881,6 +888,8 @@ class CopilotAccumulator:
             self.model = str(data["newModel"])
         elif kind == "tool.execution_complete":
             s.tool_calls += 1
+        elif kind == "session.error":
+            s.errors += 1
 
     def _add(self, model: Any, usage: dict, ts: float, requests: int) -> None:
         raw_input = _i(usage.get("inputTokens"))
@@ -2529,8 +2538,10 @@ class TranscriptUsageIngester:
         for s in sessions:
             # A session the Copilot store lists and no events file holds has a row of its own.
             listed = s.session_id in self._db_only
-            if not s.models and not s.turns and not listed:
-                continue  # nothing but metadata, e.g. a summary-only file
+            if not s.models and not s.turns and not s.errors and not listed:
+                # Nothing but metadata: a summary-only file, or a session started and closed with no
+                # prompt, reply or error. The Index page counts these as read with no stored row.
+                continue
             row = s.to_row()
             title, title_source = s.title, s.title_source
             external = self._external_titles.get(s.session_id)

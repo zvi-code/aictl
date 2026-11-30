@@ -174,6 +174,16 @@ worktrees, workspaces, sessions), `workspaces/`, `chats/<date>/`, `open-sessions
 from the working folder up to the Git root, then `<plugin>/agents` for a `<plugin>:<agent>` name.
 `~/.copilot/session-store.db` and `session-state/<uuid>/` remain the CLI's session stores.
 
+Other homes: a harness that runs the CLI with its own `COPILOT_HOME` (or its own `HOME`) keeps sessions in
+`<that home>/session-state`. aictl reads every home it finds (`tool_homes.py`): its own environment, the
+environment and open files of running Copilot processes, and, once an hour, a search of the folders that
+hold the working folders of known sessions (6 levels deep; never the user's home folder, a filesystem root
+or a temporary folder) for a `session-state/<id>/events.jsonl` that starts with `session.start`. Found
+homes are kept in `tool-homes.json` in aictl's config folder, and the skill drawer looks in their `skills/`
+and plugins too. A session whose log holds only `session.start`, `session.error` and setup events failed
+before its first turn: it is stored, with its error kind on a failed request. One with no prompt, reply or
+error is left out; the Index page counts it as "read to its end, no stored row".
+
 VS Code Copilot Chat (`globalStorage/github.copilot-chat/`): `session-store.db`,
 `copilot.cli.workspaceSessions.<uuid>.json`, `memory-tool/memories/`, `plan-agent/`, `explore-agent/`.
 VS Code starts `.../@github/copilot-sdk-darwin-arm64/prebuilds/darwin-arm64/copilot-runtime --headless --stdio`
