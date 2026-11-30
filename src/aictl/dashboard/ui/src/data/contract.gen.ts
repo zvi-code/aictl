@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: d095202fb6c07823f6f715dfb211adc6a34faaab8c6a8fc47759e56dcbc89f2d
+// Schema digest: 138a764b107fbd71830db69235ecd47ec2e53ae3e9dca6360cd5a18d69a93cf3
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -2659,6 +2659,12 @@ export type HealthStore = {
   writer?: {
     status: string;
     warning?: string | null;
+    flush_loop?: {
+      last_success_at?: number | null;
+      last_error?: string | null;
+      last_error_at?: number | null;
+      failed_passes?: number;
+    };
     tables?: Record<string, {
       mode: string;
       queue_depth: number;
@@ -2704,6 +2710,12 @@ export type HealthStore = {
     checked_at?: number | null;
     last_error?: string | null;
     last_success_at?: number | null;
+  } | null;
+  sign_in?: {
+    state?: string;
+    last_error?: string | null;
+    last_error_at?: number | null;
+    retry_in_s?: number;
   } | null;
 };
 

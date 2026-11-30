@@ -34,6 +34,16 @@
       "properties": {
         "status": {"type": "string"},
         "warning": {"type": ["string", "null"]},
+        "flush_loop": {
+          "description": "The thread that sends the queued rows once a second: when a pass last passed and the last error of one.",
+          "type": "object",
+          "properties": {
+            "last_success_at": {"type": ["number", "null"]},
+            "last_error": {"type": ["string", "null"]},
+            "last_error_at": {"type": ["number", "null"]},
+            "failed_passes": {"type": "integer"}
+          }
+        },
         "tables": {
           "type": "object",
           "additionalProperties": {
@@ -181,6 +191,21 @@
             "checked_at": {"type": ["number", "null"]},
             "last_error": {"type": ["string", "null"]},
             "last_success_at": {"type": ["number", "null"]}
+          }
+        },
+        {"type": "null"}
+      ]
+    },
+    "sign_in": {
+      "description": "Why the Azure CLI sign-in does not work now; null when nothing is known to be wrong.",
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {"type": "string"},
+            "last_error": {"type": ["string", "null"]},
+            "last_error_at": {"type": ["number", "null"]},
+            "retry_in_s": {"type": "number"}
           }
         },
         {"type": "null"}

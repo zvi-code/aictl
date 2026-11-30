@@ -231,6 +231,18 @@ def test_health_store_reader_and_writer_counters():
     store.validate(payload)
     table["rows_sent"] = "0"
     assert not store.is_valid(payload)
+    table["rows_sent"] = 0
+    # What a long-running daemon reports about its sender thread and its sign-in.
+    payload["writer"]["flush_loop"] = {"last_success_at": 1.0, "last_error": None, "last_error_at": None, "failed_passes": 0}
+    payload["sign_in"] = None
+    store.validate(payload)
+    payload["sign_in"] = {"state": "refused", "last_error": "AADSTS70043", "last_error_at": 2.0, "retry_in_s": 58.5}
+    store.validate(payload)
+    payload["writer"]["flush_loop"]["failed_passes"] = "3"
+    assert not store.is_valid(payload)
+    payload["writer"]["flush_loop"]["failed_passes"] = 3
+    payload["sign_in"]["retry_in_s"] = None
+    assert not store.is_valid(payload)
 
 
 def _restore_recorded_literals(topic, data):
