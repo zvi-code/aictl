@@ -90,15 +90,20 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const detail = watchedDetail(ctx, 'detail', createMemo(() => props.entry.id),
     createMemo(() => agentView(props.entry.tab) === 'detail' ? endpoint() : undefined),
     createMemo(() => agentView(props.entry.tab) === 'detail' && !!part()), createMemo(() => ended()))
-  // The header reads its own part beside the tab's; until it arrives it shows the agent's row on the board, if any.
-  const header = ctx.detail<DetailAgent>(createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id, part: 'header' })),
-    undefined, { settled: () => ended() })
+  // What the reader looks at is read first: the tab's part, then the header, then the numbers on the tabs. Queries
+  // that run at once slow each other on the store; until the header arrives it shows the agent's row on the board.
+  const [stage, setStage] = createSignal(0)
+  const settledRead = (read: { status: string } | undefined) => !!read && read.status !== 'loading'
+  createEffect(() => !part() || settledRead(detail()), ready => { if (ready && stage() < 1) setStage(1) })
+  const header = ctx.detail<DetailAgent>(createMemo(() => stage() >= 1
+    ? path(ctx, '/api/board/agent', { id: props.entry.id, part: 'header' }) : undefined), undefined, { settled: () => ended() })
+  createEffect(() => settledRead(header()), ready => { if (ready && stage() < 2) setStage(2) })
   const agent = createMemo(() => header()?.data?.agent ?? detail()?.data?.agent ?? ctx.board('agents')?.find(row => row.id === props.entry.id))
   // Until the first answer about the session arrives, the header says it is being read: nothing is known to be missing yet.
   const reading = () => !agent() && (header() ?? detail())?.status === 'loading'
   // The numbers on the tabs, read beside the tab: a part read later gives the same numbers for its own tab.
-  const tabCounts = ctx.detail<{ counts: ReturnType<typeof detailCounts> }>(
-    createMemo(() => path(ctx, '/api/board/agent', { id: props.entry.id, part: 'counts' })), undefined, { settled: () => ended() })
+  const tabCounts = ctx.detail<{ counts: ReturnType<typeof detailCounts> }>(createMemo(() => stage() >= 2
+    ? path(ctx, '/api/board/agent', { id: props.entry.id, part: 'counts' }) : undefined), undefined, { settled: () => ended() })
   const [counts, rememberCounts] = createSignal<ReturnType<typeof detailCounts>>({})
   createEffect(() => tabCounts()?.data?.counts, known => {
     if (!known) return

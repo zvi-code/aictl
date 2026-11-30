@@ -74,6 +74,22 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
     dispose()
   })
 
+  // On a small store, queries that run at once slow each other: a Turns part of 2.4 s took 17.6 s beside the
+  // header and the counts.
+  it('reads the open tab\'s part first, and the header and the tab numbers only after it', async () => {
+    const waiting = harness('turns', 0, false)
+    const first = mount(() => <DrawerView {...waiting.shell} />)
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    expect(waiting.asked).toEqual([`/api/board/agent?id=${ID}&part=turns`])
+    first.dispose()
+    const answered = harness('turns')
+    const second = mount(() => <DrawerView {...answered.shell} />)
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    expect(answered.asked).toEqual([`/api/board/agent?id=${ID}&part=turns`, `/api/board/agent?id=${ID}&part=header`,
+      `/api/board/agent?id=${ID}&part=counts`])
+    second.dispose()
+  })
+
   it('shows the session span from its own first and last activity, with the total, and no process exit time', async () => {
     const { shell } = harness('flow')
     const { host, dispose } = mount(() => <DrawerView {...shell} />)
@@ -120,15 +136,16 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
     const { shell, acquired, setTab } = harness('flow', 0, true, 'ended')
     const { dispose } = mount(() => <DrawerView {...shell} />)
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
-    // The first reads of the session, its header and the numbers of its tabs, cannot know its status yet.
-    expect(acquired).toEqual([false, false])
+    // The first read of the session, its header, cannot know its status yet; the numbers of the tabs are read after
+    // it, as ended.
+    expect(acquired).toEqual([false, true])
     // Flow to Overview: the header read lets the detail go and the tab's read takes it. For that moment no read
     // holds the session, and the tab's read must still be settled, or the whole session is read again.
     setTab('overview')
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
     setTab('flow')
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
-    expect(acquired.slice(2).every(Boolean)).toBe(true)
+    expect(acquired.slice(1).every(Boolean)).toBe(true)
     expect(acquired.length).toBeGreaterThan(2)
     dispose()
   })
