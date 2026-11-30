@@ -4,6 +4,7 @@
   "title": "DetailSessions",
   "type": "object",
   "properties": {
+    "generated_at": {"type": "number", "description": "When the fleet or node answer was read (epoch seconds); a reused answer is older than the request."},
     "total": {"type": "integer"},
     "unfiltered": {"type": "integer"},
     "node_scope": {"$ref": "node-scope.schema.json"},

@@ -6,10 +6,11 @@ import { detailPath, detailRead, scopeConfirmed } from '../data'
 import { keyedRows } from '../kinds/model'
 import { RowTable } from '../kinds/Rows'
 import { States } from '../kinds/States'
+import { Freshness } from '../../ui/PanelState'
 import type { FieldRef, PanelProps, Read } from '../types'
 import { field, stamp } from './aFields'
 import {
-  clearAll, emptyReason, FIND_EVENT, finderChips, finderRequest, finderToParams, NAME_LABELS, parseFinder, RANGE_LABELS, rowState,
+  clearAll, emptyReason, FIND_EVENT, finderChips, finderRequest, finderToParams, NAME_LABELS, parseFinder, RANGE_LABELS, readAtOf, rowState,
   SORT_COLUMNS, SORT_LABELS, sortByColumn, STATUS_LABELS, summaryItems,
   type FinderRange, type FinderSort, type FinderState, type FinderStatus, type NameSource,
 } from './sessionFinder'
@@ -67,6 +68,7 @@ export default function Sessions(props: PanelProps) {
   const [extra, setExtra] = createSignal<{ key: string; rows: DetailSessions['rows']; total: number | undefined }>()
   const valid = (data: DetailSessions | undefined) => data && scopeConfirmed(ctx, data.node_scope) ? data : undefined
   const initial = () => valid(first()?.data)
+  const readAt = () => readAtOf(initial()?.generated_at, Date.now() / 1000)
   const appended = () => extra()?.key === key() ? extra() : undefined
   createEffect(() => key(), () => { setMore(undefined); setExtra(undefined) })
   createEffect(() => ({ active: request(), page: valid(next()?.data), status: next()?.status }), ({ active, page, status }) => {
@@ -223,6 +225,8 @@ export default function Sessions(props: PanelProps) {
         Showing {loaded().length.toLocaleString()} of {counted(total())} sessions · sorted by {SORT_LABELS[state().sort].toLowerCase()},
         {' '}{state().order === 'desc' ? 'descending' : 'ascending'}
         {state().sort === 'last_activity' && state().order === 'desc' ? ' (running first)' : ''}
+        {/* A fleet answer is reused while fresh and stands in, older, while it is read again: say when it was read. */}
+        <Show when={readAt()}>{at => <> · read <Freshness updatedAt={at()} /></>}</Show>
       </p>
       <Show when={rows().length}>
         <RowTable panel={props} rows={rows()} columns={columns()}

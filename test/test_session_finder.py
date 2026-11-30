@@ -394,3 +394,59 @@ def test_the_view_uses_no_bare_kql_keyword_as_a_name():
     text = kusto_reader._query("sessions.search")
     code = re.sub(r"@?'(?:[^'\\]|\\.)*'|@?\"(?:[^\"\\]|\\.)*\"|//[^\n]*", " ", text).replace("nulls last", " ").replace("kind=", " ")
     assert not re.findall(r"(?<![\w\[])(?:title|last|first|kind|cycles)(?![\w\]])", code)
+
+
+class TestFinderAnswerReuse:
+    """The fleet finder read every session's totals for each page: 13 s on a small cluster, and its query slowed
+    whatever the page read beside it (a drawer tab of 2.2 s took 17.6 s). As the board does, an answer is reused while
+    fresh, and an older one is returned at once while one read in the background refreshes it."""
+
+    def _setup(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from aictl.dashboard import scoped_history
+        from aictl.dashboard.session_record import SessionQuery
+
+        monkeypatch.setattr(scoped_history, "_finder_answers", {})
+        monkeypatch.setattr(scoped_history, "_finder_reads", {})
+        clock = [1000.0]
+        reads = []
+        started = []
+
+        def read():
+            reads.append(len(reads) + 1)
+            return {"rows": [], "total": len(reads)}
+
+        def background(refresh, pending):
+            # The refresh runs when the test says, as a thread would after the answer was returned.
+            started.append(lambda: refresh(pending))
+
+        history = SimpleNamespace(reader=object(), node=None, qualified=True)
+        query = SessionQuery(q="", tools=None, since=None, until=None, limit=50, offset=0)
+
+        def ask(now=2000.0):
+            return scoped_history.reused_search(history, query, now, read, clock=lambda: clock[0], background=background)
+
+        return ask, reads, clock, started
+
+    def test_a_fresh_answer_is_reused_and_says_when_it_was_read(self, monkeypatch):
+        ask, reads, clock, _started = self._setup(monkeypatch)
+        first = ask(now=2000.0)
+        clock[0] += 30
+        assert ask(now=2030.0) is first
+        assert reads == [1] and first["generated_at"] == 2000.0
+
+    def test_an_older_answer_stands_in_while_one_read_refreshes_it(self, monkeypatch):
+        ask, reads, clock, started = self._setup(monkeypatch)
+        ask()
+        clock[0] += 120
+        assert ask(now=2120.0)["total"] == 1 and reads == [1]  # returned at once
+        assert ask(now=2121.0)["total"] == 1 and len(started) == 1  # one refresh, however many ask meanwhile
+        started[0]()
+        assert ask(now=2122.0) == {"rows": [], "total": 2, "generated_at": 2120.0}
+
+    def test_an_answer_too_old_to_stand_in_is_read_again_before_answering(self, monkeypatch):
+        ask, reads, clock, started = self._setup(monkeypatch)
+        ask()
+        clock[0] += 601
+        assert ask(now=2601.0)["total"] == 2 and reads == [1, 2] and not started

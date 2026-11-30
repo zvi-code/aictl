@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 48be1150a8c9b3365c4183059785faf0199c00f4d2d4c860bdae73a4d79240ab
+// Schema digest: 6299e812536f92f4a7a423b2ead6214255430600a774b500b2fb320016d8c212
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -2088,6 +2088,7 @@ export type DetailSessionTeam = {
 };
 
 export type DetailSessions = {
+  generated_at?: number;
   total: number;
   unfiltered: number;
   node_scope?: NodeScope;

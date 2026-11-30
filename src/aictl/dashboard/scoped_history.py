@@ -5,6 +5,7 @@ import logging
 import math
 import threading
 import time
+from concurrent.futures import Future
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -78,6 +79,60 @@ def _reported_machine(history, tools, now):
 # The store of a node history request. One object keeps the flows built for these requests,
 # keyed by reader and node, so the windows of a long flow do not read the session again.
 _REPORTED = SimpleNamespace(_reported_history=True, capture="full", _keeps_text=lambda: True)
+
+
+# The session finder reads every session's totals: 13 s on a small cluster for one page. As the board does
+# (history_board), an answer is reused while fresh, and an older one is returned at once while one read in the
+# background refreshes it; the answer says when it was read. Reads of one page wait for the same read.
+_FINDER_FRESH_S = 45.0
+_FINDER_STALE_S = 600.0
+_FINDER_KEYS = 32
+_finder_lock = threading.Lock()
+_finder_answers: dict[tuple, tuple[float, dict]] = {}
+_finder_reads: dict[tuple, Future] = {}
+
+
+def _in_background(refresh, pending) -> None:
+    threading.Thread(target=refresh, args=(pending,), daemon=True, name="session-finder").start()
+
+
+def reused_search(history, finder, now: float, read, *, clock=time.monotonic, background=_in_background) -> dict:
+    """The finder's answer for *finder*: reused while fresh, else read (in the background when an older answer
+    can stand in)."""
+    key = (history.reader, history.node, history.qualified, json.dumps(finder.view_params(), sort_keys=True, default=str))
+
+    def refresh(future: Future) -> None:
+        try:
+            answer = {**read(), "generated_at": now}
+        except BaseException as exc:  # noqa: BLE001 - the waiting reads get the error; a stale answer stays
+            with _finder_lock:
+                _finder_reads.pop(key, None)
+            future.set_exception(exc)
+            return
+        with _finder_lock:
+            _finder_answers.pop(key, None)
+            _finder_answers[key] = (clock(), answer)
+            while len(_finder_answers) > _FINDER_KEYS:
+                _finder_answers.pop(next(iter(_finder_answers)))
+            _finder_reads.pop(key, None)
+        future.set_result(answer)
+
+    with _finder_lock:
+        hit = _finder_answers.get(key)
+        age = clock() - hit[0] if hit else None
+        if hit and age < _FINDER_FRESH_S:
+            return hit[1]
+        pending = _finder_reads.get(key)
+        start = pending is None
+        if start:
+            pending = _finder_reads[key] = Future()
+    if hit and age < _FINDER_STALE_S:
+        if start:
+            background(refresh, pending)
+        return hit[1]
+    if start:
+        refresh(pending)
+    return pending.result()
 
 
 def route(db, scope, path, query, params, now, *, reader=None):
@@ -210,7 +265,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 finder = finder_query({**params, "limit": [str(integer("limit", 50, 200) or 1)]}, max_limit=200)
             except ValueError as exc:
                 raise ScopeError(str(exc)) from exc
-            return result(200, _reader_search(None, history, finder, now=now))
+            return result(200, reused_search(history, finder, now, lambda: _reader_search(None, history, finder, now=now)))
         if endpoint == "prompt":
             node, raw = parse_identity(one("session_id"), scope)
             ts = number("ts")

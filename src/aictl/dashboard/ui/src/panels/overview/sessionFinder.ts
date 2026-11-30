@@ -240,3 +240,11 @@ export function summaryItems(facets: FinderPage['facets'] | undefined): { status
     { status: 'not_imported', label: 'not imported yet', count: facets?.not_imported },
   ] as { status: FinderStatus; label: string; count?: number }[]).flatMap(item => typeof item.count === 'number' ? [{ ...item, count: item.count }] : [])
 }
+
+/** How long the server reuses a finder answer as fresh (scoped_history._FINDER_FRESH_S). */
+export const FINDER_FRESH_S = 45
+
+/** When the finder's answer was read, if it is older than the server keeps an answer fresh: the panel says so. */
+export function readAtOf(generatedAt: number | undefined, now: number): number | undefined {
+  return generatedAt != null && now - generatedAt > FINDER_FRESH_S ? generatedAt : undefined
+}
