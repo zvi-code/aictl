@@ -4,6 +4,7 @@ import type { DetailAgent } from '../../src/data/contract.gen'
 import type { TabProps } from '../../src/drawer/shared'
 import Turns from '../../src/drawer/tabs/Turns'
 import { numberedTurns } from '../../src/drawer/turnModel'
+import { wallTimes } from '../../src/drawer/turnTimeModel'
 import type { DrawerProps } from '../../src/shell/drawerTypes'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
 
@@ -29,15 +30,16 @@ describe('DRW-TN-01 · The Turns tab', () => {
     expect(numberedTurns(null, 3)).toBeUndefined()
   })
 
-  it('shows the turn number, the time to the second, the reply time as a duration and the subagent calls', () => {
+  it('shows the turn number, the time to the second, the summed model time as a duration and the subagent model calls', () => {
     const { host, dispose } = mount(() => <Turns {...props(detail)} />)
-    expect(heads(host).slice(0, 7)).toEqual(['Turn', 'Time', 'Prompt', 'Model', 'Reply time', 'Subagent calls', 'Tool calls'])
+    expect(heads(host).slice(0, 8)).toEqual(['Turn', 'Time', 'Prompt', 'Model', 'Wall time', 'Model time, summed across agents',
+      'Subagent model calls', 'Tool calls'])
     const rows = bodyRows(host).map(cells)
     expect(rows[0].slice(0, 2)[0]).toBe('7')
     expect(rows[0][1]).toMatch(/:40$/)
-    expect(rows[0].slice(3, 6)).toEqual(['gemini-4-argon', '41 min', '155'])
+    expect(rows[0].slice(3, 7)).toEqual(['gemini-4-argon', 'n/aNot available from this source', '41 min', '155'])
     expect(rows[1].at(-1)).toBe('n/aNot available from this source')
-    expect(rows[1][4]).toBe('n/aNot available from this source')
+    expect(rows[1][5]).toBe('n/aNot available from this source')
     expect(rows[0].at(-1)).toBe('$8.74')
     dispose()
   })
@@ -47,6 +49,36 @@ describe('DRW-TN-01 · The Turns tab', () => {
     const first = bodyRows(host)[0]
     expect(first.querySelector('td[data-col="text"]')?.getAttribute('title')).toBe(long)
     expect(first.querySelector('td[data-col="model"]')?.getAttribute('title')).toBe('gemini-4-argon')
+    dispose()
+  })
+})
+
+// A Copilot CLI session of 16 h: the turn's model requests, of the main agent and its subagents, add up to 2 d 5 h.
+describe('DRW-TN-02 · A turn takes its wall time', () => {
+  const day = turn({ ts: base, reply_ms: (2 * 24 + 5) * 3600_000, subagent_calls: 11418 })
+  const session = { agent: { id: 's', msgs: { user: 1 }, started_at: base, ended_at: base + 16 * 3600 }, turns: [day] } as unknown as DetailAgent
+
+  it('measures each turn to the next prompt, and the newest to the end of the session', () => {
+    expect([...wallTimes([{ ts: 50 }, { ts: 20 }, { ts: 10 }], 80)]).toEqual([[10, 10_000], [20, 30_000], [50, 30_000]])
+    expect([...wallTimes([{ ts: 50 }], null)]).toEqual([])
+  })
+
+  it('shows 16 h of wall time, and labels the summed model time and the subagent model calls as such', () => {
+    const { host, dispose } = mount(() => <Turns {...props(session)} />)
+    const row = bodyRows(host)[0]
+    expect(row.querySelector('td[data-col="wall_ms"]')?.textContent).toBe('16 h')
+    expect(row.querySelector('td[data-col="wall_ms"]')?.getAttribute('title')).toMatch(/to the end of the session$/)
+    expect(heads(host)).toContain('Model time, summed across agents')
+    expect(heads(host)).not.toContain('Reply time')
+    expect(heads(host)).not.toContain('Subagent calls')
+    dispose()
+  })
+
+  it('gives the token parts a legend with their totals', () => {
+    const { host, dispose } = mount(() => <Turns {...props(detail)} />)
+    const chart = host.querySelector('[data-chart="turn-tokens"]')!
+    expect(chart.querySelector('[aria-label$="legend"]')?.textContent).toBe('Input 9.7 kOutput 1.2 kCache read 285 kCache write 0')
+    expect(Array.from(chart.querySelectorAll('li[data-row] button[data-open]')).map(button => button.textContent)).toEqual(['Turn 7', 'Turn 6'])
     dispose()
   })
 })
