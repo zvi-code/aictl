@@ -140,6 +140,9 @@ DETAIL_PARTS: dict[str, frozenset[str]] = {
     # The memory and instruction file changes alone: Flow and Turns mark the step and turn that made each.
     "memory": frozenset({"memory_changes"}),
     "record": frozenset({"record", "files", "git"}),
+    "otel": frozenset({"otel", "sources"}),
+    # Flow's side pane of what the session loaded: instruction files, tools, skills, models and MCP servers.
+    "loaded": frozenset({"agent", "by_model", "context", "otel", "record", "skills", "tool_totals"}),
     "integrations": frozenset({"by_model", "resources", "tool_totals", "record"}),
     "processes": frozenset({"agent", "process", "resources"}),
     "team": frozenset({"agent", "sources", "subagents"}),

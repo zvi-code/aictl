@@ -12,7 +12,7 @@ import styles from './flowContext.module.css'
 
 export type FlowContextPaneProps = {
   shell: DrawerProps
-  /** The drawer's agent id. The session detail is read by it: the same read as the drawer header's, so no new request. */
+  /** The drawer's agent id: the pane reads its own part of the session detail (session_details.DETAIL_PARTS 'loaded'). */
   agentId: string
   /** The stored session id, for the MCP usage read the Integrations tab makes. */
   session?: string
@@ -84,7 +84,7 @@ export function FlowContextPane(props: FlowContextPaneProps) {
   // The MCP read starts the first time the pane is open, and then stays, so a toggle reads nothing again.
   const [wanted, want] = createSignal(untrack(open))
   const toggle = () => { const next = !open(); setOpen(next); keepOpen(next); if (next) want(true) }
-  const detail = ctx.detail<DetailAgent>(createMemo(() => props.ready ? path(ctx, '/api/board/agent', { id: props.agentId }) : undefined))
+  const detail = ctx.detail<DetailAgent>(createMemo(() => props.ready ? path(ctx, '/api/board/agent', { id: props.agentId, part: 'loaded' }) : undefined))
   const mcp = ctx.detail<McpRead>(createMemo(() => {
     const session_id = props.session
     if (!props.ready || !wanted() || !session_id) return undefined

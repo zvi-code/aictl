@@ -54,6 +54,7 @@ const pending = () => <PanelState state="loading" />
 export const DETAIL_PART: Partial<Record<typeof items[number][0], string>> = {
   context: 'context', overview: 'overview', instructions: 'record', turns: 'turns', tools: 'tools', errors: 'errors',
   changes: 'changes', artifacts: 'record', commits: 'record', team: 'team', procs: 'processes', integrations: 'integrations',
+  otel: 'otel',
 }
 
 function detailCounts(data: DetailAgent): Partial<Record<typeof items[number][0], number>> {

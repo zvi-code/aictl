@@ -2009,6 +2009,23 @@ class TestDetailParts:
                 continue
             assert value == whole[name], name
 
+    def test_every_part_the_dashboard_asks_for_exists(self):
+        # A part the UI names and the server lacks is a 400; a tab with no part read nothing (the OTel tab).
+        import re
+        from pathlib import Path
+
+        ui = Path(session_details.__file__).parent / "ui" / "src"
+        asked = set()
+        for path in ui.rglob("*.ts*"):
+            code = path.read_text(encoding="utf-8")
+            # The parts of the agent detail route; other routes take a part of their own.
+            asked |= set(re.findall(r"/api/board/agent', \{[^}]*\bpart: '(\w+)'", code))
+            asked |= set(re.findall(r"agentPath\(props, '', \{[^}]*\bpart: '(\w+)'", code))
+            if block := re.search(r"export const DETAIL_PART[^=]*= \{([^}]*)\}", code):
+                asked |= set(re.findall(r"\w+: '(\w+)'", block.group(1)))
+        assert {"header", "counts", "memory", "otel", "loaded"} <= asked
+        assert asked <= set(session_details.DETAIL_PARTS), sorted(asked - set(session_details.DETAIL_PARTS))
+
     def test_a_tab_without_board_fields_reads_none_of_the_board(self, db, monkeypatch):
         given: list[str] = []
         read_ahead = session_details.read_ahead

@@ -175,15 +175,15 @@ describe('FCP-03 · the pane keeps the flow in place', () => {
     // Before the detail is read, the loaded steps give the counts.
     expect(names(host, 'tools')).toEqual(['Bash'])
     setReady(true); flush()
-    expect(asked).toEqual(['/api/board/agent?id=sess-1'])
+    expect(asked).toEqual(['/api/board/agent?id=sess-1&part=loaded'])
     toggle(host).click(); flush()
-    expect(asked).toEqual(['/api/board/agent?id=sess-1', '/api/session-mcp-usage?session_id=sess-1'])
+    expect(asked).toEqual(['/api/board/agent?id=sess-1&part=loaded', '/api/session-mcp-usage?session_id=sess-1'])
     dispose()
   })
 
   it('reads the fleet MCP records in All nodes scope', () => {
     const { asked, dispose } = stubParent({ scope: 'fleet' })
-    expect(asked).toContain('/api/board/agent?id=sess-1&scope=fleet')
+    expect(asked).toContain('/api/board/agent?id=sess-1&part=loaded&scope=fleet')
     expect(asked).toContain('/api/board/session/records?session_id=sess-1&part=mcp&scope=fleet')
     dispose()
   })
