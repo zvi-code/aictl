@@ -116,7 +116,8 @@ export default function Flow(props: TabProps) {
   const totalsLabel = () => `${agentScope() ? 'Subagent totals' : 'Session totals'}${pages.complete() ? '' : ' of the events read so far'}`
   const model = createMemo(() => {
     const totals = summary()
-    return flowModel(pages.events(), totals && { total_turns: totals.total_turns, omitted_events: pages.more() ? Math.max(1, pages.unloaded()) : 0 })
+    return flowModel(pages.events(), totals && { total_turns: totals.total_turns, omitted_events: pages.more() ? Math.max(1, pages.unloaded()) : 0,
+      session_turns: pages.summary()?.session_turns ?? totals.session_turns })
   })
   const steps = createMemo(() => stepsOf(model().events))
   // In a subagent's own flow every step is the subagent's: no span to draw.

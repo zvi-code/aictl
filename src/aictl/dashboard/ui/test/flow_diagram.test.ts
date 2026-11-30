@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import {
-  arrowSide, callsText, diagramOf, edgeSpan, emptyLanePrefs, hiddenNodes, hideLane, laneColumns, lanesOf, laneText, laneToolsText, LANE_ORDER,
+  arrowSide, callsText, diagramOf, keepModelNames, edgeSpan, emptyLanePrefs, hiddenNodes, hideLane, laneColumns, lanesOf, laneText, laneToolsText, LANE_ORDER,
   LANE_PREFS_KEY, LANE_WEIGHT, MODEL_WEIGHT, modelShort, readLanePrefs, resizeLane, roomFrom, shownLanes, writeLanePrefs,
 } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
@@ -257,3 +257,32 @@ describe('DRW-FL-22 · The reader resizes and hides lanes, kept per browser', ()
     expect(readLanePrefs(undefined)).toEqual(emptyLanePrefs())
   })
 })
+
+describe('DRW-FL-22 · What the reader still sees when a lane is hidden or a count failed', () => {
+  it('moves a model name off an arrow into a hidden lane, to the next drawn arrow or the box that acted', () => {
+    const drawn = { nodes: [{ lane: 'model' as const, role: 'actor' as const, text: '', calls: 1, failed: false },
+      { lane: 'run' as const, role: 'target' as const, text: 'git', calls: 1, failed: false },
+      { lane: 'read' as const, role: 'target' as const, text: 'view a.md', calls: 1, failed: false }],
+    edges: [{ from: 'model' as const, to: 'run' as const, model: 'claude-sonnet-5-5' }, { from: 'model' as const, to: 'read' as const }] }
+    // Commands hidden: the name goes to the arrow into Read.
+    expect(keepModelNames(drawn, ['model', 'read']).edges).toEqual([{ from: 'model', to: 'run' }, { from: 'model', to: 'read', model: 'claude-sonnet-5-5' }])
+    // Both called lanes hidden: the name goes to the model's own box.
+    const alone = keepModelNames(drawn, ['model'])
+    expect(alone.nodes[0].model).toBe('claude-sonnet-5-5')
+    expect(alone.edges.every(edge => !edge.model)).toBe(true)
+    // Nothing hidden: the drawing is the same object.
+    expect(keepModelNames(drawn, ['model', 'run', 'read'])).toBe(drawn)
+  })
+
+  it('groups turns but gives them no number when the server could not count the turns before the loaded ones', () => {
+    const events = [event('user_message', 1, { step: 1, message: 'a' }), event('api_call', 2, { step: 2, model: 'm' }),
+      event('user_message', 3, { step: 3, message: 'b' })]
+    const unknown = flowModel(events, { total_turns: 2, omitted_events: 5, session_turns: null }).events
+    expect(unknown.filter(e => e.type === 'user_message').map(e => [e._turnIndex, e._turnUnknown])).toEqual([[1, true], [2, true]])
+    // With a session count, or with numbers from the server, nothing is marked unknown.
+    expect(flowModel(events, { total_turns: 2, omitted_events: 5, session_turns: 9 }).events.some(e => e._turnUnknown)).toBe(false)
+    const numbered = events.map((e, i) => ({ ...e, turn_index: i < 2 ? 8 : 9 }))
+    expect(flowModel(numbered, { total_turns: 2, omitted_events: 5, session_turns: null }).events.some(e => e._turnUnknown)).toBe(false)
+  })
+})
+

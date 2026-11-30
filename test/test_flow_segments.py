@@ -286,3 +286,52 @@ def test_windows_of_one_flow_number_its_events_once(monkeypatch):
     session.turn(T + 5000, calls=2)  # the session changed: numbered again, with the new turn
     _, grown = flow_projection.agent_flow(db, SID, now=T + 10_000)
     assert len(made) == 2 and grown["turns"][-1]["ts"] > T + 5000
+
+
+def test_a_failed_count_leaves_the_flow_readable_without_turn_numbers(monkeypatch, caplog):
+    # The count of what lies before the loaded events ran beside the page read and re-raised its failure:
+    # a timed-out count made the whole flow fail to open. The flow opens; its turns carry no number.
+    session = Session(turns=20)
+    db = session.store()
+
+    def failing(params):
+        session.reads.append(("sequence.flow_counts", dict(params)))
+        raise TimeoutError("count timed out")
+
+    monkeypatch.setattr(session, "counts", failing)
+    db = session.store()
+    status, newest = flow_projection.agent_flow(db, SID, now=T + 10_000, limit=7)
+    assert status == 200 and newest["turns"]
+    assert all("turn_index" not in e for e in newest["turns"])
+    assert newest["summary"]["session_turns"] is None
+    assert "Flow counts of a session failed" in caplog.text
+    # Load all still reads the whole session, in one part, and numbers it from its start.
+    status, whole = flow_projection.agent_flow(db, SID, now=T + 10_000, offset=-10_000, limit=5000, load_all=True)
+    assert status == 200 and whole["summary"]["complete"]
+    assert [e["turn_index"] for e in whole["turns"] if e["type"] == "user_message"] == list(range(1, 21))
+
+
+def test_the_shapes_of_a_flow_are_kept_under_its_lock():
+    # Requests of one flow (the live stream, polls, older windows) share its shapes: a dict changed by one
+    # thread while another evicted from it raised "dictionary changed size during iteration".
+    import threading
+
+    class Watched:
+        def __init__(self):
+            self.inner, self.held = threading.Lock(), 0
+
+        def __enter__(self):
+            self.inner.acquire()
+            self.held += 1
+
+        def __exit__(self, *exc):
+            self.inner.release()
+
+    lock, shaped = Watched(), {}
+    meta = {"shaped": shaped, "version": 1, "shaped_lock": lock, "epoch": "e", "prior": None, "older": False, "anchor": 0.0}
+    for index in range(flow_projection._SHAPED_ENTRIES + 2):
+        assert flow_projection._shaped(meta, ("k", index), lambda index=index: (index,)) == (index,)
+    assert len(shaped) == flow_projection._SHAPED_ENTRIES
+    assert lock.held == 2 * (flow_projection._SHAPED_ENTRIES + 2)  # every look-up and every insert under the lock
+    assert flow_projection._shaped(meta, ("k", 7), lambda: ("again",)) == (7,)  # a kept shape is not made again
+

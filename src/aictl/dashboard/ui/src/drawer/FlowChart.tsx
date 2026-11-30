@@ -241,10 +241,10 @@ function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProp
     {lanes => <DiagramLine item={props.item} chart={props.chart} lanes={lanes()} />}</Show>}>{facts =>
     <button type="button" class={styles.turnRow} data-step-row data-turn-row data-kind="prompt"
       aria-pressed={props.chart.selected === step().id ? 'true' : 'false'}
-      aria-label={`Turn ${facts().turn} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}. ${turnText(facts())}`}
+      aria-label={`Turn ${facts().turn ?? '(number not known)'} at ${clockTime(step().start)}, step ${step().n ?? ''}: ${stepTitle(step())}. ${turnText(facts())}`}
       {...props.chart.hover.bind(() => <StepPreview step={step()} />)} onClick={() => props.chart.select(step().id)}>
       <time class={styles.clock}>{clockTime(step().ts)}</time>
-      <strong class={styles.turnNo}>Turn {facts().turn}</strong>
+      <strong class={styles.turnNo} title={facts().turn == null ? 'The turns before the loaded ones could not be counted: Load all numbers them' : undefined}>Turn {facts().turn ?? '–'}</strong>
       {/* Two lines of the prompt; the whole text on hover, and a click opens the step panel with all of it. */}
       <span class={styles.turnPrompt} data-turn-prompt title={step().lead.redacted ? stepTitle(step()) : step().lead.message || step().lead.preview || stepTitle(step())}>{turnPrompt(step())}</span>
       <span class={styles.turnFacts} title={`What this turn did, counted over the loaded steps from this prompt to the next.${facts().context != null

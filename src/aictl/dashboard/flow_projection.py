@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import logging
 import threading
 import time
 import uuid
@@ -24,6 +25,8 @@ from .projections.history import (
     text_floor,
 )
 from .session_details import _median
+
+log = logging.getLogger(__name__)
 
 MAX_FLOW_EVENTS = 10_000
 
@@ -771,7 +774,7 @@ def _session_flow(db: Any, agent_id: str, since: float, until: float,
             prior = _NONE_BEFORE if not cache.older and since <= 0 else cache.prior
             meta.update(anchor=cache.anchor if cache.anchor is not None else since, older=cache.older,
                         epoch=cache.epoch, lo=cache.segments[0].lo if cache.segments else since,
-                        prior=prior, version=cache.version, shaped=cache.shaped)
+                        prior=prior, version=cache.version, shaped=cache.shaped, shaped_lock=cache.lock)
         return cache.built[1]
 
 
@@ -822,11 +825,17 @@ _NONE_BEFORE = {"turns": 0, "requests": 0}
 
 def _flow_counts(history: HistoryScope, sid: str, lo: float, hi: float, *, cut: bool) -> tuple[dict | None, list]:
     """The turns and requests of the session before ``lo`` ({turns, requests}, None when the view does not
-    state them) and, with ``cut``, the times that cut ``[lo, hi)`` into parts of about FLOW_CHUNK_ROWS records."""
+    state them) and, with ``cut``, the times that cut ``[lo, hi)`` into parts of about FLOW_CHUNK_ROWS records.
+
+    A failed count is not a failed flow: the flow is read without session-wide numbers (None) and in one part."""
     if lo <= 0 and not cut:
         return _NONE_BEFORE, []
-    row = history.read("sequence.flow_counts", sid=sid, since=lo, until=hi, limit=1,
-                       **({"chunk_rows": FLOW_CHUNK_ROWS} if cut else {}))[0]
+    try:
+        row = history.read("sequence.flow_counts", sid=sid, since=lo, until=hi, limit=1,
+                           **({"chunk_rows": FLOW_CHUNK_ROWS} if cut else {}))[0]
+    except Exception as exc:  # noqa: BLE001 - the flow itself does not depend on the count
+        log.warning("Flow counts of a session failed; its turns are shown without numbers: %s: %s", type(exc).__name__, exc)
+        return None, []
     known = row.get("turns") is not None and row.get("requests") is not None
     return ({"turns": int(row["turns"]), "requests": int(row["requests"])} if known else None), list(row.get("cuts") or [])
 
@@ -1140,16 +1149,20 @@ def _shaped(meta: dict, key: tuple, make: Callable[[], tuple]) -> tuple:
     """``make()`` once per version of a flow and request shape: every window of one flow, and the polls of a
     flow that did not change, slice what was numbered and filtered for the first. The result is shared and
     never changed after it is made. A flow read whole for each request (no version) makes it every time."""
-    shaped, version = meta.get("shaped"), meta.get("version")
-    if shaped is None or version is None:
+    shaped, version, lock = meta.get("shaped"), meta.get("version"), meta.get("shaped_lock")
+    if shaped is None or version is None or lock is None:
         return make()
     full = (version, meta.get("epoch"), _frozen(meta.get("prior")), bool(meta.get("older")), meta.get("anchor"), *key)
-    found = shaped.get(full)
+    # The dict is the flow's, shared by every request of it (the live stream, polls, older windows): read and
+    # change it under the flow's lock; ``make`` runs outside it, so a slow shape does not hold the other requests.
+    with lock:
+        found = shaped.get(full)
     if found is None:
         found = make()
-        while len(shaped) >= _SHAPED_ENTRIES:
-            shaped.pop(next(iter(shaped)), None)
-        shaped[full] = found
+        with lock:
+            while len(shaped) >= _SHAPED_ENTRIES:
+                shaped.pop(next(iter(shaped)), None)
+            found = shaped.setdefault(full, found)
     return found
 
 

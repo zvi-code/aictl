@@ -151,14 +151,15 @@ export function workTotals(steps: readonly Step[]): WorkTotal[] {
 }
 
 /** A turn on the map: from its prompt to the next prompt. */
-export interface MapTurn { step: string; turn: number; x: number; w: number; text: string; ts: number }
+/** `turn`: the number from the session's start; null when the server could not count the turns before the loaded ones. */
+export interface MapTurn { step: string; turn: number | null; x: number; w: number; text: string; ts: number }
 
 export function turnsOf(steps: readonly Step[], axis: Axis, scopeAgent = ''): MapTurn[] {
   const prompts = steps.filter(step => step.kind === 'prompt' && (step.agent || '') === scopeAgent)
   return prompts.map((step, index) => {
     const x = axis.x(step.ts)
     const end = index + 1 < prompts.length ? axis.x(prompts[index + 1].ts) : 1
-    return { step: step.id, turn: step.lead._turnIndex || index + 1, x, w: Math.max(0, end - x), text: promptLine(step.lead), ts: step.ts }
+    return { step: step.id, turn: step.lead._turnUnknown ? null : step.lead._turnIndex || index + 1, x, w: Math.max(0, end - x), text: promptLine(step.lead), ts: step.ts }
   })
 }
 

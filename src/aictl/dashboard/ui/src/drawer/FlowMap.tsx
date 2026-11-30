@@ -118,9 +118,9 @@ export function FlowMap(props: {
           <div class={styles.lane} data-lane="turns">
             <For each={turns()}>{turn =>
               <button type="button" class={styles.mapTurn} data-map-turn style={{ 'inset-inline-start': pct(turn.x), 'inline-size': pct(turn.w) }}
-                title={`Turn ${turn.turn} · ${time(turn.ts)}\n${turn.text}\nClick: go to this prompt`}
-                aria-label={`Turn ${turn.turn} at ${time(turn.ts)}: ${turn.text}`} onClick={() => props.pick(turn.step)}>
-                <strong>{turn.turn}</strong><span>{turn.text}</span></button>
+                title={`Turn ${turn.turn ?? '(number not known)'} · ${time(turn.ts)}\n${turn.text}\nClick: go to this prompt`}
+                aria-label={`Turn ${turn.turn ?? '(number not known)'} at ${time(turn.ts)}: ${turn.text}`} onClick={() => props.pick(turn.step)}>
+                <strong>{turn.turn ?? '–'}</strong><span>{turn.text}</span></button>
             }</For>
           </div>
         </Show>

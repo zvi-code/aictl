@@ -405,7 +405,8 @@ export function segmentTitle(segment: Segment, fmt: { ms: (ms: number) => string
 
 /** What one turn did, for the row of its prompt: counted over the loaded steps from the prompt to the next prompt. */
 export interface TurnFacts {
-  turn: number; seconds: number; requests: number; tools: number; skills: number; failed: number; cost?: number
+  /** The turn's number from the session's start; null when the server could not count the turns before the loaded ones. */
+  turn: number | null; seconds: number; requests: number; tools: number; skills: number; failed: number; cost?: number
   /** The largest context of a request of the agent in view in this turn (a subagent's context is its own). */
   context?: number
 }
@@ -417,7 +418,7 @@ export function turnFacts(steps: readonly Step[], scopeAgent = ''): Map<string, 
   for (const step of steps) {
     if (step.kind === 'prompt' && (step.agent || '') === scopeAgent) {
       number = step.lead._turnIndex || number + 1
-      current = { turn: number, seconds: 0, requests: 0, tools: 0, skills: 0, failed: 0 }
+      current = { turn: step.lead._turnUnknown ? null : number, seconds: 0, requests: 0, tools: 0, skills: 0, failed: 0 }
       started = step.ts
       facts.set(step.id, current)
       continue

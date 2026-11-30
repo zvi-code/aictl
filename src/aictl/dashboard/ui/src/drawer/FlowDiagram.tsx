@@ -4,7 +4,7 @@ import { Icon } from '../ui/Icon'
 import { Menu } from '../ui/Menu'
 import { barLength, barShare, timingOf, type Scales } from './chartModel'
 import {
-  arrowSide, diagramOf, edgeSpan, hiddenNodes, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort, roomFrom,
+  arrowSide, diagramOf, edgeSpan, hiddenNodes, keepModelNames, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort, roomFrom,
   type DiagramNode, type LaneId, type Lanes,
 } from './diagramModel'
 import type { Step } from './flowSteps'
@@ -161,7 +161,7 @@ const hiddenText = (node: DiagramNode) => `${laneText[node.lane].name}: ${[node.
  * it called (the model named on it where it changes), then how long the step took.
  */
 export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: string; scales: Scales }) {
-  const drawn = createMemo(() => diagramOf(props.step, props.scopeAgent))
+  const drawn = createMemo(() => keepModelNames(diagramOf(props.step, props.scopeAgent), props.lanes.ids))
   const span = createMemo(() => edgeSpan(drawn().edges, props.lanes))
   const took = createMemo(() => timingOf(props.step).span)
   const hidden = createMemo(() => hiddenNodes(drawn(), props.lanes))

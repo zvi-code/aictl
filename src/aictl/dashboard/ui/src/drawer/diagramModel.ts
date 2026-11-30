@@ -319,3 +319,24 @@ export const hideLane = (prefs: LanePrefs, lane: LaneId, hide = true): LanePrefs
 export function hiddenNodes(drawn: StepDiagram, lanes: Lanes) {
   return drawn.nodes.filter(node => !lanes.ids.includes(node.lane) && (node.text || node.ms != null || node.context))
 }
+
+/**
+ * A step's drawing with its model names where the reader sees them: a name on an arrow into or out of a hidden lane
+ * moves to the next arrow that is drawn, else to the box of the one that acted, so a model change is never lost.
+ */
+export function keepModelNames(drawn: StepDiagram, shown: readonly LaneId[]): StepDiagram {
+  const drawnEdge = (edge: DiagramEdge) => shown.includes(edge.from) && shown.includes(edge.to)
+  const lost = drawn.edges.filter(edge => edge.model && !drawnEdge(edge)).map(edge => edge.model!)
+  if (!lost.length) return drawn
+  const edges = drawn.edges.map(edge => drawnEdge(edge) || !edge.model ? { ...edge } : { from: edge.from, to: edge.to })
+  const nodes = drawn.nodes.map(node => ({ ...node }))
+  for (const model of lost) {
+    if (edges.some(edge => edge.model === model && drawnEdge(edge))) continue
+    const free = edges.find(edge => drawnEdge(edge) && !edge.model)
+    const actor = nodes.find(node => node.role === 'actor' && shown.includes(node.lane) && !node.model)
+    if (free) free.model = model
+    else if (actor) actor.model = model
+  }
+  return { nodes, edges }
+}
+

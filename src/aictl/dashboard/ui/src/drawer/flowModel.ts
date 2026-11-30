@@ -2,7 +2,8 @@ import type { FlowEvent, FlowSummary } from '../data/contract.gen'
 import { fmtMs, fmtN } from '../design/format'
 
 const tokens = (event: FlowEvent) => (event.tokens?.input ?? 0) + (event.tokens?.output ?? 0)
-export type PlacedEvent = FlowEvent & { _turnIndex: number }
+/** `_turnUnknown`: the server could not number the turns from the session's start; `_turnIndex` only groups them. */
+export type PlacedEvent = FlowEvent & { _turnIndex: number; _turnUnknown?: true }
 
 export type EventKind = 'prompt' | 'model' | 'reply' | 'tool' | 'agent' | 'hook' | 'skill' | 'context' | 'error' | 'other'
 const kinds: Record<string, EventKind> = {
@@ -50,14 +51,17 @@ export function mergeSplitPrompts(events: readonly FlowEvent[]) {
   return merged
 }
 
-export function flowModel(raw: readonly FlowEvent[], summary?: Pick<FlowSummary, 'total_turns' | 'omitted_events'>) {
+export function flowModel(raw: readonly FlowEvent[], summary?: Pick<FlowSummary, 'total_turns' | 'omitted_events'> & Partial<Pick<FlowSummary, 'session_turns'>>) {
   const merged = mergeSplitPrompts(raw)
   const prompts = merged.reduce((count, event) => count + Number(event.type === 'user_message'), 0)
   let turn = Math.max(0, (summary?.total_turns ?? prompts) - prompts)
   if (!turn && merged[0]?.type !== 'user_message' && (summary?.omitted_events ?? 0) > 0) turn = 1
+  // The server numbers turns from the session's start; a flow it could not number (its count failed) has no
+  // turn_index and states no session_turns: the turns are grouped by their order here, but their numbers are not shown.
+  const unknown = summary != null && 'session_turns' in summary && summary.session_turns == null && !merged.some(event => event.turn_index != null)
   const events: PlacedEvent[] = merged.map(event => {
     if (event.type === 'user_message') turn++
-    return { ...event, _turnIndex: event.turn_index ?? turn }
+    return { ...event, _turnIndex: event.turn_index ?? turn, ...unknown ? { _turnUnknown: true as const } : {} }
   })
   return { events, turnGroups: [...new Set(events.map(event => event._turnIndex))].filter(index => index > 0) }
 }
