@@ -60,11 +60,13 @@ export default function Turns(props: TabProps) {
               <button type="button" class={css.prompt} aria-expanded={opened() === row.ts ? 'true' : 'false'} title="Show the whole prompt"
                 onClick={() => setOpen(opened() === row.ts ? undefined : row.ts)}>{row.text || 'Prompt text not retained.'}</button>
               <div class={css.turnBar}>
-                <span class={css.stack} role="img" style={{ 'inline-size': `${Math.max(.5, total() / largest() * 100)}%` }}
-                  aria-label={`${fmtNum(total())} tokens`}>
-                  <For each={TOKEN_PARTS}>{(part, index) => <Show when={row[part.key]}>{value =>
-                    <span style={{ '--swatch': PART_COLOUR[index()], 'inline-size': `${value() / Math.max(1, total()) * 100}%` }}
-                      title={`${part.label}: ${fmtNum(value())} tokens`} />}</Show>}</For>
+                <span>
+                  <span class={css.stack} role="img" style={{ 'inline-size': `${Math.max(.5, total() / largest() * 100)}%` }}
+                    aria-label={`${fmtNum(total())} tokens`}>
+                    <For each={TOKEN_PARTS}>{(part, index) => <Show when={row[part.key]}>{value =>
+                      <span style={{ '--swatch': PART_COLOUR[index()], 'inline-size': `${value() / Math.max(1, total()) * 100}%` }}
+                        title={`${part.label}: ${fmtNum(value())} tokens`} />}</Show>}</For>
+                  </span>
                 </span>
                 <span class={css.value} title={TOKEN_PARTS.map(part => `${part.label} ${row[part.key] == null ? 'not reported' : fmtNum(row[part.key]!)}`).join('\n')}>
                   {fmtN(total())} tokens</span>

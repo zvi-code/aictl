@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DetailAgent } from '../../src/data/contract.gen'
@@ -82,6 +84,18 @@ describe('DRW-TN-02 · A turn takes its wall time', () => {
     expect(legend).toContain('Output1,164')
     expect(legend).toContain('Cache read284,906')
     expect(legend).toContain('Cache write0')
+    dispose()
+  })
+})
+
+// The largest turn's bar took the whole row and pushed its "444.6 M tokens" out of the block. jsdom has no layout,
+// so the rule itself is checked: the bar sits in a track that shrinks, its figure in a column of its own.
+describe('DRW-TN-03 · A turn bar keeps its figure inside the block', () => {
+  it('lays the bar and its figure out as a shrinking track and a column of their own', () => {
+    const css = readFileSync(resolve(__dirname, '../../src/drawer/steer.module.css'), 'utf8')
+    expect(/^\.turnBar \{([^}]*)\}/m.exec(css)?.[1]).toMatch(/grid-template-columns: minmax\(0, 1fr\) auto/)
+    const { host, dispose } = mount(() => <Turns {...props(detail)} />)
+    expect(block(host, 7).querySelector('[role="img"]')?.parentElement?.parentElement?.className).toMatch(/turnBar/)
     dispose()
   })
 })

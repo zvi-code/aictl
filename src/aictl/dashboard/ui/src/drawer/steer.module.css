@@ -90,6 +90,6 @@
 .prompt { composes: focus from "../ui/control.module.css"; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
   padding: 0; border: 0; background: none; color: var(--color-text); font: inherit; font-size: var(--text-sm); text-align: start; cursor: pointer; }
 .prompt[aria-expanded="true"] { display: none; }
-.turnBar { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-xs); }
-.turnBar .stack { flex: none; block-size: .75rem; }
+.turnBar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); font-size: var(--text-xs); }
+.turnBar .stack { block-size: .75rem; }
 .turnText { max-block-size: var(--overlay-sm, 20rem); overflow: auto; font-size: var(--text-sm); }
