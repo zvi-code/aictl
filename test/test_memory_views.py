@@ -124,6 +124,9 @@ def test_the_drawer_carries_memory_changes_and_checkpoints(kusto_store):
     from test_contract import validate_detail
 
     validate_detail("/api/board/agent", body)
+    # The memory part, which Flow and Turns read to mark the step and the turn of each change, holds them alone.
+    assert session_details.agent_detail(kusto_store, SID, None, NOW, part="memory") == (
+        200, {"memory_changes": body["memory_changes"]})
 
 
 # The board's on-demand routes over these views (dashboard/memory_views.py).

@@ -2023,6 +2023,9 @@ class TestDetailParts:
         given.clear()
         assert agent_detail(db, "done", None, NOW, part="changes")[0] == 200
         assert sorted(given) == ["files.changes", "memory.changes", "tools.detail"]
+        given.clear()
+        assert agent_detail(db, "done", None, NOW, part="memory")[0] == 200
+        assert given == ["memory.changes"]
 
     def test_the_counts_part_gives_the_numbers_of_the_tabs(self, db):
         whole = agent_detail(db, "done", None, NOW)[1]

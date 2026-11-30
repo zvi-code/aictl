@@ -137,6 +137,8 @@ DETAIL_PARTS: dict[str, frozenset[str]] = {
     "context": frozenset({"checkpoints", "context", "otel", "tool_calls"}),
     "errors": frozenset({"agent", "errors", "loop", "tool_totals"}),
     "changes": frozenset({"files", "memory_changes", "tests"}),
+    # The memory and instruction file changes alone: Flow and Turns mark the step and turn that made each.
+    "memory": frozenset({"memory_changes"}),
     "record": frozenset({"record", "files", "git"}),
     "integrations": frozenset({"by_model", "resources", "tool_totals", "record"}),
     "processes": frozenset({"agent", "process", "resources"}),
