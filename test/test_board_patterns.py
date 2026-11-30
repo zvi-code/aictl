@@ -145,8 +145,8 @@ def test_every_new_view_is_registered_and_declares_what_the_reader_binds():
         text = _query(view)
         declared = set(re.findall(r"(\w+)\s*:\s*(?:bool|real|long|string|dynamic)", text.split(");", 1)[0]))
         assert set(params.split()) | {"row_limit"} == declared, view
-        # Keys are selected inside the window before rows are deduplicated.
-        assert "distinct ['project'], node_id, fact_key" in text and "summarize arg_max(_v, *)" in text
+        # Calls and requests are read through the shared read of the current rows (view_functions.py).
+        assert "| invoke current_rows()" in text
 
 
 def test_filled_query_writes_every_parameter_and_rejects_unsafe_text():

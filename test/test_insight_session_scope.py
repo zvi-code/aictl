@@ -161,7 +161,7 @@ def test_every_scoped_view_takes_the_scope_and_reads_the_chosen_sessions_before_
         # The chosen sessions come from the stored rows of the chosen projects, not from the narrowed tables.
         assert text.index("let aictl_scope_ids") < text.index("let sessions = sessions"), view
         assert "let aictl_scope_tool_sessions = sessions | where ['project'] in (restrict_projects)" in text
-        assert "let aictl_scope_requests = requests_current | where ['project'] in (restrict_projects)" in text
+        assert "let aictl_scope_model_sessions = requests_current | where ['project'] in (restrict_projects)" in text
         assert re.search(r"let requests_current = requests_current \| where \['project'\] in \(restrict_projects\)"
                          r" \| where session_id in \(aictl_scope_ids\);", text), view
     # The repository order of a narrowed card is read for the same sessions.

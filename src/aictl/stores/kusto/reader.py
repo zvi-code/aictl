@@ -27,6 +27,7 @@ from .project_scope import restricted_query
 from .query_cpu import _cpu_ticks
 from .session_scope import MODELS_PARAMETER, SESSIONS_PARAMETER, TOOLS_PARAMETER
 from .session_scope import PARAMETERS as SCOPE_PARAMETERS
+from .view_functions import definitions, with_functions
 
 _SCOPE = "all_nodes requested_node requested_project"
 _EVENT = f"{_SCOPE} since until requested_tool requested_kinds requested_session raw_session"
@@ -665,16 +666,28 @@ def _parameter(name: str, value: Any) -> str:
 
 
 @lru_cache
-def _query(view: str) -> str:
+def _view_text(view: str) -> str:
+    """The view's file as it is: it calls the shared functions (view_functions.py) without defining them."""
     return files(__package__).joinpath("queries", view + ".kql").read_text(encoding="utf-8").strip()
+
+
+@lru_cache
+def _scoped_text(view: str, scope: tuple[bool, ...]) -> str:
+    projects, tools, models, sessions = scope
+    return restricted_query(_view_text(view), projects=projects, tools=tools, models=models, sessions=sessions)
+
+
+@lru_cache
+def _query(view: str) -> str:
+    """The text the reader sends for *view*: its file with the shared functions it calls."""
+    return with_functions(_view_text(view))
 
 
 @lru_cache
 def _restricted(view: str, scope: tuple[bool, ...] = (True, False, False, False)) -> str:
     """The view's text run on the rows it is restricted to. *scope*: by projects, by coding tools, by models (both
     computed in the query), by sessions passed by id."""
-    projects, tools, models, sessions = scope
-    return restricted_query(_query(view), projects=projects, tools=tools, models=models, sessions=sessions)
+    return with_functions(_scoped_text(view, scope))
 
 
 # Tables keyed by session, or kept without tombstones: rows of chosen sessions may be taken before versions are
@@ -900,7 +913,7 @@ class KustoReader:
         calls, limits = [], []
         for i, (view, params) in enumerate(parts):
             bound, limit, restricted = self._bound(view, params)
-            text = _restricted(view, restricted) if restricted else _query(view)
+            text = _scoped_text(view, restricted) if restricted else _view_text(view)
             head = _DECLARE.search(text)
             if head is None:
                 raise ValueError(f"{view}: no query_parameters declaration")
@@ -934,8 +947,11 @@ class KustoReader:
             shared.append(f"let aictl_{table} = materialize({source});")
             for key in uses:
                 bodies[key] = pattern.sub(rf"\g<1>aictl_{table}", bodies[key])
+        # The shared functions any part calls (view_functions.py), defined once for all of them.
+        called = definitions("\n".join(bodies.values()))
         text = "\n".join([
             f"declare query_parameters({', '.join(declared)});",
+            *([called] if called else []),
             *shared,
             *(f"let aictl_view{j} = ({signature}) {{\n{bodies[key].strip()}\n}};"
               for key, (j, _view, signature, _body) in functions.items()),

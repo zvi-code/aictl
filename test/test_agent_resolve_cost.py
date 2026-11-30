@@ -16,10 +16,14 @@ QUERY = Path(__file__).resolve().parent.parent / "src" / "aictl" / "stores" / "k
 
 
 def branches(text: str) -> dict[str, str]:
-    """The pipeline of each table the union reads, up to its reduction."""
+    """The pipeline of each table the view reads, up to its reduction: its own, or the shared read of its
+    current view (view_functions.py)."""
     # A table is read as T_secs (its times in epoch seconds, docs/storage-schema.md): name it T.
-    return {m.group(1).removesuffix("_secs"): m.group(2)
-            for m in re.finditer(r"\(\s*(\w+)\s*\n(.*?)\| summarize arg_max", text, re.S)}
+    found = {m.group(1).removesuffix("_secs"): m.group(2)
+             for m in re.finditer(r"\(\s*(\w+)\s*\n(.*?)\| summarize arg_max", text, re.S)}
+    found.update({m.group(1): m.group(2)
+                  for m in re.finditer(r"\blet \w+ = (\w+)_current\n(.*?)\| invoke current_rows", text, re.S)})
+    return found
 
 
 def test_every_branch_selects_the_agent_before_it_reduces_versions():

@@ -209,25 +209,33 @@ function `T_current` (`requests_current`, ...) unions the views of every node th
 - The time of a row can move a little between versions (the same call read again). A key whose
   time crossed an hour boundary has a row in each hour, the older one stale. So read one hour
   either side of the range, reduce the keys that have two rows to their newest row, then drop
-  tombstones and apply the exact range:
+  tombstones and apply the exact range. aictl's views call the function `current_rows` for the
+  reduction and `current_rows_around(since, until)` for the hours around a range (both defined once in
+  `src/aictl/stores/kusto/view_functions.py`, sent with each view that calls them); a query of your
+  own defines it as it is:
 
 ```kql
 let since = datetime(2026-11-24 12:00);  // UTC, like ts
 let until = datetime(2026-11-24 13:00);
-let current_rows = requests_current
-    | where event_hour between (bin(since, 1h) - 1h .. until + 1h);
-let crossed = current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-union (current_rows | where dedup_key !in (crossed)),
-    (current_rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-| where not(coalesce(_deleted, false))
+// The current row of each key of a current view: a key with a row in two hours reduced to the newest; no tombstones.
+let current_rows = (rows:(['project']:string, node_id:string, dedup_key:string, _v:datetime)) {
+    let crossed = rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+    union (rows | where dedup_key !in (crossed)),
+        (rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+    | where not(coalesce(column_ifexists('_deleted', false), false))
+};
+requests_current
+| where event_hour between (bin(since, 1h) - 1h .. until + 1h)
+| invoke current_rows()
 | where ts between (since .. until)
 | summarize calls = count(), output_tokens = sum(output_tokens) by model
 ```
 
 - Before that reduction, filter only on key columns, `event_hour` (with the margin) and the
   columns the table's tombstones carry, as for the table itself.
-- aictl's views read these tables only through their current views (`board.revision` excepted: it
-  counts the stored rows of every version). A view of a time range filters `event_hour` before it
+- aictl's views read these tables only through their current views and `current_rows`
+  (`board.revision` excepted: it counts the stored rows of every version), and never reduce those rows
+  again by key: they are one row per key already. A view of a time range filters `event_hour` before it
   reads times as seconds, unless a use of the rows there is not limited to the range (a session read
   whole); test_tombstone_scope.py lists each view that reads a table without that filter, and why.
 - The view keeps rows for the table's retention period. `aictl db reset` drops a node's views

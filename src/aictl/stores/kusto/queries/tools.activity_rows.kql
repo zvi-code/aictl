@@ -22,21 +22,14 @@ let command_tool = (name:string) {
 let names_runner = (t:string) {
     replace_regex(tolower(t), @"['""]", '') matches regex @"(^|[\s;&|()/\\])((pytest|vitest|jest|tox|ctest|unittest|mocha|playwright|nox)(\.(exe|cmd|bat|com|ps1))?|(npm|pnpm|yarn|bun|go|cargo|make|dotnet|mvn|gradle|gradlew|deno|swift|mix)(\.(exe|cmd|bat|com|ps1))?(?:[\s()]|<<-?\s*[a-z_][\w-]*)+test)($|[\s;&|()<>\\])"
 };
-// tool_invocations_current holds the current row of each call per hour of its time (event_hour). A call
-// whose time moved across an hour has a row in each hour: the hours one either side of the range are
-// read too, and only the calls with two rows are reduced to the newest (docs/storage-schema.md). The
-// range is applied to the stored datetime; times are read as epoch seconds and flags as 0/1 after it.
+// The range is applied to the stored datetime; times are read as epoch seconds and flags as 0/1 after it.
 // The sessions are chosen before that reduction too: a call tombstone carries session_id.
-let current_rows = tool_invocations_current
-    | where all_nodes or node_id == requested_node
-    | where event_hour between (bin(since_t, 1h) - 1h .. until_t + 1h)
-    | where isempty(requested_session) or session_id == requested_session
-    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys);
-let crossed = current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
 let current_calls = materialize(
-    union (current_rows | where dedup_key !in (crossed)),
-        (current_rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+    tool_invocations_current
+    | where all_nodes or node_id == requested_node
+    | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | invoke current_rows_around(since, until)
     | where ts between (since_t .. until_t)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), fact_key=dedup_key
 );

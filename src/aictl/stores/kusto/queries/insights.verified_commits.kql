@@ -26,15 +26,8 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // A session whose shell calls carry no command text (capture not full on its node) is left out of
 // every count but sessions_no_text: none of its commits can be seen and most test runs cannot.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let tool_invocations_current_rows = tool_invocations_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let EditTools = dynamic(['edit', 'write', 'multiedit', 'notebookedit', 'create', 'apply_patch', 'str_replace_editor',
     'str_replace_based_edit_tool', 'create_file', 'replace_string_in_file', 'multi_replace_string_in_file',
@@ -63,15 +56,8 @@ let NotSourceRe = @'(?i)\.(?:md|mdx|markdown|rst|txt|adoc|json|jsonl|ndjson|csv|
 // (since October 2026, and from session-store.db). Claude Code reports failure only, and a run it started in
 // the background reports success at launch; VS Code keeps an exit code only for a failed command.
 let PassTools = dynamic(['copilot-cli', 'copilot-desktop']);
-// requests_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let requests_current_rows = requests_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let requests_secs = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let requests_secs = requests_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // The requests of the period, read only to rank the repositories (their list-price cost) as insights.repo_rank does.
@@ -161,7 +147,7 @@ let repo_of = (rows:(node_id:string, session_id:string)) {
 let versions = tool_invocations_secs
     | where all_nodes or node_id == requested_node
     | where tool_name in~ (EditTools) or tool_name in~ (ShellTools) or tool_name in~ (TestTools);
-// Keys first: the sessions with a call in the period, then every version of their calls.
+// Sessions first: the sessions with a call in the period, then their calls.
 let period_sessions = versions | where ts >= since and ts < until | distinct session_id;
 let reduced = materialize(versions
     | where since <= 0 or session_id in (period_sessions)
@@ -173,7 +159,6 @@ let reduced = materialize(versions
                            or target has_any ('jest', 'tox', 'mocha', 'nox', 'check', 'sed', 'perl', 'apply', 'restore', 'checkout', 'patch', 'ssh'))
     | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, tool_name, source, is_error, exit_code,
               cmd, has_text=cmd and (isnotnull(target_chars) or target != command_name), command_name, target=iff(cmd and not(keep), '', target)
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
     | where not(coalesce(deleted, false)) and ts < until and isnotempty(session_id)
     | extend failed=coalesce(is_error, 0) == 1 or (isnotnull(exit_code) and exit_code != 0),
              is_edit=tool_name in~ (EditTools), test_tool=tool_name in~ (TestTools)

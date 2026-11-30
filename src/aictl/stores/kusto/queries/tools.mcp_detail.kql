@@ -8,14 +8,9 @@ declare query_parameters(
 // 'bucket' rows per time step, the 200 'session' rows with the most calls,
 // and the 500 newest 'failure' rows with their retained result text.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); only the keys with
-// two rows are reduced again (docs/storage-schema.md). Every hour is read: not every use here keeps only
-// the rows of the range.
-let tool_invocations_current_rows = tool_invocations_current;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let wanted = (t:real, n:string, s:string, client:string) {
     t between (since .. until) and isnotempty(s)
@@ -26,11 +21,7 @@ let versions = tool_invocations_secs
     | where all_nodes or node_id == requested_node
     | where tool_name in (requested_tool_names)
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key);
-let keys = versions | where wanted(ts, node_id, session_id, tool) | distinct ['project'], node_id, fact_key;
 let calls = materialize(versions
-    | join kind=inner keys on ['project'], node_id, fact_key
-    | project-away ['project1'], node_id1, fact_key1
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
     | where not(coalesce(column_ifexists('_deleted', false), false))
     | where wanted(ts, node_id, session_id, tool) and tool_name in (requested_tool_names)
     | project ['project'], node_id, fact_key, session_id, agent_id, tool_name, ts, duration_ms, is_error, output_bytes,

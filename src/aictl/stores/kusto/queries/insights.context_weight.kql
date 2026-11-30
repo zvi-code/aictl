@@ -8,22 +8,14 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // Split by repository (rows repo_split): each bucket cell and each tool's small steps, by the repository of the
 // request's session (the repository rank block).
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// requests_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let requests_current_rows = requests_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let requests_secs = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let requests_secs = requests_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let reqs = materialize(requests_secs
     | where all_nodes or node_id == requested_node
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
     | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, tool, input_tokens, cache_read_tokens,
               cache_creation_tokens, output_tokens, thinking_ms, cost_usd, project_path
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
     | where not(coalesce(deleted, false)) and ts >= since and ts < until
     // A stored cost of 0 for a request with tokens is a model with no list price at ingest: unpriced, not free.
     | extend cost_usd=iff(cost_usd == 0 and coalesce(input_tokens, 0) + coalesce(output_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0) > 0, real(null), cost_usd)

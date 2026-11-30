@@ -6,17 +6,13 @@ declare query_parameters(
     restrict_tools:bool = false, requested_tools:dynamic = dynamic([]), after_row:string = '', row_limit:long
 );
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); only the keys with
-// two rows are reduced again (docs/storage-schema.md). Every hour is read: not every use here keeps only
-// the rows of the range. The node and sessions are chosen first: a tombstone carries both.
-let tool_invocations_current_rows = tool_invocations_current
+// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
+// The node and sessions are chosen first: a tombstone carries both.
+let tool_invocations_secs = tool_invocations_current
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
-    | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys);
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+    | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let cursor_row = parse_json(after_row);
 let calls = materialize(
@@ -24,7 +20,6 @@ let calls = materialize(
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
     | where not(coalesce(column_ifexists('_deleted', false), false))
     | where isempty(requested_agent) or agent_id == requested_agent
     | where isempty(requested_tool_name) or tool_name == requested_tool_name

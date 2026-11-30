@@ -6,17 +6,12 @@ declare query_parameters(all_nodes:bool=true, requested_node:string='', requeste
 // text is '' when it is not kept (capture without text, or older than text_floor); chars stays the stored length.
 let call_time = unixtime_seconds_todatetime(min_of(max_of(call_ts, 0.0), 32503680000.0));
 let wanted_agent = call_agent;
-// requests_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the call are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let requests_current_rows = requests_current
+let call = requests_current
     | where isempty(block_key)
     | where event_hour >= bin(call_time, 1h) - 1h
     | where event_hour <= call_time + 1h
-    | where session_id == requested_session;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let call = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+    | where session_id == requested_session
+    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and agent_id == wanted_agent and isnotempty(dedup_key)
     // The flow's time is the stored time in seconds: equal to it within a millisecond, the nearest first.
     | extend apart = abs(ts - call_time)

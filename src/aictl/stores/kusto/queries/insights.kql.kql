@@ -23,15 +23,8 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // per shape shown (shape:<shape_key>) and per project shown (project:<name>); the result bytes of each large run
 // (large:<fact_key>). The view reads the requests of the period only to rank the repositories.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let tool_invocations_current_rows = tool_invocations_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let KustoName = @'(?i)kusto|kql|adx|dataexplorer';
 // The program starts the command line or a part of it (after ; & | or an opening bracket); a path before it is allowed.
@@ -46,7 +39,6 @@ let calls = materialize(tool_invocations_secs
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
     | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, tool, tool_name, target_kind, target, command_name,
               mcp_server, mcp_tool, failed, duration_ms, output_bytes, error_summary, project_path
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
     | where not(coalesce(deleted, false)) and ts >= since and ts < until
     // Every form below holds the word kusto or kql: a term test first keeps the regular expressions to those rows.
     | extend is_mcp=isnotempty(mcp_server) or tool_name startswith_cs 'mcp__',
@@ -112,15 +104,8 @@ let runs = materialize(calls
              large=coalesce(output_bytes, 0) >= 100000
     | project node_id, session_id, fact_key, ts, tool, route, failed, failure, duration_ms, output_bytes, large, project_name,
               run_kind, verb, change, cluster, database, shape_key, snippet=substring(shape, 0, 160), text);
-// requests_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let requests_current_rows = requests_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let requests_secs = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let requests_secs = requests_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let rank_requests = requests_secs
     | where all_nodes or node_id == requested_node

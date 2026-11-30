@@ -17,15 +17,8 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // bucket (split_key bucket:<bucket>), per cause of its long pauses (cause:<cause>), each project row
 // (project:<project_name>) and each cause_tool row (call:<tool_name>:<program>).
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// requests_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let requests_current_rows = requests_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let requests_secs = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let requests_secs = requests_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 // requests_secs holds one row per key already, tombstones dropped.
 // The requests of the node scope and the period, read once: the rank counts every one, the pauses those with tokens.
@@ -135,24 +128,11 @@ let paused = materialize(numbered
     | where isnotnull(pause_s)
     | extend bucket=case(pause_s < 60, 'under_1m', pause_s < 300, '1_5m', pause_s < 3600, '5_60m', 'over_60m'));
 let long_keys = materialize(paused | where bucket in ('5_60m', 'over_60m') | distinct node_id, session_id, agent_id);
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let tool_invocations_current_rows = tool_invocations_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-// session_prompts_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let session_prompts_current_rows = session_prompts_current
-    | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h
-    | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h;
-let session_prompts_crossed = session_prompts_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let session_prompts_secs = union (session_prompts_current_rows | where dedup_key !in (session_prompts_crossed)),
-        (session_prompts_current_rows | where dedup_key in (session_prompts_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+let session_prompts_secs = session_prompts_current
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let DayMs = 86400000.0;
 // What happened between two requests of an agent (gap n lies after its n-th request), for the agents with a long pause.

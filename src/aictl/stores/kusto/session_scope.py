@@ -73,19 +73,12 @@ def chosen_sessions(*, tools: bool, models: bool, projects: str = "") -> list[st
             f" | where not(coalesce(_gone, false)) and tool in ({TOOLS_PARAMETER})"
             " | distinct node_id, session_id;")
     if models:
-        # The current row of each request of the period, read as the views read it (current.py): the hours one
-        # either side of the range, then only the keys with two rows reduced again.
+        # The current row of each request of the period, read as the views read it: the shared read of the hours
+        # around the range (view_functions.py). A null end keeps every hour there, and no row below.
         lets += [
-            f"let aictl_scope_requests = requests_current{projects}"
-            " | where event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h"
-            " | where event_hour <= unixtime_seconds_todatetime(min_of(until, 32503680000.0)) + 1h"
-            " | project ['project'], node_id, dedup_key, _v, _deleted, session_id, ts, model;",
-            "let aictl_scope_crossed = aictl_scope_requests | summarize copies=count() by dedup_key | where copies > 1"
-            " | project dedup_key;",
-            "let aictl_scope_model_sessions = union (aictl_scope_requests | where dedup_key !in (aictl_scope_crossed)),"
-            " (aictl_scope_requests | where dedup_key in (aictl_scope_crossed)"
-            " | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)"
-            " | where not(coalesce(_deleted, false))"
+            f"let aictl_scope_model_sessions = requests_current{projects}"
+            " | invoke current_rows_around(since, until)"
+            " | project node_id, session_id, ts, model"
             " | extend aictl_ts = (ts - datetime(1970-01-01)) / 1s"
             f" | where aictl_ts >= since and aictl_ts < until and {_CANON} in ({MODELS_PARAMETER})"
             " | distinct node_id, session_id;",

@@ -8,20 +8,14 @@ declare query_parameters(
 // An agent id is unique only within its session: every key, join and dedup of agents includes session_id.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let tool_invocations_current_rows = tool_invocations_current;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let calls = tool_invocations_secs
     | where all_nodes or node_id == requested_node
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where not(tool_name startswith_cs 'permission:')
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
     | where not(coalesce(column_ifexists('_deleted', false), false));
 let last_calls = calls
     | where isnotempty(agent_id)

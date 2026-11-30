@@ -23,7 +23,8 @@ Choices, from the Kusto documentation (management/materialized-views) and measur
   seconds for ``requests``). A key whose time crossed an hour boundary has a row in each hour,
   the older one stale. Readers therefore read one hour either side of their range, reduce the
   versions again by the key and then drop tombstones and apply the exact range
-  (``CURRENT_READ_MARGIN``). A tombstone without a time would sit in no hour and leave its row
+  (``CURRENT_READ_MARGIN``); the views do that through the shared functions ``current_rows`` and
+  ``current_rows_around`` (view_functions.py). A tombstone without a time would sit in no hour and leave its row
   current: the writer refuses one (writer.py).
 - ``arg_max(_v, *)`` with ``autoUpdateSchema``: aictl only adds columns (``.create-merge``),
   never drops or retypes one, so the view takes a new column as the table does, with null in

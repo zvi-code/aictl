@@ -119,18 +119,23 @@ def test_example_queries_dedup_by_the_key_and_name_only_real_columns():
     from test_tombstone_scope import current_view_problems
 
     from aictl.stores.kusto.current import HOUR, current_names
+    from aictl.stores.kusto.view_functions import FUNCTIONS
 
     checked = 0
     for query in _queries():
-        current = re.search(r"^let \w+ = (\w+)$", query, re.MULTILINE)
+        current = re.search(r"^(\w+)$", query, re.MULTILINE)
         if current and current[1] in current_names():
-            # An example of a current view reads it in the one shape the views use (test_tombstone_scope.py).
+            # An example of a current view defines current_rows as the views get it, then reads the view in the
+            # one shape the views use (test_tombstone_scope.py).
+            assert FUNCTIONS["current_rows"] in query, query
+            query = query.replace(FUNCTIONS["current_rows"], "")
             assert current_view_problems(query) == [], query
             table = current[1].removesuffix("_current")
             body = re.sub(r"//[^\n]*|\['\w+'\]|\"[^\"]*\"|'[^']*'", " ", query)
             aliases = set(re.findall(r"(\w+)\s*=(?!=)", body)) | set(re.findall(r"^let (\w+)", query, re.MULTILINE))
             names = {w for w in re.findall(r"[A-Za-z_]\w*", body) if w not in _KQL_WORDS and w not in aliases}
-            assert names - {current[1], HOUR} <= dict(logical_columns(table)).keys(), sorted(names)
+            known = {current[1], HOUR, "invoke", "current_rows"}
+            assert names - known <= dict(logical_columns(table)).keys(), sorted(names)
             checked += 1
             continue
         lines = [line for line in query.splitlines() if line.strip() and not line.startswith("let ")]

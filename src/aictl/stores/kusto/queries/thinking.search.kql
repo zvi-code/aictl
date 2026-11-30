@@ -44,16 +44,11 @@ let page = materialize(hits
     | order by sort_value asc, ts asc, thinking_key asc, node_id asc
     | extend position=iff(ascending, row_number(), toscalar(hits | count) - row_number() + 1)
     | where position > skip and position <= skip + page_rows);
-// requests_current holds the current row of each key per hour of its time (event_hour); the hours one
-// either side of the range are read, and only the keys with two rows are reduced again (docs/storage-schema.md).
-let requests_current_rows = requests_current
+let calls = requests_current
     | where event_hour >= bin(lo, 1h) - 1h
     | where event_hour <= hi + 1h
-    | where dedup_key in (page | where isnotempty(request_key) | project request_key);
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let calls = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+    | where dedup_key in (page | where isnotempty(request_key) | project request_key)
+    | invoke current_rows()
     | project node_id, request_key=dedup_key, call_ts=(ts - datetime(1970-01-01)) / 1s;
 let needle = tolower(iff(phrase_count > 0, tostring(search_phrases[0]), tostring(search_terms[0])));
 union

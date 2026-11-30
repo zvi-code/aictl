@@ -8,45 +8,26 @@ declare query_parameters(all_nodes:bool=true, requested_node:string='', since:re
 // One page of the session finder, its total and its facet counts, in one query.
 // A session is one logical id per node: the tool's UUID when the id carries one.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// file_write_events_current holds the current row of each key per hour of its time (event_hour); only the keys with
-// two rows are reduced again (docs/storage-schema.md). Every hour is read: not every use here keeps only
-// the rows of the range.
-let file_write_events_current_rows = file_write_events_current;
-let file_write_events_crossed = file_write_events_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let file_write_events_secs = union (file_write_events_current_rows | where dedup_key !in (file_write_events_crossed)),
-        (file_write_events_current_rows | where dedup_key in (file_write_events_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+// Every hour of file_write_events_current is read: not every use here keeps only the rows of the range.
+let file_write_events_secs = file_write_events_current
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// requests_current holds the current row of each key per hour of its time (event_hour); only the keys with
-// two rows are reduced again (docs/storage-schema.md). Every hour is read: not every use here keeps only
-// the rows of the range.
-let requests_current_rows = requests_current;
-let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let requests_secs = union (requests_current_rows | where dedup_key !in (requests_crossed)),
-        (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+// Every hour of requests_current is read: not every use here keeps only the rows of the range.
+let requests_secs = requests_current
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let session_artifacts_secs = session_artifacts | extend mtime = (mtime - datetime(1970-01-01)) / 1s;
 let session_commits_secs = session_commits | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// session_prompts_current holds the current row of each key per hour of its time (event_hour); only the keys with
-// two rows are reduced again (docs/storage-schema.md). Every hour is read: not every use here keeps only
-// the rows of the range.
-let session_prompts_current_rows = session_prompts_current;
-let session_prompts_crossed = session_prompts_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let session_prompts_secs = union (session_prompts_current_rows | where dedup_key !in (session_prompts_crossed)),
-        (session_prompts_current_rows | where dedup_key in (session_prompts_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+// Every hour of session_prompts_current is read: not every use here keeps only the rows of the range.
+let session_prompts_secs = session_prompts_current
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let session_sources_secs = session_sources | extend mtime = (mtime - datetime(1970-01-01)) / 1s, indexed_at = (indexed_at - datetime(1970-01-01)) / 1s;
 let session_usage_secs = session_usage | extend started_at = (started_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s, updated_at = (updated_at - datetime(1970-01-01)) / 1s;
 let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-// tool_invocations_current holds the current row of each key per hour of its time (event_hour); only the keys with
-// two rows are reduced again (docs/storage-schema.md). Every hour is read: not every use here keeps only
-// the rows of the range.
-let tool_invocations_current_rows = tool_invocations_current;
-let tool_invocations_crossed = tool_invocations_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-let tool_invocations_secs = union (tool_invocations_current_rows | where dedup_key !in (tool_invocations_crossed)),
-        (tool_invocations_current_rows | where dedup_key in (tool_invocations_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-    | where not(coalesce(_deleted, false))
+// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let uuid_of = (s:string) { coalesce(extract(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", 0, s), s) };
 // aictl.data.model_pricing.normalize_model_id; model_prices holds USD per 1M tokens by that id.
@@ -98,7 +79,6 @@ let req = materialize(requests_secs
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
     | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | summarize arg_max(_v, *) by ['project'],node_id,key
     | where not(column_ifexists('_deleted',false))
     | summarize calls=count(), i=sum(coalesce(input_tokens,long(0))), o=sum(coalesce(output_tokens,long(0))),
         cr=sum(coalesce(cache_read_tokens,long(0))), cw=sum(coalesce(cache_creation_tokens,long(0))),
@@ -123,7 +103,6 @@ let calls = materialize(tool_invocations_secs
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
     | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | summarize arg_max(_v, *) by ['project'],node_id,key
     | where not(column_ifexists('_deleted',false))
     | summarize t_calls=count(), t_errors=countif(is_error != 0), t_last=max(ts) by node_id,session_id);
 let usage = materialize(session_usage_secs
@@ -140,7 +119,6 @@ let prompt_rows = materialize(session_prompts_secs
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
     | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | summarize arg_max(_v, *) by ['project'],node_id,key
     | where not(column_ifexists('_deleted',false)));
 let prompt_stats = prompt_rows | summarize p_count=countif(isempty(agent_id)), p_last=max(ts) by node_id,session_id;
 // A session the agent detail can open has records of its own: model calls, tool calls, usage or prompts.
@@ -165,7 +143,6 @@ let hits = union
     (file_write_events_secs | where isnotempty(search_text) and (all_nodes or node_id == requested_node)
         | join kind=leftsemi fact_keys on node_id,session_id
         | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-        | summarize arg_max(_v, *) by ['project'],node_id,key
         | where not(column_ifexists('_deleted',false)) and path contains search_text
         | project node_id,session_id,rank=4,match_text=path,stamp=-ts),
     (session_commits_secs | where isnotempty(search_text) and (all_nodes or node_id == requested_node)

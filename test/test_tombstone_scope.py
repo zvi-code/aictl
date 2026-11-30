@@ -23,10 +23,13 @@ from aictl.stores.base import InvalidRowError
 from aictl.stores.kusto.current import CURRENT_TABLES, HOUR, logical
 from aictl.stores.kusto.schema import LEGACY_COLUMNS
 from aictl.stores.kusto.tables import TABLES
+from aictl.stores.kusto.view_functions import FUNCTIONS
 from aictl.stores.kusto.writer import KustoWriter
 from aictl.stores.testing import MemoryWriter
 
 QUERIES = Path(__file__).resolve().parent.parent / "src" / "aictl" / "stores" / "kusto" / "queries"
+# The shared read of a current view (view_functions.py): it reduces the versions and drops tombstones.
+SHARED_READ = re.compile(rf"invoke (?:{'|'.join(FUNCTIONS)})\(")
 _STRING = re.compile(r"@?'(?:[^'\\\n]|\\.)*'|@?\"(?:[^\"\\\n]|\\.)*\"")
 _NAME = re.compile(r"[A-Za-z_]\w*")
 _OPERATORS = {
@@ -130,7 +133,7 @@ def filtered_before_dedup(text: str) -> list[tuple[str, str]]:
                 reduced = False
                 for step in _pipeline(code, match.end()):
                     operator, _, body = step.partition(" ")
-                    if operator == "summarize":
+                    if operator == "summarize" or SHARED_READ.match(step):
                         reduced = True
                         break
                     if operator == "distinct" and {
@@ -272,64 +275,92 @@ def current_view_problems(text: str) -> list[str]:
 
     A current view has a row per key and hour of the key's time; a key whose time crossed an hour
     has a row in each. A view reads it in one shape only: the rows it wants (only ``where``, an hour
-    range only with the margin either side), the keys among them with more than one row, and those
-    keys reduced again to their newest version by the table's key; tombstones are dropped after that.
+    range only with the margin either side), then the shared read (view_functions.py), which reduces
+    the keys with two rows to their newest version and drops tombstones:
 
-        let current_rows = requests_current | where ...;
-        let crossed = current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-        union (current_rows | where dedup_key !in (crossed)),
-            (current_rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by <key>)
-        | where not(coalesce(_deleted, false))
+        requests_current | where session_id == requested_session | invoke current_rows()
+        requests_current | where ... | invoke current_rows_around(since, until)
+
+    A view neither defines a shared function itself nor writes that reduction by hand.
     """
     code = re.sub(r"\s+", " ", _code(text))
     problems = []
     for name in CURRENT_TABLES:
-        view, key = logical(name), ", ".join(TABLES[name].key)
+        view = logical(name)
         for match in re.finditer(rf"(?<![\w.]){view}(?!\w)", code):
-            bound = re.search(r"\blet (\w+) = $", code[: match.start()])
-            if bound is None:
-                problems.append(f"{view} is read outside `let <rows> = {view} | where ...`")
-                continue
-            rows = bound.group(1)
             steps = _pipeline(code, match.end())
-            if not all(step.startswith("where ") for step in steps):
-                problems.append(f"{view}: only `where` may come before the rows of a key are reduced")
+            wheres = []
             for step in steps:
+                if not step.startswith("where "):
+                    break
+                wheres.append(step)
+            if len(steps) == len(wheres) or not SHARED_READ.match(steps[len(wheres)]):
+                problems.append(f"{view} is read other than `{view} | where ... | invoke current_rows()`")
+            for step in wheres:
                 if "_deleted" in step:
                     problems.append(f"{view}: tombstones are dropped before the reduction")
                 if HOUR in step and not ("- 1h" in step or "+ 1h" in step):
                     problems.append(f"{view}: {HOUR} is read without the one-hour margin: {step}")
-            table = TABLES[name]
-            rest = [column for column in table.key if column not in ("project", "node_id")]
-            dropped = r" \| where not\(coalesce\(_deleted, false\)\)" if table.tombstone else ""
-            if len(rest) == 1:
-                # One key column: only the keys with two rows (a time that crossed an hour) are reduced again.
-                k = rest[0]
-                crossed = re.search(
-                    rf"\blet (\w+) = {rows} \| summarize copies=count\(\) by {k} \| where copies > 1 \| project {k};",
-                    code,
-                )
-                reduced = crossed and re.search(
-                    rf"union \({rows} \| where {k} !in \({crossed.group(1)}\)\), \({rows} \| where {k} in "
-                    rf"\({crossed.group(1)}\) \| summarize arg_max\(_v, \*\) by {re.escape(key)}\)" + dropped,
-                    code,
-                )
-                reads = 4
-            else:
-                # A key of several columns: the current rows are reduced again by the whole key.
-                reduced = re.search(rf"= {rows} \| summarize arg_max\(_v, \*\) by {re.escape(key)}" + dropped, code)
-                reads = 2
-            if not reduced:
-                problems.append(f"{view}: the keys with two rows are not reduced by {key}, then tombstones dropped")
-            elif len(re.findall(rf"(?<![\w.]){rows}(?!\w)", code)) != reads:
-                problems.append(f"{view}: {rows} is read other than to reduce the keys with two rows")
+    for name in FUNCTIONS:
+        if re.search(rf"\blet {name}\s*=", code):
+            problems.append(f"defines {name}, a shared function (view_functions.py)")
+    if re.search(r"summarize copies\s*=\s*count\(\) by dedup_key", code):
+        problems.append("reduces the keys with two rows by hand: read the current view through current_rows()")
     return problems
+
+
+# A column that names the key of a row of a table with a current view: its dedup_key, or the id for an empty one.
+_KEY_COLUMN = re.compile(r"^(\w+)\s*=\s*(?:iff\(isempty\(dedup_key\),\s*tostring\(id\),\s*dedup_key\)|dedup_key)$")
+_AGAIN = re.compile(r"^summarize arg_max\(_v, \*\) by (project|node_id) ?, ?(project|node_id) ?, ?(\w+)$")
+
+
+def reduced_again(text: str) -> list[str]:
+    """The rows read through ``current_rows`` that a view reduces again by key: ``summarize arg_max(_v, *) by
+    ['project'], node_id, <key>`` with <key> the dedup_key (or a column that copies it). The shared read leaves one
+    row per key, so a second reduction returns the same rows and costs a pass over them.
+
+    Followed: a ``let`` bound to the shared read, and a ``let`` bound to such rows before any ``summarize``."""
+    code = re.sub(r"\s+", " ", _code(text))
+    sources: dict[str, set[str]] = {}
+    for match in re.finditer(r"\blet (\w+) = (?:materialize\( ?)?(\w+)(?![\w(])", code):
+        if match.group(2) in {logical(name) for name in CURRENT_TABLES}:
+            steps = _pipeline(code, match.end())
+            if any(SHARED_READ.match(step) for step in steps):
+                sources[match.group(1)] = set()
+    found: list[str] = []
+    seen: set[str] = set()
+    while pending := [name for name in sources if name not in seen]:
+        for source in pending:
+            seen.add(source)
+            for match in re.finditer(rf"(?<![\w.]){source}(?!\w)", code):
+                before = code[: match.start()].rstrip()
+                if not code[match.end():].lstrip().startswith("|") or not (
+                    not before or before[-1] in "(=,;" or re.search(r"\bunion$", before)
+                ):
+                    continue
+                keys = {"dedup_key", *sources[source]}
+                summarized = False
+                for step in _pipeline(code, match.end()):
+                    if step.startswith("extend "):
+                        keys |= {m.group(1) for item in _split(step[len("extend "):], ",")
+                                 if (m := _KEY_COLUMN.match(item.strip()))}
+                    elif step.startswith("summarize "):
+                        again = _AGAIN.match(step)
+                        if again and {again.group(1), again.group(2)} == {"project", "node_id"} and again.group(3) in keys:
+                            found.append(f"{source} reduced again: {step}")
+                        summarized = True
+                        break
+                bound = re.search(r"\blet (\w+) = (?:materialize\( ?)?$", before)
+                if bound and not summarized:
+                    sources.setdefault(bound.group(1), keys - {"dedup_key"})
+    return found
 
 
 @pytest.mark.parametrize("path", sorted(QUERIES.glob("*.kql")), ids=lambda path: path.name)
 def test_a_view_reads_a_current_view_or_reduces_versions_itself(path):
     text = path.read_text()
     assert current_view_problems(text) == [], path.name
+    assert reduced_again(text) == [], f"{path.name}: rows read through current_rows() are one per key already"
     for table in CONVERTED:
         if (path.stem, table) in READS_VERSIONS:
             continue
@@ -339,7 +370,7 @@ def test_a_view_reads_a_current_view_or_reduces_versions_itself(path):
         ), f"{path.name} reads the versioned table {table}; read {logical(table)}"
 
 
-_SOURCE_LET = re.compile(r"\blet (\w+)_secs = (union \((\w+)_current_rows|(\w+)\b)")
+_SOURCE_LET = re.compile(r"\blet (\w+)_secs = (\w+)\b")
 
 
 def unpruned_reads(text: str) -> list[tuple[str, str]]:
@@ -354,12 +385,13 @@ def unpruned_reads(text: str) -> list[tuple[str, str]]:
     code = _code(text)
     found = []
     for match in _SOURCE_LET.finditer(code):
-        table, current = match.group(1), match.group(3)
-        if current:
-            rows = re.search(rf"\blet {current}_current_rows = {current}_current\b(.*?);", code, re.S)
-            if not (rows and HOUR in rows.group(1)):
+        table = match.group(1)
+        if match.group(2) == logical(table) and table in CURRENT_TABLES:
+            # Pruned by an hour range of its own or by the shared read of the hours around the range.
+            steps = _pipeline(code, match.end())
+            if not any(HOUR in step or step.startswith("invoke current_rows_around(") for step in steps):
                 found.append((table, "ALL_HOURS"))
-        elif match.group(4) == table and table in TABLES:
+        elif match.group(2) == table and table in TABLES:
             found.append((table, "NO_CURRENT_VIEW" if table not in CURRENT_TABLES else "TABLE"))
     return found
 
@@ -548,49 +580,73 @@ def test_the_pruning_check_sees_a_seconds_range_and_accepts_the_hour_range():
     assert unpruned_reads(seconds.replace("since:real, ", "")) == []
 
 
-GOOD = """let current_rows = requests_current
-    | where event_hour between (bin(unixtime_seconds_todatetime(since), 1h) - 1h .. unixtime_seconds_todatetime(until) + 1h);
-let crossed = current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
-union (current_rows | where dedup_key !in (crossed)),
-    (current_rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
-| where not(coalesce(_deleted, false))
+GOOD = """declare query_parameters(since:real, until:real, requested_session:string);
+let calls = requests_current
+    | where session_id == requested_session
+    | where event_hour between (bin(unixtime_seconds_todatetime(since), 1h) - 1h .. unixtime_seconds_todatetime(until) + 1h)
+    | invoke current_rows()
+    | extend ts = (ts - datetime(1970-01-01)) / 1s;
+calls
 | where ts between (since .. until)"""
 
 
 def test_the_current_view_check_sees_each_mistake():
-    assert current_view_problems(GOOD) == [] and _violations(GOOD) == []
-    assert current_view_problems("requests_current | where ts > 1") == [
-        "requests_current is read outside `let <rows> = requests_current | where ...`"
-    ]
+    assert current_view_problems(GOOD) == [] and _violations(GOOD) == [] and reduced_again(GOOD) == []
+    shared = GOOD.replace("    | where event_hour between (bin(unixtime_seconds_todatetime(since), 1h) - 1h .. "
+                          "unixtime_seconds_todatetime(until) + 1h)\n    | invoke current_rows()",
+                          "    | invoke current_rows_around(since, until)")
+    assert shared != GOOD and current_view_problems(shared) == [] and unpruned_reads(shared) == []
     # Every row taken as current: a key whose time crossed an hour is counted twice.
-    unreduced = GOOD.replace(
-        "in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)", "in (crossed))"
-    )
+    unreduced = GOOD.replace("    | invoke current_rows()\n", "")
     assert current_view_problems(unreduced) == [
-        "requests_current: the keys with two rows are not reduced by project, node_id, dedup_key, then tombstones dropped"
+        "requests_current is read other than `requests_current | where ... | invoke current_rows()`"
     ]
-    no_tombstones = GOOD.replace("| where not(coalesce(_deleted, false))\n", "")
-    assert current_view_problems(no_tombstones) == [
-        "requests_current: the keys with two rows are not reduced by project, node_id, dedup_key, then tombstones dropped"
-    ]
-    early = GOOD.replace(
-        "let current_rows = requests_current\n", "let current_rows = requests_current | where not(_deleted)\n"
-    )
-    assert "requests_current: tombstones are dropped before the reduction" in current_view_problems(early)
+    early = GOOD.replace("| where session_id == requested_session", "| where not(_deleted)")
+    assert current_view_problems(early) == ["requests_current: tombstones are dropped before the reduction"]
     narrow = GOOD.replace(" - 1h ..", " ..").replace(" + 1h)", ")")
     assert current_view_problems(narrow) == [
         "requests_current: event_hour is read without the one-hour margin: where event_hour between "
         "(bin(unixtime_seconds_todatetime(since), 1h) .. unixtime_seconds_todatetime(until))"
     ]
-    reused = GOOD + "\n| join (current_rows | where is_error == 1) on dedup_key"
-    assert current_view_problems(reused) == [
-        "requests_current: current_rows is read other than to reduce the keys with two rows"
+    # The reduction written by hand, or a shared function defined again, instead of the one definition.
+    by_hand = """let current_rows = requests_current | where session_id == 's';
+let crossed = current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
+union (current_rows | where dedup_key !in (crossed)),
+    (current_rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)
+| where not(coalesce(_deleted, false))"""
+    assert current_view_problems(by_hand) == [
+        "requests_current is read other than `requests_current | where ... | invoke current_rows()`",
+        "defines current_rows, a shared function (view_functions.py)",
+        "reduces the keys with two rows by hand: read the current view through current_rows()",
     ]
     # A filter before the reduction on a column a tombstone does not carry is the old mistake again.
-    model = GOOD.replace(
-        "let current_rows = requests_current\n", "let current_rows = requests_current | where model == 'm'\n"
-    )
+    model = GOOD.replace("| where session_id == requested_session", "| where model == 'm'")
     assert _violations(model) == [("requests", "model")]
+
+
+def test_the_check_sees_rows_of_the_shared_read_reduced_again():
+    again = GOOD.replace("calls\n", "calls\n| extend key=iff(isempty(dedup_key),tostring(id),dedup_key)\n"
+                                    "| summarize arg_max(_v, *) by ['project'],node_id,key\n")
+    assert reduced_again(again) == ["calls reduced again: summarize arg_max(_v, *) by project,node_id,key"]
+    # Followed through a let of the rows before any summarize, and through a join that selects keys first.
+    aliased = GOOD.replace("calls\n", "let mine = materialize(calls | where model == 'm' | extend fact_key=dedup_key);\n"
+                                       "let keys = mine | distinct ['project'], node_id, fact_key;\n"
+                                       "mine | join kind=inner keys on ['project'], node_id, fact_key\n"
+                                       "| summarize arg_max(_v, *) by ['project'], node_id, fact_key\n")
+    assert reduced_again(aliased) == ["mine reduced again: summarize arg_max(_v, *) by project, node_id, fact_key"]
+    # Not a reduction by key: rows of a key summarized by session, and a table without a current view.
+    by_session = GOOD.replace("calls\n", "calls | summarize arg_max(_v, *) by ['project'], node_id, session_id\n")
+    assert reduced_again(by_session) == []
+    other = "let e = context_events | extend key=dedup_key | summarize arg_max(_v, *) by ['project'], node_id, key;"
+    assert reduced_again(other) == []
+
+
+def test_every_table_with_a_current_view_is_reduced_by_the_key_of_the_shared_read():
+    # current_rows reduces by ['project'], node_id, dedup_key and drops a tombstone when the table has one.
+    for name in CURRENT_TABLES:
+        assert TABLES[name].key == ("project", "node_id", "dedup_key"), name
+    assert "summarize arg_max(_v, *) by ['project'], node_id, dedup_key" in FUNCTIONS["current_rows"]
+    assert "| where not(coalesce(column_ifexists('_deleted', false), false))" in FUNCTIONS["current_rows"]
 
 
 def test_the_kql_tab_presets_reduce_versions_before_any_filter_on_a_column_a_tombstone_does_not_carry():
