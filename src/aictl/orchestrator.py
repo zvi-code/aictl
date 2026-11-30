@@ -811,16 +811,8 @@ class CollectionService:
                 "content_retention_days": TABLES["session_steps"].retention_days,
             }
 
-            def flush_history():
-                while not self._history_stop.wait(1):
-                    writer.flush()
-                    try:
-                        self.store.session_facts.save()
-                        self.store.collection_status.save()
-                    except OSError:
-                        log.warning("Could not save session restart state", exc_info=True)
-
-            self._history_thread = threading.Thread(target=flush_history, name="history-writer", daemon=True)
+            self._history_thread = threading.Thread(target=run_history_loop, args=(self._history_stop, writer, self.store),
+                                                    name="history-writer", daemon=True)
             self._history_thread.start()
 
     def run(self, *, quiet: bool = False) -> None:
@@ -1400,6 +1392,42 @@ class SnapshotPersistence:
             log.warning("Session event persistence failed: %s", exc)
 
 
+# The same failure of a history-loop step is logged again after this long; a new one at once.
+_HISTORY_LOOP_RELOG_S = 300.0
+
+
+def run_history_loop(stop, writer, store, *, interval: float = 1.0) -> None:
+    """Flush the history writer and save restart state until *stop* is set.
+
+    No failure of one pass ends the loop: nothing restarts the thread, and without it the
+    writer queues fill to their cap and drop rows. The outcome is kept in
+    ``store.history_loop`` for the health payload.
+    """
+    steps = (("history flush", writer.flush), ("session restart state", store.session_facts.save),
+             ("collection status", store.collection_status.save))
+    state: dict = {"last_success_at": None, "last_error": None, "last_error_at": None, "failed_passes": 0}
+    store.history_loop = state
+    logged: dict[str, tuple[str, float]] = {}
+    while not stop.wait(interval):
+        errors = []
+        for name, step in steps:
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - any error: log it, keep the loop
+                text = f"{name}: {type(exc).__name__}: {exc}"
+                errors.append(text)
+                previous = logged.get(name)
+                now = time.monotonic()
+                if previous is None or previous[0] != text or now - previous[1] >= _HISTORY_LOOP_RELOG_S:
+                    logged[name] = (text, now)
+                    log.warning("History writer pass failed: %s", text, exc_info=True)
+        now = time.time()
+        if errors:
+            state.update(last_error="; ".join(errors), last_error_at=now, failed_passes=state["failed_passes"] + 1)
+        else:
+            state["last_success_at"] = now
+
+
 class SnapshotStore:
     """Facade composing state, serialization, and persistence.
 
@@ -1449,6 +1477,8 @@ class SnapshotStore:
         self.live_sources = None
         # The refresh loop waits on this; request_refresh sets it.
         self.refresh_requested = _threading.Event()
+        # Outcome of the history-writer thread (run_history_loop), read by the health payload.
+        self.history_loop: dict | None = None
 
     def update(self, snap: _DashboardSnapshot) -> None:
         tool_rows = self._state.update(snap)

@@ -142,3 +142,44 @@ assert _query(source, "select 1") == []
 """
     proc = subprocess.run([sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+class _Passes:
+    """A stop event that lets *n* passes of a loop run, without waiting."""
+
+    def __init__(self, n):
+        self.left = n
+
+    def wait(self, _timeout):
+        self.left -= 1
+        return self.left < 0
+
+
+def test_history_loop_survives_any_error_of_a_pass_and_reports_it(caplog):
+    from aictl.orchestrator import run_history_loop
+
+    calls = []
+    failures = {"flush": [RuntimeError("ingester closed"), RuntimeError("ingester closed")],
+                "facts": [ValueError("Out of range float values are not JSON compliant: nan")]}
+
+    def step(name):
+        def run():
+            calls.append(name)
+            if failures.get(name):
+                raise failures[name].pop(0)
+        return run
+
+    writer = SimpleNamespace(flush=step("flush"))
+    store = SimpleNamespace(session_facts=SimpleNamespace(save=step("facts")),
+                            collection_status=SimpleNamespace(save=step("status")))
+    run_history_loop(_Passes(3), writer, store, interval=0)
+    # Every pass runs every step: a failing step skips neither the other steps nor the next pass.
+    assert calls == ["flush", "facts", "status"] * 3
+    state = store.history_loop
+    assert state["last_success_at"] is not None and state["last_success_at"] >= state["last_error_at"]
+    assert "ingester closed" in state["last_error"] and state["failed_passes"] == 2
+    # The same failure again is not logged again; a different one is.
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("ingester closed" in m for m in messages) == 1
+    assert sum("not JSON compliant" in m for m in messages) == 1
+    assert all(r.exc_info for r in caplog.records)  # with the traceback

@@ -42,4 +42,8 @@ def store_health(store):
         for table in writer.get("tables", {}).values():
             if table.get("last_error"):
                 table["last_error"] = mask_secrets(str(table["last_error"]))
+        loop = getattr(store, "history_loop", None)
+        if loop is not None:
+            # The thread that flushes this writer once a second (orchestrator.run_history_loop).
+            writer["flush_loop"] = {**loop, "last_error": mask_secrets(loop["last_error"]) if loop.get("last_error") else None}
     return health

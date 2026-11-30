@@ -171,6 +171,20 @@ def test_latest_client_failure_is_degraded_and_recovery_is_ok(cached_health):
     assert recovered["reads"]["failed"] == 1
 
 
+def test_failing_history_writer_loop_is_shown_in_the_store_health(cached_health):
+    writer = SimpleNamespace(health=lambda: {"status": "active", "warning": None, "tables": {}})
+    loop = {"last_success_at": 100.0, "last_error": "session restart state: ValueError: nan", "last_error_at": 200.0,
+            "failed_passes": 3}
+    store = SimpleNamespace(snapshot=None, history_store=Store(writer=writer), history_loop=loop)
+    health = runtime_health.compute_health(None, store)["store"]
+    assert health["writer"]["flush_loop"] == loop
+    assert health["health"]["state"] == "degraded" and "ValueError: nan" in health["health"]["last_error"]
+    loop["last_success_at"] = 300.0
+    recovered = runtime_health.compute_health(None, store)["store"]
+    assert recovered["health"]["state"] != "degraded" and recovered["health"]["last_error"] is None
+    assert recovered["writer"]["flush_loop"]["failed_passes"] == 3
+
+
 def test_ingester_start_does_not_invent_a_success(monkeypatch):
     from aictl.dashboard import ingester_runner
 

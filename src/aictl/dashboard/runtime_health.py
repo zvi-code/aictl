@@ -934,6 +934,12 @@ def compute_health(
     degraded = getattr(db, "degraded_reason", "") if db is not None else ""
     failures = [v for v in operation_snapshots if (v.get("last_error_at") or 0) > (v.get("last_success_at") or 0)]
     failure = max(failures, key=lambda v: v["last_error_at"], default={})
+    loop = getattr(store, "history_loop", None) or {}
+    if (loop.get("last_error_at") or 0) > (loop.get("last_success_at") or 0):
+        # The history-writer thread's latest pass failed: rows wait in the writer queues.
+        failures.append(loop)
+        if (loop["last_error_at"] or 0) >= (failure.get("last_error_at") or 0):
+            failure = {"last_error": mask_secrets(loop["last_error"])}
     state = "degraded" if degraded or failures else "ok" if success else "unknown"
     sink = store_for(store).otlp
     try:
