@@ -257,12 +257,12 @@ def route(db, scope, path, query, params, now, *, reader=None):
             history = HistoryScope(reader, node, qualified=True)
             aid = identity(node, raw)
             if is_agent:
-                session_key, _ = projection_utils._resolve_agent(history, aid)
-                if not history.split(session_key)[1]:
+                resolved = projection_utils._resolve_agent(history, aid)
+                if not history.split(resolved[0])[1]:
                     return result(404, {"error": "No such agent"})
             reported = _REPORTED
             if endpoint == "agent":
-                return result(*session_details.agent_detail(reported, aid, now=now, history=history))
+                return result(*session_details.agent_detail(reported, aid, now=now, history=history, resolved=resolved))
             if endpoint == "agent/flow":
                 failed = one("failed")
                 if failed not in {"", "0", "1"}:

@@ -7,8 +7,11 @@ declare query_parameters(
 // requests_current holds the current row of each key per hour of its time (event_hour); only the keys with
 // two rows are reduced again (docs/storage-schema.md). A session of the range may have made its calls
 // before the range, so every hour is read: the sessions with a call are left out whenever they made it.
+// The sessions are chosen first: a tombstone carries the session.
 let requests_current_rows = requests_current
-    | where without_requests and (all_nodes or node_id == requested_node);
+    | where without_requests and (all_nodes or node_id == requested_node)
+    | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys);
 let requests_crossed = requests_current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
 let requests_secs = union (requests_current_rows | where dedup_key !in (requests_crossed)),
         (requests_current_rows | where dedup_key in (requests_crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)

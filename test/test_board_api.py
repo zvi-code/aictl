@@ -1956,6 +1956,24 @@ class TestCoverage:
 # ─── Detail routes ────────────────────────────────────────────────
 
 
+# The store reads of one agent detail of "done" (claude-code: tool calls, confirmations, prompts, two failed calls,
+# none pending), by view.
+EXPECTED_DETAIL_READS: dict[str, int] = {
+    "agents.resolve": 1, "board.agents": 1, "board.sessions": 1, "checkpoints.session": 1, "events.lm_usage": 1,
+    "files.artifacts": 1, "files.changes": 1, "files.session_inventory": 1, "memory.changes": 1, "prompts.series": 1,
+    "prompts.titles": 1, "prompts.turns": 1, "requests.cells": 1, "requests.errors": 1, "requests.models": 1,
+    "sequence.context": 1, "sequence.otel": 1, "sessions.commit_counts": 1, "sessions.commits": 1,
+    "sessions.config": 1, "sessions.first_activity": 1, "sessions.lookup": 1, "sessions.runs": 1,
+    "skills.agents": 1, "tools.activity": 1,
+    # The test runs and the failed calls; none is pending, so the pending calls are not read.
+    "tools.activity_rows": 2,
+    "tools.agent_totals": 1, "tools.confirm_counts": 1,
+    # The call list only: the test runs and the failures come from the board's own call rows.
+    "tools.detail": 1,
+    "tools.totals": 1, "usage.sessions": 1,
+}
+
+
 class TestDetails:
     def test_agent(self, db):
         status, d = agent_detail(db, "done", None, NOW)
@@ -1998,6 +2016,27 @@ class TestDetails:
         assert d["subagents"] == []
         assert len(d["tool_calls"]) == 2
         assert list(m["model"] for m in d["by_model"]) == [HAIKU]
+
+    def test_one_open_reads_each_view_it_shows_once(self, db):
+        """The store reads of one agent detail, by view. Each costs the cluster a fixed share however few rows it
+        returns: a view read twice (tools.detail for the call list, the test runs and the failures), a read of the
+        whole store (board.activity_facts) for a session whose own rows show calls, confirmations and prompts, or a
+        read of a kind of call the session's totals count none of (its pending calls), slows every open."""
+        reader = db.history_store.reader
+        before = {row["view"]: row["queries"] for row in reader.view_timings()}
+        assert agent_detail(db, "done", None, NOW)[0] == 200
+        reads = {row["view"]: row["queries"] - before.get(row["view"], 0) for row in reader.view_timings()}
+        assert {view: n for view, n in reads.items() if n} == EXPECTED_DETAIL_READS
+
+    @pytest.mark.parametrize("agent", ["done", "sub-1", "vsc", "usage", "looper", "waiter"])
+    def test_the_detail_row_has_the_null_rules_of_the_board_row(self, db, agent):
+        """The detail decides from the session's own rows which kinds of rows its tool reports, and reads the
+        store's facts only when they do not decide it: its row has the board's values, a 0 or a null alike."""
+        board_row = _agent(_board(db, since=NOW - 30 * DAY, until=NOW + 60), "done/sub-1" if agent == "sub-1" else agent)
+        board_projection._facts_memo.clear()
+        detail_row = agent_detail(db, agent, None, NOW)[1]["agent"]
+        fields = ("tool_calls", "failures", "confirms_asked", "confirms_denied", "pending", "status", "msgs")
+        assert {k: detail_row[k] for k in fields} == {k: board_row[k] for k in fields}
 
     def test_agent_loop(self, db):
         _status, d = agent_detail(db, "looper", None, NOW)

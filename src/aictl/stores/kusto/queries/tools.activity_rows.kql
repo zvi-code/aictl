@@ -26,9 +26,12 @@ let names_runner = (t:string) {
 // whose time moved across an hour has a row in each hour: the hours one either side of the range are
 // read too, and only the calls with two rows are reduced to the newest (docs/storage-schema.md). The
 // range is applied to the stored datetime; times are read as epoch seconds and flags as 0/1 after it.
+// The sessions are chosen before that reduction too: a call tombstone carries session_id.
 let current_rows = tool_invocations_current
     | where all_nodes or node_id == requested_node
-    | where event_hour between (bin(since_t, 1h) - 1h .. until_t + 1h);
+    | where event_hour between (bin(since_t, 1h) - 1h .. until_t + 1h)
+    | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys);
 let crossed = current_rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;
 let current_calls = materialize(
     union (current_rows | where dedup_key !in (crossed)),

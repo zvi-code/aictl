@@ -459,6 +459,17 @@ def history(monkeypatch, kusto_store):
     yield SimpleNamespace(call=call, sid=sid, calls=calls, add=add)
 
 
+def test_a_fleet_agent_open_resolves_its_agent_once(history, kusto_store):
+    """The fleet route checks that the agent exists and the detail reads it: one agents.resolve read serves both."""
+    from aictl.dashboard.history_scope import identity
+
+    reader = kusto_store.history_store.reader
+    before = {row["view"]: row["queries"] for row in reader.view_timings()}
+    assert history.call("/agent", id=identity("host-b", "child"))[0] == 200
+    after = {row["view"]: row["queries"] for row in reader.view_timings()}
+    assert after["agents.resolve"] - before.get("agents.resolve", 0) == 1
+
+
 def test_fleet_board_aggregates_winners_once_and_reuses_history(history):
     from test_contract import validate_detail
 

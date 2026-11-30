@@ -25,6 +25,7 @@ from .board_projection import (
     _fallback_rows,
     _gather,
     _list_cost,
+    _StagedReads,
     _store_facts,
     _test_failed,
     _tool_error_key,
@@ -98,8 +99,10 @@ def _session_board(db: Any, conn: Any, sid: str, snapshot: Any, now: float,
     filters = _detail_filters(now)
     if first and first < filters.until:
         filters = replace(filters, since=first)
-    facts = _store_facts(str(getattr(db, "_path", "memory")), history)
-    return _Board(conn, filters, now, snapshot, only_session=sid, facts=facts, history=history).load(counts_only=counts_only)
+    board = _Board(conn, filters, now, snapshot, only_session=sid, history=history)
+    # The store's facts are a read of the whole store: only a session whose own rows do not show a kind needs them.
+    board.use_facts_when_needed(lambda: _store_facts(str(getattr(db, "_path", "memory")), history))
+    return board.load(counts_only=counts_only)
 
 
 def session_numbers(db: Any, sid: str, now: float | None = None, *, history: HistoryScope | None = None) -> dict | None:
@@ -124,39 +127,30 @@ def session_numbers(db: Any, sid: str, now: float | None = None, *, history: His
 
 
 def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None = None,
-                 *, history: HistoryScope | None = None) -> tuple[int, dict]:
+                 *, history: HistoryScope | None = None, resolved: tuple[str, str] | None = None) -> tuple[int, dict]:
+    """*resolved*: what ``_resolve_agent(history, agent_id)`` returned, when the caller already read it."""
     now = time.time() if now is None else now
     history = history or HistoryScope.local(db)
     conn = None
-    sid, bare = _resolve_agent(history, agent_id)
+    sid, bare = resolved or _resolve_agent(history, agent_id)
     # The board keys a subagent by its address, "<session>/<agent>"; the store reads take the agent id.
     agent = _agent_key(sid, bare)
-    board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history)
-    if sid not in board.scope:
-        return 404, {"error": "No such agent"}
     root = agent == sid
     requested_agent = "" if root else history.split(bare)[1]
     detail_scope = {"sid": sid, "requested_agent": requested_agent}
     from .projections.history import typed_rows
 
-    keys = [(sid, a) for a in {sid, *board.agents_by_root.get(sid, ())}]
-    # None of these reads needs another's result, so on a cluster they run side by side.
-    # More reads than workers: the slowest ones are listed first so that none of them waits for a worker.
-    (activity, otel_facts, page, by_model, turns, test_rows, context_facts, error_rows, tool_totals, write_summary,
-     titles, lm_by_extension, api_error_rows, session, skills, memory_rows, checkpoint_rows,
-     config_rows) = _gather(_CLUSTER_READS, [
-        lambda: board._activity_for(keys),
+    # These reads need only the session, so they start while its board loads, and run side by side on a cluster.
+    # The test runs and the failed calls are the board's own call rows (``_board_tests``, ``_board_errors``).
+    with _StagedReads(_CLUSTER_READS, [
         lambda: typed_rows(history.read("sequence.otel", sid=sid)) if root else {},
         lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, **detail_scope),
         lambda: _agent_models(history, sid, requested_agent, root, now),
         lambda: _agent_turns(history, sid, requested_agent),
-        lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope),
         lambda: typed_rows(history.read("sequence.context", sid=sid)),
-        lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS, page=True, query_mode="errors", **detail_scope),
         # The call list is capped, so the figures per tool come from all calls.
         lambda: _tool_totals(history.read("tools.totals", **detail_scope)),
         lambda: history.read("files.changes", sid=sid, limit=MAX_DETAIL_ROWS, page=True) if root else [],
-        lambda: board._titles(keys),
         lambda: _lm_by_extension(history, sid) if root else None,
         lambda: history.read("requests.errors", limit=MAX_DETAIL_ROWS, page=True, **detail_scope),
         lambda: _session_row(history, sid),
@@ -164,7 +158,17 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         lambda: history.read("memory.changes", sid=sid, requested_agent=requested_agent),
         lambda: history.read("checkpoints.session", sid=sid),
         lambda: history.read("sessions.config", sid=sid),
-    ])
+    ]) as reads:
+        board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history)
+        if sid not in board.scope:
+            return 404, {"error": "No such agent"}
+        keys = [(sid, a) for a in {sid, *board.agents_by_root.get(sid, ())}]
+        activity, titles = _gather(_CLUSTER_READS, [lambda: board._activity_for(keys), lambda: board._titles(keys)])
+        (otel_facts, page, by_model, turns, context_facts, tool_totals, write_summary, lm_by_extension,
+         api_error_rows, session, skills, memory_rows, checkpoint_rows, config_rows) = (
+            reads.result(i) for i in range(14))
+    test_rows = _board_tests(board, history, root, requested_agent)
+    error_rows = _board_errors(board, history, root, requested_agent)
     row = board._agent_row(sid, agent, titles.get((sid, agent), _short(agent)), activity.get((sid, agent), [0] * SPARK_POINTS))
     subagents = [
         board._agent_row(sid, a, titles[(sid, a)], activity[(sid, a)])
@@ -287,6 +291,28 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         "sources": _agent_sources(conn, sid, otel, facts=otel_facts) if root else None,
         **record,
     }
+
+
+def _own_rows(rows: list[tuple], ts_at: int, history: HistoryScope, root: bool, requested_agent: str) -> list[tuple]:
+    """The board's call rows (agent id second) of the agent asked for (a main agent: every agent of its session),
+    newest first. The board reads them oldest first; a stable sort keeps the order of rows with the same time,
+    as the newest-first read of tools.detail has them."""
+    own = rows if root else [r for r in rows if (history.split(r[1])[1] if r[1] else "") == requested_agent]
+    return sorted(own, key=lambda r: -r[ts_at])
+
+
+def _board_tests(board: _Board, history: HistoryScope, root: bool, requested_agent: str) -> list[dict]:
+    """The test runs of the agent, from the board's own rows: every call of the session's life that runs a test
+    command (``_Board._load_tests``), by the rule the detail applies to tools.detail's test rows."""
+    fields = ("session_id", "agent_id", "ts", "tool_name", "target", "is_error", "exit_code", "duration_ms")
+    return [dict(zip(fields, r, strict=True)) for r in _own_rows(board.test_rows, 2, history, root, requested_agent)]
+
+
+def _board_errors(board: _Board, history: HistoryScope, root: bool, requested_agent: str) -> list[dict]:
+    """The newest failed calls of the agent (no permission rows), from the board's own rows (``_load_failures``)."""
+    fields = ("session_id", "agent_id", "tool_name", "target", "result_summary", "ts")
+    rows = _own_rows(board.failure_rows, 5, history, root, requested_agent)
+    return [dict(zip(fields, r, strict=True)) for r in rows[:MAX_DETAIL_ROWS]]
 
 
 _MEMORY_CHANGE_FIELDS = (

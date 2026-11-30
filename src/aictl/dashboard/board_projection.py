@@ -424,6 +424,24 @@ class _ToolAgg:
     project: str = ""
 
 
+class _ToolsWith:
+    """The tools that report one kind of row (a fact of ``board.activity_facts``), as a set to test against.
+
+    *shown(tool)* says whether the board's own rows show that kind for the tool; when they do not, the store's
+    facts decide (*facts()*, read once)."""
+
+    def __init__(self, kind: str, facts: Any, shown: Any) -> None:
+        self._kind, self._facts, self._shown = kind, facts, shown
+
+    def __contains__(self, tool: object) -> bool:
+        return isinstance(tool, str) and (self._shown(tool) or self._kind in self._facts().get(tool, ()))
+
+    def __rand__(self, tools: Iterable[str]) -> set[str]:
+        return {tool for tool in tools if tool in self}
+
+    __and__ = __rand__
+
+
 class _Board:
     """One computation of the board for one set of filters."""
 
@@ -491,6 +509,24 @@ class _Board:
         self.tools_with_confirms = {tool for tool, kinds in facts.items() if "confirms" in kinds}
         self.tools_with_prompts = {tool for tool, kinds in facts.items() if "prompts" in kinds}
 
+    def use_facts_when_needed(self, facts: Any) -> None:
+        """The facts of ``use_facts``, decided by the board's own rows first; *facts()* is called only for a tool they
+        do not decide. A tool with a tool call, a confirmation or a prompt in view reports that kind of row at all, so
+        a board whose sessions show each kind never reads the store's facts (a read of the whole store)."""
+        def asked() -> dict[str, set[str]]:
+            if self._facts_read is None:
+                self._facts_read = facts()
+            return self._facts_read
+
+        self._facts_read: dict[str, set[str]] | None = None
+        self.tools_with_calls = _ToolsWith("tool_calls", asked, lambda tool: any(
+            a.n > 0 and a.tool == tool for a in self.tool_agg.values()))
+        self.tools_with_confirms = _ToolsWith("confirms", asked, lambda tool: any(
+            a.asked > 0 and a.tool == tool for a in self.tool_agg.values()) or any(
+            calls > 0 and self.session_tool.get(sid) == tool for sid, _name, _value, calls, _waits in self.confirm_counts))
+        self.tools_with_prompts = _ToolsWith("prompts", asked, lambda tool: any(
+            n > 0 and row_tool == tool for _sid, _aid, _b, _s, n, row_tool, _project in self.prompt_rows))
+
     def _bucket_of(self, ts: float) -> int:
         return max(0, min(self.f.buckets - 1, int((ts - self.f.since) / self.f.bucket_s)))
 
@@ -499,7 +535,7 @@ class _Board:
 
     def _history_window(self, view: str, *, grid: bool = False, **params) -> list[dict]:
         keep = params.pop("_prefetch", False)
-        key = json.dumps([view, grid, params], sort_keys=True, default=str)
+        key = self._window_key(view, grid, params)
         if not keep and (rows := self._prefetched.pop(key, None)) is not None:
             return rows
         if grid:
@@ -517,6 +553,26 @@ class _Board:
         """
         _gather(self.conn, [lambda v=view, p=params: self._optional(
             _read_name(v, p), lambda: self._history_window(v, _prefetch=True, **p)) for view, params in reads])
+
+    def _prefetch_counted(self, counted: dict[str, tuple[str, dict]]) -> None:
+        """Read the call rows of *counted* kinds ("failures", "pending") that the prefetched call totals count.
+
+        tools.agent_totals counts, in the same window and by the same rules as tools.activity_rows, the failed
+        calls (``failures``: no permission row) and the pending ones (``pending``). A kind it counts none of has
+        no rows, and is not read."""
+        totals = self._prefetched[self._window_key("tools.agent_totals", False, {})]
+        reads = []
+        for kind, (view, params) in counted.items():
+            if any(row[kind] for row in totals):
+                reads.append((view, params))
+            else:
+                self._prefetched[self._window_key(view, False, params)] = []
+        if reads:
+            self._prefetch(reads)
+
+    @staticmethod
+    def _window_key(view: str, grid: bool, params: dict) -> str:
+        return json.dumps([view, grid, params], sort_keys=True, default=str)
 
     def _optional(self, name: str | None, call: Any) -> Any:
         """*call*'s result; a store failure of an optional read is recorded in ``unread`` instead."""
@@ -571,13 +627,19 @@ class _Board:
         ]
         if self._prefetch_fallback:
             reads.append(("usage.sessions", {"without_requests": True}))
+        # The failed and the pending calls of one session are read only when its call totals count some.
+        counted = {kind: ("tools.activity_rows", {"kind_filter": kind, "limit": ACTIVITY_PAGE_ROWS})
+                   for kind in (*(("failures",) if activity else ()), *(("pending",) if confirms else ()))}
         if activity:
-            reads += [("tools.activity_rows", {"kind_filter": kind, "limit": ACTIVITY_PAGE_ROWS})
-                      for kind in ("tests", "failures")]
+            reads.append(("tools.activity_rows", {"kind_filter": "tests", "limit": ACTIVITY_PAGE_ROWS}))
         if confirms:
-            reads += [("tools.confirm_counts", {}),
-                      ("tools.activity_rows", {"kind_filter": "pending", "limit": ACTIVITY_PAGE_ROWS})]
+            reads.append(("tools.confirm_counts", {}))
+        if self.only_session is None or optional:
+            reads += counted.values()
+            counted = {}
         self._prefetch(reads)
+        if counted:
+            self._prefetch_counted(counted)
         if activity:
             self._load_tests()
             self._load_failures()
@@ -1835,7 +1897,9 @@ def _session_credits(board: _Board) -> dict:
     by_tool: dict[str, float] = {}
     approximate = False
     seen = False
-    for row in board.history.read("usage.sessions", since=f.since, until=f.until):
+    # A board of one session (an agent detail) reads that session's usage only.
+    one = {"sid": board.only_session} if board.only_session else {}
+    for row in board.history.read("usage.sessions", since=f.since, until=f.until, **one):
         u = project_usage(row)
         if not u.get("billing_unit"):
             continue
