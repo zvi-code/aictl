@@ -1,0 +1,68 @@
+/* What the session loaded, beside the flow on a wide drawer and as a strip above it on a narrow one.
+   The flow's own view stays in .main: the pane never moves or rebuilds it. */
+.frame { container: flow-context / inline-size; min-inline-size: 0; }
+.layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+/* The flow's container queries measure the flow's own column, not the frame. */
+.main { container-type: inline-size; min-inline-size: 0; }
+
+.pane {
+  display: grid; align-content: start; min-inline-size: 0;
+  border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-surface);
+}
+.toggle {
+  composes: button small focus from "../ui/control.module.css";
+  justify-content: flex-start; inline-size: 100%; min-inline-size: 0; border-radius: var(--radius-md);
+}
+.label { font-weight: var(--weight-medium); }
+.summary {
+  flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis;
+  color: var(--color-muted); font-weight: normal; font-variant-numeric: tabular-nums; text-align: start;
+}
+.body {
+  display: grid; gap: var(--space-4); padding: var(--space-3);
+  border-block-start: var(--border-size) solid var(--color-border-subtle);
+  overflow: auto; max-block-size: min(40dvh, var(--overlay-sm));
+}
+.body[hidden] { display: none; }
+
+/* Wide: the pane is a column at the end, as tall as the flow's step list; closed, a narrow rail with its button. */
+@container flow-context (min-width: 56rem) {
+  .layout[data-open="true"] { grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem); }
+  .layout[data-open="false"] { grid-template-columns: minmax(0, 1fr) auto; }
+  .pane { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: 0; }
+  .main { grid-column: 1; grid-row: 1; }
+  .layout[data-open="true"] .summary { display: none; }
+  .body { max-block-size: var(--box-fill, min(70dvh, var(--overlay-lg))); }
+  .layout[data-open="false"] .toggle {
+    flex-direction: column; block-size: auto; padding-block: var(--space-3); padding-inline: var(--space-2);
+  }
+  .layout[data-open="false"] .label { writing-mode: vertical-rl; }
+  .layout[data-open="false"] .summary { display: none; }
+}
+
+.note { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
+.section { display: grid; gap: var(--space-2); min-inline-size: 0; }
+.heading {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-1) var(--space-3);
+  margin: 0; font-size: var(--text-sm); font-weight: var(--weight-strong);
+}
+.counts { color: var(--color-muted); font-size: var(--text-xs); font-weight: normal; font-variant-numeric: tabular-nums; }
+.list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
+.row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: var(--space-2);
+  min-inline-size: 0; font-size: var(--text-sm);
+}
+.name {
+  min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--color-accent); text-decoration: none; border-radius: var(--radius-sm);
+}
+.name:hover { text-decoration: underline; }
+.name:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: var(--space-1); }
+.meta { color: var(--color-muted); font-size: var(--text-xs); white-space: nowrap; }
+.value { min-inline-size: 4ch; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: help; }
+.value[data-tone="danger"] { color: var(--color-danger); }
+.more { composes: button small focus from "../ui/control.module.css"; justify-self: start; color: var(--color-muted); }
+.window { display: grid; gap: var(--space-1); margin: 0; font-size: var(--text-sm); }
+.window div { display: flex; justify-content: space-between; gap: var(--space-3); cursor: help; }
+.window dt { color: var(--color-muted); }
+.window dd { margin: 0; font-variant-numeric: tabular-nums; }
