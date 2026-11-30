@@ -432,7 +432,7 @@ _VIEWS = {
     ),
     "sessions.convergence_turns": (
         f"{_TIME} requested_session",
-        "row_type rn ts agent_id model tokens output_tokens cost_usd calls errors repeats retries edits accepted commits "
+        "row_type node_id rn ts agent_id model tokens output_tokens cost_usd calls errors repeats retries edits accepted commits "
         "new_files sig n reps failed first_rn last_rn tool_name label rns file before_tokens after_tokens",
     ),
     "sessions.search": (

@@ -4,7 +4,8 @@ declare query_parameters(
 // The convergence evidence of one session, for the session drawer. The tool calls are placed and repeats are
 // found exactly as in sessions.convergence.kql. Rows: one 'turn' per request (rn numbers the requests of the
 // session from 1, in time order, across its agents), the 20 'repeat' signatures with the most repeats,
-// the 10 'file' rows edited most often, and one 'compaction' row per recorded compaction.
+// the 10 'file' rows edited most often, and one 'compaction' row per recorded compaction. Every row carries
+// node_id: a node-qualified read (HistoryScope.identify) names the session and agent by it.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
 // requests_current holds the current row of each key per hour of its time (event_hour); only the keys with
@@ -114,18 +115,18 @@ union
     (RQ
     | lookup kind=leftouter PerRequest on node_id, session_id, rn
     | lookup kind=leftouter NewFiles on node_id, session_id, rn
-    | project row_type='turn', rn, ts, agent_id, model, tokens, output_tokens, cost_usd,
+    | project row_type='turn', node_id, rn, ts, agent_id, model, tokens, output_tokens, cost_usd,
               calls=coalesce(calls, 0), errors=coalesce(errors, 0), repeats=coalesce(repeats, 0), retries=coalesce(retries, 0),
               edits=coalesce(edits, 0), accepted=coalesce(accepted, 0), commits=coalesce(commits, 0), new_files=coalesce(new_files, 0)),
     (TC | where has_text
     | summarize n=count(), reps=countif(again), failed=countif(failed), first_rn=min(rn), last_rn=max(rn),
-                tool_name=take_any(tool_name), label=take_any(label), rns=make_list(rn, 1000) by sig
+                tool_name=take_any(tool_name), label=take_any(label), rns=make_list(rn, 1000) by node_id, sig
     | where reps > 0
     | top 20 by reps desc
-    | project row_type='repeat', sig, n, reps, failed, first_rn, last_rn, tool_name, label, rns),
+    | project row_type='repeat', node_id, sig, n, reps, failed, first_rn, last_rn, tool_name, label, rns),
     (TC | where is_edit and isnotempty(file)
-    | summarize n=count(), failed=countif(failed), first_rn=min(rn), last_rn=max(rn) by file
+    | summarize n=count(), failed=countif(failed), first_rn=min(rn), last_rn=max(rn) by node_id, file
     | top 10 by n desc
-    | project row_type='file', file, n, failed, first_rn, last_rn),
-    (context_versions | project row_type='compaction', ts, before_tokens, after_tokens)
+    | project row_type='file', node_id, file, n, failed, first_rn, last_rn),
+    (context_versions | project row_type='compaction', node_id, ts, before_tokens, after_tokens)
 | take row_limit

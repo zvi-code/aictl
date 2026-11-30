@@ -163,7 +163,7 @@ class HistoryScope:
         reader = self.require_reader()
         result = reader.read(view, query)
         if page or not result.truncated:
-            return self.identify(result.rows)
+            return self.identify(result.rows, view)
         rows = list(result.rows)
         seen: set[str] = set()
         while result.truncated:
@@ -173,15 +173,27 @@ class HistoryScope:
             seen.add(cursor)
             result = reader.read(view, {**query, "after_row": cursor})
             rows.extend(result.rows)
-        return self.identify(rows)
+        return self.identify(rows, view)
 
-    def identify(self, rows: list[dict]) -> list[dict]:
+    def identify(self, rows: list[dict], view: str = "") -> list[dict]:
+        """The rows with ``session_id`` and ``agent_id`` qualified by their node, in a qualified scope.
+
+        A row names its node in ``node_id``; a row without one belongs to the node this scope reads. A fleet read
+        whose rows carry no ``node_id`` cannot be qualified and fails with the view's name.
+        """
         if not self.qualified:
             return rows
         from ..history_scope import identity
 
+        def node_of(row: dict) -> str:
+            if "node_id" in row:
+                return row["node_id"] or ""
+            if self.node is None:
+                raise StoreError(f"History rows of {view or 'a view'} carry no node_id; they cannot be read for every node")
+            return self.node
+
         return [
-            row | {name: identity(row["node_id"], row[name]) for name in ("session_id", "agent_id") if row.get(name)}
+            row | {name: identity(node_of(row), row[name]) for name in ("session_id", "agent_id") if row.get(name)}
             for row in rows
         ]
 

@@ -288,3 +288,70 @@ def test_board_routes_serve_the_new_panels_with_the_board_filters(monkeypatch):
     status, body = board_routes.handle_get("/api/board/session/convergence", "session_id=s", None, None, now=30.0)
     assert status == 200 and json.loads(body)["verdict"].startswith("No sign")
     assert board_routes.handle_get("/api/board/mcp", "since=20&until=10", None, None, now=30.0)[0] == 400
+
+
+class DeclaredColumnsReader(Reader):
+    """Answers like the Kusto reader would: each row keeps only the columns its view declares in ``_VIEWS``."""
+
+    def read(self, view, params):
+        declared = set(_VIEWS[view][1].split())
+        result = super().read(view, params)
+        return ReadResult([{k: v for k, v in row.items() if k in declared} for row in result.rows])
+
+
+def test_session_drawer_convergence_loads_in_the_all_nodes_scope():
+    """A node-qualified read names each session and agent by the row's node_id, so the view must return it."""
+    import json
+
+    from aictl.dashboard.history_scope import Scope
+    from aictl.dashboard.scoped_history import route
+
+    rows = [_turn(rn, node_id="host-a", agent_id="main", accepted=1) for rn in range(1, 6)] + [
+        {"row_type": "repeat", "node_id": "host-a", "sig": 1, "n": 4, "reps": 3, "failed": 0, "first_rn": 1, "last_rn": 4,
+         "tool_name": "Bash", "label": "Bash ls", "rns": [1, 2, 3, 4]},
+        {"row_type": "file", "node_id": "host-a", "file": "a.py", "n": 5, "failed": 0, "first_rn": 1, "last_rn": 5},
+        {"row_type": "compaction", "node_id": "host-a", "ts": 3.0},
+    ]
+    reader = DeclaredColumnsReader({"sessions.convergence_turns": rows})
+    sid = '["host-a","sess"]'
+    status, body = route(None, Scope("fleet", None), "/api/board/session/convergence", "", {"session_id": [sid]}, 100.0,
+                         reader=reader)
+    data = json.loads(body)
+    assert status == 200, data
+    assert data["session_id"] == sid and data["requests"] == 5 and data["compactions"] == [3]
+    assert data["files"][0]["file"] == "a.py" and data["node_scope"] == {"kind": "fleet", "node_id": None}
+    view, params = reader.calls[0]
+    assert view == "sessions.convergence_turns"
+    assert params["requested_session"] == "sess" and params["requested_node"] == "host-a" and params["all_nodes"] is False
+    assert 'let requested_session = "sess";' in data["query"]["kql"]
+
+
+# Views whose rows name a session or agent without its node. Each is read only on This node or through the raw
+# reader, never through a node-qualified HistoryScope.read; a new entry needs that same reason.
+NODELESS_VIEWS = {
+    "analytics.requests", "analytics.profiles", "hooks.activity", "agents.stored", "events.page", "events.lm_usage",
+    "requests.records", "sequence.event_log", "files.recent_writes", "insights.tool_sessions", "insights.model_sessions",
+}
+
+
+def test_every_view_that_names_a_session_or_agent_returns_its_node():
+    missing = {view for view, (_params, fields) in _VIEWS.items()
+               if {"session_id", "agent_id"} & set(fields.split()) and "node_id" not in fields.split()}
+    assert missing == NODELESS_VIEWS, sorted(missing ^ NODELESS_VIEWS)
+
+
+def test_convergence_turns_projects_node_id_in_every_row_type():
+    projections = re.findall(r"project row_type='(\w+)', ([^\n]+)", _query("sessions.convergence_turns"))
+    assert {kind for kind, _ in projections} == {"turn", "repeat", "file", "compaction"}
+    assert all(columns.startswith("node_id,") for _, columns in projections), projections
+
+
+def test_qualified_rows_without_node_id_take_the_scope_node_or_fail_by_view_name():
+    from aictl.stores.base import StoreError
+
+    rows = [{"session_id": "s", "agent_id": "a"}]
+    one_node = HistoryScope(Reader({}), "host-a", qualified=True)
+    assert one_node.identify(rows, "v") == [{"session_id": '["host-a","s"]', "agent_id": '["host-a","a"]'}]
+    assert one_node.identify([{"node_id": "", "session_id": "s"}])[0]["session_id"] == '["legacy","s"]'
+    with pytest.raises(StoreError, match="sessions.example carry no node_id"):
+        HistoryScope(Reader({}), None, qualified=True).identify(rows, "sessions.example")
