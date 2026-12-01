@@ -469,8 +469,13 @@ def _is_workflow(path: str, kind: str) -> bool:
 
 
 def _is_prompt(path: str, kind: str) -> bool:
-    lower = path.lower()
-    return path.endswith(".prompt.md") or kind == "prompt" or (kind in ("command", "commands") and ("/prompts/" in lower or "/commands/" in lower))
+    """A prompt file: a ``.prompt.md``, or a file the tool's path policy files as a prompt or a command.
+
+    A command file is a prompt file wherever it lies: a node's recorded rows carry the category its
+    path policy gave them, and Claude Code's scheduled tasks (``scheduled-tasks/<name>/``) are command
+    files under no ``/commands/`` folder. Requiring that folder left the fleet's list empty while the
+    context window map counted 10 command files."""
+    return path.endswith(".prompt.md") or kind in ("prompt", "prompts", "command", "commands")
 
 
 def _context_workflows(tool_list: list[Any], root: str) -> list[dict]:
@@ -488,6 +493,9 @@ def _context_workflows(tool_list: list[Any], root: str) -> list[dict]:
             else:
                 continue
             name = _basename(path)
+            if name.lower() == "skill.md" and "/" in path.rstrip("/"):
+                # A task or skill folder names its SKILL.md: every one of them has that file name.
+                name = _basename(path.rsplit("/", 1)[0])
             name = name[: -len(suffix)] if name.endswith(suffix) else (name[:-3] if name.endswith(".md") else name)
             out[path] = {
                 "path": f.path,

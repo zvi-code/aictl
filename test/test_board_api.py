@@ -3980,6 +3980,15 @@ class TestContext:
         out = self._ctx(_csnap([_ctool("copilot-vscode", files)]))["workflows"]
         assert [(w["type"], w["name"], w["tool"]) for w in out] == [("prompt", "review", "copilot-vscode"), ("prompt", "ship", "copilot-vscode"), ("workflow", "release", "copilot-vscode")]
 
+    def test_a_command_file_is_a_prompt_file_wherever_it_lies(self):
+        """Found in fleet: the list was empty while the context window map counted 10 command files, Claude
+        Code's scheduled tasks, filed as commands under no /commands/ folder."""
+        files = [_cfile(f"/home/u/.claude/scheduled-tasks/{name}/SKILL.md", kind="commands", tokens=10, scope="global")
+                 for name in ("nightly-build", "tower-heartbeat")]
+        out = self._ctx(_csnap([_ctool("claude-code", files)]))["workflows"]
+        assert [(w["type"], w["name"], w["tool"]) for w in out] == [
+            ("prompt", "nightly-build", "claude-code"), ("prompt", "tower-heartbeat", "claude-code")]
+
     def test_prompt_files_of_one_name_name_their_repository(self):
         """Found on Windows: "create-chart" twice in a row, the only difference cut off the Path column."""
         files = [_cfile(rf"C:\Users\me\src\{repo}\.github\prompts\create-chart.prompt.md", kind="commands", tokens=20, sent="on-demand")

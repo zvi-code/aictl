@@ -57,10 +57,11 @@ export const promptSummary = ({ ctx }: PanelProps): Summary => rows => <>
 
 export const workflowSummary: Summary = rows => {
   const types = createMemo(() => rows() && bins(rows()!.map(({ row }) => row.type)))
-  return <>
+  // With no file the panel's one empty line says so; a zero tile and an empty bar chart add nothing.
+  return <Show when={rows()?.length}>
     <StatStrip label="Workflow summary" items={[{ label: 'Matching items', value: rows()?.length }]} />
     <Bars label="Items by type" items={types()} max={rows()?.length} />
-  </>
+  </Show>
 }
 
 export const loopOptions = ({ ctx, def }: PanelProps): VisualRowOptions => ({
