@@ -921,7 +921,7 @@ CLAUDE_IGNORED_LINES = {
 CLAUDE_READ_ATTACHMENTS = frozenset({
     "instructions", "nested_memory",  # memory and instruction files loaded: loaded_files, context_items, recall
     "skill_listing", "mcp_instructions_delta", "agent_listing_delta", "deferred_tools_delta",  # context_items
-    "invoked_skills",  # loaded_files
+    "invoked_skills",  # loaded_files, and a skill_uses row with trigger context-load per skill and line
     "edited_text_file",  # a memory or instruction file changed outside the session: file_write_events
 })
 CLAUDE_IGNORED_ATTACHMENTS = {
@@ -1338,6 +1338,18 @@ class ClaudeFacts:
             self._outside_edit(sid, obj, attachment, ts, agent_id)
         elif attachment.get("type") in ("instructions", "nested_memory"):
             self._memory_loaded(sid, obj, attachment, ts, agent_id)
+        elif attachment.get("type") == "invoked_skills":
+            self._skills_carried(sid, obj, attachment, ts, agent_id)
+
+    def _skills_carried(self, sid: str, obj: dict, attachment: dict, ts: float, agent_id: str) -> None:
+        """The skills Claude Code puts back into the context after a compaction (``invoked_skills``):
+        each is a skill load, trigger ``context-load`` as Copilot names one, not an invocation."""
+        skills = attachment.get("skills") if isinstance(attachment.get("skills"), list) else []
+        line = str(obj.get("uuid") or ts)
+        for skill in skills:
+            name = skill.get("name") if isinstance(skill, dict) else None
+            if isinstance(name, str) and name:
+                self._skill(f"{sid}/{line}/{name}", sid, name[:200], "context-load", ts, agent_id, str(obj.get("cwd") or ""))
 
     def _memory_loaded(self, sid: str, obj: dict, attachment: dict, ts: float, agent_id: str) -> None:
         """Memory and instruction files the tool put into the context, with the text it loaded.

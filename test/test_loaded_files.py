@@ -94,6 +94,31 @@ class TestClaudeAttachments:
             assert min(r["ts"] for r in matching) == row["ts"]
             assert {r["session_id"] for r in matching} == {SESSION}
 
+    def test_each_reload_after_a_compaction_is_an_event_of_its_own(self, db, tmp_path):
+        """The files are one loaded-files row each (first seen); every load, by any agent, is a memory_recall event."""
+        write_lines(claude_path(tmp_path), [
+            attachment(500, INSTRUCTIONS, uuid="l1"), attachment(300, INSTRUCTIONS, uuid="l2"),
+            attachment(100, INSTRUCTIONS, uuid="l3", isSidechain=True, agentId="agent-1")])
+        _ingest(db, tmp_path)
+        recalls = [r for r in db.writer.written("context_events") if r["kind"] == "memory_recall"]
+        assert len({r["dedup_key"] for r in recalls}) == 6
+        assert sorted({(r["agent_id"], r["ts"] // 100) for r in recalls}) == sorted(
+            {("", (NOW - 500) // 100), ("", (NOW - 300) // 100), ("agent-1", (NOW - 100) // 100)})
+
+    def test_a_skill_carried_into_the_context_is_a_skill_load_each_time(self, db, tmp_path):
+        skills = {"type": "invoked_skills", "skills": [
+            {"name": "writer", "path": "/home/u/.claude/skills/writer/SKILL.md", "content": "invented body"},
+            {"name": "simplify", "path": "bundled:simplify", "content": "invented body"}]}
+        write_lines(claude_path(tmp_path), [
+            attachment(500, skills, uuid="s1"), attachment(300, skills, uuid="s2"),
+            attachment(200, {**skills, "skills": skills["skills"][:1]}, uuid="s3", isSidechain=True, agentId="agent-1")])
+        _ingest(db, tmp_path)
+        uses = {r["dedup_key"]: r for r in db.writer.written("skill_uses")}
+        assert sorted((r["name"], r["agent_id"], r["trigger"]) for r in uses.values()) == [
+            ("simplify", "", "context-load"), ("simplify", "", "context-load"),
+            ("writer", "", "context-load"), ("writer", "", "context-load"), ("writer", "agent-1", "context-load")]
+        assert loaded(db, SESSION) == [("/home/u/.claude/skills/writer/SKILL.md", "skill", "", "")]
+
     def test_a_sidechain_line_carries_its_agent(self, db, tmp_path):
         nested = {"type": "nested_memory", "path": "/work/proj/sub/CLAUDE.md"}
         write_lines(claude_path(tmp_path), [attachment(100, nested, isSidechain=True, agentId="agent-1")])

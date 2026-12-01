@@ -132,7 +132,7 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 9,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "claude-transcript": 10,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 3,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
     "copilot-events": 8,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
@@ -185,6 +185,8 @@ READER_VERSIONS: dict[str, int] = {
     # Version 9 of claude-transcript: a subagent's end comes from its workflow run's journal.jsonl (result:
     # completed; failed: failed, though its last line is a final reply) or its meta.json (finished: true), as
     # well as from its final reply; a workflow agent ends on a StructuredOutput call, which no line rule sees.
+    # Version 10 of claude-transcript: each skill an invoked_skills attachment carries back into the context (after
+    # a compaction) is a skill_uses row with trigger context-load, as Copilot's skill.invoked loads are.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
