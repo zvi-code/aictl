@@ -1,0 +1,143 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, tail_from:string = '',
+    read_until:string = '', keep_text:bool = false, after_row:string = '', row_limit:long
+);
+// One session turn by turn, for an investigation (investigations/analyzers.py). A turn starts at a prompt to the
+// main agent and holds everything up to the next such prompt, by time, of every agent: a model request or tool call a
+// subagent made after a later prompt counts in that later turn. Turn 0 is what happened before the first prompt.
+// tail_from (a prompt's time, text): only the turns from that prompt on are read, numbered from 1; the caller adds
+// the number of the turns before it. read_until: nothing newer is read.
+// Each row: row_type 'turn', row_key (the page cursor) and d, its figures:
+// - requests (main_requests of the main agent), their tokens, cost_usd of the priced ones (priced: how many had a
+//   price; sub_cost_usd: of subagents), model_ms (the main agent's request time), request_errors;
+// - ctx_first, ctx_peak, ctx_last: the prompt size (input + cache read + cache written tokens) of the main agent's
+//   first, largest and last request of the turn;
+// - calls and their kinds (tests, edits, reads, searches, shell, spawns, web, skills, mcp, other: the first that
+//   holds, in that order), failures, tests_failed, tool_ms (the main agent's tool time), asked (calls a person
+//   approved or denied), denied, wait_ms (time waited for approvals), interrupted;
+// - writes, files (distinct paths), lines_added, lines_removed, commits, compactions (of the main agent), spawns
+//   (subagents started), notices (turns the tool started without a person: task notifications, peers, schedules);
+// - the prompt: its time ts, prompt_bytes, whole (false: sized from cut text), origin and permission_mode as the tool
+//   recorded them, and preview (its first 200 characters) while keep_text.
+// Stored times are UTC datetimes; this view returns them as epoch seconds.
+let tail_start = todatetime(tail_from);
+let read_end = todatetime(read_until);
+let cursor_row = after_row;
+let requests_rows = requests_current
+    | where session_id == requested_session
+    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | project ts, fact='request', key=dedup_key, main=isempty(agent_id), model,
+              input_tokens=coalesce(input_tokens, long(0)), output_tokens=coalesce(output_tokens, long(0)),
+              cache_read_tokens=coalesce(cache_read_tokens, long(0)), cache_creation_tokens=coalesce(cache_creation_tokens, long(0)),
+              cost_usd, duration_ms, failed=coalesce(is_error, false);
+let tool_invocations_rows = tool_invocations_current
+    | where session_id == requested_session
+    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | where not(tool_name startswith_cs 'permission:')
+    | project ts, fact='tool', key=dedup_key, main=isempty(agent_id), duration_ms, confirm, confirm_wait_ms,
+              failed=coalesce(failed, false) or coalesce(is_error, false), interrupted=coalesce(interrupted, false),
+              category=case(coalesce(is_test_run, false), 'tests', coalesce(is_edit, false), 'edits', target_kind == 'file', 'reads',
+                            target_kind == 'query', 'searches', target_kind == 'command', 'shell', target_kind == 'agent', 'spawns',
+                            target_kind == 'url', 'web', target_kind == 'skill', 'skills', isnotempty(mcp_server), 'mcp', 'other');
+let session_prompts_rows = session_prompts_current
+    | where session_id == requested_session
+    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | where isempty(agent_id)
+    | invoke prompt_sizes()
+    | project ts, fact='prompt', key=dedup_key, prompt_id, prompt_bytes, whole, prompt_file,
+              preview=iff(keep_text, substring(text, 0, 200), '');
+let file_write_events_rows = file_write_events_current
+    | where session_id == requested_session
+    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | where column_ifexists('actor', '') != 'outside_session'
+    | project ts, fact='write', key=dedup_key, path, lines_added, lines_removed;
+let commit_rows = session_commits
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, ts) by ['project'], node_id, session_id, sha
+    | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | project ts, fact='commit', key=sha;
+let compaction_rows = context_events
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, ts, kind, agent_id) by ['project'], node_id, dedup_key
+    | where kind == 'compaction' and isempty(agent_id)
+    | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | project ts, fact='compaction', key=dedup_key;
+let spawn_rows = agents
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, started_at, _deleted) by ['project'], node_id, session_id, agent_id
+    | where not(coalesce(_deleted, false)) and isnotnull(started_at)
+    | where (isnull(tail_start) or started_at >= tail_start) and (isnull(read_end) or started_at <= read_end)
+    | project ts=started_at, fact='spawn', key=agent_id;
+let turn_rows = materialize(session_turns
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, ts, origin, permission_mode, _deleted) by ['project'], node_id, session_id, prompt_id
+    | where not(coalesce(_deleted, false))
+    | project prompt_id, ts, origin, permission_mode);
+let notice_rows = turn_rows
+    | where isnotempty(origin) and origin != 'human'
+    | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | project ts, fact='notice', key=prompt_id;
+let placed = materialize(union session_prompts_rows, requests_rows, tool_invocations_rows, file_write_events_rows, commit_rows,
+        compaction_rows, spawn_rows, notice_rows
+    | extend anchor=fact == 'prompt'
+    | order by ts asc, anchor desc, fact asc, key asc
+    | extend turn=row_cumsum(toint(anchor)));
+let context_sizes = placed
+    | where fact == 'request' and main
+    | extend ctx=input_tokens + cache_read_tokens + cache_creation_tokens
+    | summarize (first_at, ctx_first)=arg_min(ts, ctx), (last_at, ctx_last)=arg_max(ts, ctx), ctx_peak=max(ctx) by turn
+    | project turn, ctx_first, ctx_last, ctx_peak;
+placed
+| summarize ts=minif(ts, anchor), first_ts=min(ts), last_ts=max(ts),
+            prompt_id=take_anyif(prompt_id, anchor), prompt_bytes=take_anyif(prompt_bytes, anchor), whole=take_anyif(whole, anchor),
+            prompt_file=take_anyif(prompt_file, anchor), preview=take_anyif(preview, anchor),
+            requests=countif(fact == 'request'), main_requests=countif(fact == 'request' and main),
+            request_errors=countif(fact == 'request' and failed),
+            input_tokens=sumif(input_tokens, fact == 'request'), output_tokens=sumif(output_tokens, fact == 'request'),
+            cache_read_tokens=sumif(cache_read_tokens, fact == 'request'),
+            cache_creation_tokens=sumif(cache_creation_tokens, fact == 'request'),
+            priced=countif(fact == 'request' and cost_usd > 0), cost_usd=sumif(cost_usd, fact == 'request' and cost_usd > 0),
+            sub_cost_usd=sumif(cost_usd, fact == 'request' and not(main) and cost_usd > 0),
+            model_ms=sumif(duration_ms, fact == 'request' and main and duration_ms > 0),
+            models=make_set_if(model, fact == 'request' and isnotempty(model), 8),
+            calls=countif(fact == 'tool'), main_calls=countif(fact == 'tool' and main), failures=countif(fact == 'tool' and failed),
+            tests=countif(category == 'tests'), tests_failed=countif(category == 'tests' and failed),
+            edits=countif(category == 'edits'), reads=countif(category == 'reads'), searches=countif(category == 'searches'),
+            shell=countif(category == 'shell'), spawn_calls=countif(category == 'spawns'), web=countif(category == 'web'),
+            skills=countif(category == 'skills'), mcp=countif(category == 'mcp'), other=countif(category == 'other'),
+            tool_ms=sumif(duration_ms, fact == 'tool' and main and duration_ms > 0),
+            asked=countif(fact == 'tool' and confirm in ('approved', 'denied')), denied=countif(fact == 'tool' and confirm == 'denied'),
+            wait_ms=sumif(confirm_wait_ms, fact == 'tool' and confirm_wait_ms > 0),
+            interrupted=countif(fact == 'tool' and interrupted),
+            writes=countif(fact == 'write'), files=count_distinctif(path, fact == 'write'),
+            lines_added=sumif(lines_added, fact == 'write'), lines_removed=sumif(lines_removed, fact == 'write'),
+            commits=countif(fact == 'commit'), compactions=countif(fact == 'compaction'), spawns=countif(fact == 'spawn'),
+            notices=countif(fact == 'notice')
+    by turn
+| lookup kind=leftouter context_sizes on turn
+| lookup kind=leftouter (turn_rows | project prompt_id, origin, permission_mode) on prompt_id
+| extend row_type='turn', row_key=strcat('turn:', tostring(1000000000 + turn))
+| where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
+| order by row_key asc
+| take row_limit
+| project row_type, _page_cursor=row_key, d=bag_pack(
+    'turn', turn, 'ts', (ts - datetime(1970-01-01)) / 1s, 'first_ts', (first_ts - datetime(1970-01-01)) / 1s,
+    'last_ts', (last_ts - datetime(1970-01-01)) / 1s, 'prompt_bytes', prompt_bytes, 'whole', whole, 'prompt_file', prompt_file,
+    'preview', preview, 'origin', origin, 'permission_mode', permission_mode,
+    'requests', requests, 'main_requests', main_requests, 'request_errors', request_errors, 'input_tokens', input_tokens,
+    'output_tokens', output_tokens, 'cache_read_tokens', cache_read_tokens, 'cache_creation_tokens', cache_creation_tokens,
+    'priced', priced, 'cost_usd', cost_usd, 'sub_cost_usd', sub_cost_usd, 'model_ms', model_ms, 'models', models,
+    'ctx_first', ctx_first, 'ctx_peak', ctx_peak, 'ctx_last', ctx_last,
+    'calls', calls, 'main_calls', main_calls, 'failures', failures, 'tests', tests, 'tests_failed', tests_failed,
+    'edits', edits, 'reads', reads, 'searches', searches, 'shell', shell, 'spawn_calls', spawn_calls, 'web', web,
+    'skills', skills, 'mcp', mcp, 'other', other, 'tool_ms', tool_ms, 'asked', asked, 'denied', denied, 'wait_ms', wait_ms,
+    'interrupted', interrupted, 'writes', writes, 'files', files, 'lines_added', lines_added, 'lines_removed', lines_removed,
+    'commits', commits, 'compactions', compactions, 'spawns', spawns, 'notices', notices)

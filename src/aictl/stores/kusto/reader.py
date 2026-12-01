@@ -35,7 +35,19 @@ _SESSION = "session_id tool model project_path started_at ended_at request_count
 _TIME = "all_nodes requested_node since until"
 _WINDOW = f"{_TIME} grid"
 _BOARD_ID = "node_id session_id agent_id"
+_SESSION_READ = "all_nodes requested_node requested_session"
+# The analyzer views of a session investigation (investigations/analyzers.py). Each returns typed rows with their
+# figures in `d`, and continues past the read limit (after_row), whatever the session's length.
+_INVESTIGATION_VIEWS = {
+    "investigate.inputs": (
+        f"{_SESSION_READ} prefix_at",
+        "table_name versions max_ts max_v prefix_versions prefix_max_v anchor_versions anchor_max_v newest_at newest_ts "
+        "anchor_at anchor_hour_at anchor_turns",
+    ),
+    "investigate.turns": (f"{_SESSION_READ} tail_from read_until keep_text after_row", "row_type d"),
+}
 _VIEWS = {
+    **_INVESTIGATION_VIEWS,
     "analytics.requests": (f"{_TIME} restrict_tools requested_tools page_size", "row_type hidden count model avg_ms p50_ms p95_ms max_ms input_tokens output_tokens ts duration_ms cache_read_tokens session_id agent_id finish_reason cost_usd is_error"),
     "analytics.memory": (f"{_TIME} restrict_tools requested_tools", "row_type hidden count path ts size_bytes tokens growth_bytes"),
     "analytics.tools": (f"{_TIME} restrict_tools requested_tools", "row_type hidden count tool_name cli_tool avg_ms p95_ms error_count"),
@@ -608,6 +620,7 @@ _PAGED_VIEWS = {
     "sequence.skills", "sessions.commits", "skills.detail", "skills.window", "tools.activity_rows", "tools.detail",
     "memory.changes", "memory.versions", "memory.recalls", "checkpoints.session", "checkpoints.files", "sessions.config",
     "index.stored_sessions", "index.disk_sessions",
+    *(view for view, (names, _fields) in _INVESTIGATION_VIEWS.items() if "after_row" in names.split()),
 }
 
 
