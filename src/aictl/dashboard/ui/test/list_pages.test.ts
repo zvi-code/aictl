@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import { createMemo, createRoot, createSignal, flush } from 'solid-js'
+import { createEffect, createMemo, createRoot, createSignal, flush } from 'solid-js'
 import type { TabProps } from '../src/drawer/shared'
 
 /** A server list of 2,450 changed files, newest first, in pages of the asked limit after a continuation (its last row's index). */
@@ -31,7 +31,11 @@ async function pages(everything = false) {
     // The off-screen reader of a copy being saved sets ReadAll around the tab it renders. A Solid 2 provider returns
     // its children as a lazy memo: reading it runs them under the provider's context.
     const make = () => { made.list = listPages(props, 'files', createMemo(() => detail().rows), createMemo(() => detail().next)); return null }
-    if (everything) (ReadAll({ value: true, get children() { return make() } }) as unknown as () => unknown)()
+    if (everything) {
+      // Observed as the app's JSX observes it, so the effects under the provider run.
+      const out = ReadAll({ value: true, get children() { return make() } }) as unknown as () => unknown
+      createEffect(() => out(), () => {})
+    }
     else make()
     return { list: made.list!, setDetail, dispose }
   })

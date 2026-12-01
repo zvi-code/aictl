@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
-import { createMemo, createRoot, createSignal, flush } from 'solid-js'
+import { createEffect, createMemo, createRoot, createSignal, flush } from 'solid-js'
 import type { DetailAgentFlow, FlowEvent } from '../src/data/contract.gen'
 
 /** A server flow of 30 events at positions -20..9: the first read started at the event at position 0. */
@@ -137,12 +137,14 @@ describe('FLOW-PAGES · a flow read newest first', () => {
     const { pages, dispose } = createRoot(dispose => {
       const [head] = createSignal<DetailAgentFlow | undefined>(window(5, 5))
       const made: { pages?: ReturnType<typeof flowPages> } = {}
-      // A Solid 2 provider returns its children as a lazy memo: reading it runs them under the provider's context.
-      ;(ReadAll({ value: true, get children() {
+      // A Solid 2 provider returns its children as a lazy memo: observed as the app's JSX observes it, its children run
+      // under the provider's context and their effects run.
+      const out = ReadAll({ value: true, get children() {
         made.pages = flowPages(createMemo(() => head()), () => 'k',
           (offset, limit, whole) => `/flow?offset=${offset}&limit=${limit}${whole ? '&load=all' : ''}`)
         return null
-      } }) as unknown as () => unknown)()
+      } }) as unknown as () => unknown
+      createEffect(() => out(), () => {})
       return { pages: made.pages!, dispose }
     })
     flush()

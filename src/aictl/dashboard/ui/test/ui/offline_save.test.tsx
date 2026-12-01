@@ -141,6 +141,8 @@ describe('OFFLINE SAVE · stop', () => {
     URL.createObjectURL = vi.fn(() => 'blob:copy')
     URL.revokeObjectURL = vi.fn()
     askToSave(target())
+    // Solid 2 applies the dialog's state on flush; in the app the Save click comes in a later event.
+    flush()
     const saving = saveCopy()
     await vi.waitFor(() => expect(exportJob()?.phase).toBe('reading'))
     cancelSave()
