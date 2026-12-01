@@ -387,6 +387,15 @@ export const countsAsFailure = (event: FlowEvent) => event.type === 'error'
  * the failed call or request that happened then. `call_at` is the time of a model call a thinking search result names.
  * `prompt_at` is the time of a turn's prompt, as the Turns tab lists it (the two records of a prompt can differ by a moment).
  */
+/** The time to ask the server for the position of a reference named by its time (a model call, a failure, a turn's
+ * prompt), so the flow reads down to it in large windows instead of walking back one window at a time. A prompt
+ * matches within a second, so it is asked a second earlier; a reference named by an id has no time. */
+export function locateAt(reference: { field: string; id: string }): number | undefined {
+  const at = Number(reference.id)
+  if (!Number.isFinite(at)) return undefined
+  return reference.field === 'call_at' ? at : reference.field === 'failed_at' ? at - 1e-3 : reference.field === 'prompt_at' ? at - 1 : undefined
+}
+
 export const matchesReference = (event: FlowEvent, reference: { field: string; id: string; traceId?: string }) =>
   reference.field === 'failed_at'
     ? countsAsFailure(event) && Math.abs(event.ts - Number(reference.id)) < 1e-3

@@ -8,11 +8,11 @@ import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
 import { json } from '../../panels/data'
-import { flowBounds, flowModel, loadedLine, loadedSteps, oneDayOf, skillPhase, type PlacedEvent } from '../flowModel'
+import { flowBounds, flowModel, loadedLine, openingWindow, loadedSteps, oneDayOf, skillPhase, type PlacedEvent } from '../flowModel'
 import { createHover, DroppedNotice, HoverCard, loadProgressText, OlderButtons, StepInspector, StepList, TurnScrubber } from '../FlowParts'
 import { ThinkingBlocks } from '../ThinkingBlocks'
 import { FLOW_PAGE, flowPages, readDownTo } from '../flowPages'
-import { countedSteps, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
+import { countedSteps, locateAt, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
 import { figuresScope, flowFigures } from '../flowFigures'
 import { collapseRuns, contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts, type ChartRow } from '../chartModel'
 import { chartColumns, FlowChart } from '../FlowChart'
@@ -61,8 +61,10 @@ function loadedFigures(totals: Totals) {
 
 export default function Flow(props: TabProps) {
   const initial = () => props.entry.initialPrompts ? 'prompts' : props.entry.initialSkills ? 'skills' : ''
-  const [draft, setDraft] = createSignal<Filter>({ ...empty, category: initial() })
-  const [applied, setApplied] = createSignal<Applied>({ category: initial() })
+  // Opened on a turn, Flow reads that turn's time only; its range shows under More filters, where Reset clears it.
+  const openWindow = openingWindow(untrack(() => props.entry.window))
+  const [draft, setDraft] = createSignal<Filter>({ ...empty, category: initial(), ...openWindow?.draft })
+  const [applied, setApplied] = createSignal<Applied>({ category: initial(), ...openWindow?.applied })
   const [problem, setProblem] = createSignal('')
   const [more, setMore] = createSignal(false)
   const [selected, select] = createSignal<string>()
@@ -183,7 +185,7 @@ export default function Flow(props: TabProps) {
     if (step) { uncover(step.id); select(step.id); setReveal({ id: step.id }) }
   }
   // A reference from another tab selects its step, reading older windows until the event is loaded. A model call
-  // named by its time (callAt) asks the server for its position first and reads down to it in large windows.
+  // named by its time (a model call, a failure, a turn's prompt) asks the server for its position first and reads down to it in large windows.
   let found: object | undefined
   let located: object | undefined
   const [locating, setLocating] = createSignal(false)
@@ -211,7 +213,8 @@ export default function Flow(props: TabProps) {
     // A failed or dropped read says so itself (with Retry); only a flow read to its start lacks the event.
     if (current.failed) return
     if (!current.more) { setMissing(true); return }
-    if (reference.field === 'call_at' && located !== reference) { located = reference; void locate(reference, Number(reference.id)) }
+    const at = locateAt(reference)
+    if (at != null && located !== reference) { located = reference; void locate(reference, at) }
     else void pages.loadOlder()
   })
 

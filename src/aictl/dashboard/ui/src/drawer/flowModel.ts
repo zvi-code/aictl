@@ -134,6 +134,20 @@ export function outputOf(event: FlowEvent) {
   return event.response || event.response_preview || event.result_summary || event.result_preview || event.error_message || event.hook_output
 }
 
+/** A time (seconds) as the value of a datetime-local input, to the second, in local time. */
+export function localInput(ts: number) {
+  const date = new Date(ts * 1000), pad = (value: number) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+/** The filter Flow opens with when it is asked to show one window of time (a turn): the custom range, applied. The
+ * window starts a second early, since a prompt is matched within a second. */
+export function openingWindow(window: { since: number; until: number } | undefined) {
+  if (!window || !(window.until > window.since)) return undefined
+  const since = Math.max(0, Math.floor(window.since) - 1), until = Math.ceil(window.until)
+  return { draft: { range: 'custom', start: localInput(since), end: localInput(until) }, applied: { since, until } }
+}
+
 export function flowBounds(range: string, end?: number | null, startInput = '', endInput = '') {
   if (range === 'whole') return {}
   if (range === 'custom') {

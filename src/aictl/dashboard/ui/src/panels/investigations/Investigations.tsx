@@ -15,7 +15,8 @@ export const ROWS_ROUTE = '/api/board/investigation/rows'
 
 /** What a report opens: a session's turn in Flow, a subagent, a file, a call key, the session's commits. */
 export type Opens = {
-  turn(ts: number): void
+  /** A turn in Flow, read in its own window: from its prompt to the next prompt, when that is known. */
+  turn(ts: number, until?: number): void
   agent(agent: string): void
   file(path: string): void
   key(tool: string, kind: string, detail: string): void
@@ -46,7 +47,7 @@ export default function Investigations(props: { ctx: PanelContext; search: strin
   const session = createMemo(() => params().get('session') || undefined)
   const read = ctx.detail<Answer>(createMemo(() => session() ? path(ctx, READ_ROUTE, { session_id: session() }) : undefined))
   const opens = (sid: string): Opens => ({
-    turn: ts => ctx.openAgent(sid, 'flow', { promptAt: ts }),
+    turn: (ts, until) => ctx.openAgent(sid, 'flow', { promptAt: ts, ...(until == null ? {} : { window: { since: ts, until } }) }),
     agent: agent => ctx.openAgent(subagentId(sid, agent), 'overview'),
     file: file => ctx.openDetail(fileDetail(ctx, file, sid)),
     key: (tool, kind, detail) => ctx.openDetail({ type: 'tool', name: tool, ...(kind ? { group: { kind, detail } } : {}) } as Detail),

@@ -3,9 +3,9 @@ import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DetailAgentFlow, FlowEvent } from '../../src/data/contract.gen'
 import { StepInspector } from '../../src/drawer/FlowParts'
-import { flowModel } from '../../src/drawer/flowModel'
+import { flowBounds, flowModel, openingWindow } from '../../src/drawer/flowModel'
 import { readDownTo } from '../../src/drawer/flowPages'
-import { stepsOf } from '../../src/drawer/flowSteps'
+import { locateAt, stepsOf } from '../../src/drawer/flowSteps'
 import { ThinkingBlocks } from '../../src/drawer/ThinkingBlocks'
 import { harness } from './drawer_harness'
 import { installDom, mount } from './dom'
@@ -70,5 +70,26 @@ describe('THINK-LINK · a search result opens the flow at its model call', () =>
     expect(await readDownTo('e1', () => Promise.resolve(answer(null)), load)).toBe(false)
     expect(await readDownTo('e1', () => Promise.reject(new Error('down')), load)).toBe(false)
     expect(asked).toEqual([])
+  })
+})
+
+describe('FLOW-AT · a reference named by its time is located by the server, a turn included', () => {
+  it('asks for the position of a model call, a failure and a turn prompt; an id-named reference walks back', () => {
+    expect(locateAt({ field: 'call_at', id: '1700000000.5' })).toBe(1700000000.5)
+    expect(locateAt({ field: 'failed_at', id: '1700000000.5' })).toBeCloseTo(1700000000.499, 6)
+    // A prompt matches within a second, so the window starts a second before it.
+    expect(locateAt({ field: 'prompt_at', id: '1700000000.5' })).toBe(1699999999.5)
+    expect(locateAt({ field: 'tool_use_id', id: 'toolu_1' })).toBeUndefined()
+  })
+})
+
+describe('FLOW-WINDOW · a turn opens in Flow on its own window of time', () => {
+  it('applies the turn as the custom range, a second early, and shows it in the filter', () => {
+    const opened = openingWindow({ since: 1700000000.4, until: 1700003600.2 })!
+    expect(opened.applied).toEqual({ since: 1699999999, until: 1700003601 })
+    expect(opened.draft.range).toBe('custom')
+    expect(flowBounds('custom', null, opened.draft.start, opened.draft.end)).toEqual(opened.applied)
+    expect(openingWindow(undefined)).toBeUndefined()
+    expect(openingWindow({ since: 5, until: 5 })).toBeUndefined()
   })
 })

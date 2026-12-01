@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { fmtMoney, fmtNum, fmtUsd, stampSec } from '../../design/format'
 import { json } from '../../panels/data'
+import { turnStart, turnWindow, type Fields } from '../../panels/investigations/model'
 import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import {
@@ -84,7 +85,6 @@ function TurnBars(props: { turns: Record<string, unknown>[]; open: (ts: number) 
 function Findings(props: { tab: TabProps; report: Stored }) {
   const ctx = untrack(() => props.tab.shell.ctx)
   const session = () => props.tab.session() ?? props.tab.entry.id
-  const openTurn = (ts: number) => openAgent(props.tab, session(), 'flow', { promptAt: ts })
   const summary = () => dataOf(props.report, 'summary')
   const turns = () => dataOf(props.report, 'turns')
   const totals = () => (turns().totals ?? {}) as Record<string, number>
@@ -96,6 +96,15 @@ function Findings(props: { tab: TabProps; report: Stored }) {
   const [picked, setPicked] = createSignal<number>()
   // The turns' rows hold the bars: a session has tens of turns, read with the report.
   const turnRead = ctx.detail<Answer>(createMemo(() => sessionPath(props.tab, READ_ROUTE, { section: 'turns', run: props.report.run })))
+  // A turn opens in Flow on its own window, from its prompt to the next one, so a turn deep in a long session is read
+  // directly rather than reached by reading back from the session's end.
+  const turnRows = createMemo(() => (turnRead()?.data?.items ?? []).map(item => item.detail as Fields)
+    .sort((a, b) => (num(a.turn) ?? 0) - (num(b.turn) ?? 0)))
+  const openTurn = (ts: number) => {
+    const rows = turnRows(), index = rows.findIndex(row => turnStart(row) === ts)
+    const until = index < 0 ? undefined : turnWindow(rows, index).until
+    openAgent(props.tab, session(), 'flow', { promptAt: ts, ...(until == null ? {} : { window: { since: ts, until } }) })
+  }
   const failedSections = () => props.report.sections.filter(section => section.status === 'failed' || section.error)
 
   return <>

@@ -27,7 +27,7 @@ export function TurnCard(props: {
   const window = () => turnWindow(props.turns, props.index)
   const asked = () => props.turns.filter(row => (num(row.turn) ?? 0) > 0).length
   const at = () => turnStart(turn())
-  const openTurn = () => { const ts = at(); if (ts != null) props.opens.turn(ts) }
+  const openTurn = () => { const ts = at(); if (ts != null) props.opens.turn(ts, window().until) }
   const within = () => `from its prompt (${stampSec(window().since)}) up to the next prompt to the main agent (${window().until == null ? 'the session end' : stampSec(window().until)})`
   const cost = () => num(turn().cost_usd)
   const next = (field: string) => {

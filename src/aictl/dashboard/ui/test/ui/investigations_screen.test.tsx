@@ -113,7 +113,8 @@ describe('INV-01 · The Investigations screen draws a session report to the appr
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ session_id: 's', kind: 'requests', since: String(T0 + 200), limit: '3' })
     expect(card).toContain('claude-opus-5-5')
     cost.click()
-    expect(calls.agents).toEqual([['s', 'flow', { promptAt: T0 + 200 }]])
+    // The turn opens in Flow on its own window: the last turn runs to a second past its last event.
+    expect(calls.agents).toEqual([['s', 'flow', { promptAt: T0 + 200, window: { since: T0 + 200, until: T0 + 261 } }]])
     dispose()
   })
 
