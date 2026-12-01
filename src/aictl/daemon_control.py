@@ -48,6 +48,8 @@ NOT_DAEMON_ENV = (
     "AICTL_ASSUME_YES", "AICTL_RECORD_KUSTO", "AICTL_PARITY_DB", "AICTL_MODEL", "AICTL_NOTE", "AICTL_TAIL",
     "AICTL_IDENTITY", "AICTL_OWNER_MARKER", "AICTL_ENV_BEGIN", "AICTL_ENV_END", "AICTL_ENV_SOURCE_BLOCK",
     "AICTL_SNAPSHOT__", "AICTL_RESTART_LOG",
+    # Not a variable: the offline page's placeholder for the version (http_assets.py).
+    "AICTL_VERSION",
 )
 # How long a stopped daemon may take to let go of its port, and a new one to answer on it.
 STOP_WAIT_S = 30.0
