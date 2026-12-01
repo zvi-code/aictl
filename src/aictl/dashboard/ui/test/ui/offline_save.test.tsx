@@ -193,3 +193,82 @@ describe('OFFLINE SAVE · the file', () => {
     expect(result).toEqual({ file: 'aictl-x.html', where: "Saved as aictl-x.html to your browser's downloads folder" })
   })
 })
+
+/** A server with the bundle route: it streams *answers* (url -> body) as the server's NDJSON lines, and answers every
+ * other route with {}. */
+function bundleServer(answers: Record<string, unknown>, tabs: Record<string, boolean> = {}) {
+  const asked: string[] = []
+  const count = Object.keys(answers).length
+  const lines = [{ bundle: 1, planned: count },
+    ...Object.entries(answers).map(([url, body], at) => ({ url, status: 200, body: JSON.stringify(body), planned: count, done: at + 1 })),
+    { end: true, planned: count, done: count, tabs, missed: 0 }]
+  const fetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    asked.push(url)
+    await tick()
+    if (url.startsWith('/api/board/agent/bundle')) {
+      const text = lines.map(line => JSON.stringify(line)).join('\n') + '\n'
+      // Sent in two pieces, cut inside a line: the page joins them.
+      const cut = Math.floor(text.length / 2)
+      const body = new ReadableStream<Uint8Array>({ start(out) {
+        out.enqueue(new TextEncoder().encode(text.slice(0, cut)))
+        out.enqueue(new TextEncoder().encode(text.slice(cut)))
+        out.close()
+      } })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'application/x-ndjson' } })
+    }
+    return json({})
+  }) as typeof fetch
+  return { fetch: fetcher, asked }
+}
+
+describe('OFFLINE SAVE · the server reads the session', () => {
+  it('reads the bundle, keeps its answers under the window\'s keys, and does not walk the tabs', async () => {
+    const tools = '/api/board/agent?id=sess-1&part=tools'
+    const page = '/api/board/agent?id=sess-1&list=tool_calls&after=c1&limit=10000'
+    const host = bundleServer({ [tools]: { pages: { tool_calls: 'c1' } }, [page]: { rows: [], next: null } }, { tools: true })
+    const recorder = createRecorder(host.fetch)
+    const walked = await walk(target(), recorder, new AbortController().signal, Date.now())
+    expect(walked.bundled).toBe(true)
+    const bundles = host.asked.filter(url => url.startsWith('/api/board/agent/bundle'))
+    expect(bundles).toHaveLength(1)
+    const asked = new URL(bundles[0], 'http://x').searchParams
+    expect(asked.get('id')).toBe('sess-1')
+    expect(asked.get('tabs')).toBe('tools')
+    // The tab's reads came in the bundle: the page did not read them itself.
+    expect(host.asked).not.toContain(tools)
+    expect(host.asked.some(url => url.includes('list=tool_calls'))).toBe(false)
+    expect(JSON.parse(recorder.answers[answerKey(tools)].body)).toEqual({ pages: { tool_calls: 'c1' } })
+    expect(recorder.answers[answerKey(page)]).toBeDefined()
+    // The bundle itself is never saved as an answer.
+    expect(Object.keys(recorder.answers).some(key => key.startsWith('/api/board/agent/bundle'))).toBe(false)
+    expect(walked.tabs).toEqual([{ id: 'tools', label: 'Tool calls', complete: true }])
+    const job = exportJob() as Extract<NonNullable<ReturnType<typeof exportJob>>, { phase: 'reading' }>
+    expect(job.stages[0]).toMatchObject({ id: 'tabs', unit: 'answers', state: 'done' })
+    expect(job.stages[0].done).toBeGreaterThanOrEqual(2)
+  })
+
+  it('keeps an answer the window had already read when the bundle does not hold it', async () => {
+    const host = bundleServer({ '/api/board/agent?id=sess-1&part=tools': {} }, { tools: true })
+    const recorder = createRecorder(host.fetch)
+    await recorder.fetch('/api/board/agent?id=sess-1&part=otel')
+    await walk(target(), recorder, new AbortController().signal, Date.now())
+    expect(recorder.answers[answerKey('/api/board/agent?id=sess-1&part=otel')]).toBeDefined()
+  })
+
+  it('walks the tabs as before when the server has no bundle route', async () => {
+    const host = server()
+    const missing = (async (input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith('/api/board/agent/bundle')
+      ? json({ error: 'No such route' }, 404) : host.fetch(input, init)) as typeof fetch
+    const recorder = createRecorder(missing)
+    const walked = await walk(target(), recorder, new AbortController().signal, Date.now())
+    expect(walked.bundled).toBe(false)
+    expect(host.asked).toContain('/api/board/agent?id=sess-1&part=tools')
+  })
+
+  it('marks a tab the server could not read to its end', async () => {
+    const host = bundleServer({ '/api/board/agent?id=sess-1&part=tools': {} }, { tools: false })
+    const walked = await walk(target(), createRecorder(host.fetch), new AbortController().signal, Date.now())
+    expect(walked.tabs[0].complete).toBe(false)
+  })
+})

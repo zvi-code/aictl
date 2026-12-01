@@ -21,6 +21,26 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now,
   let fresh = now()
   let size = 0
   const failed = new Set<string>()
+  /** Keep *body* as the answer of *url*: the newest kept, except that a failed answer never replaces a good one. */
+  const keep = (url: string, status: number, type: string, body: string) => {
+    const key = answerKey(url)
+    const before = answers[key]
+    if (!before) fresh = now()
+    if (!before || ok(status) || !ok(before.status)) {
+      size += body.length - (before?.body.length ?? 0)
+      // The newest answer goes last: the oldest are the first dropped past the budget.
+      delete answers[key]
+      answers[key] = { status, type, body }
+      for (const old in answers) {
+        if (size <= budget || old === key) break
+        size -= answers[old].body.length
+        delete answers[old]
+        failed.delete(old)
+      }
+    }
+    if (ok(status)) failed.delete(key)
+    else if (answers[key] && !ok(answers[key].status)) failed.add(key)
+  }
   const fetcher: typeof fetch = async (input, init) => {
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const url = urlOf(input)
@@ -30,23 +50,7 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now,
     try {
       const response = await base(input, init)
       const body = await response.clone().text()
-      const key = answerKey(url)
-      const before = answers[key]
-      if (!before) fresh = now()
-      if (!before || ok(response.status) || !ok(before.status)) {
-        size += body.length - (before?.body.length ?? 0)
-        // The newest answer goes last: the oldest are the first dropped past the budget.
-        delete answers[key]
-        answers[key] = { status: response.status, type: response.headers.get('Content-Type') ?? 'application/json', body }
-        for (const old in answers) {
-          if (size <= budget || old === key) break
-          size -= answers[old].body.length
-          delete answers[old]
-          failed.delete(old)
-        }
-      }
-      if (ok(response.status)) failed.delete(key)
-      else if (answers[key] && !ok(answers[key].status)) failed.add(key)
+      keep(url, response.status, response.headers.get('Content-Type') ?? 'application/json', body)
       return response
     } finally {
       inflight--
@@ -56,6 +60,7 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now,
   return {
     fetch: fetcher,
     answers,
+    keep,
     /** The saved text, in UTF-16 units (about bytes: the answers are mostly ASCII JSON). */
     size: () => size,
     count: () => Object.keys(answers).length,

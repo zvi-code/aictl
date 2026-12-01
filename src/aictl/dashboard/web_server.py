@@ -206,6 +206,12 @@ class _DashboardHandler(SessionRoutes, SettingsRoutes, MetricsRoutes, RequestMet
         if path.startswith(_LOCAL_ONLY_ROUTES) and not _local_request(self.client_address[0], self.headers.get("Host")):
             self._json_response({"error": "This route answers requests from this machine only."}, status=403)
             return
+        if path == "/api/board/agent/bundle":
+            # Streamed, in every scope: the reads it makes are scoped by the query each one carries.
+            from .offline_bundle import serve as serve_bundle
+
+            serve_bundle(self, url.query)
+            return
         endpoint = GET_ROUTES.get(_route_key(path))
         if endpoint == "history_board":
             from .history_board import serve

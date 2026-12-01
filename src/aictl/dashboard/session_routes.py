@@ -78,6 +78,46 @@ def _kill_session_pids(pids: list[int], sig_name: str) -> dict[str, list[int]]:
     return {"signaled": signaled, "failed": failed}
 
 
+def local_flow(db, store, get) -> tuple[int, dict]:
+    """GET /api/board/agent/flow on this node: *get(key, default)* reads the query. Raises ValueError for a bad query
+    and StoreError when the store cannot be read. The route and the offline bundle (offline_bundle.py) both answer
+    through it."""
+    from .flow_projection import agent_flow
+
+    agent_id = get("id")
+    if not agent_id:
+        return 400, {"error": "Missing id"}
+
+    def number(key: str) -> float | None:
+        value = get(key)
+        return float(value) if value else None
+
+    since, until = number("since"), number("until")
+    limit = int(get("limit")) if get("limit") else None
+    offset = int(get("offset")) if get("offset") else None
+    if offset is not None and abs(offset) > 10**9:
+        raise ValueError("offset is out of range")
+    at = number("at")
+    if any(not math.isfinite(x) or x < 0 for x in (since, until, at) if x is not None):
+        raise ValueError("Time bounds must be finite Unix timestamps")
+    if since is not None and until is not None and since >= until:
+        raise ValueError("The end must be after the start")
+    failed = get("failed", "0")
+    if failed not in ("0", "1"):
+        raise ValueError("failed must be 0 or 1")
+    whole = get("whole", "0")
+    if whole not in ("0", "1"):
+        raise ValueError("whole must be 0 or 1")
+    load = get("load", "")
+    if load not in ("", "all"):
+        raise ValueError("load must be all")
+    return agent_flow(
+        db, agent_id, since, until, limit=limit, offset=offset, failed=failed == "1",
+        history=HistoryScope.local(store), whole=whole == "1", at=at, load_all=load == "all",
+        **{k: get(k, "") for k in ("q", "category", "tool_name", "flow_agent", "skill_name", "skill_phase")},
+    )
+
+
 class SessionRoutes:
     def _serve_copilot_sessions(self, path: str) -> None:
         from .copilot_sessions_api import handle
@@ -111,38 +151,8 @@ class SessionRoutes:
         ``summary.first_offset`` and ``summary.older_events``). ``load=all`` reads every older event
         before answering (Load all).
         """
-        from .flow_projection import agent_flow
-
-        agent_id = self._qs_get("id")
-        if not agent_id:
-            self._json_response({"error": "Missing id"}, status=400)
-            return
-        history = HistoryScope.local(self.server.store)
         try:
-            since, until = self._qs_float_opt("since"), self._qs_float_opt("until")
-            limit = int(self._qs_get("limit")) if self._qs_get("limit") else None
-            offset = int(self._qs_get("offset")) if self._qs_get("offset") else None
-            if offset is not None and abs(offset) > 10**9:
-                raise ValueError("offset is out of range")
-            at = self._qs_float_opt("at")
-            if any(not math.isfinite(x) or x < 0 for x in (since, until, at) if x is not None):
-                raise ValueError("Time bounds must be finite Unix timestamps")
-            if since is not None and until is not None and since >= until:
-                raise ValueError("The end must be after the start")
-            failed = self._qs_get("failed", "0")
-            if failed not in ("0", "1"):
-                raise ValueError("failed must be 0 or 1")
-            whole = self._qs_get("whole", "0")
-            if whole not in ("0", "1"):
-                raise ValueError("whole must be 0 or 1")
-            load = self._qs_get("load", "")
-            if load not in ("", "all"):
-                raise ValueError("load must be all")
-            status, payload = agent_flow(
-                self._db, agent_id, since, until, limit=limit, offset=offset, failed=failed == "1",
-                history=history, whole=whole == "1", at=at, load_all=load == "all",
-                **{k: self._qs_get(k, "") for k in ("q", "category", "tool_name", "flow_agent", "skill_name", "skill_phase")},
-            )
+            status, payload = local_flow(self._db, self.server.store, self._qs_get)
         except ValueError as exc:
             self._json_response({"error": str(exc)}, status=400)
             return

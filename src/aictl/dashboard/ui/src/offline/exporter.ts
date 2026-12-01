@@ -2,6 +2,7 @@ import { createSignal } from 'solid-js'
 import { fileStamp } from '../design/format'
 import { withProjects } from '../data/filters'
 import { defaultNodeScope } from '../data/urlState'
+import { skillPath } from '../drawer/OtherDetail'
 import { path } from '../drawer/shared'
 import { shortSessionId } from '../panels/insights/sessionName'
 import type { PanelContext } from '../panels/types'
@@ -11,7 +12,7 @@ import { detailReads } from './detailReads'
 import { readOffscreen, type OfflineMeta } from './mode'
 import { settled, type Recorder } from './recorder'
 import { createPool, PREFETCHED, readTab, type Read } from './tabReads'
-import { answerKey } from './urlKey'
+import { answerKey, BUNDLE_ROUTE } from './urlKey'
 
 /** The session window a copy is saved from: its tabs, and the paths its reads take. */
 export interface ExportTarget {
@@ -38,7 +39,9 @@ export interface Stage { id: 'tabs' | 'offscreen' | 'drawers'; label: string; un
   state: 'waiting' | 'running' | 'done' | 'stopped' }
 
 /** What the reads gave: each tab and whether it was read to its end, and the reads given up. */
-export interface Walked { tabs: OfflineMeta['tabs']; investigation: boolean; missed: number; stages: Stage[] }
+export interface Walked { tabs: OfflineMeta['tabs']; investigation: boolean; missed: number; stages: Stage[];
+  /** The session was read by the server (its bundle), not by walking the tabs. */
+  bundled?: boolean }
 
 export type ExportJob =
   | { phase: 'confirm'; file: string; picker: boolean }
@@ -169,6 +172,80 @@ export function wholeReads(at: Pick<ExportTarget, 'ctx' | 'session'>) {
   ]
 }
 
+/** What the server's bundle gave: whether each tab it read was read to its end, the reads it left out, the keys of
+ * the answers it gave, and whether it reached its end. */
+export interface Bundled { tabs: Record<string, boolean>; missed: number; keys: Set<string>; ended: boolean }
+
+/** The bundle of the session window's answers (the server's offline_bundle.py): the session, its tabs read without
+ * opening them, and the page's scope, drawer range and project filter, so each answer comes under the request the
+ * window itself sends. */
+export function bundlePath(at: Pick<ExportTarget, 'ctx' | 'session' | 'sessionId' | 'tabs'>) {
+  const { ctx } = at
+  // The drawer's range (what errorPath and skillPath add), as one query.
+  const range = new URL(skillPath(ctx, 'x'), 'http://offline.invalid').searchParams
+  for (const key of ['name', 'scope', 'node_id']) range.delete(key)
+  const filters = withProjects('/api/board/agent', ctx.filters()).split('?')[1] ?? ''
+  return path(ctx, BUNDLE_ROUTE, { id: at.session, session_id: at.sessionId,
+    tabs: at.tabs.map(tab => tab.id).filter(id => PREFETCHED.has(id)).join(','), range: range.toString(), filters })
+}
+
+/**
+ * Read the server's bundle of the session's answers, one line at a time as the server reads them (gzip NDJSON: a
+ * header line, one line per answer, an end line), into *recorder*. *progress* gets the answers planned and done so
+ * far. Returns undefined when the server has no bundle (an older server, or a bundle that failed before its first
+ * line): the page then reads the session itself. Stopped or cut off, what came is kept.
+ */
+export async function readBundle(url: string, recorder: Recorder, signal: AbortSignal,
+  progress: (planned: number, done: number) => void,
+  base: (url: string, stop: AbortSignal) => Promise<Response> = (to, stop) => fetch(to, { signal: stop })): Promise<Bundled | undefined> {
+  let answer: Response
+  try {
+    answer = await base(url, signal)
+  } catch {
+    return signal.aborted ? { tabs: {}, missed: 0, keys: new Set(), ended: false } : undefined
+  }
+  if (!answer.ok || !answer.body) return undefined
+  const got: Bundled = { tabs: {}, missed: 0, keys: new Set(), ended: false }
+  let first = true
+  /** Take one line; false when the answer is not a bundle. */
+  const take = (text: string) => {
+    if (!text.trim()) return true
+    let item: { bundle?: number; url?: string; status?: number; body?: string; planned?: number; done?: number;
+      end?: boolean; tabs?: Record<string, boolean>; missed?: number | string }
+    try { item = JSON.parse(text) } catch { return !first }
+    if (first) {
+      first = false
+      if (item?.bundle !== 1) return false
+    } else if (typeof item.url === 'string' && typeof item.body === 'string') {
+      recorder.keep(item.url, item.status ?? 200, 'application/json', item.body)
+      got.keys.add(answerKey(item.url))
+    } else if (item.end) {
+      got.tabs = item.tabs ?? {}
+      got.missed = typeof item.missed === 'number' ? item.missed : 0
+      got.ended = true
+    }
+    progress(item.planned ?? 0, item.done ?? 0)
+    return true
+  }
+  const bytes = answer.body.getReader()
+  const decoder = new TextDecoder()
+  let rest = ''
+  try {
+    for (;;) {
+      const { done, value } = await bytes.read()
+      rest += decoder.decode(value, { stream: !done })
+      const lines = rest.split('\n')
+      rest = lines.pop() ?? ''
+      for (const text of lines) if (!take(text)) { void bytes.cancel(); return undefined }
+      if (done) break
+    }
+    if (!take(rest)) return undefined
+  } catch {
+    // Stopped, or the connection was cut: the answers that came are kept, the tabs are not read to their end.
+  }
+  return first ? undefined : got
+}
+
 const newStages = (): Stage[] => [
   { id: 'tabs', label: 'Reading tabs', unit: 'reads', done: 0, of: 0, state: 'waiting' },
   { id: 'offscreen', label: 'Reading tabs off-screen', unit: 'tabs', done: 0, of: 0, state: 'waiting' },
@@ -191,14 +268,20 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
   let stage = tabsStage
   let label = ''
   let reused = 0
+  let bundled: Bundled | undefined
   const stageOf = new Map<string, Stage>()
   const pool = createPool(READERS, signal, base, {
-    known: url => { const saved = recorder.answer(url); if (saved) reused++; return saved?.body },
+    known: url => {
+      const saved = recorder.answer(url)
+      // An answer the server's bundle gave is not one the window had read.
+      if (saved && !bundled?.keys.has(answerKey(url))) reused++
+      return saved?.body
+    },
     onAsk: url => { stageOf.set(url, stage); stage.of++ },
     onEnd: url => { (stageOf.get(url) ?? stage).done++ },
   })
   const report = () => setJob({ phase: 'reading', file, stages: stages.map(item => ({ ...item })), label,
-    size: recorder.size(), failed: recorder.failed().length + pool.missed().length, reused, started })
+    size: recorder.size(), failed: recorder.failed().length + pool.missed().length + (bundled?.missed ?? 0), reused, started })
   const begin = (next: Stage, words: string) => { stage = next; next.state = 'running'; label = words; report() }
   const end = (item: Stage) => { item.state = signal.aborted ? 'stopped' : 'done'; report() }
   const timer = setInterval(report, 500)
@@ -206,18 +289,35 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
   try {
     const prefetched = at.tabs.filter(tab => PREFETCHED.has(tab.id))
     const opened = at.tabs.filter(tab => !PREFETCHED.has(tab.id))
-    begin(tabsStage, prefetched.length ? `${prefetched.map(tab => tab.label).join(', ')} and the whole session, ${READERS} reads at a time`
-      : 'The whole session')
     const source = { ctx: at.ctx, entry: at.session }
-    await Promise.all([
-      pool.all(wholeReads(at)),
-      ...prefetched.map(tab => {
-        // A tab is complete when each of its reads answered.
-        let answered = true
-        const read: Read = (url, again) => pool.read(url, again).then(value => { if (value === undefined) answered = false; return value })
-        return readTab(source, tab.id, read).then(() => { complete.set(tab.id, answered && !signal.aborted) })
-      }),
-    ])
+    // The server reads the session itself and streams its answers; the tabs are not walked. An older server has no
+    // bundle: the tabs are read here, many reads at once.
+    tabsStage.label = 'Reading the session on the server'
+    tabsStage.unit = 'answers'
+    begin(tabsStage, `${prefetched.map(tab => tab.label).join(', ') || 'The session'}, read by the server, ${READERS} reads at a time`)
+    bundled = await readBundle(bundlePath(at), recorder, signal, (planned, done) => {
+      tabsStage.of = planned
+      tabsStage.done = done
+    }, base)
+    if (bundled) {
+      const read = bundled
+      for (const tab of prefetched) complete.set(tab.id, read.ended && read.tabs[tab.id] !== false && !signal.aborted)
+      // What the bundle does not hold (the node names, the board fields), and what it left out, is read here.
+      await pool.all(wholeReads(at))
+    } else {
+      Object.assign(tabsStage, { label: 'Reading tabs', unit: 'reads', done: 0, of: 0 })
+      begin(tabsStage, prefetched.length ? `${prefetched.map(tab => tab.label).join(', ')} and the whole session, ${READERS} reads at a time`
+        : 'The whole session')
+      await Promise.all([
+        pool.all(wholeReads(at)),
+        ...prefetched.map(tab => {
+          // A tab is complete when each of its reads answered.
+          let answered = true
+          const read: Read = (url, again) => pool.read(url, again).then(value => { if (value === undefined) answered = false; return value })
+          return readTab(source, tab.id, read).then(() => { complete.set(tab.id, answered && !signal.aborted) })
+        }),
+      ])
+    }
     end(tabsStage)
 
     offscreenStage.of = opened.length
@@ -250,7 +350,7 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
     const tabs: OfflineMeta['tabs'] = at.tabs.map(tab => ({ ...tab, complete: complete.get(tab.id) ?? false }))
     // The investigation screen is a screen of its own: opening it would move the page the reader looks at. The
     // Investigation tab (read above) holds the session's report.
-    return { tabs, investigation: false, missed: pool.missed().length, stages } satisfies Walked
+    return { tabs, investigation: false, missed: pool.missed().length + (bundled?.missed ?? 0), stages, bundled: !!bundled } satisfies Walked
   } finally {
     clearInterval(timer)
     readOffscreen(undefined)

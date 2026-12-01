@@ -67,8 +67,8 @@ export function SaveOfflineDialog() {
         response text is in it when the node keeps text. Anyone who has the file can read it.</p>
       <p class={styles.lead}>File: <span class={styles.file} data-save-file>{job().file}</span>{job().picker
         ? ', in the folder you choose next.' : ", in your browser's downloads folder."}</p>
-      <p class={styles.note}>What this window has already read is used as it is; only the rest is read, without changing
-        what you see. A read that takes over {fmtDur(READ_TIMEOUT / 1000)} is left out and marked "not saved" in the copy.
+      <p class={styles.note}>The server reads the session's data and sends it as it reads; what this window has already
+        read and the server does not send is used as it is, without changing what you see. A read that takes over {fmtDur(READ_TIMEOUT / 1000)} is left out and marked "not saved" in the copy.
         The save reads for at most {fmtDur(TIME_BUDGET / 1000)}, then writes what it has.</p>
     </>}</Show>
     <Show when={reading()}>{job => <div data-save-progress>

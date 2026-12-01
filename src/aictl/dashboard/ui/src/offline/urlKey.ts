@@ -25,9 +25,12 @@ export const answerKey = (url: string) => parts(url, VOLATILE)
 /** The key without the clock's window: what an offline copy falls back to when the exact key was not saved. */
 export const looseKey = (url: string) => parts(url, new Set([...VOLATILE, ...CLOCK]))
 
+/** The server's bundle of a session's answers (offline_bundle.py): read to save a copy, never itself saved. */
+export const BUNDLE_ROUTE = '/api/board/agent/bundle'
+
 /** The reads an offline copy holds: the dashboard's own GET routes and the board's sections (the drawer names tools
- * and reads windows by them), not the live stream or this node's whole board. */
+ * and reads windows by them), not the live stream, this node's whole board or the bundle. */
 export function recordable(url: string) {
   const path = new URL(url, 'http://offline.invalid').pathname
-  return path.startsWith('/api/') && !path.startsWith('/api/live/') && path !== '/api/history/board'
+  return path.startsWith('/api/') && !path.startsWith('/api/live/') && path !== '/api/history/board' && path !== BUNDLE_ROUTE
 }
