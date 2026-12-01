@@ -84,6 +84,11 @@ def handle_get(
             from .project_filter import catalog
 
             status, payload = 200, catalog(history)
+        elif path == "/api/board/settings":
+            # What this node published to the store; the Settings screen of This node reads its files live.
+            from .scoped_history import published_settings
+
+            status, payload = 200, published_settings(history, time.time() if now is None else now)
         elif path in memory_views.ROUTES:
             status, payload = memory_views.handle(path, one, db, history, now)
         elif path in thinking.ROUTES:

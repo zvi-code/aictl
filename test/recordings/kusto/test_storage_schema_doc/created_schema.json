@@ -1,5 +1,5 @@
 {
- "fingerprint": "4ec6a83de117f02bc8668661d3a8a76f1b56452d260a86776eaf1ee0aae716ec",
+ "fingerprint": "13ec139f4cbb2d5466e1099a21d4da8d9bb457d67e70e49d796fcee1633c068d",
  "tables": {
   "OTELLogs": [
    [
@@ -1299,6 +1299,10 @@
     "string"
    ],
    [
+    "seq",
+    "long"
+   ],
+   [
     "value",
     "string"
    ],
@@ -1309,6 +1313,10 @@
    [
     "source",
     "string"
+   ],
+   [
+    "detail",
+    "dynamic"
    ],
    [
     "project",
@@ -4043,16 +4051,32 @@
     "string"
    ],
    [
+    "section",
+    "string"
+   ],
+   [
     "key",
     "string"
+   ],
+   [
+    "seq",
+    "long"
    ],
    [
     "value",
     "string"
    ],
    [
+    "scope",
+    "string"
+   ],
+   [
     "source",
     "string"
+   ],
+   [
+    "detail",
+    "dynamic"
    ],
    [
     "project",

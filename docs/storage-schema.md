@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 8. The definitions live in the code:
+data layout 9. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 8`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 9`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
@@ -32,6 +32,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 6 | yes | | requests and tool_invocations: each node table has a materialized view of the current row of each key per hour of the row's time (requests_current__&lt;node key&gt;, tool_invocations_current__&lt;node key&gt;), read through the functions `requests_current` and `tool_invocations_current` (see [Current views](#current-views)); the requests views read them. A tombstone carries the time of the row it deletes, and the writers refuse one without it. A node of an older layout has no such view, and a tombstone it stored before November 2026 carries only the key, which a current view cannot place in time: such a node is reset. |
 | 7 | yes | | Every column has the Kusto type of what it holds: each point in time is a UTC `datetime` (`ts`, `started_at`, `ended_at`, `mtime`, the `*_at` columns and others were `real` epoch seconds), each flag a `bool` (`is_error`, `completed`, `is_sidechain`, `estimated`, `removed`, `truncated` and others were `long` 0/1), the JSON details that views read as a structure `dynamic` (`events.detail`, `events_text.detail`, `context_events.detail`, `file_write_events.detail`, `data_quality_status.detail`, `metrics.tags`, `system_snapshots.node_health_counters` were JSON text), and `OTELPayloads.ChunkNo` and `ChunkCount` `long`. `tool_invocations` gains `is_test_run`, `test_label`, `failed` and `is_edit`, what the board's Testing, Errors and Loops panels read of a call, set at ingest; `session_prompts`, `skill_uses` and `file_write_events` get a current view each. `agents_text` and `session_turns` get a tombstone column `_deleted`. New columns: `requests.api_call_id`, `session_steps.prompt_id`, `turn_request_links.prompt_id`, `session_prompts.prompt_id`, `skill_uses.tool_call_id` and `prompt_id`, `session_commits.basis`, `source_event_id`, `agent_id` and `prompt_id`, `sessions.merged_into` (set on tombstones only); the `request_id` column of `tool_invocations` (`long`, always 0) is dropped. A column cannot change its type in place: a node of layout 6 or older is reset. The tables that nothing wrote or read back are removed: `tool_invocation_coverage`, `tool_invocation_sizes`, `files_text`, `projects`, and the `*_observations` and `*_observations_text` tables of an older aictl, `file_history_text` and `processes`; a reset drops their node tables and stored functions, and nothing creates them again. One data point is one row: `session_step_text`, `events_text`, `hook_calls_text` and `memory_snapshots_text` are gone; their text is `session_steps.text`, `events.full_detail`, `hook_calls.command`, `output` and `full_payload`, and `memory_snapshots.content`, null while text is not kept. |
 | 8 | no | | `session_totals`: each node keeps the totals of its sessions per hour, agent, model and fact, with a current view `session_totals_current`, so views read them instead of reducing every row (stores/kusto/session_totals.py). Views compute live the hours of a node that keeps no totals, so a node of layout 7 needs no reset. |
+| 9 | no | | `tool_config` and `environment_vars`: each node publishes its tools' settings when they change (`settings_publication.py`), every row of one publication at its `ts`; the Settings screen of another node and of All nodes reads each node's newest publication. `tool_config` gains `section` (part of the key), `seq`, `scope` and `detail`, `environment_vars` `seq` and `detail`. No aictl wrote these tables before, so no stored row changes meaning. |
 
 ### The `schema_version` registry
 
@@ -2443,48 +2444,72 @@ Defined for the tools aictl knows. No current aictl code writes it.
 
 ### tool_config
 
-Defined for tool configuration values. No current aictl code writes it.
+A node's tool settings as its tools' files set them: what the Settings screen of This node shows,
+published so that the Settings screen of another node and of All nodes can show it. One publication
+is every row the node writes at one `ts`; a node's newest `ts` is its current settings, so a setting
+removed from a file is absent from the next publication. A row with an empty `section` and `key` is
+the tool's own record. Values are masked as the Settings screen masks them: credential-named keys are
+left out and every text passes `mask_secrets`.
 
-- Key: `project`, `node_id`, `ts`, `tool`, `project_path`, `key`
+- Key: `project`, `node_id`, `ts`, `tool`, `project_path`, `section`, `key`
 - Version column: `_v`
 - Tombstone column: none
 - Ingestion: `queued`
 - Retention class: `metrics` (default 365d)
-- Written by: none in current code
+- Written by: `settings_publication.py` (`SettingsPublisher`, from `orchestrator.py` `SnapshotPersistence.persist`), when the settings differ from the last publication of the process, and once after each start
+
+The newest value each node published for one setting (a setting removed since then keeps its last
+value here; the view `settings.published` reads only each node's newest `ts`):
+
+```kql
+tool_config
+| summarize arg_max(_v, *) by ['project'], node_id, ts, tool, project_path, section, key
+| where key == "model"
+| summarize arg_max(ts, *) by node_id, tool, section, key
+| project node_id, tool, section, key, value, scope, source
+```
 
 | column | type | meaning |
 |---|---|---|
-| `ts` | datetime | meaning not established: no current aictl code writes this table; UTC |
-| `tool` | string | meaning not established: no current aictl code writes this table |
-| `project_path` | string | meaning not established: no current aictl code writes this table |
-| `key` | string | meaning not established: no current aictl code writes this table |
-| `value` | string | meaning not established: no current aictl code writes this table |
-| `source` | string | meaning not established: no current aictl code writes this table |
-| `project` | string | Part of the key. No current writer sets it |
+| `ts` | datetime | Time of the publication, UTC; every row of one publication has it |
+| `tool` | string | Tool id (`claude-code`, `copilot-cli`, `vscode`, ...) |
+| `project_path` | string | The folder the publishing daemon serves; project-scoped settings are this folder's |
+| `section` | string | Settings section id (`model`, `agents`, `autonomy`, ...); "" on the tool's own row |
+| `key` | string | Setting key as the Settings screen names it; "" on the tool's own row |
+| `seq` | long | Position of the setting in its section; 0 on the tool's own row |
+| `value` | string | The setting's value as text (JSON for a list or map), masked, at most 2000 characters; the tool's model on the tool's own row |
+| `scope` | string | Scope whose value is in force (`user`, `project`, `managed`, `env`, ...) |
+| `source` | string | File, environment variable (`env:NAME`) or scope the value comes from |
+| `detail` | dynamic | The whole row the Settings screen reads: label, state, default, chain of scopes, line, agent. On the tool's own row, the tool's record: config files, scopes, sections (titles without rows), OTel, MCP and hook inventories. A value larger than a row holds is null, with a note |
+| `project` | string | Part of the key. Always "" |
 | `node_id` | string | Part of the key. The node that wrote the row. Set by the writer |
 | `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 
 ### environment_vars
 
-Defined for environment variables seen by tools. No current aictl code writes it.
+The environment variables a node's tools read, as a settings file, a shell profile or the registry
+sets them for new sessions; never the daemon's own environment. Written with the `tool_config`
+publication of the same `ts`.
 
 - Key: `project`, `node_id`, `ts`, `project_path`, `tool`, `key`
 - Version column: `_v`
 - Tombstone column: none
 - Ingestion: `queued`
 - Retention class: `metrics` (default 365d)
-- Written by: none in current code
+- Written by: `settings_publication.py` (`SettingsPublisher`), with each `tool_config` publication
 
 | column | type | meaning |
 |---|---|---|
-| `ts` | datetime | meaning not established: no current aictl code writes this table; UTC |
-| `project_path` | string | meaning not established: no current aictl code writes this table |
-| `tool` | string | meaning not established: no current aictl code writes this table |
-| `key` | string | meaning not established: no current aictl code writes this table |
-| `value` | string | meaning not established: no current aictl code writes this table |
-| `is_secret` | bool | meaning not established: no current aictl code writes this table |
-| `source` | string | meaning not established: no current aictl code writes this table |
-| `project` | string | Part of the key. No current writer sets it |
+| `ts` | datetime | Time of the publication, UTC: the `ts` of the node's `tool_config` rows written with it |
+| `project_path` | string | The folder the publishing daemon serves |
+| `tool` | string | Tool id that reads the variable |
+| `key` | string | Variable name |
+| `seq` | long | Position of the variable in the tool's list |
+| `value` | string | Value a new session gets; a credential name or secret-shaped value is stored as the mask, never the value |
+| `is_secret` | bool | True when `value` is the mask |
+| `source` | string | Where the tool documents the variable |
+| `detail` | dynamic | The whole variable row: label, description, the settings it drives, and the masked value each origin sets |
+| `project` | string | Part of the key. Always "" |
 | `node_id` | string | Part of the key. The node that wrote the row. Set by the writer |
 | `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 

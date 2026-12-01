@@ -28,12 +28,12 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 8
+LAYOUT_VERSION = 9
 COMPATIBLE_SINCE = 7
 # The layout that gave each node its own tables. The database record carries it.
 NODE_TABLES_SINCE = 3
 # sha256 of the table definitions, see fingerprint(). A guard test compares it.
-FINGERPRINT = "4ec6a83de117f02bc8668661d3a8a76f1b56452d260a86776eaf1ee0aae716ec"
+FINGERPRINT = "13ec139f4cbb2d5466e1099a21d4da8d9bb457d67e70e49d796fcee1633c068d"
 
 
 @dataclass(frozen=True)
@@ -137,6 +137,14 @@ CHANGES: tuple[Change, ...] = (
         "session_totals: each node keeps the totals of its sessions per hour, agent, model and fact, with a current "
         "view session_totals_current, so views read them instead of reducing every row (session_totals.py). Views "
         "compute live the hours of a node that keeps no totals, so a node of layout 7 needs no reset.",
+        breaks=False,
+    ),
+    Change(
+        9,
+        "tool_config and environment_vars: each node publishes its tools' settings when they change "
+        "(settings_publication.py), every row of one publication at its ts; the Settings screen of another node and of "
+        "All nodes reads each node's newest publication. tool_config gains section (part of the key), seq, scope and "
+        "detail, environment_vars seq and detail. No aictl wrote these tables before, so no stored row changes meaning.",
         breaks=False,
     ),
 )

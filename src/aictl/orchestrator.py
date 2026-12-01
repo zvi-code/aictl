@@ -1142,13 +1142,21 @@ class SnapshotPersistence:
         self._facts = session_facts or SessionFacts(writer)
         self._quality = quality or CollectionStatus(writer)
         self._catalog = catalog or DatapointCatalog(writer)
+        from .settings_publication import SettingsPublisher
+
+        self._settings = SettingsPublisher(self._writer)
 
     def persist(self, snap: _DashboardSnapshot, tool_rows: list[tuple]) -> None:
-        """Send changed samples, file inventory, and session facts."""
+        """Send changed samples, changed tool settings, file inventory, and session facts."""
         try:
             self._persist_samples(snap, tool_rows)
         except Exception:
             log.warning("Snapshot samples could not be handed to the writer", exc_info=True)
+        try:
+            # Every node's Settings in All nodes scope are read from these rows.
+            self._settings.publish(list(snap.tool_configs or []), snap.root, snap.timestamp)
+        except Exception:
+            log.warning("Tool settings could not be handed to the writer", exc_info=True)
         self._sync_files(snap)
         try:
             from .records import EventRow

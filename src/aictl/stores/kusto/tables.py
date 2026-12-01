@@ -926,19 +926,25 @@ _DEFINED = (
             ("project", "node_id", "component", "source"),
             "streaming",
         ),
+        # A node's settings as its tools' files set them (settings_publication.py): every row of one
+        # publication shares its ts, and the newest ts of a node is the node's current settings.
         "tool_config": Table(
             (
                 ("ts", "datetime"),
                 ("tool", "string"),
                 ("project_path", "string"),
+                ("section", "string"),
                 ("key", "string"),
+                ("seq", "long"),
                 ("value", "string"),
+                ("scope", "string"),
                 ("source", "string"),
+                ("detail", "dynamic"),
                 ("project", "string"),
                 ("node_id", "string"),
                 ("_v", "datetime"),
             ),
-            ("project", "node_id", "ts", "tool", "project_path", "key"),
+            ("project", "node_id", "ts", "tool", "project_path", "section", "key"),
             "queued",
         ),
         "environment_vars": Table(
@@ -947,9 +953,11 @@ _DEFINED = (
                 ("project_path", "string"),
                 ("tool", "string"),
                 ("key", "string"),
+                ("seq", "long"),
                 ("value", "string"),
                 ("is_secret", "bool"),
                 ("source", "string"),
+                ("detail", "dynamic"),
                 ("project", "string"),
                 ("node_id", "string"),
                 ("_v", "datetime"),

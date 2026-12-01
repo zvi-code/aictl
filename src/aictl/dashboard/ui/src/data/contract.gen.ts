@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: a1ec67657788fa791922ec2114114cfcda0ebfaebc85f7b67322fd7f1d4589f2
+// Schema digest: 02f709157b8fbc6f543b17afab82cfcb23ef380a799fee5bbc8826e696696522
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1287,6 +1287,17 @@ export type DetailBoardSection = {
   generated_at: BoardGeneratedAt;
   next_after?: string | null;
   fields: Record<string, unknown>;
+};
+
+export type DetailBoardSettings = {
+  generated_at: number;
+  node_scope?: NodeScope;
+  nodes: Array<{
+    node_id: string;
+    published_at: number;
+    project_path: string;
+    tool_configs: Array<SettingsToolConfig>;
+  }>;
 };
 
 export type DetailCheckpointFiles = {
@@ -4242,6 +4253,7 @@ export interface DetailResponses {
   "/api/board/nodes": DetailNodes;
   "/api/board/prompt": DetailPrompt;
   "/api/board/session/records": DetailSessionRecords;
+  "/api/board/settings": DetailBoardSettings;
   "/api/board/sessions": DetailSessions;
   "/api/board/skill": DetailSkill;
   "/api/board/thinking": DetailThinking;

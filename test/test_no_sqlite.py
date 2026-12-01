@@ -98,6 +98,7 @@ def _dashboard_requests(root):
         "/api/board/agent/recalls": "/api/board/agent/recalls?id=no-sqlite-probe",
         "/api/board/agent/checkpoint/files": "/api/board/agent/checkpoint/files?id=no-sqlite-probe&message_id=u-1",
         "/api/board/projects": "/api/board/projects?project=/no-sqlite-probe",
+        "/api/board/settings": "/api/board/settings?scope=fleet",
         "/api/board/thinking": "/api/board/thinking?session_id=no-sqlite-probe",
         "/api/board/thinking/search": "/api/board/thinking/search?sort=no-sqlite-probe",
         **{route: recorded[route] for route in (

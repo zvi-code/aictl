@@ -80,6 +80,8 @@ _VIEWS = {
         "key label tab section explanation source_static source_type unit update_freq otel_metric dynamic_source source_dynamic query calc updated_at",
     ),
     "nodes.inventory": ("all_nodes requested_node", "node_id captured_at"),
+    # Each node's newest publication of its tools' settings (settings_publication.py).
+    "settings.published": ("all_nodes requested_node", "row_type node_id ts tool project_path section key seq detail"),
     "nodes.sessions": (
         f"{_SCOPE} since until node_limit session_limit",
         f"row_type node_id {_SESSION} sessions requests",

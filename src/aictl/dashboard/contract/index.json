@@ -71,6 +71,7 @@
     "/api/board/nodes": "detail-nodes.schema.json",
     "/api/board/prompt": "detail-prompt.schema.json",
     "/api/board/session/records": "detail-session-records.schema.json",
+    "/api/board/settings": "detail-board-settings.schema.json",
     "/api/board/sessions": "detail-sessions.schema.json",
     "/api/board/skill": "detail-skill.schema.json",
     "/api/board/thinking": "detail-thinking.schema.json",

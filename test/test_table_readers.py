@@ -39,8 +39,6 @@ UNREAD = {
     "memory_snapshots": "written by session evidence; only maintenance trims its text, no view reads it",
     "OTELLogs": "aictl's OTel log rows; the views read the tools' telemetry from events (kind otel:*)",
     "OTELPayloads": "chunks of OTel values too large for their row; only maintenance trims it, no view reads it",
-    "tool_config": "defined only: no current code writes it",
-    "environment_vars": "defined only: no current code writes it",
     "session_attribution": "defined only: session_facts.py defines attribution, but no code calls it",
 }
 

@@ -77,6 +77,13 @@ def _reported_machine(history, tools, now):
     return {"generated_at": now, "hosts": hosts, "recorded_processes": procs, "recorded_total": total}
 
 
+def published_settings(history, now):
+    """The tool settings each node of *history*'s scope last published (settings_publication.py)."""
+    from ..settings_publication import node_settings
+
+    return {"generated_at": now, "nodes": node_settings(history.read("settings.published"), label)}
+
+
 # The store of a node history request. One object keeps the flows built for these requests,
 # keyed by reader and node, so the windows of a long flow do not read the session again.
 _REPORTED = SimpleNamespace(_reported_history=True, capture="full", _keeps_text=lambda: True)
@@ -227,6 +234,8 @@ def route(db, scope, path, query, params, now, *, reader=None):
             from .project_filter import catalog
 
             return result(200, catalog(history))
+        if endpoint == "settings":
+            return result(200, published_settings(history, now))
         if endpoint == "agent/resolve":
             value = one("id")
             if value.startswith("["):

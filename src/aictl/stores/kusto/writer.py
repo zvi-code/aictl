@@ -229,12 +229,14 @@ class KustoWriter:
                 continue
             value = row.get(column)
             # Node-wide rows need no project. Some facts need no agent or source, and the
-            # total of a context report is the item of its kind that has no name.
+            # total of a context report is the item of its kind that has no name; the row of a
+            # tool itself in tool_config has no section and no key.
             if value is None or (
                 value == "" and column != "project"
                 and (name, column) not in {("session_context_items", "agent_id"), ("session_context_items", "name"),
                                            ("data_quality_status", "source"), ("session_files", "agent_id"),
-                                           ("session_files", "tool_name"), ("session_digests", "agent_id")}
+                                           ("session_files", "tool_name"), ("session_digests", "agent_id"),
+                                           ("tool_config", "section"), ("tool_config", "key")}
             ):
                 raise InvalidRowError(f"{name}: a deterministic key requires {column}")
         for column, value in row.items():

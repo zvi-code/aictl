@@ -54,6 +54,9 @@ MEMORY_DETAILS = {
 # Read on demand by the flow; their bodies are checked against Kusto replay in test_thinking.py.
 THINKING_DETAILS = {"/api/board/thinking", "/api/board/thinking/search"}
 
+# Each node's published settings; the body is checked against Kusto replay in test_fleet_settings.py.
+SETTINGS_DETAILS = {"/api/board/settings"}
+
 
 # Routes whose contract gained required fields after the tapes of 2026-11-20 were captured.
 # A capture cannot hold a field that did not exist yet, so these taped bodies are not checked.
@@ -155,7 +158,7 @@ def test_recorded_rest_payloads():
     # Board history is exercised against seeded local and scoped readers.
     no_capture = local_file_routes | {
         "/api/board/error", "/api/board/prompt", "/api/board/agent/kql", "/api/history/board", "/api/history/board/section",
-    } | TERMINAL_DETAILS | MEMORY_DETAILS | THINKING_DETAILS
+    } | TERMINAL_DETAILS | MEMORY_DETAILS | THINKING_DETAILS | SETTINGS_DETAILS
     assert (set(VALIDATORS["details"]) | {"/api/board"}) - seen <= no_capture | CHANGED_SINCE_CAPTURE
     # A route leaves the list when a new capture has it; an entry no tape holds is stale.
     assert CHANGED_SINCE_CAPTURE <= taped

@@ -369,6 +369,8 @@ def _store_rows(tree: LeakTree) -> str:
     writer = MemoryWriter()
     SnapshotPersistence(writer=writer).persist(snap, SnapshotState().update(snap))
     assert writer.operations, "the snapshot wrote no rows"
+    # The settings each node publishes for All nodes scope are among them (settings_publication.py).
+    assert {"tool_config", "environment_vars"} <= {table for _op, table, _rows in writer.operations}
     return json.dumps(writer.operations, default=str)
 
 

@@ -405,6 +405,7 @@ BOUNDED = {
     "requests.loop_models": "one row per model of each of at most MAX_LOOP_ROWS loops",
     "runtime.processes": "a total and the 1000 newest processes",
     "runtime.resources": "one row per tool and grid bucket",
+    "settings.published": "one row per node, tool, setting and environment variable of each node's newest publication",
     "sequence.evidence_counts": "one row per step kind",
     "sequence.flow_bounds": "one aggregate row",
     "sequence.flow_counts": "one aggregate row",
