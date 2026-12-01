@@ -75,6 +75,8 @@ def test_the_stored_flags_are_the_boards_rules(name, command, is_error, exit_cod
     # Copilot CLI's calls to a background agent or to a running shell's input write no file.
     ("write_agent", False), ("read_agent", False), ("list_agents", False), ("write_bash", False),
     ("write_powershell", False), ("read_bash", False), ("view", False), ("Read", False),
+    # Claude Code's to-do list and Codex's input to a running command write no file either.
+    ("TodoWrite", False), ("write_stdin", False), ("TodoRead", False),
 ])
 def test_a_call_to_an_agent_or_a_shell_input_is_no_edit(name, edit):
     assert is_edit_tool(name) is edit

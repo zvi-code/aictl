@@ -576,7 +576,8 @@ def test_orientation_names_edit_calls_by_the_board_rule():
     for name in ("Edit", "Write", "apply_patch", "replace_string_in_file", "create_file", "insert_edit_into_file",
                  "mcp__srv__edit_file", "github/create_file", "Read", "Bash",
                  "create", "recreate_index",  # Copilot CLI creates a file with a tool named just "create"
-                 "write_agent", "read_agent", "list_agents", "write_bash", "write_powershell"):
+                 "write_agent", "read_agent", "list_agents", "write_bash", "write_powershell", "write_stdin",
+                 "TodoWrite"):
         assert is_edit_tool(name) == (bool(re.search(edit, name)) and not re.search(not_edit, name)
                                       and not re.search(server, name)), name
 

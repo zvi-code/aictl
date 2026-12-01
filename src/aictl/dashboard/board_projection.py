@@ -233,8 +233,9 @@ _COMMAND_TOOL_RE = re.compile(r"(?i)bash|shell|terminal|powershell|exec_?command
 # Copilot CLI's tool that creates a file is named just "create".
 _EDIT_TOOL_RE = re.compile(r"(?i)edit|write|patch|replace|create_?file|insert|^create$")
 # Names the rule above matches that edit no file: Copilot CLI's calls that talk to a background agent
-# (write_agent, read_agent, list_agents) or write to a running shell's input (write_bash, write_powershell).
-_NOT_EDIT_TOOL_RE = re.compile(r"(?i)_agents?$|^write_(?:bash|powershell)$")
+# (write_agent, read_agent, list_agents) or write to a running shell's input (write_bash, write_powershell,
+# Codex's write_stdin), and Claude Code's TodoWrite, which writes its to-do list.
+_NOT_EDIT_TOOL_RE = re.compile(r"(?i)_agents?$|^write_(?:bash|powershell|stdin)$|^todo_?write$")
 
 
 _PIPED_TO_FILTER_RE = re.compile(r"\|\s*(?:tail|head|grep|tee|sed|awk|cut|sort|uniq|wc|less|cat)\b")
