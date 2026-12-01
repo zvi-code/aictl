@@ -44,6 +44,7 @@ _SCOPED_BOARD_ROUTES = frozenset({
 
 GET_ROUTES = {
     "/": "_serve_html",
+    "/offline.html": "_serve_offline_html",
     "/assets/{name}": "_serve_static",
     "/api/file": "_serve_file",
     "/api/live/capabilities": "capabilities",
@@ -127,7 +128,7 @@ _TAKEN_WHILE_STARTING = frozenset({"/api/hooks", "/v1/metrics", "/v1/logs", "/v1
 
 
 _SERVED_WHILE_STARTING = frozenset({
-    "/", "/index.html", "/favicon.ico", "/api/live/capabilities", "/api/live/stream",
+    "/", "/index.html", "/offline.html", "/favicon.ico", "/api/live/capabilities", "/api/live/stream",
     "/api/board/agent/flow", "/api/session-evidence",
 })
 

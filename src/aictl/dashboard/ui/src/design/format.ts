@@ -134,6 +134,11 @@ export function stamp(ts: NumberValue, withDay = false, now = Date.now()) {
   return MONTHS[d.getMonth()] + ' ' + d.getDate() + ' ' + hm;
 }
 /** "Nov 23 14:51:07": a time to the second, for rows that are seconds apart. */
+/** A local date and minute for a file name: 20261201-1405. */
+export const fileStamp = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+};
 export const stampSec = (ts: NumberValue) => isNil(ts) ? NA : stamp(ts, true) + ':' + pad(new Date(ts * 1000).getSeconds());
 export const dayLabel = (ts: number) => {
   const d = new Date(ts * 1000);

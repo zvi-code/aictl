@@ -128,6 +128,29 @@ describe('FLOW-PAGES · a flow read newest first', () => {
     dispose()
   })
 
+  it('reads the whole flow without a click while a copy is saved offline', async () => {
+    // An offline copy holds every window: Flow in the file shows the whole session, not its newest 500 events.
+    const { flowPages } = await import('../src/drawer/flowPages')
+    const { setRecording } = await import('../src/offline/mode')
+    read = -5
+    wholeReads.length = 0
+    setRecording(true)
+    try {
+      const { pages, dispose } = createRoot(dispose => {
+        const [head] = createSignal<DetailAgentFlow | undefined>(window(5, 5))
+        return { pages: flowPages(createMemo(() => head()), () => 'k',
+          (offset, limit, whole) => `/flow?offset=${offset}&limit=${limit}${whole ? '&load=all' : ''}`), dispose }
+      })
+      flush()
+      await vi.waitFor(() => { flush(); expect(pages.more()).toBe(false) })
+      expect(pages.events().map(event => event.ts)).toEqual(all.map(event => event.ts))
+      expect(wholeReads).toHaveLength(1)
+      dispose()
+    } finally {
+      setRecording(false)
+    }
+  })
+
   it('takes the totals from the newest summary, so the loaded count never passes the total', async () => {
     // "Loaded 970 of 103 steps": the line kept the head's total, counted when the server had read only its newest
     // segment, while the older windows loaded after it held hundreds more steps.

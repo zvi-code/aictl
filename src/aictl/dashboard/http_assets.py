@@ -118,24 +118,20 @@ def _make_js_taxonomy() -> str:
     )
 
 
-_TEMPLATE_CACHE: str | None = None
-
-
-_TEMPLATE_MTIME: float = 0.0
+# Each page's template text and the mtime it was read at, by file name.
+_TEMPLATES: dict[str, tuple[float, str]] = {}
 
 
 _DEV_MODE: bool = False
 
 
-def _load_template() -> str:
-    """Load the HTML template from dist/index.html (built Vite output).
+def _load_template(name: str = "index.html") -> str:
+    """Load a page template from dist/ (built Vite output): index.html, or offline.html for offline copies.
 
-    Auto-builds if npm is available and dist/ is missing.
     Automatically reloads when the file changes on disk (after rebuild).
     """
-    global _TEMPLATE_CACHE, _TEMPLATE_MTIME
-    ui_dist_path = Path(__file__).parent / "ui" / "dist" / "index.html"
-    dist_path = Path(__file__).parent / "dist" / "index.html"
+    ui_dist_path = Path(__file__).parent / "ui" / "dist" / name
+    dist_path = Path(__file__).parent / "dist" / name
 
     # Pick whichever exists (prefer dist_path in prod, ui_dist_path in dev)
     if _DEV_MODE and ui_dist_path.exists():
@@ -155,20 +151,31 @@ def _load_template() -> str:
 
     # Reload if file changed on disk (one stat() call — negligible cost)
     mtime = tpl_path.stat().st_mtime
-    if _TEMPLATE_CACHE is None or mtime != _TEMPLATE_MTIME:
-        _TEMPLATE_CACHE = tpl_path.read_text(encoding="utf-8")
-        _TEMPLATE_MTIME = mtime
+    cached = _TEMPLATES.get(name)
+    if cached is None or cached[0] != mtime:
+        cached = (mtime, tpl_path.read_text(encoding="utf-8"))
+        _TEMPLATES[name] = cached
+    return cached[1]
 
-    return _TEMPLATE_CACHE
+
+def _page(name: str) -> str:
+    """A page with the registry's tool colors, icons and taxonomy, and this aictl's version."""
+    from ..mutation_ledger import _aictl_version
+
+    html = _load_template(name)
+    html = html.replace("%%TOOL_COLORS_JS%%", _make_js_colors())
+    html = html.replace("%%TOOL_ICONS_JS%%", _make_js_icons())
+    html = html.replace("%%TAXONOMY_JS%%", _make_js_taxonomy())
+    return html.replace("%%AICTL_VERSION%%", _aictl_version())
 
 
 class AssetRoutes:
     def _serve_html(self) -> None:
-        html = _load_template()
-        html = html.replace("%%TOOL_COLORS_JS%%", _make_js_colors())
-        html = html.replace("%%TOOL_ICONS_JS%%", _make_js_icons())
-        html = html.replace("%%TAXONOMY_JS%%", _make_js_taxonomy())
-        self._send_body(html.encode("utf-8"), "text/html; charset=utf-8", cache_control="no-cache", cors=False)
+        self._send_body(_page("index.html").encode("utf-8"), "text/html; charset=utf-8", cache_control="no-cache", cors=False)
+
+    def _serve_offline_html(self) -> None:
+        """The page an offline copy of a session is written into (src/offline in the UI): the whole app in one file."""
+        self._send_body(_page("offline.html").encode("utf-8"), "text/html; charset=utf-8", cache_control="no-cache", cors=False)
 
     def _serve_static(self, path: str) -> None:
         """Serve static assets from the dist/ directory."""

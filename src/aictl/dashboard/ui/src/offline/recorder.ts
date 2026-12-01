@@ -1,0 +1,66 @@
+import type { Answers } from './bundle'
+import { answerKey, recordable, urlOf } from './urlKey'
+
+const ok = (status: number) => status >= 200 && status < 300
+
+/**
+ * Records the answer of every GET the page reads through fetch while it runs: one answer per key (answerKey), the
+ * newest kept, except that a failed answer never replaces a good one. It counts the reads in flight, so a caller can
+ * wait until the page has read what it shows (`settled`).
+ */
+export function createRecorder(base: typeof fetch, now: () => number = Date.now) {
+  const answers: Answers = {}
+  let inflight = 0
+  let last = now()
+  let size = 0
+  const failed = new Set<string>()
+  const fetcher: typeof fetch = async (input, init) => {
+    const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+    const url = urlOf(input)
+    if (method !== 'GET' || !recordable(url)) return base(input, init)
+    inflight++
+    last = now()
+    try {
+      const response = await base(input, init)
+      const body = await response.clone().text()
+      const key = answerKey(url)
+      const before = answers[key]
+      if (!before || ok(response.status) || !ok(before.status)) {
+        size += body.length - (before?.body.length ?? 0)
+        answers[key] = { status: response.status, type: response.headers.get('Content-Type') ?? 'application/json', body }
+      }
+      if (ok(response.status)) failed.delete(key)
+      else if (!ok(answers[key].status)) failed.add(key)
+      return response
+    } finally {
+      inflight--
+      last = now()
+    }
+  }
+  return {
+    fetch: fetcher,
+    answers,
+    /** The saved text, in UTF-16 units (about bytes: the answers are mostly ASCII JSON). */
+    size: () => size,
+    count: () => Object.keys(answers).length,
+    /** Keys whose only answer is a failure. */
+    failed: () => [...failed],
+    inflight: () => inflight,
+    /** No read in flight for *quiet* ms. */
+    idle: (quiet: number) => inflight === 0 && now() - last >= quiet,
+    /** Start the quiet time again: what was just opened has its time to start its reads. */
+    touch() { last = now() },
+  }
+}
+export type Recorder = ReturnType<typeof createRecorder>
+
+/** Wait until *recorder* has been idle for *quiet* ms, at most *limit* ms; resolves to whether it settled. */
+export async function settled(recorder: Recorder, signal: AbortSignal, { quiet = 1500, limit = 300000, step = 200 } = {}) {
+  const started = Date.now()
+  while (!signal.aborted) {
+    if (recorder.idle(quiet)) return true
+    if (Date.now() - started > limit) return false
+    await new Promise(done => setTimeout(done, step))
+  }
+  return false
+}

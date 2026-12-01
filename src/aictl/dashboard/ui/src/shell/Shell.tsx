@@ -26,6 +26,7 @@ import { PeriodPicker } from './PeriodPicker'
 import { ProjectChips, ProjectPicker } from './ProjectPicker'
 import { sectionSummary } from './railSummary'
 import { ScopeStatus } from './ScopeStatus'
+import { OfflineMark } from '../offline/SaveOffline'
 import { clearDrawer, drawerPatch, nextAddress, readDrawer, remember, stored } from './viewState'
 import '../design/tokens.css'
 import styles from './Shell.module.css'
@@ -66,7 +67,8 @@ type Decision = { title: string; lead: string; command: string; label: string; a
 function Shell(props: { client: LiveClient; startedAt: number; notice?: string }) {
   const { client, startedAt, notice: opening } = untrack(() => props)
   const [address, setAddress] = createSignal(location.pathname + location.search + location.hash)
-  const query = createMemo(() => new URL(address(), location.origin))
+  // Relative to the page, not its origin: an offline copy opened from disk has none ("null").
+  const query = createMemo(() => new URL(address(), location.href))
   const search = createMemo(() => query().search)
   const screen = createMemo(() => readScreen(search()))
   const scope = createMemo(() => boardNodeScope(search()))
@@ -391,6 +393,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     return status === 'Live connected' ? 'live' : status === 'Live paused' || status.startsWith('Waiting') ? 'idle' : 'warning'
   }
   const actions = <div class={`${styles.controls} ${styles.headerControls}`}>
+    <OfflineMark />
     <ScopeStatus ctx={ctx} live={scope() === 'local' ? { text: liveStatus(), tone: liveTone() } : undefined} />
     <Show when={projectScreen()}>
       <PeriodPicker ctx={ctx} custom={custom()} setCustom={setCustom} resolved={screen() === 'board' ? ctx.board('range', true) : undefined} />

@@ -5,7 +5,7 @@ import { defineConfig } from 'vite'
 import solid from 'vite-plugin-solid'
 
 // Dockview 8.9 ships CSS in its browser bundle. Extract it instead of injecting it at runtime.
-function dockviewStyles() {
+export function dockviewStyles() {
   const id = '/virtual-dockview.css'
   return {
     name: 'dockview-styles',
@@ -22,7 +22,7 @@ function dockviewStyles() {
 
 // The dashboard uses the unspaced light theme, not Paneview or debug mode.
 // Keep Dockview's shared drag, resize, and tab overflow rules.
-const dockviewTheme = {
+export const dockviewTheme = {
   postcssPlugin: 'dashboard-dockview-theme',
   Once(root) {
     if (!root.source?.input.file?.replaceAll('\\', '/').endsWith('/virtual-dockview.css')) return

@@ -82,6 +82,22 @@ describe('LIST-PAGES · a drawer list read past its first 200 rows', () => {
     expect(starts).toEqual([0, 200, 400, 0])
   })
 
+  it('reads every page without a click while a copy is saved offline, as the copy reads it when opened', async () => {
+    reads.length = 0
+    const { setRecording } = await import('../src/offline/mode')
+    setRecording(true)
+    try {
+      const { list, dispose } = await pages()
+      flush()
+      await vi.waitFor(() => { flush(); expect(list.more()).toBe(false) })
+      expect(list.rows().map(row => row.path)).toEqual(files.map(row => row.path))
+      expect(reads).toEqual(['files:199', 'files:399'])
+      dispose()
+    } finally {
+      setRecording(false)
+    }
+  })
+
   it('shows nothing more for a list the detail holds whole', async () => {
     const { listPages } = await import('../src/drawer/listPages')
     createRoot(dispose => {

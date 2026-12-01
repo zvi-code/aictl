@@ -4,6 +4,7 @@ import { DATAPOINTS } from '../data/datapoints.gen'
 import { createResourceCache } from '../data/resource'
 import type { AppliedLiveChange } from '../data/store'
 import { boardQuery, windowOf, withProjects, type Screen } from '../data/filters'
+import { exportEpoch } from '../offline/mode'
 import SECTION_PATHS from './boardSections.json'
 import type { DetailOptions, DetailState, PanelContext, Read, Row, Source } from './types'
 
@@ -136,7 +137,8 @@ function join(a: unknown, b: unknown): unknown {
 }
 
 function scopeCheck(path: string, scope: { kind?: string; node_id?: string | null } | undefined) {
-  const request = new URL(path, location.origin).searchParams
+  // Only the query is read: any base will do, also in an offline copy opened from disk (its origin is "null").
+  const request = new URL(path, 'http://dashboard.invalid').searchParams
   const asked = request.get('scope') ?? 'local'
   if (scope?.kind !== asked || (asked === 'node' && scope.node_id !== request.get('node_id'))) {
     throw new Error('The server did not confirm the requested node scope.')
@@ -148,11 +150,12 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
   // A page opened at a session's drawer reads the drawer first: the board's sections wait until it releases them.
   const [held, setHeld] = createSignal(!!options.held)
   // What every answer is read for: a refresh, another node, project, tool, model or period drops the answers kept
-  // for the screens, views and tabs not open now; a read on screen is read again.
+  // for the screens, views and tabs not open now; a read on screen is read again. A copy being saved offline
+  // (exportEpoch) reads every answer of the session again, so each is recorded.
   const token = createMemo(() => {
     const filters = ctx.filters()
     return JSON.stringify([ctx.revision(), ctx.scope(), ctx.nodeId(), filters.projects, filters.repos, filters.range,
-      filters.model, ctx.tools()])
+      filters.model, ctx.tools(), exportEpoch()])
   })
   // This node's board comes from the live stream; with an interval selected, its whole-range charts are one read.
   const historyCache = createResourceCache({

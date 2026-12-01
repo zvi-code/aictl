@@ -37,6 +37,7 @@ export const glyphs = {
   moon: 'M13.5 9.5A5.5 5.5 0 1 1 6.5 2.5a4.5 4.5 0 0 0 7 7z',
   density: 'M2.5 3h11v4h-11zM2.5 9.5h11v3.5h-11z',
   copy: 'M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3',
+  save: 'M8 2.5v8M4.5 7L8 10.5 11.5 7M2.5 11v2.5h11V11',
   stop: 'M4.5 4.5h7v7h-7z',
   node: 'M2.5 2.5h11v4.5h-11zM2.5 9h11v4.5h-11zM5 4.75h.01M5 11.25h.01',
   flow: 'M2.5 3h4v3h-4zM9.5 10h4v3h-4zM6.5 4.5h2A1.5 1.5 0 0 1 10 6v4',

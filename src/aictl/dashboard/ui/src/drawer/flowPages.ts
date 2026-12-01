@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, type Accessor } from 'solid-js'
 import type { DetailAgentFlow, FlowEvent, FlowSummary } from '../data/contract.gen'
 import { json } from '../panels/data'
 import { eventIdentity } from './flowModel'
+import { readEverything } from '../offline/mode'
 
 /** Events in the newest window, and in each older window read while the reader scrolls back. */
 export const FLOW_PAGE = 500
@@ -163,6 +164,9 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
     })
   }
   const loadedAll = () => whole() === key() && !dropped() && complete()
+  // An offline copy holds the whole flow: while one is saved, and when it is opened, every older window is read.
+  createEffect(() => readEverything() && !!head() && more() && !loading() && !problem() && !dropped(),
+    all => { if (all) void loadAll() })
 
   /** Forget a dropped window, so older events can be asked for again. */
   const retry = () => { setDropped(false); setProblem('') }

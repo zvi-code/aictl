@@ -4,6 +4,7 @@ import { boardNodeScope, loadToolFilter, redirectOf } from './data/urlState'
 import { FLEET_FALLBACK_NOTICE, resolveDefaultScope } from './data/defaultScope'
 import { reloadMissingChunk } from './drawer/chunkRecovery'
 import { drawerEventSource } from './drawer/liveAgent'
+import { offlineCopy } from './offline/mode'
 import './assets/fonts/fonts.css'
 
 window.addEventListener('vite:preloadError', event => {
@@ -11,9 +12,10 @@ window.addEventListener('vite:preloadError', event => {
     event.preventDefault()
   }
 })
-const startedAt = Date.now() / 1000
+// An offline copy reads the windows the page read when it was saved.
+const startedAt = offlineCopy()?.startedAt ?? Date.now() / 1000
 async function start() {
-  const fellBack = await resolveDefaultScope(location.search)
+  const fellBack = offlineCopy() ? false : await resolveDefaultScope(location.search)
   const search = redirectOf(location.search) ?? location.search
   const client = createLiveClient({ ...boardLiveRequest(parseFilters(search), loadToolFilter(search), readScreen(search), startedAt),
     eventSource: drawerEventSource })

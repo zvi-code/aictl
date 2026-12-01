@@ -1,1 +1,5 @@
+<<<<<<<< HEAD:src/aictl/dashboard/dist/assets/present-Cwp8D9SY.js
 import{I as e,N as t}from"./format-CMUqIqN9.js";import{r as n}from"./model-qsojeHMN.js";function r(r,i){let a=n(r,i),o=r.metadata(i.datapoint??i.path),s=o?.format===`datetime`||a.unit===`epoch_s`||!o?.format&&i.format===`timestamp`,c=i.format===`path`,l=s?e=>typeof e==`number`?t(e*(i.scale??1)):String(e):c?t=>typeof t==`string`?e(t,2):a.format(t):a.format;return{...a,format:l,path:c,describe:o?.description}}export{r as t};
+========
+import{L as e,P as t}from"./format-cNXtzPo8.js";import{r as n}from"./model-CpPw1gww.js";function r(r,i){let a=n(r,i),o=r.metadata(i.datapoint??i.path),s=o?.format===`datetime`||a.unit===`epoch_s`||!o?.format&&i.format===`timestamp`,c=i.format===`path`,l=s?e=>typeof e==`number`?t(e*(i.scale??1)):String(e):c?t=>typeof t==`string`?e(t,2):a.format(t):a.format;return{...a,format:l,path:c,describe:o?.description}}export{r as t};
+>>>>>>>> 76283ea6c (Save a session window offline as one HTML file that opens without aictl):src/aictl/dashboard/dist/assets/present-DGJtGnsp.js

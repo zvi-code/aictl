@@ -2,6 +2,7 @@ import { createMemo, type Accessor } from 'solid-js'
 import type { DetailAgent, DetailAgentFlow, DetailAgentTranscript, TopicHistoryAgent } from '../data/contract.gen'
 import type { LiveClient } from '../data/live'
 import type { DetailResource, DetailState, PanelContext } from '../panels/types'
+import { readEverything } from '../offline/mode'
 
 interface Views { detail: DetailAgent; flow: DetailAgentFlow; transcript: DetailAgentTranscript }
 type View = keyof Views
@@ -50,7 +51,8 @@ export function watchedDetail<V extends View>(
   ctx: PanelContext, view: V, id: Accessor<string>, endpoint: Accessor<string | undefined>, live: Accessor<boolean>,
   settled?: Accessor<boolean>,
 ): DetailResource<Views[V]> & { streaming: Accessor<boolean> } {
-  const useStream = () => ctx.scope() === 'local' && live() &&
+  // An offline copy, and a copy being saved, read every view by its route: the stream is not recorded.
+  const useStream = () => ctx.scope() === 'local' && live() && !readEverything() &&
     (supportsLiveAgent(ctx.client) || (!ctx.client.store.meta.capabilities && !ctx.client.status.error))
   const received = createMemo(() => {
     if (!useStream()) return

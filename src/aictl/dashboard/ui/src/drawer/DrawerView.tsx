@@ -17,6 +17,9 @@ import { path, NA, recordNode, sessionEnded, sessionOfEntry, SessionReading, typ
 import styles from './drawer.module.css'
 import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
 import { listCounts } from './tabCounts'
+import { exportEpoch } from '../offline/mode'
+import { dismissSave } from '../offline/exporter'
+import { SaveOffline, SaveOfflineDialog } from '../offline/SaveOffline'
 
 const OtherDetail = lazy(() => import('./OtherDetail'))
 const items = [
@@ -192,6 +195,11 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
           onClick={() => ctx.stopAgent({ id: props.entry.id, title: name(), pids: runtime()?.pids ?? agent()?.pids })}>
           <Icon glyph="stop" />Stop</button>
       </Show>
+      <SaveOffline class={styles.iconButton} target={() => ({
+        session: props.entry.id, title: name(), node: node() ?? null, scope: ctx.scope(), startedAt: ctx.startedAt,
+        tabs: items.filter(([id]) => !tabUnavailable(id, ctx.scope())).map(([id, label]) => ({ id, label })),
+        tab: tab(), changeTab: props.shell.changeTab, navigate: ctx.navigate,
+      })} />
       <Tooltip class={styles.iconButton} label={`Copy session ID ${props.entry.id}`} text="Copy session ID"
         onClick={() => ctx.copy(session() ?? props.entry.id)}><Icon glyph="copy" /></Tooltip>
     </>}
@@ -269,8 +277,9 @@ function ResolveSession(props: { shell: DrawerProps; entry: AgentEntry }) {
   </Drawer>
 }
 
+// A copy being saved offline opens the session window again (exportEpoch), so its reads are read again and recorded.
 const identity = (entry: DrawerEntry | undefined, scope: string, node: string | null) => entry == null ? undefined
-  : entry.type === 'agent' ? JSON.stringify([scope, node, entry.type, entry.id])
+  : entry.type === 'agent' ? JSON.stringify([scope, node, entry.type, entry.id, exportEpoch()])
     : JSON.stringify([scope, node, entry.type, entry.path, entry.name, entry.key, entry.ts, entry.session_id, entry.record, entry.line])
 
 /** The heading of a session with no stored title (or not read yet): its short id and its node's name, never the raw id
@@ -284,7 +293,9 @@ export default function DrawerView(shell: DrawerProps) {
   const current = () => shell.stack.at(-1)
   // Outside This node a session is named with its node; a bare id is resolved to its node first.
   const bare = () => current()?.type === 'agent' && shell.ctx.scope() !== 'local' && !recordNode((current() as AgentEntry).id)
-  return <Show keyed when={identity(current(), shell.ctx.scope(), shell.ctx.nodeId())}>
+  // A copy being saved stops when the session window closes.
+  onCleanup(dismissSave)
+  return <><SaveOfflineDialog /><Show keyed when={identity(current(), shell.ctx.scope(), shell.ctx.nodeId())}>
     {(key: string) => <Show when={key && current()?.type === 'agent'} fallback={<Loading fallback={pending()}>
       <OtherDetail shell={shell} entry={current() as Exclude<DrawerEntry, AgentEntry>} />
     </Loading>}>
@@ -292,5 +303,5 @@ export default function DrawerView(shell: DrawerProps) {
         <AgentDrawer shell={shell} entry={current() as AgentEntry} />
       </Show>
     </Show>}
-  </Show>
+  </Show></>
 }

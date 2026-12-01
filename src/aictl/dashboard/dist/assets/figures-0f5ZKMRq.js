@@ -1,1 +1,5 @@
+<<<<<<<< HEAD:src/aictl/dashboard/dist/assets/figures-0f5ZKMRq.js
 import{x as e}from"./format-CMUqIqN9.js";var t=`Tokens in+out`,n=`Tokens incl. cache`,r=e=>e.some(e=>e!=null)?e.reduce((e,t)=>e+(t??0),0):void 0,i=e=>r([e?.input,e?.output]),a=e=>r([e?.input,e?.output,e?.cache_read,e?.cache_write]);function o(t,n){let r=t?.msgs?.assistant;return r==null?{label:`Model calls`,value:n}:{label:`Model calls`,value:r,detail:t?.includes_subagents&&n!=null?`${e(n)} by the main agent`:void 0}}export{a,i,n,o as r,t};
+========
+import{S as e}from"./format-cNXtzPo8.js";var t=`Tokens in+out`,n=`Tokens incl. cache`,r=e=>e.some(e=>e!=null)?e.reduce((e,t)=>e+(t??0),0):void 0,i=e=>r([e?.input,e?.output]),a=e=>r([e?.input,e?.output,e?.cache_read,e?.cache_write]);function o(t,n){let r=t?.msgs?.assistant;return r==null?{label:`Model calls`,value:n}:{label:`Model calls`,value:r,detail:t?.includes_subagents&&n!=null?`${e(n)} by the main agent`:void 0}}export{a,i,n,o as r,t};
+>>>>>>>> 76283ea6c (Save a session window offline as one HTML file that opens without aictl):src/aictl/dashboard/dist/assets/figures-D9naCuBN.js

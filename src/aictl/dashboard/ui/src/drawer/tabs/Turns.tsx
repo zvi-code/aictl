@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailAgent } from '../../data/contract.gen'
 import { fmtDur, fmtMs, fmtN, fmtNum, fmtUsd, stampSec } from '../../design/format'
 import { Markdown } from '../../ui/Markdown'
@@ -7,6 +7,7 @@ import { numberedTurns, olderTurns } from '../turnModel'
 import { sessionSpan } from '../sessionSpan'
 import { tokenTotals, TOKEN_PARTS, wallTimes } from '../turnTimeModel'
 import { readOn } from '../listPages'
+import { readEverything } from '../../offline/mode'
 import { agentPath, openAgent, Resource, Section, type TabProps } from '../shared'
 import { changeKey, changeTitle, linesText, memoryFiles, turnMemory, type MemoryChange } from '../memoryMarks'
 import { Icon } from '../../ui/Icon'
@@ -88,6 +89,8 @@ export default function Turns(props: TabProps) {
         setPaging(false)
       }
     }
+    // An offline copy holds every turn: while one is saved, and when it is opened, the older pages are read.
+    createEffect(() => readEverything() && more() && !paging() && !pageProblem() && !all(), every => { if (every) void readOlder(true) })
     const largest = createMemo(() => Math.max(1, ...rows().map(tokensOf)))
     const span = () => sessionSpan(props.agent())
     const shown = () => all() ? rows() : rows().slice(0, FIRST)

@@ -59,6 +59,7 @@ def _dashboard_requests(root):
     asset = next((root / "src" / "aictl" / "dashboard" / "dist" / "assets").glob("*.js"), None)
     reads = {
         "/": "/",
+        "/offline.html": "/offline.html",
         "/assets/{name}": "/assets/" + (asset.name if asset else "no-sqlite-probe.js"),
         "/api/live/capabilities": "/api/live/capabilities",
         "/api/live/stream": "/api/live/stream?history=1",
