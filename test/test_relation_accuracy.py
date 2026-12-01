@@ -294,6 +294,65 @@ def test_a_forked_copy_with_the_new_id_leaves_each_call_with_the_session_that_ma
     assert sessions(db)[B]["resumed_from"] == A
 
 
+def resumed_with_new_id(projects: Path) -> Path:
+    """A resume that copies A's history after its last compaction into B's file with B's id and B's first
+    prompt id, the times and uuids kept, then B's own first prompt (the same prompt id) and call."""
+    folder = projects / "-work-repo"
+    compaction = {"type": "system", "subtype": "compact_boundary", "uuid": "a-cb", "timestamp": iso(7000),
+                  "sessionId": A, "cwd": "/work/repo", "compactMetadata": {"trigger": "auto", "preTokens": 9000}}
+    summary = {**user(A, "summary of the work so far", 6999, prompt="pa2"), "uuid": "a-sum", "isCompactSummary": True}
+    notice = {**user(A, "<task-notification>done</task-notification>", 6990, prompt="pa2"), "uuid": "a-note",
+              "turnOrigin": "task_notification", "origin": {"kind": "task-notification"}}
+    history = [compaction, summary, notice, assistant(A, "a2", 6980),
+               {"type": "attachment", "uuid": "a-att", "timestamp": iso(6979), "sessionId": A, "cwd": "/work/repo",
+                "attachment": {"type": "todo_reminder"}}]
+    write(folder / f"{A}.jsonl", [user(A, "first", 9000, prompt="pa1"), assistant(A, "a1", 8990), *history])
+    time.sleep(0.01)  # B's file is created after A's
+    copied = [{**line, "sessionId": B, **({"promptId": "pb1"} if "promptId" in line else {})} for line in history]
+    snapshot = {"type": "file-history-snapshot", "messageId": "a-sum", "isSnapshotUpdate": False,
+                "snapshot": {"messageId": "a-sum", "timestamp": iso(6999), "trackedFileBackups": {}}}
+    write(folder / f"{B}.jsonl", [
+        {"type": "custom-title", "customTitle": "resumed", "sessionId": B}, snapshot,
+        {"type": "queue-operation", "operation": "enqueue", "timestamp": iso(500), "sessionId": B},
+        *copied,
+        {**user(B, "/goal finish it", 500, prompt="pb1"), "turnOrigin": "human", "turnPosition": {"turnIndex": 3}},
+        assistant(B, "b1", 490),
+    ])
+    return folder
+
+
+def test_a_resume_that_copies_history_with_the_new_id_counts_none_of_it_as_the_new_session(tmp_path):
+    projects = tmp_path / "projects"
+    resumed_with_new_id(projects)
+    db = Facts()
+    ingester(db, projects).poll()
+    rows = sessions(db)
+    assert rows[B]["resumed_from"] == A
+    assert rows[B]["started_at"] == pytest.approx(NOW - 500, abs=1), "B starts with its own first line, not A's history"
+    assert rows[A]["started_at"] == pytest.approx(NOW - 9000, abs=1)
+    turns = {(r["session_id"], r["prompt_id"]): r for r in current(db.writer, "session_turns")}
+    assert set(turns) == {(A, "pa1"), (A, "pa2"), (B, "pb1")}
+    assert turns[(B, "pb1")]["origin"] == "human", "the copied notice under the same prompt id is A's"
+    assert turns[(B, "pb1")]["ts"] == pytest.approx(NOW - 500, abs=1)
+    assert turns[(B, "pb1")]["compactions"] == 0
+    prompts = current(db.writer, "session_prompts")
+    assert sorted(r["session_id"] for r in prompts) == [A, B]
+    compactions = [r for r in current(db.writer, "context_events") if r["kind"] == "compaction"]
+    assert [r["session_id"] for r in compactions] == [A]
+    assert not [r for r in current(db.writer, "context_events") if r["session_id"] == B], "no rewind point of A's message"
+    assert sorted(r["session_id"] for r in requests(db).values()) == [A, A, B]
+
+
+def test_a_resume_with_the_new_id_read_after_a_restart_still_skips_the_copy(tmp_path):
+    projects = tmp_path / "projects"
+    resumed_with_new_id(projects)
+    ingester(Facts(), projects, checkpoint=StateFile(tmp_path / "transcript_usage.json")).poll()
+    again = Facts()
+    ingester(again, projects).poll()  # a new process reads both files from their start
+    assert sessions(again)[B]["started_at"] == pytest.approx(NOW - 500, abs=1)
+    assert {r["prompt_id"] for r in current(again.writer, "session_turns") if r["session_id"] == B} == {"pb1"}
+
+
 def test_a_fork_read_after_a_restart_does_not_take_the_stored_calls(tmp_path):
     projects = tmp_path / "projects"
     folder = original_to_fork(projects)

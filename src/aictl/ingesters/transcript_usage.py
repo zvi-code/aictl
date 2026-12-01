@@ -131,7 +131,7 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 7,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "claude-transcript": 8,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 3,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
     "copilot-events": 8,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
@@ -177,6 +177,10 @@ READER_VERSIONS: dict[str, int] = {
     # Version 7 of claude-transcript: a call the person refused at its prompt (toolDenialKind user-rejected) is
     # confirm "denied", not "blocked"; a call Claude Code's own guard refused ("<tool_use_error>Blocked: ...") is
     # "blocked"; the failed request of an API-error placeholder reply keeps its model, <synthetic>.
+    # Version 8 of claude-transcript: a main file whose first model call is an earlier session's (a resume that
+    # copied that session's history with the new id) leaves out every line whose uuid that session's file holds:
+    # the copied compaction, summary, prompts, notices, attachments and checkpoints no longer give the new
+    # session its start, turns, prompts or compactions.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
@@ -717,6 +721,58 @@ class ClaudeCopies:
         """The session that made *call*, which the main file *path* holds under its own id."""
         held = self._first.get(path.parent, {}).get(call) if call else None
         return held[1] if held else path.stem
+
+    def copied_history(self, path: Path, scan_lines: int = 5000) -> tuple[str, frozenset[int]]:
+        """(the earlier session, the hashed line ids of its file) when the main file *path* starts with a
+        copy of that session's history under its own id; ('', empty) when it does not.
+
+        A resume that writes the earlier session's lines with the new id copies every kind of line, not
+        only model calls: the compaction, its summary, prompts, tool results and attachments, each with
+        its original time and ``uuid``. The copy comes before the session's own first line, so the first
+        model call of the file says whether there is one (call it after :meth:`refresh`). A line of the
+        file is then a copy when the earlier session's file holds its ``uuid``."""
+        parent = ""
+        try:
+            with open(path, "rb") as fh:
+                for _, line in zip(range(scan_lines), fh):
+                    if b'"requestId"' not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and obj.get("sessionId") == path.stem and (call := claude_call_mark(obj)):
+                        parent = self.owner(path, call)
+                        break
+        except OSError:
+            return "", frozenset()
+        if not parent or parent == path.stem:
+            return "", frozenset()
+        ids: set[int] = set()
+        try:
+            with open(path.with_name(f"{parent}.jsonl"), "rb") as fh:
+                for line in fh:
+                    if b'"uuid"' not in line:
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(obj, dict) and (uuid := claude_line_id(obj)):
+                        ids.add(hash(uuid))
+        except OSError:
+            return parent, frozenset()
+        return parent, frozenset(ids)
+
+
+def claude_line_id(obj: dict) -> str:
+    """The id a Claude Code line keeps when a resume copies it: its ``uuid``, or the message a file
+    checkpoint is for; '' for a line with neither (titles, modes, queue operations)."""
+    if isinstance(obj.get("uuid"), str):
+        return obj["uuid"]
+    snapshot = obj.get("snapshot") if isinstance(obj.get("snapshot"), dict) else {}
+    message = snapshot.get("messageId") or obj.get("messageId")
+    return message if isinstance(message, str) else ""
 
 
 def resumed_claude_sessions(projects_dirs: Iterable[Path]) -> dict[str, str]:
@@ -1948,12 +2004,17 @@ class TranscriptUsageIngester:
             # Claude Code keeps its file checkpoint backups beside projects/, in file-history/<session>/.
             self._claude_facts.history_dir = claude_roots[path].parent / "file-history"
             own = copied = False
+            history, history_ids = "", frozenset()
             if main and sid == path.stem:
                 self._claude_copies.refresh(path.parent)
+                if whole:
+                    history, history_ids = self._claude_copies.copied_history(path)
             for obj in read(path, _CLAUDE_RECORD_TYPES):
                 owner = claude_line_session(obj, sid)
                 if owner == sid and main and sid == path.stem:
                     owner = self._claude_copies.owner(path, claude_call_mark(obj))
+                    if owner == sid and history_ids and hash(claude_line_id(obj)) in history_ids:
+                        owner = history  # the earlier session's line, copied with this session's id
                 if owner != sid:
                     # A copy of another session's line (resume or fork): its facts come from that
                     # session's own file. The copy only says where this session came from.
