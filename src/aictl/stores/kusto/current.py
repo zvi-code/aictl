@@ -51,6 +51,11 @@ CURRENT_TABLES: dict[str, str] = {"requests": "ts", "tool_invocations": "ts", "s
                                   # The retained text of a call, by the call's time (layout 14). A row written
                                   # before has no ts: it sits in no hour, and no view reads it.
                                   "tool_invocations_text": "ts"}
+# Current views built without a backfill: the rows a backfill would read cannot be placed in the view. A text row
+# written before layout 14 has no ts, so it falls in no hour; it reaches the view when its session is read again (the
+# reader versions went up with layout 14). A backfill over millions of such rows blocked a node's start for up to an
+# hour, writing nothing, on a busy cluster (2026-12-01: two of three nodes stopped reporting).
+NO_BACKFILL = frozenset({"tool_invocations_text"})
 SUFFIX = "_current"
 HOUR = "event_hour"
 # How far, in hours, the time of one key may move between versions for a reader to still see

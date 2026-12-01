@@ -584,7 +584,7 @@ def ensure_current_views(command: Command, state: LayoutState, node_id: str, tab
                 command(C.retention_command(name, key, table.retention_timespan), "Database Admin",
                         f"Set retention for {view}")
             continue
-        backfill = name not in created
+        backfill = name not in created and name not in C.NO_BACKFILL
         result = command(C.create_command(name, node_id, key, table.key, backfill=backfill), "Database Admin",
                          f"Create the current view {view}")
         if backfill:
