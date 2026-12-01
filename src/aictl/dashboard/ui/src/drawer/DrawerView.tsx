@@ -18,8 +18,10 @@ import styles from './drawer.module.css'
 import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
 import { listCounts } from './tabCounts'
 import { captureAnswers } from '../offline/capture'
-import { offscreenTab, ReadAll } from '../offline/mode'
 import { dismissSave } from '../offline/exporter'
+import { notIncluded, tabIncluded } from '../offline/layers'
+import { offlineCopy } from '../offline/mode'
+import offlineStyles from '../offline/offline.module.css'
 import { SaveOffline, SaveOfflineDialog } from '../offline/SaveOffline'
 
 const OtherDetail = lazy(() => import('./OtherDetail'))
@@ -179,16 +181,13 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const titleOf = (value: string | null | undefined) => promptPreview(value).split('\n')[0]
   const name = () => agent()?.parent_id ? `${agent()?.role || titleOf(agent()?.title)} (subagent)`
     : titleOf(agent()?.title) || titleOf(runtime()?.title) || untitled(props.entry.id)
-  // The off-screen reader of a copy being saved: a tab the reader has not opened is rendered out of sight, with its own
-  // part read, so the window on screen is never opened again or moved to another tab.
-  const offscreenPart = () => DETAIL_PART[offscreenTab() as TabId]
-  const offscreenDetail = ctx.detail<DetailAgent>(createMemo(() => offscreenPart()
-    ? path(ctx, '/api/board/agent', { id: props.entry.id, part: offscreenPart() }) : undefined), undefined, { settled: () => ended() })
   const options = items.map(([id, label, Tab]) => ({
     id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events', counted: COUNTED.has(id),
     unavailable: () => tabUnavailable(id, ctx.scope()),
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
-    content: () => <Loading fallback={pending()}>
+    // An offline copy holds the tabs of the layers chosen when it was saved; another tab says which layer it needs.
+    content: () => !tabIncluded(id, offlineCopy()?.layers) ? <p class={offlineStyles.excluded} data-not-included>{notIncluded(id)}</p>
+      : <Loading fallback={pending()}>
       <div class={styles.body}><SessionReading value={reading}>
         <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} counts={counts}
           onAnswer={() => setAnswered(true)} />
@@ -208,6 +207,8 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
         session: props.entry.id, title: name(), node: node() ?? null, scope: ctx.scope(), startedAt: ctx.startedAt,
         tabs: items.filter(([id]) => !tabUnavailable(id, ctx.scope())).map(([id, label]) => ({ id, label })),
         tab: tab(), ctx, sessionId: session(), tool: agent()?.tool || runtime()?.tool || undefined,
+        counts: { tools: agent()?.tool_calls ?? counts().tools, errors: counts().errors ?? agent()?.failures, turns: counts().turns,
+          changes: counts().changes, prompts: agent()?.msgs?.user, replies: agent()?.msgs?.assistant },
       })} />
       <Tooltip class={styles.iconButton} label={`Copy session ID ${props.entry.id}`} text="Copy session ID"
         onClick={() => ctx.copy(session() ?? props.entry.id)}><Icon glyph="copy" /></Tooltip>
@@ -246,15 +247,6 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
     </Show>
     <SessionTabs items={options} value={options.some(item => item.id === props.entry.tab && !item.unavailable()) ? props.entry.tab : 'flow'}
       onChange={props.shell.changeTab} />
-    <Show keyed when={offscreenTab() !== tab() ? offscreenTab() : undefined}>{(id: string) => {
-      const Tab = items.find(([key]) => key === id)?.[2]
-      return Tab && <div hidden aria-hidden="true" data-offline-reader={id}><ReadAll value={true}><Loading fallback={null}>
-        <SessionReading value={reading}>
-          <Tab shell={props.shell} entry={{ ...props.entry, tab: id }} detail={offscreenDetail} agent={agent} runtime={runtime}
-            session={session} ended={ended} counts={counts} onAnswer={() => {}} />
-        </SessionReading>
-      </Loading></ReadAll></div>
-    }}</Show>
   </Drawer>
 }
 

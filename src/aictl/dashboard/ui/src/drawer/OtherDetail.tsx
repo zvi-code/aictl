@@ -10,6 +10,9 @@ import { CodeView } from '../ui/CodeView'
 import { Drawer } from '../ui/Drawer'
 import { Markdown } from '../ui/Markdown'
 import { PanelState } from '../ui/PanelState'
+import { SESSION_NOTE } from '../offline/derive'
+import { offlineCopy } from '../offline/mode'
+import offlineStyles from '../offline/offline.module.css'
 import { MemoryVersions } from './MemoryViews'
 import { path, Resource, Rows, Section, Stats } from './shared'
 import styles from './drawer.module.css'
@@ -18,6 +21,8 @@ const FileEditor = lazy(() => import('./FileEditor'))
 const Hidden = lazy(() => import('./Hidden'))
 const McpDetail = lazy(() => import('./McpDetail'))
 type Props = { shell: DrawerProps; entry: Detail }
+/** The drawers an offline copy makes from the session's rows (derive.ts). */
+const SESSION_DRAWERS = new Set(['tool', 'skill', 'file', 'error', 'prompt'])
 
 function rangeQuery(ctx: PanelContext) {
   const picked = ctx.filters().sel
@@ -218,6 +223,8 @@ export default function OtherDetail(props: Props) {
   return <Drawer open id="drawer" title={title()} onClose={props.shell.close} onEscape={props.shell.back} resizable
     actions={<Show when={props.shell.stack.length > 1}><button type="button" class={styles.button} onClick={props.shell.back}>Back</button></Show>}>
     <div class={styles.body}>
+      {/* A copy makes these drawers from the session's rows: they cover this session, not the board's window. */}
+      <Show when={offlineCopy() && SESSION_DRAWERS.has(props.entry.type)}><p class={offlineStyles.note} data-offline-note>{SESSION_NOTE}</p></Show>
       <Switch>
         <Match when={props.entry.type === 'file'}><File {...props} /></Match>
         <Match when={props.entry.type === 'prompt'}><Prompt {...props} /></Match>

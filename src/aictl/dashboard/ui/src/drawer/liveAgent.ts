@@ -51,7 +51,7 @@ export function watchedDetail<V extends View>(
   ctx: PanelContext, view: V, id: Accessor<string>, endpoint: Accessor<string | undefined>, live: Accessor<boolean>,
   settled?: Accessor<boolean>,
 ): DetailResource<Views[V]> & { streaming: Accessor<boolean> } {
-  // An offline copy, and the off-screen reader of a copy being saved, read every view by its route: the stream is not recorded.
+  // An offline copy reads every view by its route: the stream is not recorded.
   const everything = useReadEverything()
   const useStream = () => ctx.scope() === 'local' && live() && !everything() &&
     (supportsLiveAgent(ctx.client) || (!ctx.client.store.meta.capabilities && !ctx.client.status.error))

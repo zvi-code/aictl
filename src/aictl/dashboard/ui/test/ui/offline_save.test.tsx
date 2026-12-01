@@ -5,14 +5,13 @@ import { fileURLToPath } from 'node:url'
 import { flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { identity } from '../../src/drawer/DrawerView'
-import { skillPath, toolPath } from '../../src/drawer/OtherDetail'
 
 // jsdom's Blob has no stream(): the answers are packed as they are, the page is written around them.
 vi.mock('../../src/offline/bundle', async original => ({ ...await original<typeof import('../../src/offline/bundle')>(), packAnswers: async () => '' }))
 import { captureAnswers, capturedAnswers } from '../../src/offline/capture'
-import { askToSave, cancelSave, chooseFile, copyName, exportJob, saveCopy, saveWhatWasRead, testing, walk, writeCopy,
-  type ExportTarget, type FileHandle } from '../../src/offline/exporter'
-import { offscreenTab } from '../../src/offline/mode'
+import { askToSave, cancelSave, chooseFile, chooseLayer, copyName, exportJob, saveCopy, saveWhatWasRead, sessionAnswers, testing,
+  walk, writeCopy, type ExportTarget, type FileHandle } from '../../src/offline/exporter'
+import { estimate, PAGE_BYTES } from '../../src/offline/layers'
 import { createRecorder } from '../../src/offline/recorder'
 import { NOT_SAVED, offlineFetch } from '../../src/offline/shim'
 import { createPool } from '../../src/offline/tabReads'
@@ -41,10 +40,11 @@ function server(hang: (url: string) => boolean = () => false) {
   return { fetch: fetcher, asked }
 }
 
-function target(tabs = [['tools', 'Tool calls']]): ExportTarget {
+function target(tabs = [['tools', 'Tool calls']], layers: string[] = ['thinking', 'evidence', 'tools']): ExportTarget {
   const { shell } = harness({})
   return { session: 'sess-1', sessionId: 'sess-1', title: 'A session', node: null, scope: 'local', startedAt: 0, tool: 'claude-code',
-    tabs: tabs.map(([id, label]) => ({ id, label })), tab: tabs[0][0], ctx: shell.ctx }
+    tabs: tabs.map(([id, label]) => ({ id, label })), tab: tabs[0][0], ctx: shell.ctx, layers,
+    counts: { tools: 13000, turns: 160, errors: 635, changes: 40, prompts: 160, replies: 2000 } }
 }
 
 let live: typeof fetch
@@ -78,16 +78,14 @@ describe('OFFLINE SAVE · the window on screen is not touched', () => {
     expect((exportJob() as { reused?: number }).reused).toBeGreaterThanOrEqual(1)
   })
 
-  it('renders a tab whose reads it cannot name off-screen, never by moving the window to it', async () => {
-    const recorder = createRecorder(server().fetch)
-    const seen: (string | undefined)[] = []
-    const controller = new AbortController()
-    const walking = walk(target([['events', 'Events']]), recorder, controller.signal, Date.now())
-    for (let index = 0; index < 50 && !seen.includes('events'); index++) { seen.push(offscreenTab()); await tick(5) }
-    controller.abort()
-    await walking
-    expect(seen).toContain('events')
-    expect(offscreenTab()).toBeUndefined()
+  it('reads no tab of a layer not chosen, renders nothing, and marks it not complete', async () => {
+    const host = server()
+    const recorder = createRecorder(host.fetch)
+    const walked = await walk(target([['tools', 'Tool calls'], ['events', 'Events']], []), recorder, new AbortController().signal, Date.now())
+    expect(host.asked.some(url => url.includes('part=tools'))).toBe(false)
+    expect(walked.tabs.map(tab => tab.complete)).toEqual([false, false])
+    expect(walked.layers).toEqual(['flow'])
+    expect(document.querySelector('[data-offline-reader]')).toBeNull()
   })
 })
 
@@ -98,13 +96,13 @@ describe('OFFLINE SAVE · progress', () => {
     const job = exportJob()
     expect(job?.phase).toBe('reading')
     const stages = (job as Extract<NonNullable<typeof job>, { phase: 'reading' }>).stages
-    expect(stages.map(stage => stage.id)).toEqual(['tabs', 'offscreen', 'drawers'])
+    expect(stages.map(stage => stage.id)).toEqual(['tabs'])
     const tabs = stages[0]
     expect(tabs.of).toBeGreaterThan(0)
     expect(tabs.done).toBe(tabs.of)
     expect(tabs.state).toBe('done')
-    expect(walked.stages[2].state).toBe('done')
-    expect(stageLine({ id: 'drawers', label: 'Reading drawers', unit: 'reads', done: 120, of: 358, state: 'running' })).toBe('Reading drawers 120 of 358')
+    expect(walked.stages[0].ms).toBeGreaterThanOrEqual(0)
+    expect(stageLine({ id: 'tabs', label: 'Reading tabs', unit: 'reads', done: 120, of: 358, state: 'running' })).toBe('Reading tabs 120 of 358')
   })
 })
 
@@ -198,13 +196,13 @@ describe('OFFLINE SAVE · the file', () => {
 /** A server with the bundle route: it streams *answers* (url -> body) as the server's NDJSON lines, and answers every
  * other route with {}. */
 function bundleServer(answers: Record<string, unknown>, tabs: Record<string, boolean> = {},
-  end: { missed?: string[]; drawers?: number } = {}) {
+  end: { missed?: string[] } = {}) {
   const asked: string[] = []
   const count = Object.keys(answers).length
   const lines = [{ bundle: 1, planned: count },
     ...Object.entries(answers).map(([url, body], at) => ({ url, status: 200, body: JSON.stringify(body), planned: count, done: at + 1 })),
     ...(end.missed ?? []).map(url => ({ missed: url, planned: count, done: count })),
-    { end: true, planned: count, done: count, tabs, missed: end.missed?.length ?? 0, ...end.drawers ? { drawers: end.drawers } : {} }]
+    { end: true, planned: count, done: count, tabs, missed: end.missed?.length ?? 0 }]
   const fetcher = (async (input: RequestInfo | URL) => {
     const url = String(input)
     asked.push(url)
@@ -237,7 +235,9 @@ describe('OFFLINE SAVE · the server reads the session', () => {
     expect(bundles).toHaveLength(1)
     const asked = new URL(bundles[0], 'http://x').searchParams
     expect(asked.get('id')).toBe('sess-1')
-    expect(asked.get('tabs')).toBe('tools')
+    // Flow always, then the layers chosen; nothing else of the window.
+    expect(asked.get('layers')).toBe('flow,thinking,evidence,tools')
+    expect(asked.has('tabs')).toBe(false)
     // The tab's reads came in the bundle: the page did not read them itself.
     expect(host.asked).not.toContain(tools)
     expect(host.asked.some(url => url.includes('list=tool_calls'))).toBe(false)
@@ -251,12 +251,17 @@ describe('OFFLINE SAVE · the server reads the session', () => {
     expect(job.stages[0].done).toBeGreaterThanOrEqual(2)
   })
 
-  it('keeps an answer the window had already read when the bundle does not hold it', async () => {
-    const host = bundleServer({ '/api/board/agent?id=sess-1&part=tools': {} }, { tools: true })
+  it('writes only the session\'s answers: what the window recorded of the board or another session is left out', async () => {
+    const tools = '/api/board/agent?id=sess-1&part=tools'
+    const host = bundleServer({ [tools]: {} }, { tools: true })
     const recorder = createRecorder(host.fetch)
-    await recorder.fetch('/api/board/agent?id=sess-1&part=otel')
-    await walk(target(), recorder, new AbortController().signal, Date.now())
-    expect(recorder.answers[answerKey('/api/board/agent?id=sess-1&part=otel')]).toBeDefined()
+    await recorder.fetch('/api/board/nodes?view=nodes&scope=fleet')
+    await recorder.fetch('/api/board/agent?id=other&part=tools')
+    const walked = await walk(target(), recorder, new AbortController().signal, Date.now())
+    expect(Object.keys(sessionAnswers(recorder.answers, walked.keys))).toEqual([answerKey(tools)])
+    // Nothing beside the bundle is read: no board field, no node names, no drawer.
+    expect(host.asked.filter(url => !url.startsWith('/api/board/agent/bundle'))).toEqual(['/api/board/nodes?view=nodes&scope=fleet',
+      '/api/board/agent?id=other&part=tools'])
   })
 
   it('walks the tabs as before when the server has no bundle route', async () => {
@@ -269,32 +274,50 @@ describe('OFFLINE SAVE · the server reads the session', () => {
     expect(host.asked).toContain('/api/board/agent?id=sess-1&part=tools')
   })
 
-  it('reads no drawer the bundle holds or tried, when its end line says it read the drawers', async () => {
-    const flow = '/api/board/agent/flow?id=sess-1&limit=500'
-    const events = [{ ts: 12, type: 'tool_use', agent_id: '', step_key: 'k-12', to: 'Read', params: '{}' },
-      { ts: 13, type: 'skill_event', agent_id: '', step_key: 'k-13', name: 'deploy', phase: 'invoked' }]
-    const at = target()
-    const toolUrl = toolPath(at.ctx, 'Read')
-    const skillUrl = skillPath(at.ctx, 'deploy')
-    const loaded = '/api/board/agent?id=sess-1&part=loaded'
-    const mcp = '/api/session-mcp-usage?session_id=sess-1'
-    const drawerRoutes = ['/api/board/tool', '/api/board/skill', '/api/session-mcp-usage']
-    const drawerAsked = (asked: string[]) => asked.filter(url => drawerRoutes.some(route => url.startsWith(route)) || url === loaded)
-    // The bundle gave the tool's drawer, the loaded part and the MCP usage, and tried the skill's (it timed out there).
-    const host = bundleServer({ [flow]: { session_id: 'sess-1', turns: events, summary: { offset: 0 } }, [toolUrl]: { name: 'Read' },
-      [loaded]: {}, [mcp]: { servers: [] } }, { tools: true }, { missed: [skillUrl], drawers: 1 })
-    await walk(at, createRecorder(host.fetch), new AbortController().signal, Date.now())
-    expect(drawerAsked(host.asked)).toEqual([])
-    // An older server's bundle (no "drawers" in its end line): the page reads what it did not give.
-    const older = bundleServer({ [flow]: { session_id: 'sess-1', turns: events, summary: { offset: 0 } }, [toolUrl]: { name: 'Read' },
-      [loaded]: {}, [mcp]: { servers: [] } }, { tools: true }, { missed: [skillUrl] })
-    await walk(at, createRecorder(older.fetch), new AbortController().signal, Date.now())
-    expect(drawerAsked(older.asked).map(answerKey)).toEqual([answerKey(skillUrl)])
-  })
-
   it('marks a tab the server could not read to its end', async () => {
     const host = bundleServer({ '/api/board/agent?id=sess-1&part=tools': {} }, { tools: false })
     const walked = await walk(target(), createRecorder(host.fetch), new AbortController().signal, Date.now())
     expect(walked.tabs[0].complete).toBe(false)
+  })
+})
+
+describe('OFFLINE SAVE · the layers', () => {
+  it('estimates the size from the counts the window has, and follows the boxes', () => {
+    askToSave(target([['flow', 'Flow']], ['thinking']))
+    flush()
+    const first = exportJob() as Extract<NonNullable<ReturnType<typeof exportJob>>, { phase: 'confirm' }>
+    expect(first.layers).toEqual(['flow', 'thinking'])
+    expect(first.estimate).toBe(estimate(['flow', 'thinking'], first.counts))
+    expect(first.estimate).toBeGreaterThan(PAGE_BYTES)
+    chooseLayer('tools', true)
+    const second = exportJob() as typeof first
+    expect(second.layers).toEqual(['flow', 'thinking', 'tools'])
+    // 13,000 tool calls add their rows' size.
+    expect(second.estimate - first.estimate).toBe(estimate(['tools'], first.counts) - estimate([], first.counts))
+    expect(second.estimate).toBeGreaterThan(first.estimate)
+    // Flow cannot be unchecked.
+    chooseLayer('flow', false)
+    expect((exportJob() as typeof first).layers).toContain('flow')
+  })
+
+  it('lists the failed reads and the time of each phase when done', async () => {
+    const template = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../offline.html'), 'utf8')
+    const lost = '/api/board/agent?id=sess-1&list=tool_calls&after=c1&limit=10000'
+    const host = bundleServer({ '/api/board/agent?id=sess-1&part=tools': { pages: { tool_calls: 'c1' } } }, { tools: false }, { missed: [lost] })
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => String(input) === '/offline.html'
+      ? new Response(template, { status: 200 }) : host.fetch(input, init)) as typeof fetch
+    const release = captureAnswers()
+    URL.createObjectURL = vi.fn(() => 'blob:copy')
+    URL.revokeObjectURL = vi.fn()
+    askToSave(target())
+    flush()
+    await saveCopy()
+    const job = exportJob() as Extract<NonNullable<ReturnType<typeof exportJob>>, { phase: 'done' }>
+    expect(job.phase).toBe('done')
+    expect(job.failures).toEqual([answerKey(lost)])
+    expect(job.failed).toBe(1)
+    expect(job.phases.map(item => item.phase)).toEqual(['bundle', 'writing'])
+    expect(job.phases.every(item => item.seconds >= 0)).toBe(true)
+    release()
   })
 })

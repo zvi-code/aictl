@@ -89,7 +89,7 @@ export default function Turns(props: TabProps) {
         setPaging(false)
       }
     }
-    // An offline copy holds every turn: while one is saved (off-screen), and when it is opened, the older pages are read.
+    // An offline copy holds every turn: when it is opened, the older pages are read.
     const everything = useReadEverything()
     createEffect(() => everything() && more() && !paging() && !pageProblem() && !all(), every => { if (every) void readOlder(true) })
     const largest = createMemo(() => Math.max(1, ...rows().map(tokensOf)))

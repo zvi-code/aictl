@@ -1,12 +1,14 @@
 import type { FlowEvent } from '../data/contract.gen'
 import { eventIdentity } from '../drawer/flowModel'
+import { callGroup, skillOfCall, toolKey } from '../drawer/flowSteps'
 import type { Answers, SavedAnswer } from './bundle'
 
 /**
  * Answers an offline copy gives without a saved read of their own, from what the copy holds for the whole session:
  * a model call's thinking and a step's source evidence from the session's bulk reads (/api/board/agent/offline, the
- * server's offline_details), and Flow with a filter or a window from the whole loaded flow. Each answers in the
- * shape of its route, so the page reads it as it reads the route.
+ * server's offline_details), Flow with a filter or a window from the whole loaded flow, and each drawer a step opens
+ * (tool, group of calls, skill, file, failure, prompt) from the session's rows. Each answers in the shape of its
+ * route, so the page reads it as it reads the route.
  */
 
 const BASE = 'http://offline.invalid'
@@ -313,6 +315,147 @@ export function olderWindow(url: string) {
     && ![...FILTERS, ...WINDOW].some(name => parsedUrl.searchParams.has(name))
 }
 
+// ── Drawers ────────────────────────────────────────────────────────
+//
+// A copy reads no drawer at save time: a tool, group of calls, skill, file, failure or prompt drawer is made here from
+// the session's saved rows, with the figures the live drawer shows (counts, failures, durations, last use, rows). The
+// live drawer covers the board's window; these cover the session alone, and the drawer says so (OtherDetail).
+
+/** The note a drawer made in a copy carries: its rows are this session's. */
+export const SESSION_NOTE = "This session's calls (offline copy)"
+
+/** A drawer whose rows come from a layer the copy was saved without: it names that layer. */
+const missingLayer = (label: string): SavedAnswer => ({ status: 404, type: 'application/json',
+  body: JSON.stringify({ error: `Not included in this copy: save it with the "${label}" layer.`, offline: true }) })
+
+/** The session's whole flow: the saved head of the unfiltered flow (no filter, window or position) and its windows. */
+function sessionFlow(answers: Answers) {
+  const head = saved(answers, '/api/board/agent/flow').find(item => Array.isArray(item.body.turns)
+    && ![...FILTERS, ...WINDOW, 'offset', 'at'].some(name => item.params.has(name)))
+  return head ? wholeFlow(answers, without(head.params, PAGING)) : undefined
+}
+
+/** The value at quantile *q* of ascending *sorted* (nearest rank), or null when there is none. */
+export const quantile = (sorted: readonly number[], q: number) =>
+  sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] : null
+
+const failedCall = (event: Event) => event.success === false || event.is_error === true
+const durationOf = (event: Event) => typeof event.duration_ms === 'number' ? event.duration_ms : null
+
+/** The figures of a group of calls (ToolDetailRow): calls, failures, total, p50, p95 and longest duration. */
+export function callFigures(events: readonly Event[]) {
+  const times = events.map(durationOf).filter((value): value is number => value !== null).sort((a, b) => a - b)
+  return { calls: events.length, failed: events.filter(failedCall).length,
+    total_ms: times.length ? times.reduce((sum, value) => sum + value, 0) : null,
+    p50_ms: quantile(times, 0.5), p95_ms: quantile(times, 0.95), max_ms: times.length ? times.at(-1)! : null }
+}
+
+/** /api/board/tool: the session's calls of tool `name`, kept to one group (`kind`, `detail`) when it names one. */
+export function deriveTool(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const whole = sessionFlow(answers)
+  if (!whole) return
+  const name = params.get('name') ?? ''
+  const title = str(whole.head.title)
+  const all = whole.events.filter(event => event.type === 'tool_use' && toolKey(event) === name)
+    .map(event => ({ event, group: callGroup(event) ?? { kind: '', detail: '' } }))
+  const groups = new Map<string, { kind: string; detail: string; events: Event[] }>()
+  for (const { event, group } of all) {
+    const id = `${group.kind}\u0000${group.detail}`
+    if (!groups.has(id)) groups.set(id, { ...group, events: [] })
+    groups.get(id)!.events.push(event)
+  }
+  const kind = params.get('kind'), detail = params.get('detail')
+  const chosen = detail === null ? all : all.filter(({ group }) => group.detail === detail && (kind === null || group.kind === kind))
+  const calls = chosen.map(({ event, group }) => ({ ts: event.ts, target: str(event.target), agent_id: str(event.agent_id), title,
+    duration_ms: durationOf(event), failed: failedCall(event), confirm: event.confirm ?? null, detail_kind: group.kind, detail: group.detail }))
+    .sort((a, b) => b.ts - a.ts)
+  const details = [...groups.values()].map(group => ({ kind: group.kind, detail: group.detail, ...callFigures(group.events) }))
+    .sort((a, b) => b.calls - a.calls)
+  return json({ name, total: chosen.length, kind, detail, details, calls, offline_note: SESSION_NOTE })
+}
+
+/** /api/board/skill: the session's uses of skill `name`: its skill events and the Skill tool calls that started it. */
+export function deriveSkill(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const whole = sessionFlow(answers)
+  if (!whole) return
+  const name = params.get('name') ?? ''
+  const skills = saved(answers, '/api/board/agent/flow').find(item => item.params.get('category') === 'skills')
+  const events = [...((skills?.body.turns as Event[] | undefined) ?? []).filter(event => event.type === 'skill_event' && str(event.name) === name),
+    ...whole.events.filter(event => event.type === 'tool_use' && skillOfCall(event) === name)]
+  const seen = new Set<string>()
+  const uses = events.filter(event => {
+    const id = `${event.ts}\u0000${str(event.agent_id)}`
+    return !seen.has(id) && !!seen.add(id)
+  }).sort((a, b) => b.ts - a.ts)
+  const title = str(whole.head.title)
+  const calls = uses.map(event => ({ agent_id: str(event.agent_id), project: str(whole.head.project), title,
+    tool: str(whole.head.tool), trigger: event.phase ? str(event.phase) : null, ts: event.ts }))
+  const times = uses.map(event => event.ts)
+  return json({ name, agents: new Set(uses.map(event => str(event.agent_id))).size, file_reads: 0,
+    first_ts: times.length ? Math.min(...times) : null, last_ts: times.length ? Math.max(...times) : null,
+    total_uses: uses.length, uses: uses.length, calls, reads: [], locations: [], offline_note: SESSION_NOTE })
+}
+
+/** The path a call wrote, from its input or its target. */
+function pathOfCall(event: Event) {
+  try {
+    const input = JSON.parse(str(event.params) || '{}') as Record<string, unknown>
+    for (const key of ['file_path', 'path', 'notebook_path', 'filePath']) if (typeof input[key] === 'string') return input[key] as string
+  } catch { /* not JSON */ }
+  return str(event.target)
+}
+const WRITES = /edit|write|patch|notebook|create|replace|insert/i
+
+/** /api/board/file: the session's edits of `path`, from the calls that wrote it. The diff is not in the copy. */
+export function deriveFile(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const whole = sessionFlow(answers)
+  const file = params.get('path') ?? (() => { try { return JSON.parse(params.get('record') ?? '[]')[1] as string } catch { return '' } })()
+  if (!whole || !file) return
+  const title = str(whole.head.title)
+  const edits = whole.events.filter(event => event.type === 'tool_use' && WRITES.test(toolKey(event)) && pathOfCall(event) === file)
+    .map(event => ({ ts: event.ts, agent_id: str(event.agent_id), title, lines_added: null, lines_removed: null }))
+    .sort((a, b) => b.ts - a.ts)
+  return json({ path: file, diff_as_of: null, edits, diff: null, offline_note: SESSION_NOTE })
+}
+
+/** /api/board/error: the session's failures of `key`, from the saved failure list (the "Failures and loops" layer). */
+export function deriveError(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const key = params.get('key') ?? ''
+  const reads = saved(answers, '/api/board/agent').filter(item => item.params.get('part') === 'errors' || item.params.get('list') === 'errors')
+  if (!reads.length) return missingLayer('Failures and loops')
+  const title = str(sessionFlow(answers)?.head.title)
+  const seen = new Set<string>()
+  const rows = reads.flatMap(item => (item.body.errors ?? item.body.rows ?? []) as Row[])
+    .filter(row => row.key === key && !seen.has(`${row.ts}\u0000${str(row.detail)}`) && !!seen.add(`${row.ts}\u0000${str(row.detail)}`))
+    .sort((a, b) => Number(b.ts) - Number(a.ts))
+  const items = rows.map(row => ({ ts: Number(row.ts), detail: str(row.detail), agent_id: str(row.agent_id), title }))
+  return json({ key, label: items[0]?.detail || key, total: items.length, offset: 0, truncated: false, items, offline_note: SESSION_NOTE })
+}
+
+/** /api/board/prompt: the prompt at `ts` and what answering it took (its turn's model calls and tool calls). */
+export function derivePrompt(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const whole = sessionFlow(answers)
+  const ts = Number(params.get('ts'))
+  if (!whole || !params.has('ts') || !Number.isFinite(ts)) return
+  const prompt = whole.events.find(event => event.type === 'user_message' && Math.abs(event.ts - ts) < 1e-3)
+  if (!prompt) return missingLayer('Flow')
+  const turn = prompt.turn_index
+  const inTurn = turn == null ? [] : whole.events.filter(event => event.turn_index === turn)
+  const calls = inTurn.filter(event => event.type === 'api_call')
+  const sum = (pick: (event: Event) => number | null | undefined) => {
+    const values = calls.map(pick).filter((value): value is number => typeof value === 'number')
+    return values.length ? values.reduce((total, value) => total + value, 0) : null
+  }
+  const replies = inTurn.filter(event => event.type === 'api_response' && event.ts >= prompt.ts)
+  return json({ text: str(prompt.message ?? prompt.preview), prompt_file: null, project: str(whole.head.project),
+    title: str(whole.head.title), input: sum(event => event.tokens?.input), output: sum(event => event.tokens?.output),
+    cache_read: sum(event => event.tokens?.cache_read), cache_write: sum(event => event.tokens?.cache_creation),
+    cost_usd: sum(event => event.cost_usd), calls: calls.filter(event => !event.parent_agent_id).length,
+    subagent_calls: calls.filter(event => !!event.parent_agent_id).length,
+    reply_ms: replies.length ? Math.round((replies.at(-1)!.ts - prompt.ts) * 1000) : null,
+    tool_calls: inTurn.filter(event => event.type === 'tool_use').length, offline_note: SESSION_NOTE })
+}
+
 /** The derived answer of *url*, when the copy holds what it is made from. */
 export function derive(url: string, answers: Answers): SavedAnswer | undefined {
   const parsedUrl = new URL(url, BASE)
@@ -320,5 +463,10 @@ export function derive(url: string, answers: Answers): SavedAnswer | undefined {
     case '/api/board/thinking': return deriveThinking(parsedUrl.searchParams, answers)
     case '/api/session-evidence': return deriveEvidence(parsedUrl.searchParams, answers)
     case '/api/board/agent/flow': return deriveFlow(parsedUrl.searchParams, answers)
+    case '/api/board/tool': return deriveTool(parsedUrl.searchParams, answers)
+    case '/api/board/skill': return deriveSkill(parsedUrl.searchParams, answers)
+    case '/api/board/file': return deriveFile(parsedUrl.searchParams, answers)
+    case '/api/board/error': return deriveError(parsedUrl.searchParams, answers)
+    case '/api/board/prompt': return derivePrompt(parsedUrl.searchParams, answers)
   }
 }

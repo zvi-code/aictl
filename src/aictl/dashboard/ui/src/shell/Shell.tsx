@@ -27,6 +27,10 @@ import { ProjectChips, ProjectPicker } from './ProjectPicker'
 import { sectionSummary } from './railSummary'
 import { ScopeStatus } from './ScopeStatus'
 import { OfflineMark } from '../offline/SaveOffline'
+import { offlineCopy } from '../offline/mode'
+
+/** What an offline copy shows outside its session's window. */
+export const NOT_IN_COPY = 'Not in this copy: it holds one session. Its window is the only thing it shows.'
 import { clearDrawer, drawerPatch, nextAddress, readDrawer, remember, stored } from './viewState'
 import '../design/tokens.css'
 import styles from './Shell.module.css'
@@ -467,6 +471,8 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
         </Show>
         <Loading fallback={<PanelState state="loading" />}>
           <Switch>
+            {/* An offline copy holds one session's window: the screens around it are not in it. */}
+            <Match when={offlineCopy()}><PanelState state="unavailable" message={NOT_IN_COPY} /></Match>
             <Match when={screen() === 'board'}><Overview ctx={ctx} anchor={query().hash} order={sectionOrder} /></Match>
             <Match when={screen() === 'health'}><Health ctx={ctx} order={sectionOrder} /></Match>
             <Match when={screen() === 'insights'}><Insights ctx={ctx} search={search()} /></Match>

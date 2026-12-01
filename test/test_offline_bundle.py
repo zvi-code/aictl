@@ -13,7 +13,8 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
+from typing import Any
+from urllib.parse import parse_qs, urlencode, urlparse
 
 from aictl.dashboard import offline_bundle
 from aictl.dashboard.offline_bundle import MAX_LIST_PAGE, Paths, Read, bundle, collect, in_process, plan, serve
@@ -64,30 +65,28 @@ def test_the_bundle_gives_each_answer_under_the_request_the_session_window_sends
             "summary": {"offset": 2000, "first_offset": 0, "flow_epoch": "e"}, "turns": []},
         _url(flow, id=ENTRY, offset=-8000, limit=10000): {
             "summary": {"offset": 0, "first_offset": 0, "flow_epoch": "e"}, "turns": []},
-        _url("/api/board/prompt", ts=1700000000, session_id="sid-1"): {"prompt": "x"},
         _url("/api/board/memory/diff", second="h2", absent="first"): {"diff": ""},
-        _url("/api/board/error", key="err-1", since=10, until=20): {"rows": []},
         _url("/api/board/agent/offline", id=ENTRY, part="thinking"): {"blocks": []},
         _url("/api/board/agent/offline", id=ENTRY, part="evidence"): {"rows": []},
         _url(flow, id=ENTRY, category="skills", limit=10000): {"turns": []},
-        # The memory change's file drawer: its edits (with the range) and its versions; the Flow context pane's reads.
-        _url("/api/board/file", path="/m.md", since=10, until=20): {"path": "/m.md"},
-        _url("/api/board/memory/versions", path="/m.md"): {"versions": []},
+        # The Flow context pane's reads.
         _url(agent, id=ENTRY, part="loaded"): {},
         _url("/api/session-mcp-usage", session_id="sid-1"): {"servers": []},
     }
     answer = _answers(payloads)
-    params = {"id": [ENTRY], "session_id": ["sid-1"], "tabs": ["tools,errors,flow"], "range": ["since=10&until=20"]}
+    params = {"id": [ENTRY], "session_id": ["sid-1"], "layers": ["tools,errors,thinking,evidence"],
+              "range": ["since=10&until=20"]}
     lines = list(bundle(answer, params, step=0.01))
     assert lines[0]["bundle"] == 1
     got = {line["url"] for line in lines if "url" in line}
     # Every canned answer is in the bundle: the list read to its end, the Flow windows down to the first event, the
-    # head read again, and the drawers their rows open (the prompt, the memory diff, the failure with the range).
+    # head read again, and the memory diff; no drawer (the copy makes them from the rows).
     assert {_key(url) for url in got} == {_key(url) for url in payloads}
     head = _url(flow, id=ENTRY, limit=500)
     assert sum(_key(line["url"]) == _key(head) for line in lines if "url" in line) == 2
     end = lines[-1]
-    assert end["end"] and end["missed"] == 0 and end["tabs"] == {"errors": True, "flow": True, "tools": True}
+    assert end["end"] and end["missed"] == 0
+    assert end["tabs"] == {"errors": True, "evidence": True, "flow": True, "tools": True}
     assert end["done"] == end["planned"]
     # Each body is the route's own JSON text.
     for line in lines:
@@ -103,67 +102,92 @@ def _key(url: str) -> tuple:
 
 def test_a_scoped_window_reads_with_its_scope_and_its_project_filter():
     paths = Paths("node", "host-b", "", "project=p1&repo=r1")
-    reads = plan(paths, ENTRY, "sid", ["tools"])
+    reads = plan(paths, ENTRY, "sid", ["tools", "thinking", "evidence"])
     offline = [read.url for read in reads if "/agent/offline" in read.url]
-    assert offline and all("scope=node" in url and "node_id=host-b" in url and "project=p1" in url and "repo=r1" in url
-                           for url in offline)
+    assert len(offline) == 2 and all("scope=node" in url and "node_id=host-b" in url and "project=p1" in url
+                                      and "repo=r1" in url for url in offline)
     # The tab reads carry the scope but not the project filter, as the window's tab reads do.
     tools = next(read.url for read in reads if "part=tools" in read.url)
     assert "scope=node" in tools and "project=" not in tools
 
 
-DRAWER_KEYS = json.loads((Path(__file__).parent / "offline_drawer_keys.json").read_text())
-DRAWER_RANGE = "since=1700000000&until=1700086400&buckets=48"
-# Parameters that never change an answer (ui/src/offline/urlKey.ts VOLATILE): the page's key leaves them out.
-_VOLATILE = {"viewer", "_", "cb", "nocache"}
+_DRAWER_ROUTES = {"/api/board/tool", "/api/board/skill", "/api/board/file", "/api/board/error", "/api/board/prompt",
+                  "/api/board/mcp/server", "/api/board/memory/versions", "/api/board/excerpt"}
 
 
-def _answer_key(url: str) -> tuple:
-    """The page's key of an answer (urlKey.ts answerKey): the path and the parameters sorted by name, in order."""
-    parsed = urlparse(url)
-    pairs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k not in _VOLATILE]
-    return (parsed.path, tuple(sorted(pairs, key=lambda pair: pair[0])))
-
-
-def test_the_bundle_reads_each_drawer_once_under_the_key_the_page_reads_it_by():
-    """test/offline_drawer_keys.json is shared with ui/test/ui/offline_drawer_keys.test.ts: both sides name the same
-    tool, skill, file, MCP server and MCP usage reads for the same answers, each once."""
-    answers = {_answer_key(url): body for url, body in DRAWER_KEYS["answers"].items()}
-    asked: list[str] = []
+def _session(tools: int, distinct_tools: int, files: int):
+    """A fake session of *tools* calls over *distinct_tools* tools and *files* files: its tools part, the tool-call list
+    page after page, its changes with the file list, failures and its whole flow in windows."""
+    agent, flow = "/api/board/agent", "/api/board/agent/flow"
+    calls = [{"ts": 1700000000.0 + n, "type": "tool_use", "to": f"tool-{n % distinct_tools}",
+              "target": f"/w/f{n % files}.py", "params": json.dumps({"command": f"prog{n % 50} x"}), "turn_index": n // 100}
+             for n in range(tools)]
+    pages = [calls[at:at + MAX_LIST_PAGE] for at in range(0, max(len(calls), 1), MAX_LIST_PAGE)]
 
     def answer(url: str):
-        asked.append(url)
-        body = answers.get(_answer_key(url))
-        return (200, json.dumps(body).encode()) if body is not None else (404, b'{"error": "No such route"}')
+        parsed = urlparse(url)
+        qs = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        body: Any = {}
+        if parsed.path == agent and qs.get("list") == "tool_calls":
+            index = int(qs["after"])
+            body = {"rows": pages[index], "next": str(index + 1) if index + 1 < len(pages) else None}
+        elif parsed.path == agent and qs.get("list") == "files":
+            body = {"rows": [{"path": f"/w/f{n}.py", "edits": 1} for n in range(files)], "next": None}
+        elif parsed.path == agent and qs.get("part") == "tools":
+            body = {"tool_calls": calls[:200], "pages": {"tool_calls": "0" if len(pages) > 1 or calls else None}}
+        elif parsed.path == agent and qs.get("part") == "changes":
+            body = {"files": [], "pages": {"files": "f1", "tests": None}}
+        elif parsed.path == flow and "category" not in qs:
+            # Every event in one read: the chunked windows are tested on their own.
+            body = {"session_id": "sid-1", "turns": calls, "summary": {"offset": 0, "first_offset": 0, "flow_epoch": "e"}}
+        elif parsed.path == flow:
+            body = {"turns": [{"type": "skill_event", "name": f"skill-{n}", "ts": 1.0} for n in range(40)]}
+        answer.asked.append(url)
+        return 200, json.dumps(body).encode()
 
-    params = {"id": [DRAWER_KEYS["entry"]], "session_id": [DRAWER_KEYS["session_id"]], "tabs": ["flow"],
-              "range": [DRAWER_RANGE]}
-    lines = list(bundle(answer, params, step=0.01))
-    assert lines[-1]["end"] and lines[-1]["drawers"] == 1
-    routes = set(DRAWER_KEYS["routes"])
-    drawers = [url for url in asked if urlparse(url).path in routes]
-    # One read per distinct drawer, however many rows open it (Bash's git group is opened by two calls and the totals).
-    assert len(drawers) == len({_answer_key(url) for url in drawers})
-    ranged = parse_qsl(DRAWER_RANGE)
-
-    def expected_url(case: dict) -> str:
-        return f"{case['route']}?{urlencode([tuple(pair) for pair in case['query']] + (ranged if case['ranged'] else []))}"
-
-    expected = {_answer_key(expected_url(case)) for case in DRAWER_KEYS["expected"]}
-    assert {_answer_key(url) for url in drawers} == expected
+    answer.asked = []
+    return answer
 
 
-def test_a_drawer_of_a_scoped_window_names_its_file_by_record():
-    """In a node's or the fleet's scope a file drawer reads the file's record (the node and the path), without the
-    range, and no excerpt; the MCP usage is the session's records."""
-    paths = Paths("node", "host-b", "since=1&until=2", "")
-    drawers = offline_bundle.Drawers(paths, ENTRY, "sid")
-    urls = [read.url for read in drawers.file("/w/AGENTS.md", 1)]
-    record = json.dumps(["host-b", "/w/AGENTS.md"], separators=(",", ":"))
-    assert _answer_key(urls[0]) == _answer_key(_url("/api/board/file", path="/w/AGENTS.md", record=record, scope="node",
-                                                    node_id="host-b"))
-    assert not any("/api/board/excerpt" in url for url in urls)
-    assert any(urlparse(read.url).path == "/api/board/session/records" for read in drawers.context_roots())
+def _asked(tools: int, distinct_tools: int, files: int, layers: str) -> list[str]:
+    answer = _session(tools, distinct_tools, files)
+    lines = list(bundle(answer, {"id": [ENTRY], "session_id": ["sid-1"], "layers": [layers]}, step=0.005))
+    assert lines[-1]["end"] and lines[-1]["missed"] == 0
+    return answer.asked
+
+
+def test_the_reads_of_a_copy_do_not_grow_with_the_session():
+    """10,000 tool calls over 500 tools and 300 files plan no read per tool, skill or file drawer: the copy makes those
+    drawers from the saved rows. The reads are of the same order as for a 10-call session."""
+    layers = "flow,thinking,evidence,turns,tools,errors,changes,investigation,timeline"
+    big = _asked(10_000, 500, 300, layers)
+    small = _asked(10, 5, 3, layers)
+    assert not [url for url in big if urlparse(url).path in _DRAWER_ROUTES]
+    assert len(big) <= 60
+    assert len(big) - len(small) <= 10_000 // MAX_LIST_PAGE + 2
+
+
+def test_the_default_copy_reads_only_the_sessions_flow():
+    """Flow alone (the default): its windows, its memory changes, record and context pane, its skill evidence and MCP
+    servers. Nothing of the board, of another session, or of a layer not chosen."""
+    asked = _asked(10, 5, 3, "flow")
+    paths = {urlparse(url).path for url in asked}
+    assert paths == {"/api/board/agent/flow", "/api/board/agent", "/api/session-mcp-usage"}
+    parts = {parse_qs(urlparse(url).query).get("part", [""])[0] for url in asked if urlparse(url).path == "/api/board/agent"}
+    assert parts == {"memory", "record", "loaded"}
+    assert all(parse_qs(urlparse(url).query).get("id", [ENTRY])[0] == ENTRY for url in asked
+               if urlparse(url).path.startswith("/api/board/agent"))
+    assert not any("/api/board/nodes" in url or "/api/history" in url or "view=" in url for url in asked)
+
+
+def test_a_layer_adds_only_its_own_reads():
+    flow_only = set(_asked(10, 5, 3, "flow"))
+    with_tools = set(_asked(10, 5, 3, "flow,tools"))
+    added = with_tools - flow_only
+    assert added and all(urlparse(url).path == "/api/board/agent" and ("part=tools" in url or "list=tool_calls" in url)
+                         for url in added)
+    with_thinking = set(_asked(10, 5, 3, "flow,thinking")) - flow_only
+    assert [parse_qs(urlparse(url).query)["part"][0] for url in with_thinking] == ["thinking"]
 
 
 def test_reads_run_in_parallel_up_to_the_bound():
@@ -209,6 +233,28 @@ def test_a_failed_or_slow_read_is_left_out_and_the_bundle_still_ends():
     assert end["end"] and end["missed"] == 2
     assert end["tabs"] == {"flow": False, "tools": False, "turns": True}
     # What a failed read would have named is not read.
+    assert all("never" not in line.get("url", "") for line in lines)
+
+
+def test_an_answer_the_server_gives_on_purpose_is_kept_and_not_counted_as_failed():
+    """A 404 (no investigation report) or a 409 (not available in this scope) is what the live page shows: the copy
+    keeps it as it is, the tab is read to its end, and nothing is counted as failed. A 5xx is still a failure."""
+    answers = {
+        "/api/board/investigation?session_id=s": (404, b'{"error": "No report"}'),
+        "/api/board/agent?part=native": (409, b'{"error": "Not available in the fleet scope"}'),
+        "/api/board/broken?n=1": (503, b'{"error": "store down"}'),
+    }
+    roots = [Read("/api/board/investigation?session_id=s", then=lambda _: [Read("/api/board/never")], tab="investigation"),
+             Read("/api/board/agent?part=native", tab="native"), Read("/api/board/broken?n=1", tab="tools")]
+    lines = list(collect(lambda url: answers[url], roots, step=0.01))
+    kept = {line["url"]: (line["status"], json.loads(line["body"])) for line in lines if "url" in line}
+    assert kept == {"/api/board/investigation?session_id=s": (404, {"error": "No report"}),
+                    "/api/board/agent?part=native": (409, {"error": "Not available in the fleet scope"})}
+    assert [line["missed"] for line in lines if "missed" in line and not line.get("end")] == ["/api/board/broken?n=1"]
+    end = lines[-1]
+    assert end["missed"] == 1
+    assert end["tabs"] == {"investigation": True, "native": True, "tools": False}
+    # Only a 200 names further reads.
     assert all("never" not in line.get("url", "") for line in lines)
 
 

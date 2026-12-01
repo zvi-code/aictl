@@ -1,4 +1,4 @@
-import { createContext, createSignal, useContext } from 'solid-js'
+import { createContext, useContext } from 'solid-js'
 
 /** What an offline copy says about itself: the session it holds and how it was saved. */
 export interface OfflineMeta {
@@ -22,6 +22,8 @@ export interface OfflineMeta {
   investigation: boolean
   /** Reads that failed while the copy was saved. */
   failed: number
+  /** The layers the copy holds (layers.ts); unset in a copy saved before layers. */
+  layers?: string[]
 }
 
 let copy: OfflineMeta | undefined
@@ -30,18 +32,12 @@ let copy: OfflineMeta | undefined
 export const offlineCopy = () => copy
 export function enterOffline(meta: OfflineMeta) { copy = meta }
 
-/** True inside the session window's off-screen reader: a copy being saved renders there, out of sight, a tab the
- * reader has not opened, and that tab reads every page; the window the reader looks at is not touched. */
+/** True where a reader set up below it reads every page at once (the tests set it around a tab). */
 export const ReadAll = createContext(false)
 
-/** Called where a reader is set up: whether it reads every page at once (an opened copy holds every page, and the
- * off-screen reader of a copy being saved reads them). The window on screen reads as the reader asks. */
+/** Called where a reader is set up: whether it reads every page at once (an opened copy holds every page). The window
+ * on screen reads as the reader asks. */
 export function useReadEverything() {
-  const offscreen = useContext(ReadAll)
-  return () => offscreen || copy !== undefined
+  const all = useContext(ReadAll)
+  return () => all || copy !== undefined
 }
-
-/** The tab a copy being saved reads now in the session window's off-screen reader, if any. */
-const [offscreen, setOffscreen] = createSignal<string>()
-export const offscreenTab = offscreen
-export const readOffscreen = setOffscreen

@@ -8,9 +8,9 @@ import { shortSessionId } from '../panels/insights/sessionName'
 import type { PanelContext } from '../panels/types'
 import { offlinePage, packAnswers, type Answers } from './bundle'
 import { captureAnswers, capturedAnswers } from './capture'
-import { detailReads } from './detailReads'
-import { readOffscreen, type OfflineMeta } from './mode'
-import { settled, type Recorder } from './recorder'
+import { chosenLayers, defaultLayers, estimate, tabIncluded, type LayerId, type SessionCounts } from './layers'
+import type { OfflineMeta } from './mode'
+import type { Recorder } from './recorder'
 import { createPool, PREFETCHED, readTab, type Read } from './tabReads'
 import { answerKey, BUNDLE_ROUTE } from './urlKey'
 
@@ -32,44 +32,54 @@ export interface ExportTarget {
   sessionId?: string
   /** The session's tool (claude-code, copilot, ...): the file is named by it. */
   tool?: string
+  /** The counts the window already shows: each layer's size is estimated from them before the save. */
+  counts?: SessionCounts
+  /** The layers to save (layers.ts); Flow always. Unset: the dialog's defaults. */
+  layers?: readonly string[]
 }
 
-/** One phase of the reads: how many of its reads (or tabs) have ended of those asked so far. */
-export interface Stage { id: 'tabs' | 'offscreen' | 'drawers'; label: string; unit: string; done: number; of: number;
-  state: 'waiting' | 'running' | 'done' | 'stopped' }
+/** The phase of the reads: how many of its reads have ended of those planned so far, and when it began and how long it
+ * took (ms): the server's bundle, or, from an older server, the tabs read here. */
+export interface Stage { id: 'tabs'; label: string; unit: string; done: number; of: number;
+  state: 'waiting' | 'running' | 'done' | 'stopped'; began?: number; ms?: number }
+
+/** How long one phase of a save took: the server's bundle (or the tabs), the page's own reads, writing. */
+export interface PhaseTime { phase: string; seconds: number }
 
 /** What the reads gave: each tab and whether it was read to its end, and the reads given up. */
 export interface Walked { tabs: OfflineMeta['tabs']; investigation: boolean; missed: number; stages: Stage[];
   /** The session was read by the server (its bundle), not by walking the tabs. */
-  bundled?: boolean }
+  bundled?: boolean
+  /** The keys of the reads given up (timed out, failed on the network, or left out by the bundle), and how many more
+   * the bundle left out without naming them. */
+  failures?: string[]; unnamed?: number
+  /** The keys of the answers that belong in the copy: the bundle's and the page's own reads of the session. Whatever
+   * else the window recorded (the board, other sessions) is left out. */
+  keys?: string[]
+  /** The layers saved. */
+  layers?: string[] }
 
 export type ExportJob =
-  | { phase: 'confirm'; file: string; picker: boolean }
+  | { phase: 'confirm'; file: string; picker: boolean; layers: LayerId[]; counts: SessionCounts; estimate: number }
   | { phase: 'reading'; file: string; stages: Stage[]; label: string; size: number; failed: number; reused: number; started: number }
   | { phase: 'stopped'; file: string; size: number; failed: number; started: number }
   | { phase: 'writing'; file: string; size: number; started: number }
-  | { phase: 'done'; file: string; size: number; seconds: number; failed: number; incomplete: string[]; where: string; partial: string | undefined }
+  | { phase: 'done'; file: string; size: number; seconds: number; failed: number; incomplete: string[]; where: string; partial: string | undefined
+      /** Each read that failed or timed out, by its key (path and query). */
+      failures: string[]
+      phases: PhaseTime[] }
   | { phase: 'failed'; message: string }
 
-/** The node names (the board reads them when the page starts), read beside the tabs. */
-const NODES_ROUTE = '/api/board/nodes?view=nodes&scope=fleet'
 const INVESTIGATION_ROUTE = '/api/board/investigation'
 /** The session's whole-session reads (the server's offline_details): every model call's thinking and every step's
  * source evidence, from which the copy answers each step's own read (derive.ts). */
 const OFFLINE_PARTS = ['thinking', 'evidence'] as const
-/** The board fields the drawer's header and detail windows read: the tool's label, the board's range. */
-const BOARD_FIELDS = ['tool_labels', 'range']
 /** The skill evidence Flow's skill filters read (category=skills): all of it in one read (the flow route's maximum). */
 const SKILLS_LIMIT = 10000
-/** Reads in flight at once (the tabs', the whole session's and the detail reads share one pool), and the rounds of
- * detail reads that name further reads (the context pane's files). */
+/** Reads in flight at once (the tabs' and the whole session's reads share one pool). */
 export const READERS = 6
-const DETAIL_ROUNDS = 3
 /** How long a save reads at most (ms): then it writes what it has read, and says what is missing. */
 export const TIME_BUDGET = 20 * 60000
-/** How long a tab rendered off-screen may read (ms), and how long without a new answer before it is left. */
-const OFFSCREEN_LIMIT = 120000
-const OFFSCREEN_STALL = 30000
 
 const [job, setJob] = createSignal<ExportJob>()
 export const exportJob = job
@@ -89,7 +99,18 @@ export function askToSave(next: ExportTarget) {
   if (reads) return
   target = next
   held = undefined
-  setJob({ phase: 'confirm', file: copyName(next.session, Date.now(), next.tool), picker: !!picker() })
+  const layers = chosenLayers(next.layers ?? defaultLayers())
+  const counts = next.counts ?? {}
+  setJob({ phase: 'confirm', file: copyName(next.session, Date.now(), next.tool), picker: !!picker(), layers, counts,
+    estimate: estimate(layers, counts) })
+}
+
+/** Check or uncheck a layer in the dialog; the estimate follows. Flow stays. */
+export function chooseLayer(id: LayerId, on: boolean) {
+  const asked = job()
+  if (asked?.phase !== 'confirm') return
+  const layers = chosenLayers(on ? [...asked.layers, id] : asked.layers.filter(layer => layer !== id))
+  setJob({ ...asked, layers, estimate: estimate(layers, asked.counts) })
 }
 
 /** Stop the reads at once; the dialog then offers to save what was read. */
@@ -159,47 +180,34 @@ export async function chooseFile(name: string): Promise<FileHandle | null | unde
   }
 }
 
-/** The reads of the whole session beside the tabs: the node names, the board fields the drawer reads, the bulk parts
- * and the skill evidence. */
-export function wholeReads(at: Pick<ExportTarget, 'ctx' | 'session'>) {
+/** The reads of the whole session beside the tabs (from an older server without a bundle): the bulk parts of the layers
+ * chosen and the skill evidence. Nothing of the board. */
+export function wholeReads(at: Pick<ExportTarget, 'ctx' | 'session' | 'layers'>) {
   const { ctx } = at
+  const layers = chosenLayers(at.layers ?? defaultLayers())
   const scoped = (route: string, values: Parameters<typeof path>[2]) => withProjects(path(ctx, route, values), ctx.filters())
   return [
-    NODES_ROUTE,
-    ...ctx.boardSections?.(BOARD_FIELDS) ?? [],
-    ...OFFLINE_PARTS.map(part => scoped('/api/board/agent/offline', { id: at.session, part })),
+    ...OFFLINE_PARTS.filter(part => layers.includes(part)).map(part => scoped('/api/board/agent/offline', { id: at.session, part })),
     scoped('/api/board/agent/flow', { id: at.session, category: 'skills', limit: SKILLS_LIMIT }),
   ]
 }
 
 /** What the server's bundle gave: whether each tab it read was read to its end, the reads it left out, the keys of
- * the answers it gave, and whether it reached its end. *drawers*: its end line says it read the drawers too (every
- * read detailReads names), and *tried* the keys of the reads it left out (a timeout there is a timeout here). */
-export interface Bundled { tabs: Record<string, boolean>; missed: number; keys: Set<string>; ended: boolean
-  drawers: boolean; tried: Set<string> }
+ * the answers it gave, whether it reached its end, and *tried* the keys of the reads it left out. */
+export interface Bundled { tabs: Record<string, boolean>; missed: number; keys: Set<string>; ended: boolean; tried: Set<string> }
 
-const noBundle = (): Bundled => ({ tabs: {}, missed: 0, keys: new Set(), ended: false, drawers: false, tried: new Set() })
+const noBundle = (): Bundled => ({ tabs: {}, missed: 0, keys: new Set(), ended: false, tried: new Set() })
 
-/** The drawer reads the page still makes: those detailReads names that are not saved, and, when the bundle read the
- * drawers, that it did not try either. An older server's bundle has no drawers: the page reads every one not saved. */
-export function drawersLeft(named: readonly string[], saved: (key: string) => boolean, bundled: Bundled | undefined) {
-  return named.filter(url => {
-    const key = answerKey(url)
-    return !saved(key) && !(bundled?.drawers && bundled.tried.has(key))
-  })
-}
-
-/** The bundle of the session window's answers (the server's offline_bundle.py): the session, its tabs read without
- * opening them, and the page's scope, drawer range and project filter, so each answer comes under the request the
- * window itself sends. */
-export function bundlePath(at: Pick<ExportTarget, 'ctx' | 'session' | 'sessionId' | 'tabs'>) {
+/** The bundle of the session's answers (the server's offline_bundle.py): the session, the layers chosen (Flow always),
+ * and the page's scope, drawer range and project filter, so each answer comes under the request the window sends. */
+export function bundlePath(at: Pick<ExportTarget, 'ctx' | 'session' | 'sessionId' | 'layers'>) {
   const { ctx } = at
   // The drawer's range (what errorPath and skillPath add), as one query.
   const range = new URL(skillPath(ctx, 'x'), 'http://offline.invalid').searchParams
   for (const key of ['name', 'scope', 'node_id']) range.delete(key)
   const filters = withProjects('/api/board/agent', ctx.filters()).split('?')[1] ?? ''
   return path(ctx, BUNDLE_ROUTE, { id: at.session, session_id: at.sessionId,
-    tabs: at.tabs.map(tab => tab.id).filter(id => PREFETCHED.has(id)).join(','), range: range.toString(), filters })
+    layers: chosenLayers(at.layers ?? defaultLayers()).join(','), range: range.toString(), filters })
 }
 
 /**
@@ -224,7 +232,7 @@ export async function readBundle(url: string, recorder: Recorder, signal: AbortS
   const take = (text: string) => {
     if (!text.trim()) return true
     let item: { bundle?: number; url?: string; status?: number; body?: string; planned?: number; done?: number;
-      end?: boolean; tabs?: Record<string, boolean>; missed?: number | string; drawers?: number }
+      end?: boolean; tabs?: Record<string, boolean>; missed?: number | string }
     try { item = JSON.parse(text) } catch { return !first }
     if (first) {
       first = false
@@ -236,7 +244,6 @@ export async function readBundle(url: string, recorder: Recorder, signal: AbortS
       got.tabs = item.tabs ?? {}
       got.missed = typeof item.missed === 'number' ? item.missed : 0
       got.ended = true
-      got.drawers = typeof item.drawers === 'number' && item.drawers >= 1
     } else if (typeof item.missed === 'string') {
       got.tried.add(answerKey(item.missed))
     }
@@ -263,29 +270,27 @@ export async function readBundle(url: string, recorder: Recorder, signal: AbortS
 }
 
 const newStages = (): Stage[] => [
-  { id: 'tabs', label: 'Reading tabs', unit: 'reads', done: 0, of: 0, state: 'waiting' },
-  { id: 'offscreen', label: 'Reading tabs off-screen', unit: 'tabs', done: 0, of: 0, state: 'waiting' },
-  { id: 'drawers', label: 'Reading drawers', unit: 'reads', done: 0, of: 0, state: 'waiting' },
-]
+  { id: 'tabs', label: 'Reading the session on the server', unit: 'answers', done: 0, of: 0, state: 'waiting' }]
 
 /**
- * Read what the session window shows that is not recorded yet, without touching the window on screen: every tab whose
- * reads are known is read by fetch, many reads at once, with the whole-session reads in the same pool; the tabs whose
- * reads depend on what they render are rendered in turn in the window's off-screen reader; then what each step,
- * failure and prompt opens. An answer already recorded is not read again. Every phase counts its reads; a read that
- * times out is given up (the copy says "not saved"). When *signal* is aborted the reads stop at once, and what was
- * read is returned.
+ * Read what the session window shows, without touching the window on screen. The server reads the session in a set of
+ * bulk reads that does not grow with the session (offline_bundle.py) and streams the answers; the page then reads
+ * what the bundle does not hold (the node names, the board fields). Nothing is rendered and nothing is waited for: a
+ * tab the server does not read shows "not saved" in the copy, and each drawer is made in the copy from the session's
+ * saved lists (derive.ts). An older server has no bundle: the tabs whose reads are known are read here. A read that
+ * takes over READ_TIMEOUT is given up; when *signal* is aborted the reads stop at once and what was read is returned.
  */
 export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSignal, started: number,
   base: (url: string, stop: AbortSignal) => Promise<Response> = (url, stop) => recorder.fetch(url, { signal: stop }),
   file = '') {
   const stages = newStages()
-  const [tabsStage, offscreenStage, drawersStage] = stages
+  const [tabsStage] = stages
   let stage = tabsStage
   let label = ''
   let reused = 0
   let bundled: Bundled | undefined
   const stageOf = new Map<string, Stage>()
+  const pooled = new Set<string>()
   const pool = createPool(READERS, signal, base, {
     known: url => {
       const saved = recorder.answer(url)
@@ -293,34 +298,36 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
       if (saved && !bundled?.keys.has(answerKey(url))) reused++
       return saved?.body
     },
-    onAsk: url => { stageOf.set(url, stage); stage.of++ },
+    onAsk: url => { stageOf.set(url, stage); stage.of++; pooled.add(answerKey(url)) },
     onEnd: url => { (stageOf.get(url) ?? stage).done++ },
   })
   const report = () => setJob({ phase: 'reading', file, stages: stages.map(item => ({ ...item })), label,
     size: recorder.size(), failed: recorder.failed().length + pool.missed().length + (bundled?.missed ?? 0), reused, started })
-  const begin = (next: Stage, words: string) => { stage = next; next.state = 'running'; label = words; report() }
-  const end = (item: Stage) => { item.state = signal.aborted ? 'stopped' : 'done'; report() }
+  const begin = (next: Stage, words: string) => {
+    stage = next; next.state = 'running'; next.began ??= Date.now(); label = words; report()
+  }
+  const end = (item: Stage) => {
+    item.state = signal.aborted ? 'stopped' : 'done'
+    if (item.began !== undefined) item.ms = Date.now() - item.began
+    report()
+  }
   const timer = setInterval(report, 500)
   const complete = new Map<string, boolean>()
   try {
-    const prefetched = at.tabs.filter(tab => PREFETCHED.has(tab.id))
-    const opened = at.tabs.filter(tab => !PREFETCHED.has(tab.id))
-    const source = { ctx: at.ctx, entry: at.session }
-    // The server reads the session itself and streams its answers; the tabs are not walked. An older server has no
-    // bundle: the tabs are read here, many reads at once.
-    tabsStage.label = 'Reading the session on the server'
-    tabsStage.unit = 'answers'
-    begin(tabsStage, `${prefetched.map(tab => tab.label).join(', ') || 'The session'}, read by the server, ${READERS} reads at a time`)
+    begin(tabsStage, `${at.tabs.map(tab => tab.label).join(', ') || 'The session'}, read by the server, ${READERS} reads at a time`)
     bundled = await readBundle(bundlePath(at), recorder, signal, (planned, done) => {
       tabsStage.of = planned
       tabsStage.done = done
     }, base)
     if (bundled) {
       const read = bundled
-      for (const tab of prefetched) complete.set(tab.id, read.ended && read.tabs[tab.id] !== false && !signal.aborted)
-      // What the bundle does not hold (the node names, the board fields), and what it left out, is read here.
-      await pool.all(wholeReads(at))
+      // A tab is complete when the server read it to its end; a tab of a layer not chosen is not in the copy.
+      for (const tab of at.tabs) complete.set(tab.id, read.ended && read.tabs[tab.id] === true && !signal.aborted)
+      end(tabsStage)
     } else {
+      const layers = chosenLayers(at.layers ?? defaultLayers())
+      const prefetched = at.tabs.filter(tab => PREFETCHED.has(tab.id) && tabIncluded(tab.id, layers))
+      const source = { ctx: at.ctx, entry: at.session }
       Object.assign(tabsStage, { label: 'Reading tabs', unit: 'reads', done: 0, of: 0 })
       begin(tabsStage, prefetched.length ? `${prefetched.map(tab => tab.label).join(', ')} and the whole session, ${READERS} reads at a time`
         : 'The whole session')
@@ -333,45 +340,15 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
           return readTab(source, tab.id, read).then(() => { complete.set(tab.id, answered && !signal.aborted) })
         }),
       ])
-    }
-    end(tabsStage)
-
-    offscreenStage.of = opened.length
-    for (const tab of opened) {
-      if (signal.aborted) break
-      begin(offscreenStage, tab.label)
-      recorder.touch()
-      readOffscreen(tab.id)
-      try {
-        complete.set(tab.id, await settled(recorder, signal, { stall: OFFSCREEN_STALL, limit: OFFSCREEN_LIMIT }))
-      } finally {
-        readOffscreen(undefined)
-      }
-      offscreenStage.done++
-    }
-    end(offscreenStage)
-
-    if (!signal.aborted) {
-      begin(drawersStage, 'What each step, failure and prompt opens')
-      const detail = { ctx: at.ctx, entry: at.session, session: at.sessionId }
-      const asked = new Set<string>()
-      for (let round = 0; round < DETAIL_ROUNDS && !signal.aborted; round++) {
-        // The server's bundle read the drawers too: what it gave is saved and what it tried is not read again.
-        const fresh = drawersLeft(detailReads(detail, recorder.answers), key => !!recorder.answers[key], bundled)
-          .filter(url => !asked.has(url))
-        if (!fresh.length) break
-        fresh.forEach(url => asked.add(url))
-        await pool.all(fresh)
-      }
-      end(drawersStage)
+      end(tabsStage)
     }
     const tabs: OfflineMeta['tabs'] = at.tabs.map(tab => ({ ...tab, complete: complete.get(tab.id) ?? false }))
-    // The investigation screen is a screen of its own: opening it would move the page the reader looks at. The
-    // Investigation tab (read above) holds the session's report.
-    return { tabs, investigation: false, missed: pool.missed().length + (bundled?.missed ?? 0), stages, bundled: !!bundled } satisfies Walked
+    const failures = [...new Set([...pool.missed().map(answerKey), ...bundled?.tried ?? []])]
+    const unnamed = Math.max(0, (bundled?.missed ?? 0) - (bundled?.tried.size ?? 0))
+    return { tabs, investigation: false, missed: pool.missed().length + (bundled?.missed ?? 0), stages, bundled: !!bundled,
+      failures, unnamed, keys: [...bundled?.keys ?? [], ...pooled], layers: chosenLayers(at.layers ?? defaultLayers()) } satisfies Walked
   } finally {
     clearInterval(timer)
-    readOffscreen(undefined)
   }
 }
 
@@ -399,7 +376,7 @@ export async function saveCopy() {
   setJob({ phase: 'reading', file, stages: newStages(), label: '', size: recorder.size(), failed: 0, reused: 0, started })
   let walked: Walked
   try {
-    walked = await walk(at, recorder, signal, started, undefined, file)
+    walked = await walk({ ...at, layers: asked.layers }, recorder, signal, started, undefined, file)
   } catch (error) {
     setJob({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
     release?.()
@@ -430,26 +407,46 @@ export async function saveWhatWasRead() {
 async function write(at: ExportTarget, recorder: Recorder, walked: Walked, started: number, handle: FileHandle | undefined,
   name: string, partial: string | undefined) {
   try {
+    const writing = Date.now()
     setJob({ phase: 'writing', file: name, size: recorder.size(), started })
     const answer = await fetch('/offline.html')
     if (!answer.ok) throw new Error(`The server did not give the offline page (HTTP ${answer.status}).`)
     const template = await answer.text()
     const saved = Date.now()
-    const failed = recorder.failed().length + walked.missed
+    // A read given up that an answer came for since (the window on screen read it) is not missing.
+    const failures = [...new Set([...recorder.failed(), ...walked.failures ?? []])].filter(key => !recorder.given(key))
+    const failed = walked.failures ? failures.length + (walked.unnamed ?? 0) : recorder.failed().length + walked.missed
     const meta: OfflineMeta = {
       format: 1, session: at.session, title: at.title, node: at.node, scope: at.scope, savedAt: saved / 1000,
       startedAt: at.startedAt, version: /<meta name="aictl-version" content="([^"]*)">/.exec(template)?.[1] ?? '',
       search: location.search, defaultScope: defaultNodeScope(), tabs: walked.tabs, investigation: walked.investigation, failed,
+      layers: walked.layers,
     }
-    const page = offlinePage(template, meta, await packAnswers(recorder.answers))
+    const page = offlinePage(template, meta, await packAnswers(sessionAnswers(recorder.answers, walked.keys)))
     const blob = new Blob([page], { type: 'text/html' })
     const { file, where } = await writeCopy(name, blob, handle)
     setJob({ phase: 'done', file, size: blob.size, seconds: (Date.now() - started) / 1000, failed, where, partial,
-      incomplete: walked.tabs.filter(tab => !tab.complete).map(tab => tab.label) })
+      incomplete: walked.tabs.filter(tab => !tab.complete && tabIncluded(tab.id, walked.layers)).map(tab => tab.label), failures,
+      phases: [...phaseTimes(walked), { phase: 'writing', seconds: (Date.now() - writing) / 1000 }] })
   } catch (error) {
     setJob({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
   }
 }
+
+/** The answers of *keys* only: a copy holds one session, not the board or another session the window recorded. */
+export function sessionAnswers(answers: Answers, keys: readonly string[] | undefined): Answers {
+  if (!keys) return answers
+  const kept: Answers = {}
+  for (const key of keys) if (answers[key]) kept[key] = answers[key]
+  return kept
+}
+
+const PHASE_NAMES: Record<Stage['id'], string> = { tabs: 'tabs' }
+
+/** How long each phase of the reads took: the bundle (or the tabs). */
+export const phaseTimes = (walked: Pick<Walked, 'stages' | 'bundled'>): PhaseTime[] => walked.stages
+  .filter(stage => stage.ms !== undefined)
+  .map(stage => ({ phase: stage.id === 'tabs' && walked.bundled ? 'bundle' : PHASE_NAMES[stage.id], seconds: stage.ms! / 1000 }))
 
 /** Test seams: the state a save keeps between calls. */
 export const testing = { reset() { target = undefined; reads = undefined; held = undefined; stoppedByReader = false; setJob(undefined) } }

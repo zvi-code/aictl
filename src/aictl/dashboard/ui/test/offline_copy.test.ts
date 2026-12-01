@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { DATA_MARK, offlinePage, packAnswers, readOfflineCopy, unpackAnswers, type Answers } from '../src/offline/bundle'
 import { copyName, investigatedSession } from '../src/offline/exporter'
 import type { OfflineMeta } from '../src/offline/mode'
-import { createRecorder, settled } from '../src/offline/recorder'
+import { createRecorder } from '../src/offline/recorder'
 import { installOffline, NO_LIVE, NOT_SAVED, offlineFetch, READ_ONLY } from '../src/offline/shim'
 import { answerKey, looseKey, recordable } from '../src/offline/urlKey'
 
@@ -133,65 +133,31 @@ describe('OFFLINE · the recorder', () => {
     expect(seen).toEqual(['POST /api/board/action', 'GET /api/history/board?view=charts'])
   })
 
-  it('is idle only when no read is in flight and the quiet time has passed', async () => {
-    let clock = 0
-    let release = () => {}
-    const base: typeof fetch = () => new Promise(resolve => { release = () => resolve(new Response('{}', { status: 200 })) })
-    const recorder = createRecorder(base, () => clock)
-    const pending = recorder.fetch('/api/slow')
-    clock = 5000
-    expect(recorder.inflight()).toBe(1)
-    expect(recorder.idle(1000)).toBe(false)
-    release()
-    await pending
-    expect(recorder.idle(1000)).toBe(false)
-    clock = 6000
-    expect(recorder.idle(1000)).toBe(true)
-    recorder.touch()
-    expect(recorder.idle(1000)).toBe(false)
+  it('saves an answer the server gave on purpose (404, 409) as it is, and counts only failures as failed', async () => {
+    const { base } = server({ '/api/board/investigation?session_id=s': [{ status: 404, body: { error: 'No report' } }],
+      '/api/board/agent?part=native': [{ status: 409, body: { error: 'Not available in the fleet scope' } }],
+      '/api/board/agent?part=tools': [{ status: 503, body: { error: 'store down' } }] })
+    const recorder = createRecorder(base)
+    await recorder.fetch('/api/board/investigation?session_id=s')
+    await recorder.fetch('/api/board/agent?part=native')
+    await recorder.fetch('/api/board/agent?part=tools')
+    expect(recorder.answers['/api/board/investigation?session_id=s']).toMatchObject({ status: 404 })
+    expect(recorder.answers['/api/board/agent?part=native']).toMatchObject({ status: 409 })
+    expect(recorder.given('/api/board/agent?part=native')).toBe(true)
+    expect(recorder.failed()).toEqual(['/api/board/agent?part=tools'])
+    // The copy answers it as the live page received it: the same message.
+    const answer = await offlineFetch(recorder.answers)('/api/board/agent?part=native')
+    expect(answer.status).toBe(409)
+    expect(await answer.json()).toEqual({ error: 'Not available in the fleet scope' })
   })
 })
 
-describe('OFFLINE · waiting for a tab', () => {
-  function busy(script: () => string) {
-    let clock = 0
-    const pending: (() => void)[] = []
-    const base: typeof fetch = () => new Promise(resolve => pending.push(() => resolve(new Response('{}', { status: 200 }))))
-    const recorder = createRecorder(base, () => clock)
-    // Each step of the wait: one read answers and the next starts, at *script*'s URL, 100 ms later.
-    const step = async () => {
-      clock += 100
-      pending.shift()?.()
-      void recorder.fetch(script())
-      await new Promise(done => setTimeout(done))
-    }
-    return { recorder, step, now: () => clock }
-  }
-  async function wait(recorder: ReturnType<typeof createRecorder>, step: () => Promise<void>, now: () => number) {
-    const controller = new AbortController()
-    let steps = 0
-    let ended: number | undefined
-    const result = settled(recorder, controller.signal, { quiet: 1000, stall: 2000, limit: 60000, step: 0 })
-      .then(value => { ended = now(); return value })
-    // Drive the fake clock while the wait runs: 10 s of reads, then the wait is stopped.
-    while (steps < 120 && now() < 10000) { await step(); steps++ }
-    controller.abort()
-    return { settled: await result, ended: ended! }
-  }
-
-  it('waits for a tab that keeps reading new pages', async () => {
-    let page = 0
-    const { recorder, step, now } = busy(() => `/api/list?after=${page++}`)
-    // A list read page after page never goes quiet, and never stalls: the wait goes on until it is stopped.
-    expect(await wait(recorder, step, now)).toEqual({ settled: false, ended: 10000 })
-  })
-
-  it('stops waiting for a tab that only reads the same answer again', async () => {
-    const { recorder, step, now } = busy(() => '/api/poll')
-    const { settled: done, ended } = await wait(recorder, step, now)
-    expect(done).toBe(false)
-    expect(ended).toBeGreaterThan(2000)
-    expect(ended).toBeLessThan(3000)
+describe('OFFLINE · the save waits for nothing it renders', () => {
+  it('has no off-screen rendering, settle, quiet or stall wait', () => {
+    const exporter = readFileSync(new URL('../src/offline/exporter.ts', import.meta.url), 'utf8')
+    for (const word of ['readOffscreen', 'offscreenTab', 'settled', 'OFFSCREEN', 'stall', 'quiet']) expect(exporter).not.toContain(word)
+    const recorder = readFileSync(new URL('../src/offline/recorder.ts', import.meta.url), 'utf8')
+    expect(recorder).not.toMatch(/settled|idle|inflight/)
   })
 })
 

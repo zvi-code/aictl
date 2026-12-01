@@ -2,6 +2,10 @@ import type { Answers } from './bundle'
 import { answerKey, recordable, urlOf } from './urlKey'
 
 const ok = (status: number) => status >= 200 && status < 300
+/** An answer that failed rather than one the server gave on purpose: no answer (0), a 5xx, a timeout (408) or a
+ * throttle (429). A 404 or 409 that says why (no report, not available in this scope) is the answer the live page shows,
+ * and the copy shows it the same. */
+export const failure = (status: number) => status === 0 || status >= 500 || status === 408 || status === 429
 
 /** The text a recorder keeps at most (UTF-16 units): past it the oldest answers are dropped, and a save reads them
  * again. A 22 k-row session's answers are well under it. */
@@ -9,24 +13,18 @@ export const RECORD_BUDGET = 160 * 2 ** 20
 
 /**
  * Records the answer of every GET the page reads through fetch while it runs: one answer per key (answerKey), the
- * newest kept, except that a failed answer never replaces a good one. It keeps at most *budget* of text, dropping the
- * oldest answers past it. It counts the reads in flight, so a caller can wait until the page has read what it shows
- * (`settled`).
+ * newest kept, except that a failed answer never replaces one the server gave on purpose. It keeps at most *budget* of
+ * text, dropping the oldest answers past it.
  */
-export function createRecorder(base: typeof fetch, now: () => number = Date.now, budget = RECORD_BUDGET) {
+export function createRecorder(base: typeof fetch, budget = RECORD_BUDGET) {
   const answers: Answers = {}
-  let inflight = 0
-  let last = now()
-  // When the newest key was first recorded: a tab that reads page after page keeps adding keys; one that polls does not.
-  let fresh = now()
   let size = 0
   const failed = new Set<string>()
-  /** Keep *body* as the answer of *url*: the newest kept, except that a failed answer never replaces a good one. */
+  /** Keep *body* as the answer of *url*: the newest kept, except that a failed answer never replaces a given one. */
   const keep = (url: string, status: number, type: string, body: string) => {
     const key = answerKey(url)
     const before = answers[key]
-    if (!before) fresh = now()
-    if (!before || ok(status) || !ok(before.status)) {
+    if (!before || !failure(status) || failure(before.status)) {
       size += body.length - (before?.body.length ?? 0)
       // The newest answer goes last: the oldest are the first dropped past the budget.
       delete answers[key]
@@ -38,24 +36,17 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now,
         failed.delete(old)
       }
     }
-    if (ok(status)) failed.delete(key)
-    else if (answers[key] && !ok(answers[key].status)) failed.add(key)
+    if (!failure(status)) failed.delete(key)
+    else if (answers[key] && failure(answers[key].status)) failed.add(key)
   }
   const fetcher: typeof fetch = async (input, init) => {
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
     const url = urlOf(input)
     if (method !== 'GET' || !recordable(url)) return base(input, init)
-    inflight++
-    last = now()
-    try {
-      const response = await base(input, init)
-      const body = await response.clone().text()
-      keep(url, response.status, response.headers.get('Content-Type') ?? 'application/json', body)
-      return response
-    } finally {
-      inflight--
-      last = now()
-    }
+    const response = await base(input, init)
+    const body = await response.clone().text()
+    keep(url, response.status, response.headers.get('Content-Type') ?? 'application/json', body)
+    return response
   }
   return {
     fetch: fetcher,
@@ -69,31 +60,10 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now,
       const saved = answers[answerKey(url)]
       return saved && ok(saved.status) ? saved : undefined
     },
+    /** An answer the server gave on purpose is recorded for *url* (a 200, or a 404 that says why). */
+    given: (url: string) => { const saved = answers[answerKey(url)]; return !!saved && !failure(saved.status) },
     /** Keys whose only answer is a failure. */
     failed: () => [...failed],
-    inflight: () => inflight,
-    /** No read in flight for *quiet* ms. */
-    idle: (quiet: number) => inflight === 0 && now() - last >= quiet,
-    /** How long ago a key was first recorded (ms). */
-    since: () => now() - fresh,
-    /** Start the quiet time again: what was just opened has its time to start its reads. */
-    touch() { last = now(); fresh = now() },
   }
 }
 export type Recorder = ReturnType<typeof createRecorder>
-
-/**
- * Wait until *recorder* has been idle for *quiet* ms; resolves to whether it settled. A tab that keeps reading new
- * answers (page after page of a long session) is waited for; one that reads nothing new for *stall* ms (a read that
- * polls, or hangs) is not, nor any tab past *limit* ms.
- */
-export async function settled(recorder: Recorder, signal: AbortSignal,
-  { quiet = 1500, stall = 300000, limit = 3600000, step = 200 } = {}) {
-  const started = Date.now()
-  while (!signal.aborted) {
-    if (recorder.idle(quiet)) return true
-    if (recorder.since() > stall || Date.now() - started > limit) return false
-    await new Promise(done => setTimeout(done, step))
-  }
-  return false
-}

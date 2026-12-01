@@ -164,7 +164,7 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
     })
   }
   const loadedAll = () => whole() === key() && !dropped() && complete()
-  // An offline copy holds the whole flow: while one is saved (off-screen), and when it is opened, every older window is read.
+  // An offline copy holds the whole flow: when it is opened, every older window is read.
   const everything = useReadEverything()
   createEffect(() => everything() && !!head() && more() && !loading() && !problem() && !dropped(),
     all => { if (all) void loadAll() })

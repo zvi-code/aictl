@@ -84,7 +84,7 @@ export function pagesAfter<T>(first: Accessor<readonly T[] | null | undefined>, 
       setReading(false)
     }
   }
-  // An offline copy holds every row: while one is saved (off-screen), and when it is opened, the list is read to its end.
+  // An offline copy holds every row: when it is opened, the list is read to its end.
   const everything = useReadEverything()
   createEffect(() => everything() && first() != null && after() != null && !reading() && !problem(),
     every => { if (every) void readPages(true) })

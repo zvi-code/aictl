@@ -116,8 +116,8 @@ const PARTS: Record<string, { part: string; lists?: PagedList[] }> = {
 }
 
 /**
- * The tabs whose every read is named here: they are read without being opened. The others (their reads depend on what
- * they render: evidence, events, processes, the KQL screen) are opened in turn after these.
+ * The tabs whose every read is named here: an older server without the bundle has them read here, without being
+ * opened. No tab is ever rendered to be saved; one not named here is not in such a copy.
  */
 export const PREFETCHED: ReadonlySet<string> = new Set([...Object.keys(PARTS), 'flow', 'timeline'])
 
