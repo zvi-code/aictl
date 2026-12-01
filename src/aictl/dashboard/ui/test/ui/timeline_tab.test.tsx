@@ -116,3 +116,19 @@ describe('DRW-TM-03 · The bars have width', () => {
     dispose()
   })
 })
+
+describe('DRW-TM-04 · A long session pages like Flow', () => {
+  it('reads the newest window and offers the older events, with the session span of the header', () => {
+    const summary = { duration_s: 60, omitted_events: 0, offset: 0, first_offset: 0, matched_events: events.length,
+      older_events: true, complete: false, flow_epoch: 'e1' }
+    const { tab, asked } = harness({ '/api/board/agent/flow': () => ({ turns: events, summary }) },
+      { tab: 'timeline', agent: { started_at: base - 23 * 3600, last_activity_at: base + 19 * 60 } })
+    const { host, dispose } = mount(() => <Timeline {...tab} />)
+    // It kept the newest 500 and said "Omitted earlier events 4,228"; now the older events are read on demand.
+    expect(asked[0]).toContain('limit=500')
+    expect(host.textContent).not.toContain('Omitted earlier events')
+    expect([...host.querySelectorAll('button')].map(button => button.textContent)).toEqual(expect.arrayContaining(['Load older', 'Load all']))
+    expect(host.textContent).toContain('Session span23 h 19 min')
+    dispose()
+  })
+})

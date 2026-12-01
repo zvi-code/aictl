@@ -30,6 +30,18 @@ export function failureKinds(errors: DetailAgent['errors'] | null | undefined, t
 }
 
 /** How many failures the list holds of the session's total; the total only when the record has it. */
+/**
+ * The session's failures by kind, from the server's whole-session counts: failed tool calls (the header's Failures)
+ * and failed model requests. The tab lists both, so its total is both; without the counts, the failed tool calls of
+ * the agent's row.
+ */
+export function failureTotals(totals: { tool_failures?: number | null; request_errors?: number | null } | null | undefined,
+  rowFailures?: number | null) {
+  const toolCalls = totals?.tool_failures ?? rowFailures ?? undefined
+  const requests = totals?.request_errors ?? undefined
+  return { toolCalls, requests, total: toolCalls != null && requests != null ? toolCalls + requests : toolCalls }
+}
+
 export function listedFailures(listed: number | undefined, total: number | null | undefined) {
   const all = total != null && listed != null ? Math.max(total, listed) : total ?? listed
   return { listed, total: all ?? undefined, partial: listed != null && all != null && listed < all }

@@ -54,7 +54,10 @@ export function ContextCurve(props: { curve: Curve; window?: number | null }) {
       </Show>
       <For each={props.curve.drops}>{drop => <>
         <line class={css.drop} x1={x(drop.call)} x2={x(drop.call)} y1={y(drop.before)} y2={y(drop.after)} />
-        <text class={css.tag} x={x(drop.call) + 5} y={y((drop.before + drop.after) / 2)}>−{fmtN(drop.before - drop.after)}</text>
+        <text class={css.tag} x={x(drop.call) + 5} y={y((drop.before + drop.after) / 2)}>
+          <title>{drop.freed != null ? `The compaction here freed ${fmtNum(drop.freed)} tokens, as the tool reported it`
+            : `The context fell by ${fmtNum(drop.before - drop.after)} tokens between the requests drawn`}</title>
+          −{fmtN(drop.freed ?? drop.before - drop.after)}</text>
       </>}</For>
       <Show when={props.curve.peak}>{point => <>
         <circle class={css.peak} cx={x(point().call)} cy={y(point().tokens)} r="5" />

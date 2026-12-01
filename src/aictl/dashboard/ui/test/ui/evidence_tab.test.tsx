@@ -40,7 +40,8 @@ describe('EVI-UI · Source steps tab', () => {
     ]
     const { tab, opened } = harness(routes(rows, page([], { total: 2, kinds: [] })))
     const { host, dispose } = mount(() => <Evidence {...tab} />)
-    expect(headers(host)).toEqual(['ts', 'step', 'agent_name', 'name', 'model', 'tokens', 'duration_ms'])
+    // The two steps are a message and a turn: their names are kinds of step, not tools, so no Tool column.
+    expect(headers(host)).toEqual(['ts', 'step', 'agent_name', 'model', 'tokens', 'duration_ms'])
     const [first] = bodyRows(host)
     expect(cell(first, 'step')?.textContent).toBe('message · final answer')
     expect(cell(first, 'step')?.getAttribute('title')).toBe('Source: assistant.message')

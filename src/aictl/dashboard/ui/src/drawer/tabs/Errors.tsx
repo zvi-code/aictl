@@ -1,7 +1,7 @@
 import { createMemo, For, Show } from 'solid-js'
 import { fmtN, fmtUsd, stampSec } from '../../design/format'
 import { Name } from '../../panels/insights/charts/Open'
-import { failureKinds, listedFailures } from '../failureKindsModel'
+import { failureKinds, failureTotals, listedFailures } from '../failureKindsModel'
 import { failureRow } from '../failureModel'
 import { openAgent, Resource, Rows, Section, Stats, type TabProps } from '../shared'
 import drawer from '../drawer.module.css'
@@ -10,12 +10,15 @@ import styles from '../failureKinds.module.css'
 export default function Errors(props: TabProps) {
   return <Resource read={props.detail}>{data => {
     const kinds = createMemo(() => failureKinds(data().errors, data().tool_totals))
-    const counts = createMemo(() => listedFailures(data().errors?.length, data().agent?.failures))
+    const whole = createMemo(() => failureTotals(data().totals, data().agent?.failures))
+    const counts = createMemo(() => listedFailures(data().errors?.length, whole().total))
     const largest = () => Math.max(1, ...(kinds() ?? []).map(kind => kind.count))
     const scope = () => counts().partial ? `${fmtN(counts().listed)} of ${fmtN(counts().total)} listed` : undefined
     return <Section title="Failures and loops">
       <Stats items={[
-        { label: 'Failures', value: counts().total, detail: scope() },
+        { label: 'Failures', value: counts().total, detail: scope() ?? 'Failed tool calls and failed model requests' },
+        { label: 'Failed tool calls', value: whole().toolCalls, detail: 'As the header and Flow count them' },
+        ...(whole().requests != null ? [{ label: 'Failed model requests', value: whole().requests }] : []),
         { label: 'Kinds', value: kinds()?.length, detail: counts().partial ? `in the ${fmtN(counts().listed)} listed` : undefined },
       ]} />
       <Show when={data().loop} fallback={<Show when={data().loop === null}><p class={drawer.muted}>No loop detected</p></Show>}>{loop => <>

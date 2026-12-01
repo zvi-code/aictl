@@ -113,7 +113,8 @@ export function FlowContextPane(props: FlowContextPaneProps) {
           <p class={styles.note}>A name opens in a new browser tab, so this walk keeps its place.</p>
 
           <List kind="files" title="Instruction files" rows={facts().files}
-            counts={`${fmtN(facts().files.length)} loaded${facts().filesInScope != null ? ` of ${fmtN(facts().filesInScope)} in scope` : ''}`}
+            counts={`${fmtN(facts().files.length)} loaded${facts().filesInScope != null
+              ? ` · ${fmtN(facts().filesInScopeLoaded)} of the ${fmtN(facts().filesInScope)} found in the project's folders` : ''}`}
             empty="No instruction file load is recorded for this session." row={file => <>
               <Name href={detailHref(fileDetail(ctx, file.path, props.agentId, 1))}
                 title={`${file.path}${file.how ? `\nLoaded by ${file.how}` : ''}${file.ts ? ` at ${stamp(file.ts, true)}` : ''}${file.observed ? '' : '\nCounted in the context breakdown'}`}>

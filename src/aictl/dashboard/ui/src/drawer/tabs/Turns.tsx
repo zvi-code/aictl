@@ -1,8 +1,10 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailAgent } from '../../data/contract.gen'
-import { fmtMs, fmtN, fmtNum, fmtUsd, stampSec } from '../../design/format'
+import { fmtDur, fmtMs, fmtN, fmtNum, fmtUsd, stampSec } from '../../design/format'
 import { Markdown } from '../../ui/Markdown'
-import { numberedTurns } from '../turnModel'
+import { json } from '../../panels/data'
+import { numberedTurns, olderTurns } from '../turnModel'
+import { sessionSpan } from '../sessionSpan'
 import { tokenTotals, TOKEN_PARTS, wallTimes } from '../turnTimeModel'
 import { agentPath, openAgent, Resource, Section, type TabProps } from '../shared'
 import { changeKey, changeTitle, linesText, memoryFiles, turnMemory, type MemoryChange } from '../memoryMarks'
@@ -46,15 +48,41 @@ const tokensOf = (row: Partial<Record<(typeof TOKEN_PARTS)[number]['key'], numbe
 export default function Turns(props: TabProps) {
   const [open, setOpen] = createSignal<number>()
   const [all, setAll] = createSignal(false)
+  // The server lists the newest 200 turns; the older ones are read page by page when the reader asks for them.
+  const [older, setOlder] = createSignal<DetailAgent['turns']>([])
+  const [paging, setPaging] = createSignal(false)
+  const [pageProblem, setPageProblem] = createSignal('')
   // The session's memory and instruction file changes (the same read as Flow's): each turn says which files it updated.
   // It is read after the turns, as reads that run at once slow each other on the store.
   const memoryRead = untrack(() => props.shell.ctx).detail<DetailAgent>(createMemo(() => props.detail()?.data != null
     ? agentPath(props, '', { part: 'memory' }) : undefined), undefined, { settled: () => props.ended?.() ?? false })
   return <Resource read={props.detail}>{data => {
     const end = () => props.agent()?.ended_at ?? props.agent()?.last_activity_at
-    const walls = createMemo(() => wallTimes(data().turns, end()))
-    const rows = createMemo(() => (numberedTurns(data().turns, props.agent()?.msgs?.user) ?? []).map(row => ({ ...row, wall_ms: walls().get(row.ts) })))
-    const totals = createMemo(() => tokenTotals(data().turns))
+    const turns = createMemo(() => olderTurns(data().turns, older()))
+    // The turns of the whole session, as the Turns tab's number counts them (sessions.detail_counts).
+    const total = () => data().totals?.turns ?? props.agent()?.msgs?.user ?? undefined
+    const more = () => total() != null && turns().length < total()!
+    const walls = createMemo(() => wallTimes(turns(), end()))
+    const rows = createMemo(() => (numberedTurns(turns(), total()) ?? []).map(row => ({ ...row, wall_ms: walls().get(row.ts) })))
+    const totals = createMemo(() => tokenTotals(turns()))
+    /** The next older page, or every older page with *every*: each page is read before the next. */
+    const readOlder = async (every: boolean) => {
+      setPaging(true); setPageProblem('')
+      try {
+        do {
+          const before = turns().at(-1)?.ts
+          if (before == null) break
+          const page = (await json<DetailAgent>(agentPath(props, '', { part: 'turns', before }))).turns ?? []
+          if (!page.length) break
+          setOlder(old => [...old, ...page])
+        } while (every && more())
+        if (every) setAll(true)
+      } catch (error) {
+        setPageProblem(error instanceof Error ? error.message : String(error))
+      } finally {
+        setPaging(false)
+      }
+    }
     const largest = createMemo(() => Math.max(1, ...rows().map(tokensOf)))
     const shown = () => all() ? rows() : rows().slice(0, FIRST)
     const cost = () => rows().reduce((sum, row) => sum + (row.cost_usd ?? 0), 0)
@@ -62,18 +90,25 @@ export default function Turns(props: TabProps) {
     const opened = () => props.entry.turnId ? Number(props.entry.turnId) : open()
     const memory = createMemo(() => turnMemory(rows(), memoryRead()?.data?.memory_changes))
     const memoryCount = () => [...memory().byTurn.values()].reduce((total, list) => total + list.length, 0)
+    const listed = () => more() ? 'listed ' : ''
+    const span = () => sessionSpan(props.agent())
+    const sessionCost = () => props.agent()?.cost_usd
     return <Section title="Turns">
       <Show when={rows().length} fallback={<p class={css.note}>No prompt is recorded for this session.</p>}>
-        <p class={css.lead} data-turns-lead><strong>{fmtNum(rows().length)} {rows().length === 1 ? 'turn' : 'turns'}</strong>
-          {wall() ? <>, <strong>{fmtMs(wall())}</strong> from the first prompt to the end</> : ''}
-          {cost() ? <>, <strong>{fmtUsd(cost())}</strong> at list price</> : ''}.</p>
+        <p class={css.lead} data-turns-lead><strong>{more() ? `${fmtNum(rows().length)} of ${fmtNum(total()!)} turns listed`
+          : `${fmtNum(rows().length)} ${rows().length === 1 ? 'turn' : 'turns'}`}</strong>
+          {wall() ? <>, <strong title={`From the first ${listed()}turn's prompt to the end of the session. The session's span, from its first to its last recorded activity (the header's), is ${span().seconds != null ? fmtDur(span().seconds!) : 'not recorded'}: it also holds what came before the first prompt.`}>
+            {fmtMs(wall())}</strong> from the first {listed()}prompt to the end</> : ''}
+          {cost() ? <>, <strong title={`The stored cost of the ${listed()}turns' model requests, at list price.${sessionCost() != null ? ` The session's cost (the header's) is ${fmtUsd(sessionCost()!)}: it also prices requests stored without a cost and counts the requests before the first prompt, which are in no turn.` : ''}`}>
+            {fmtUsd(cost())}</strong> stored for the {listed()}turns' requests</> : ''}.</p>
         <ul class={css.legend} aria-label="Tokens by kind, all turns">
           <For each={totals()}>{(part, index) => <li><i class={css.swatch} style={{ '--swatch': PART_COLOUR[index()] }} />{part.label}
             <span class={css.value}>{part.total == null ? 'not reported' : fmtNum(part.total)}</span></li>}</For>
           <li class={css.note}>one scale for every turn, to the largest, {fmtNum(largest())} tokens</li>
-          <Show when={memoryCount()}>
-            <li data-memory-key title={`Memory and instruction file updates (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) in the turns listed, each on the turn whose prompt came before it.${memory().outside ? ` ${fmtNum(memory().outside)} more came before the first turn listed.` : ''}`}>
-              <i class={css.swatch} style={{ '--swatch': MEMORY_COLOUR }} />memory updates<span class={css.value}>{fmtNum(memoryCount())}</span></li>
+          <Show when={memoryCount() || memory().outside}>
+            <li data-memory-key title={`Memory and instruction file updates (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) of the session, as Flow counts them. ${fmtNum(memoryCount())} are in the turns listed, each on the turn whose prompt came before it.${memory().outside ? ` ${fmtNum(memory().outside)} came before the first turn listed${more() ? ' (in an older turn not listed, or before the first prompt)' : ', before the first prompt'}.` : ''}`}>
+              <i class={css.swatch} style={{ '--swatch': MEMORY_COLOUR }} />memory updates<span class={css.value}>{fmtNum(memoryCount() + memory().outside)}</span>
+              <Show when={memory().outside}><span class={css.value}>{` (${fmtNum(memory().outside)} before the first ${listed()}turn)`}</span></Show></li>
           </Show>
         </ul>
         <ol class={css.turns}>
@@ -114,9 +149,16 @@ export default function Turns(props: TabProps) {
             </li>
           }}</For>
         </ol>
-        <Show when={rows().length > FIRST}>
-          <button type="button" class={css.more} aria-expanded={all() ? 'true' : 'false'} onClick={() => setAll(value => !value)}>
-            {all() ? `Show the newest ${FIRST}` : `Show all ${fmtNum(rows().length)} turns`}</button>
+        <Show when={rows().length > FIRST || more()}>
+          <button type="button" class={css.more} aria-expanded={all() ? 'true' : 'false'} disabled={paging()}
+            onClick={() => all() && !more() ? setAll(false) : more() ? void readOlder(true) : setAll(true)}>
+            {paging() ? 'Reading older turns…' : all() && !more() ? `Show the newest ${FIRST}`
+              : `Show all ${fmtNum(total() ?? rows().length)} turns`}</button>
+          <Show when={more() && !paging()}>
+            <button type="button" class={css.more} onClick={() => { setAll(true); void readOlder(false) }}>
+              {`Read the next ${fmtNum(Math.min(200, total()! - turns().length))} older turns`}</button>
+          </Show>
+          <Show when={pageProblem()}><p class={css.note} role="alert">Could not read older turns: {pageProblem()}</p></Show>
         </Show>
       </Show>
     </Section>

@@ -41,5 +41,20 @@ export function folderGroups(rows: readonly Artifact[]): FolderGroup[] {
   return [...groups.values()].sort((a, b) => (b.bytes ?? -1) - (a.bytes ?? -1) || b.count - a.count || a.folder.localeCompare(b.folder))
 }
 
+/** The name of the row of artifacts the folder index counts but does not hold. */
+export const UNINDEXED_FOLDER = 'Not in the index'
+
+/**
+ * The folders of every artifact of the session, from the server (artifacts_folders), the largest first; the rows
+ * listed are only the newest 200, and a table of them showed 2.3 MB of a 47.7 MB session. Without the server's
+ * table, the folders of the rows listed.
+ */
+export function sessionFolders(folders: readonly { folder: string | null; count: number; bytes: number | null;
+  first: number | null; last: number | null }[] | null | undefined, rows: readonly Artifact[]): { groups: FolderGroup[]; whole: boolean } {
+  if (!folders) return { groups: folderGroups(rows), whole: false }
+  return { whole: true, groups: folders.map(group => ({ folder: group.folder == null ? UNINDEXED_FOLDER : group.folder || TOP_FOLDER,
+    count: group.count, bytes: group.bytes, first: group.first ?? undefined, last: group.last ?? undefined })) }
+}
+
 /** Whether the index says a file's text can be shown here; a file the index says nothing of is tried. */
 export const viewable = (row: Artifact) => row.viewable !== false && row.exists !== false

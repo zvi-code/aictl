@@ -4,15 +4,15 @@ import { fmtNum } from '../../design/format'
 import { CodeView } from '../../ui/CodeView'
 import { PanelState } from '../../ui/PanelState'
 import { varyingColumns } from '../columnModel'
-import { retained, stepRows, tokenDetail, type StepRow } from '../evidenceModel'
+import { retained, stepRows, textStatus, tokenDetail, type StepRow } from '../evidenceModel'
 import { NoSession, openAgent, Resource, Rows, Section, sessionPath, Stats, type Reference, type TabProps } from '../shared'
 import styles from '../drawer.module.css'
 import summary from '../summary.module.css'
 
 const refs: readonly Reference['field'][] = ['turn_id', 'round_id', 'request_id', 'message_id', 'tool_call_id', 'span_id', 'trace_id']
 type Column = readonly [string, string, ('timeSec' | 'number' | 'ms')?]
-const stepColumns: readonly Column[] = [['ts', 'Time', 'timeSec'], ['step', 'Step'], ['agent_name', 'Agent'], ['name', 'Tool'], ['model', 'Model'],
-  ['tokens', 'Tokens', 'number'], ['duration_ms', 'Duration', 'ms'], ['preview', 'Preview'], ['text_status', 'Text status']]
+const stepColumns: readonly Column[] = [['ts', 'Time', 'timeSec'], ['step', 'Step'], ['agent_name', 'Agent'], ['called_tool', 'Tool'], ['model', 'Model'],
+  ['tokens', 'Tokens', 'number'], ['duration_ms', 'Duration', 'ms'], ['preview', 'Preview'], ['text_words', 'Text']]
 const contextColumns: readonly Column[] = [['ts', 'Time', 'timeSec'], ['step', 'Step'], ['model', 'Model'], ['context_tokens', 'Context tokens', 'number'],
   ['before_tokens', 'Before tokens', 'number'], ['after_tokens', 'After tokens', 'number'], ['input_tokens', 'Input tokens', 'number'],
   ['output_tokens', 'Output tokens', 'number'], ['cache_read_tokens', 'Cache read tokens', 'number'], ['reasoning_tokens', 'Reasoning tokens', 'number']]
@@ -73,9 +73,12 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
             empty={total() === 0 && !query() && !kind() ? 'Source steps are not imported for this session.' : 'No matching source steps.'}
             actionColumn="step" action={{ label: row => `Inspect step ${row.step_key}`, run: row => setStep(row.step_key) }} />}</Show>
           <div class={styles.bar}>
-            <span class={styles.muted}>{data().rows.length ? `Rows ${fmtNum(data().offset + 1)}–${fmtNum(data().offset + data().rows.length)}${of() != null ? ` of ${fmtNum(of())}` : ''}` : '0 rows'}</span>
-            <button type="button" class={styles.button} disabled={!offset()} onClick={() => setOffset(old => Math.max(0, old - data().limit))}>Newer</button>
-            <button type="button" class={styles.button} disabled={!data().has_more} onClick={() => setOffset(old => old + data().limit)}>Older</button>
+            <span class={styles.muted}>{data().rows.length ? `Rows ${fmtNum(data().offset + 1)}–${fmtNum(data().offset + data().rows.length)}${of() != null ? ` of ${fmtNum(of())}` : ''}, earliest first` : '0 rows'}</span>
+            {/* The rows run from the session's first step: the page before is earlier, the page after later. */}
+            <button type="button" class={styles.button} disabled={!offset()} title="The page of steps before these"
+              onClick={() => setOffset(old => Math.max(0, old - data().limit))}>Earlier</button>
+            <button type="button" class={styles.button} disabled={!data().has_more} title="The page of steps after these"
+              onClick={() => setOffset(old => old + data().limit)}>Later</button>
             <Show when={data().has_more || data().offset > 0}><span class={styles.muted}>Sorting a column orders only the rows of this page.</span></Show>
           </div>
         </>}</Resource>
@@ -85,7 +88,8 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
           fallback={<PanelState state="empty" message="The selected step is not available." />}>{row => <>
           <Stats items={[{ label: 'Input', value: row().input_tokens, unit: 'tokens' },
             { label: 'Output', value: row().output_tokens, unit: 'tokens' }, { label: 'Duration', value: row().duration_ms, unit: 'ms' }]} />
-          <p>{row().kind} · {row().source} · {row().phase} · {row().text_status}</p>
+          <p>{[row().kind.replaceAll('_', ' '), row().source, row().phase?.replaceAll('_', ' '), `text ${textStatus(row().text_status)}`]
+            .filter(Boolean).join(' · ')}</p>
           <Show when={retained(row()) && (row().text || row().text_preview)} fallback={<PanelState state="unavailable" message="Text not retained." />}>{value =>
             <CodeView label="Source step" text={value()} wrap />
           }</Show>

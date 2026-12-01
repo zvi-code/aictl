@@ -5,15 +5,25 @@ import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
 import { describe, flowModel } from '../flowModel'
+import { DroppedNotice, loadProgressText, OlderButtons } from '../FlowParts'
+import { FLOW_PAGE, flowPages } from '../flowPages'
 import { watchedDetail } from '../liveAgent'
+import { sessionSpan, spanLabel } from '../sessionSpan'
 import { agentPath, openAgent, Resource, Section, Stats, type TabProps } from '../shared'
 import { chipGroups, chipKey, measureOf, rowLabel, scales, slotsOf, tokensFor, type Measure, type TokenMode } from '../timelineModel'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
 
+/**
+ * The session's events by time. A long session is read as Flow reads it: the newest events first, then older ones on
+ * demand (Load older, Load all); it kept only the newest 500 and said "Omitted earlier events 4,228".
+ */
 export default function Timeline(props: TabProps) {
   const read = watchedDetail(untrack(() => props.shell.ctx), 'flow', createMemo(() => props.entry.id),
-    createMemo(() => agentPath(props, '/flow')), () => true, untrack(() => props.ended))
+    createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE })), () => true, untrack(() => props.ended))
+  const pages = flowPages(createMemo(() => read()?.data), createMemo(() => agentPath(props, '/flow')),
+    (offset, limit, all) => untrack(() => agentPath(props, '/flow', { offset, limit, load: all ? 'all' : undefined })),
+    () => read.retry())
   const [mode, setMode] = createSignal<TokenMode>('all')
   const [hidden, setHidden] = createSignal<ReadonlySet<string>>(new Set())
   const toggle = (id: string) => setHidden(previous => {
@@ -23,7 +33,9 @@ export default function Timeline(props: TabProps) {
     return next
   })
   return <Resource read={read}>{data => {
-    const events = createMemo(() => flowModel(data().turns, data().summary).events)
+    const events = createMemo(() => flowModel(pages.events(), data().summary && { ...data().summary,
+      omitted_events: pages.more() ? Math.max(1, pages.unloaded()) : 0 }).events)
+    const span = () => sessionSpan(props.agent())
     const entities = createMemo(() => [...new Set(events().map(chipKey))])
     const shown = createMemo(() => events().filter(event => !hidden().has(chipKey(event))))
     const rows = createMemo(() => slotsOf(shown()))
@@ -33,10 +45,17 @@ export default function Timeline(props: TabProps) {
     const length = (measure: Measure | undefined) => measure == null ? 0 : Math.log1p(measure.value) / Math.log1p(Math.max(1, top()[measure.unit].max)) * 100
     return <Section title="Timeline">
       <Stats items={[
-        { label: 'Duration', value: data().summary?.duration_s == null ? undefined : fmtDur(data().summary.duration_s) },
-        { label: 'Shown', value: shown().length }, { label: 'Retained events', value: events().length },
-        { label: 'Omitted earlier events', value: data().summary?.omitted_events },
+        { label: 'Session span', value: span().seconds != null ? spanLabel(span()) : undefined,
+          detail: 'First to last recorded activity, as the header' },
+        { label: 'Shown', value: shown().length },
+        { label: 'Events loaded', value: events().length, detail: pages.more() ? 'Older events are read on demand' : 'Every event of the session' },
       ]} />
+      <div class={styles.bar}>
+        <OlderButtons pages={pages} />
+        <Show when={pages.loading()}><span class={styles.muted} role="status">{pages.progress() ? loadProgressText(pages.progress()!) : 'Loading older events…'}</span></Show>
+        <Show when={pages.problem()}><span class={styles.muted} role="alert">Could not load older events: {pages.problem()}</span></Show>
+      </div>
+      <DroppedNotice dropped={pages.dropped} retry={() => { pages.retry(); read.retry() }} />
       <div class={styles.bar}>
         <Segmented label="Timeline tokens" value={mode()} onChange={value => setMode(value as TokenMode)} options={[
           { id: 'all', label: 'All tokens' }, { id: 'fresh', label: 'Not cached' }, { id: 'cached', label: 'Cached only' },

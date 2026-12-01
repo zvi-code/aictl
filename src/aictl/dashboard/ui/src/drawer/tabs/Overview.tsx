@@ -5,7 +5,7 @@ import { OtelSections } from '../OtelSections'
 import { ContextCards, GitCard, InstructionsCard, OutputsCard } from '../OverviewCards'
 import { modelCalls, TOKENS_IO, TOKENS_WITH_CACHE, tokensInOut, tokensWithCache } from '../figures'
 import { costBasisHint } from '../../panels/overview/agentTree'
-import { median, runDelta } from '../overviewModel'
+import { contextCalls, median, runDelta } from '../overviewModel'
 import { sessionSpan, spanLabel } from '../sessionSpan'
 import { ResourceCharts } from '../ResourceCharts'
 import { openAgent, Resource, Rows, Section, Series, Stats, type TabProps } from '../shared'
@@ -35,11 +35,14 @@ export default function Overview(props: TabProps) {
             detail: agent()?.cost_reason ? `Cost not known: ${agent()!.cost_reason}` : agent() ? costBasisHint(agent()!) : undefined },
           { label: 'Duration', value: spanLabel(span()), detail: 'First to last recorded activity' },
           { label: 'Messages', value: sum([agent()?.msgs?.user, agent()?.msgs?.assistant, agent()?.msgs?.tool]) },
-          { label: 'Tool calls', value: agent()?.tool_calls }, { label: 'Failures', value: agent()?.failures },
+          { label: 'Tool calls', value: agent()?.tool_calls },
+          { label: 'Failed tool calls', value: agent()?.failures, detail: 'As Flow and the Failures tab count them' },
           modelCalls(agent(), context()?.calls),
         ]} />
         <Meter label="Cache share" value={agent()?.cached_share == null ? undefined : agent()!.cached_share! * 100} />
-        <Show when={context()?.series?.length}><Series label="Context growth" values={context()?.series} unit="tokens" /></Show>
+        {/* The series is sampled (the highest of each run of series_step calls): each point is drawn at its first call. */}
+        <Show when={context()?.series?.length}><Series label="Context growth by model call" values={context()?.series}
+          x={contextCalls(context()?.series, context()?.series_step)} unit="tokens" /></Show>
         <div class={styles.bar}>
           <button type="button" class={styles.button} onClick={() => props.shell.ctx.copy(props.session() ?? props.entry.id)}>Copy ID</button>
           <button type="button" class={styles.button} onClick={() => props.shell.ctx.copy(location.href)}>Copy link to this agent</button>
@@ -52,7 +55,7 @@ export default function Overview(props: TabProps) {
           </div>}
         </Show>
         <Show when={data().loop || data().errors?.length}>
-          <div class={styles.bar} role="status"><span>{data().errors?.length} recorded failures
+          <div class={styles.bar} role="status"><span>{agent()?.failures ?? data().errors?.length} failed tool calls
             {data().loop ? ` · ${data().loop?.repeats} repetitions of ${data().loop?.pattern}` : ''}</span>
             <button type="button" class={styles.button} onClick={() => props.shell.changeTab('errors')}>Inspect failures and loops</button>
           </div>

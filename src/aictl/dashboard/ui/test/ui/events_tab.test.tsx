@@ -42,7 +42,7 @@ describe('EVT-UI · Events tab', () => {
   it('shows the sequence when an event has one', () => {
     const { tab } = harness(routes([event('otel:x', {}, { seq: 7 })]), { agent: { started_at: 1, ended_at: null } })
     const { host, dispose } = mount(() => <Events {...tab} />)
-    expect(headerTexts(host)).toContain('seq')
+    expect(headerTexts(host)).toContain('sequence')
     dispose()
   })
 })

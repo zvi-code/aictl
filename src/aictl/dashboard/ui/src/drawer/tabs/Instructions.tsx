@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { fmtN, fmtNum, stamp } from '../../design/format'
 import { PanelState } from '../../ui/PanelState'
-import { FILE_KINDS, howText, instructionFiles, KIND_LABEL, KIND_WHEN, loadMoments, SCOPE_LABEL, type InstructionFile } from '../instructionFiles'
+import { FILE_KINDS, howText, instructionFiles, KIND_LABEL, KIND_WHEN, loadMoments, SCOPE_LABEL, untokened, type InstructionFile } from '../instructionFiles'
 import { fileDetail, Resource, Section, type TabProps } from '../shared'
 import styles from '../drawer.module.css'
 import css from '../steer.module.css'
@@ -34,14 +34,15 @@ export function filesLead(files: readonly InstructionFile[], systemTokens?: numb
 export default function Instructions(props: TabProps) {
   const [query, setQuery] = createSignal('')
   return <Resource read={props.detail}>{data => {
-    const model = createMemo(() => instructionFiles(data()))
+    const model = createMemo(() => instructionFiles(data(), props.agent()))
     const shown = createMemo(() => {
       const needle = query().trim().toLowerCase()
       return needle ? model().files.filter(file => `${file.name} ${file.path}`.toLowerCase().includes(needle)) : model().files
     })
     const lead = () => filesLead(model().files, model().systemTokens)
     const biggest = () => Math.max(1, ...model().files.map(file => file.tokens ?? 0))
-    const hows = () => [...new Set(model().files.flatMap(file => file.loads.map(load => load.how)))]
+    // The ways of loading drawn: a mark needs the session's span, so without it the legend names none.
+    const hows = () => model().span ? [...new Set(model().files.flatMap(file => file.loads.map(load => load.how)))] : []
     const open = (file: InstructionFile) => props.shell.open(fileDetail(props.shell.ctx, file.path, props.entry.id, 1))
     const at = (ts: number) => {
       const span = model().span
@@ -95,7 +96,7 @@ export default function Instructions(props: TabProps) {
                   </Show>
                 </span>
                 <span>
-                  <Show when={file.tokens} fallback={<span class={css.count} title="The last request's context breakdown does not count this file: it was not in that request's system prompt, or the tool did not itemize it.">{file.lines != null ? `${fmtN(file.lines)} lines · ` : ''}not in the last request</span>}>{value => <>
+                  <Show when={file.tokens} fallback={<span class={css.count} title={untokened(file).title}>{file.lines != null ? `${fmtN(file.lines)} lines · ` : ''}{untokened(file).text}</span>}>{value => <>
                     <span class={css.size}><i class={css.fill} style={{ 'inline-size': `${value() / biggest() * 100}%` }} /></span>
                     <span class={css.value} title={`${file.estimated ? 'Estimated from the size of its section' : 'Measured'}${file.lines != null ? `; ${fmtN(file.lines)} lines` : ''}`}>
                       {file.estimated ? '≈' : ''}{fmtNum(value())}</span>

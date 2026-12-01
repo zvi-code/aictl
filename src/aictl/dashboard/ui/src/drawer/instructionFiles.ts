@@ -94,7 +94,8 @@ const LINES = /(\d+)\s+of\s+(\d+)\s+lines/
  * The files that can steer this session, each once: the files in scope, the loads seen, and the tokens the last
  * request's context breakdown gave them (Copilot's system prompt sections, Claude Code's memory files).
  */
-export function instructionFiles(detail: DetailAgent | undefined): InstructionFiles {
+export function instructionFiles(detail: DetailAgent | undefined,
+  row?: { started_at?: number | null; ended_at?: number | null; last_activity_at?: number | null }): InstructionFiles {
   const source = detail?.context_files
   const root = source?.git_root ?? undefined
   const files = new Map<string, InstructionFile>()
@@ -130,7 +131,10 @@ export function instructionFiles(detail: DetailAgent | undefined): InstructionFi
     for (const file of files.values()) if (file.kind === 'skill' && file.name === skill.name) file.uses = skill.uses
   }
   for (const file of files.values()) file.loads.sort((a, b) => a.ts - b.ts)
-  const start = detail?.agent?.started_at, end = detail?.agent?.ended_at ?? detail?.agent?.last_activity_at
+  // The span of the session: the detail's agent row when the part has it, else the header's (the record part, which
+  // Instructions reads, has no agent row: the marks of each load were then not drawn).
+  const agent = detail?.agent ?? row
+  const start = agent?.started_at, end = agent?.ended_at ?? agent?.last_activity_at
   const systemTokens = system.reduce((sum, part) => sum + (number(part.tokens) ?? 0), 0) || undefined
   const rank = (file: InstructionFile) => FILE_KINDS.indexOf(file.kind)
   return {
@@ -148,6 +152,18 @@ export function loadMoments(loads: readonly FileLoad[]): number[] {
   const moments: number[] = []
   for (const load of loads) if (!moments.length || load.ts - moments.at(-1)! > 2) moments.push(load.ts)
   return moments
+}
+
+/**
+ * What the "In the last request" column says of a file the breakdown gave no tokens. An instruction file is in the
+ * system prompt of every request: when the session loaded it, it was in the last request too, only not counted on
+ * its own ("not in the last request" contradicted its kind).
+ */
+export function untokened(file: Pick<InstructionFile, 'kind' | 'loads'>): { text: string; title: string } {
+  if (file.kind === 'instructions' && file.loads.length) return { text: 'in every request, not measured',
+    title: "An instruction file is in the system prompt of every request. The last request's context breakdown does not count this file on its own: the tool did not itemize it." }
+  return { text: 'not in the last request',
+    title: "The last request's context breakdown does not count this file: it was not in that request's system prompt, or the tool did not itemize it." }
 }
 
 /** This says how a file was loaded, in words. */

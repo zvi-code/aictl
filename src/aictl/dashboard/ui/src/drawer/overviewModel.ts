@@ -1,3 +1,10 @@
+/** The call each point of a sampled context series stands for: point *i* is the highest of calls i·step+1 to
+ * (i+1)·step, drawn at its first call, so the axis reads model calls (402), not points (200). */
+export function contextCalls(series: readonly unknown[] | null | undefined, step?: number | null): number[] {
+  const every = Math.max(1, step ?? 1)
+  return (series ?? []).map((_value, index) => index * every + 1)
+}
+
 export function median(values: readonly (number | null | undefined)[]) {
   const sorted = values.filter((value): value is number => value != null && Number.isFinite(value)).sort((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)

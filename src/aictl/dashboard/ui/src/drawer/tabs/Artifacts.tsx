@@ -4,7 +4,7 @@ import { CodeView } from '../../ui/CodeView'
 import { Markdown } from '../../ui/Markdown'
 import type { Row } from '../../panels/types'
 import { PanelState } from '../../ui/PanelState'
-import { existence, folderGroups, folderOf, viewable, type FolderGroup } from '../artifactModel'
+import { existence, folderOf, sessionFolders, viewable, type FolderGroup } from '../artifactModel'
 import { sharedValues, varyingColumns } from '../columnModel'
 import { SummaryTable, type SummaryColumn } from '../SummaryTable'
 import { fileDetail, path, Resource, Rows, Section, Stats, text, type TabProps } from '../shared'
@@ -30,13 +30,14 @@ const columns: readonly (readonly [string, string, ('bytes' | 'time' | 'number')
   ['last_ts', 'Last written', 'time'], ['kind', 'Kind'], ['exists_label', 'Exists'], ['source', 'Source'], ['viewable_label', 'Viewable'],
   ['writes', 'Writes', 'number']]
 
-/** One folder per row: how many of the listed artifacts it holds, their size against all listed, and when they changed. */
-function Folders(props: { groups: FolderGroup[]; bytes: number; selected?: string; onSelect: (folder: string) => void }) {
+/** One folder per row: how many artifacts it holds, their size against all of them, and when they changed. */
+function Folders(props: { groups: FolderGroup[]; bytes: number; whole: boolean; selected?: string; onSelect: (folder: string) => void }) {
+  const of = () => props.whole ? 'all artifacts' : 'listed'
   const share = (bytes: number | null) => bytes != null && props.bytes > 0 ? bytes / props.bytes * 100 : undefined
   const columns: SummaryColumn<FolderGroup>[] = [
     { id: 'folder', label: 'Folder', cell: group => group.folder },
     { id: 'count', label: 'Artifacts', numeric: true, cell: group => fmtNum(group.count) },
-    { id: 'bytes', label: 'Size, share of listed', cell: group => group.bytes == null ? undefined : <div class={summary.share}>
+    { id: 'bytes', label: 'Size, share of the total', cell: group => group.bytes == null ? undefined : <div class={summary.share}>
       <span class={summary.track}><Show when={share(group.bytes)}>{pct =>
         <span class={summary.fill} style={{ 'inline-size': `${Math.min(100, pct())}%` }} />}</Show></span>
       <span>{fmtBytes(group.bytes)}{share(group.bytes) == null ? '' : ` · ${fmtPct(share(group.bytes))}`}</span>
@@ -47,9 +48,9 @@ function Folders(props: { groups: FolderGroup[]; bytes: number; selected?: strin
       title: group => group.last == null ? undefined : stampSec(group.last) },
   ]
   return <>
-    <SummaryTable label="Listed artifacts by folder" rows={props.groups} key={group => group.folder} columns={columns}
+    <SummaryTable label={props.whole ? 'Artifacts by folder' : 'Listed artifacts by folder'} rows={props.groups} key={group => group.folder} columns={columns}
       selected={props.selected} onSelect={folder => props.onSelect(folder)} />
-    <p class={summary.legend}><span><i class={summary.swatch} />Size as a share of the {fmtBytes(props.bytes)} listed</span></p>
+    <p class={summary.legend}><span><i class={summary.swatch} />Size as a share of the {fmtBytes(props.bytes)} of {of()}</span></p>
   </>
 }
 
@@ -66,8 +67,9 @@ export default function Artifacts(props: TabProps) {
     const list = createMemo(() => data().artifacts?.map((row): Row => ({ ...row, folder_label: folderOf(row), exists_label: existence(row.exists),
       viewable_label: row.viewable === true ? 'yes' : row.viewable === false ? 'no' : undefined })))
     const listed = () => list()?.length ?? 0
-    const groups = createMemo(() => folderGroups(list() ?? []))
-    const listedBytes = () => groups().reduce((total, group) => total + (group.bytes ?? 0), 0)
+    const folders = createMemo(() => sessionFolders(data().artifacts_folders, list() ?? []))
+    const groups = () => folders().groups
+    const folderBytes = () => groups().reduce((total, group) => total + (group.bytes ?? 0), 0)
     const rows = () => {
       const needle = filter().trim().toLowerCase()
       return list()?.filter(row => (!folder() || row.folder_label === folder())
@@ -88,13 +90,16 @@ export default function Artifacts(props: TabProps) {
       <Show when={fixed().length}><p class={summary.shared}>Every listed artifact: <For each={fixed()}>{item =>
         <span>{item.label} <b>{item.value}</b></span>}</For></p></Show>
       <Show when={listed()}>
-        <Section title={`Folders · ${fmtNum(listed())} listed${of()}`}>
-          <Folders groups={groups()} bytes={listedBytes()} selected={folder()} onSelect={value => setFolder(old => old === value ? undefined : value)} />
+        <Section title={folders().whole ? `Folders · ${fmtNum(groups().reduce((total, group) => total + group.count, 0))} artifacts`
+          : `Folders · ${fmtNum(listed())} listed${of()}`}>
+          <Folders groups={groups()} bytes={folderBytes()} whole={folders().whole} selected={folder()}
+            onSelect={value => setFolder(old => old === value ? undefined : value)} />
         </Section>
       </Show>
       <div class={styles.bar}>
         <label class={styles.field}>{`Filter the ${fmtNum(listed())} listed`}<input type="search" value={filter()} onInput={event => setFilter(event.currentTarget.value)} /></label>
         <Show when={folder()}>{value => <button type="button" class={styles.button} onClick={() => setFolder(undefined)}>Folder {value()} · show every folder</button>}</Show>
+        <Show when={folder() && of()}><span class={styles.muted}>The list holds the {fmtNum(listed())} newest{of()}: a folder shows those of them in it.</span></Show>
       </div>
       <Rows label="Artifacts" rows={rows()} identity={['path']} columns={shown()} actionColumn="name"
         hints={{ name: row => text(row.path) }}

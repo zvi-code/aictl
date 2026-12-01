@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, Loading, Show, untrack } from 'solid-js'
-import type { DetailAgent, DetailAgentFlow, FlowSummary, TurnMark } from '../../data/contract.gen'
-import { fmtDur, fmtMs, fmtN, fmtUsd } from '../../design/format'
+import type { DetailAgent, DetailAgentFlow, TurnMark } from '../../data/contract.gen'
+import { fmtDur, fmtN, fmtUsd } from '../../design/format'
 import { Box, BoxControls, createBoxes, HiddenBoxes } from '../../ui/Box'
 import { Icon } from '../../ui/Icon'
 import { Menu } from '../../ui/Menu'
@@ -12,7 +12,8 @@ import { flowBounds, flowModel, loadedLine, loadedSteps, skillPhase, type Placed
 import { createHover, DroppedNotice, HoverCard, loadProgressText, OlderButtons, StepInspector, StepList, TurnScrubber } from '../FlowParts'
 import { ThinkingBlocks } from '../ThinkingBlocks'
 import { FLOW_PAGE, flowPages, readDownTo } from '../flowPages'
-import { countedSteps, definitions, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
+import { countedSteps, openingRow, matchesReference, requestsOnlyNote, rowsOf, stepsOf, totalsOf, type FlowRow, type Totals } from '../flowSteps'
+import { figuresScope, flowFigures } from '../flowFigures'
 import { collapseRuns, contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts, type ChartRow } from '../chartModel'
 import { chartColumns, FlowChart } from '../FlowChart'
 import { FlowMap } from '../FlowMap'
@@ -45,37 +46,11 @@ function pref(key: string, initial: string) {
   return [value, (next: string) => { set(next); try { localStorage.setItem(key, next) } catch { /* not kept */ } }] as const
 }
 
-type Figure = { label: string; value: string; title: string; tone?: 'danger' }
-
-/** The numbers of the whole flow scope, from the server's summary of every event in it. */
-function scopeFigures(summary: FlowSummary, agentScope: boolean): Figure[] {
-  const calls = summary.total_api_calls
-  const priced = summary.priced_calls ?? 0
-  return [
-    { label: 'Steps', value: fmtN(summary.total_steps), title: 'Model rounds with their tool calls, plus prompts, subagents, compactions, skills and errors, in this flow.' },
-    { label: 'Requests', value: fmtN(calls), title: 'Model requests in this flow.' },
-    { label: 'Tool calls', value: fmtN(summary.total_tool_uses), title: 'Tool calls in this flow.' },
-    { label: 'Failures', value: fmtN(summary.errors), title: 'Failed model requests, failed tool calls and errors in this flow.', tone: summary.errors ? 'danger' : undefined },
-    agentScope
-      ? { label: 'Task', value: summary.total_turns ? fmtN(summary.total_turns) : 'none recorded', title: 'The task the main agent gave this subagent: its prompt.' }
-      : { label: 'Prompts', value: summary.total_turns || !calls ? fmtN(summary.total_turns) : 'none recorded',
-        title: summary.total_turns || !calls ? 'Prompts a person gave the agent in this flow.'
-          : 'This flow has model requests but no recorded prompt: the prompt rows are not in the store for this range.' },
-    { label: 'Tokens in', value: fmtN(summary.total_input_tokens), title: definitions.input },
-    { label: 'Tokens out', value: fmtN(summary.total_output_tokens), title: definitions.output },
-    { label: 'Cache read', value: fmtN(summary.total_cache_tokens), title: definitions.cacheRead },
-    ...summary.total_cache_creation_tokens != null ? [{ label: 'Cache write', value: fmtN(summary.total_cache_creation_tokens), title: definitions.cacheWrite }] : [],
-    ...summary.total_cost_usd != null ? [{ label: 'Cost', value: fmtUsd(summary.total_cost_usd),
-      title: `${definitions.cost} Summed over ${fmtN(priced)} of ${fmtN(calls)} requests that have a price.` }] : [],
-    { label: 'Wall time', value: fmtDur(summary.duration_s), title: 'Time from the first event of this flow to the end of its last one.' },
-  ]
-}
-
 /** The same numbers for the steps loaded in the browser. */
 function loadedFigures(totals: Totals) {
   return [
     `${fmtN(totals.requests)} requests`, `${fmtN(totals.tools)} tool calls`,
-    totals.failures ? `${fmtN(totals.failures)} failed` : '',
+    totals.failures ? `${fmtN(totals.failures)} failed steps` : '',
     `in ${fmtN(totals.input)} · out ${fmtN(totals.output)}`, totals.cacheRead ? `cache r ${fmtN(totals.cacheRead)}` : '',
     totals.costCalls ? fmtUsd(totals.cost) : '', `wall ${fmtDur(totals.wall)}`,
   ].filter(Boolean).join(' · ')
@@ -114,8 +89,14 @@ export default function Flow(props: TabProps) {
   const summary = () => read()?.data?.summary
   const flowScope = () => read()?.data?.flow_scope
   const agentScope = () => flowScope()?.kind === 'agent'
-  // A long flow is read newest first: until its oldest events are read, its totals cover only the events read.
-  const totalsLabel = () => `${agentScope() ? 'Subagent totals' : 'Session totals'}${pages.complete() ? '' : ' of the events read so far'}`
+  // The figures row is the whole session's (the header's row of the agent); the steps loaded have a line of their own.
+  // A subagent's flow shown as its whole session is not the subagent's row: the flow's own summary then.
+  const figureRow = () => flowScope()?.subagent && !agentScope() ? undefined : props.agent()
+  const figures = createMemo(() => {
+    const totals = summary()
+    return totals ? flowFigures(totals, { agentScope: agentScope(), complete: pages.complete(), row: figureRow() }) : []
+  })
+  const totalsLabel = () => figuresScope({ agentScope: agentScope(), complete: pages.complete(), row: !!figureRow() })
   const model = createMemo(() => {
     const totals = summary()
     return flowModel(pages.events(), totals && { total_turns: totals.total_turns, omitted_events: pages.more() ? Math.max(1, pages.unloaded()) : 0,
@@ -336,20 +317,19 @@ export default function Flow(props: TabProps) {
           <span class={styles.live} data-state={status().state}>{status().label}</span>
         </Show>
       </div>
-      <Show when={!filtered() && summary()}>{totals =>
+      <Show when={!filtered() && summary()}>
         <dl class={styles.inlineFigures} aria-label={totalsLabel()} data-flow-figures>
-          <For each={scopeFigures(totals(), agentScope())}>{figure =>
+          <div title={`The figures after this are of ${totalsLabel().toLowerCase()}. The steps loaded below have their own line.`}
+            data-figures-scope><dt>figures of</dt><dd>{totalsLabel().toLowerCase()}</dd></div>
+          <For each={figures()}>{figure =>
             <div title={figure.title}><dt>{figure.label.toLowerCase()}</dt><dd data-tone={figure.tone}>{figure.value}</dd></div>
           }</For>
-          <Show when={totals().ttft_ms != null}>
-            <div title={`${definitions.ttft} Median over ${fmtN(totals().ttft_calls)} requests.`}><dt>first token</dt><dd>{fmtMs(totals().ttft_ms)}</dd></div>
-          </Show>
           <Show when={changes()}>{list =>
             <div title={`Changes to memory and instruction files (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) in this session${agentScope() ? ' made by this subagent' : ''}. Each is marked on the step that made it, in the colour of memory updates.${memory().unplaced ? ` ${fmtN(memory().unplaced)} of them are on steps not loaded or not shown.` : ''}`}
               data-memory-figure><dt>memory updates</dt><dd data-memory>{fmtN(list().length)}</dd></div>
           }</Show>
         </dl>
-      }</Show>
+      </Show>
       <div class={styles.actions}>
         <HiddenBoxes boxes={boxes} />
         <Show when={kustoLink(read()?.data?.session_kql_url)}>{href =>
@@ -365,7 +345,7 @@ export default function Flow(props: TabProps) {
     </header>
 
     <Show when={summary() && (filtered() || !pages.complete() || pages.more())}>
-      <p class={styles.loaded} title="The same numbers for the steps loaded below. Load older steps to widen the range.">
+      <p class={styles.loaded} title="The numbers of the steps loaded below, not of the whole session. Load older steps to widen the range.">
         <strong>{loadedLine({ steps: loadedSteps(model().events, countedSteps(steps())), requests: loaded().requests }, pages.summary(), filtered())}</strong>
         <span>{loadedFigures(loaded())}</span>
       </p>

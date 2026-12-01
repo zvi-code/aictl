@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: c3106661fc7b0d1ce6be5f2b806f8860616692b9b2bc251baba87b59bdc6d7d4
+// Schema digest: d1522e17effaa99f9601f68f636f1263890d79301c2240a6e27a2c0cec8d3397
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1011,6 +1011,21 @@ export type DetailAgent = {
     };
   }>;
   artifacts_total: number;
+  artifacts_folders?: Array<{
+    folder: string | null;
+    count: number;
+    bytes: number | null;
+    first: number | null;
+    last: number | null;
+  }>;
+  totals?: {
+    turns: number | null;
+    tool_failures: number | null;
+    request_errors: number | null;
+    changed_files: number | null;
+    lines_added: number | null;
+    lines_removed: number | null;
+  } | null;
   artifacts_bytes: number;
   prs_note: string | null;
   artifacts: Array<Record<string, Record<string, unknown> | Array<unknown> | string | number | boolean | null>>;
@@ -2009,11 +2024,18 @@ export type DetailSessionRecords = {
   node_id: string;
   node_scope: NodeScope;
   total: number;
+  kinds?: Array<{
+    kind: string;
+    count: number;
+  }>;
+  more?: boolean;
+  page_rows?: number;
   rows: Array<{
     ts: number;
     kind: string;
     tool: string;
-    seq: number | null;
+    seq: string | null;
+    sequence?: string | null;
     detail: string | null;
   }>;
 } | {
@@ -2585,6 +2607,8 @@ export type FlowSummary = {
   total_tool_uses: number;
   compactions: number;
   errors: number;
+  failed_tool_calls?: number;
+  failed_requests?: number;
   subagents: number;
   event_count: number;
   cumulative_tokens?: number;

@@ -14,6 +14,7 @@ import { sessionSpan, spanLabel } from './sessionSpan'
 import { path, NA, sessionEnded, SessionReading, type AgentEntry, type TabProps } from './shared'
 import styles from './drawer.module.css'
 import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
+import { listCounts } from './tabCounts'
 
 const OtherDetail = lazy(() => import('./OtherDetail'))
 const items = [
@@ -59,16 +60,15 @@ export const DETAIL_PART: Partial<Record<typeof items[number][0], string>> = {
 
 function detailCounts(data: DetailAgent): Partial<Record<typeof items[number][0], number>> {
   const loaded = new Set(data.context_files?.loaded?.map(row => row.path).filter(path => typeof path === 'string' && path))
-  // A memory file the session edited is in both lists: it counts once.
-  const changed = data.files && data.memory_changes
-    ? new Set([...(data.files ?? []).map(row => row.path), ...(data.memory_changes ?? []).map(row => row.path)]).size : undefined
+  // The lists stop at 200 rows: their tabs count the session's totals (tabCounts.ts).
+  const lists = listCounts(data)
   return {
     context: data.checkpoints?.length,
     instructions: loaded.size || undefined,
-    turns: data.turns?.length,
+    turns: lists.turns,
     tools: data.tool_calls?.length,
-    errors: data.errors ? data.errors.length + Number(!!data.loop) : undefined,
-    changes: changed,
+    errors: lists.errors,
+    changes: lists.changes,
     artifacts: data.artifacts_total,
     commits: data.commits?.length,
   }

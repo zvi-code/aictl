@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show } from 'solid-js'
 import { baseName, fmtN, fmtNum, stamp } from '../../design/format'
 import { CodeView } from '../../ui/CodeView'
 import { Segmented } from '../../ui/Segmented'
-import { additionsOf, agentsOf, compositionOf, curveOf, median, promptGroups, resultsOf, type Addition, type AgentContext, type Result } from '../contextView'
+import { additionsOf, agentsOf, compositionOf, curveOf, median, promptGroups, resultsOf, withFreed, type Addition, type AgentContext, type Result } from '../contextView'
 import { bytes, Composition, ContextCurve, PromptParts, Ranked, when } from '../ContextViews'
 import { partLabel } from '../contextModel'
 import { fileDetail, number, openAgent, records, Resource, Section, text, type TabProps } from '../shared'
@@ -42,7 +42,6 @@ export default function Context(props: TabProps) {
   return <>
     <Resource read={props.detail}>{data => {
       const context = () => data().context
-      const curve = createMemo(() => curveOf(context()?.series, context()?.series_step ?? 1, context()?.calls))
       const composition = createMemo(() => {
         const read = compositionOf(data(), basis())
         // A part says where its figure comes from: tool definitions of the last call, or of the session's split.
@@ -69,6 +68,7 @@ export default function Context(props: TabProps) {
         return { ts, trigger: text(row.trigger) ?? 'compaction', before: number(row.before), after: number(row.after),
           freed: number(row.freed), summary: text(checkpoint?.summary), dropped: number(checkpoint?.dropped_messages) }
       }))
+      const curve = createMemo(() => withFreed(curveOf(context()?.series, context()?.series_step ?? 1, context()?.calls), compactions()))
       const freed = () => ({ count: compactions().length || curve().drops.length,
         tokens: compactions().length ? compactions().reduce((sum, row) => sum + (row.freed ?? 0), 0)
           : curve().drops.reduce((sum, drop) => sum + drop.before - drop.after, 0) })
@@ -100,6 +100,9 @@ export default function Context(props: TabProps) {
             <p class={css.note}>{composition().at ? `${stamp(composition().at, true)}: ` : ''}{fmtNum(composition().total)} tokens
               {composition().window ? `, ${share(composition().total, composition().window)} of the window` : ''}. {toolsNote()} A part of the legend shows what it holds.</p>
             <Composition slices={composition().slices} total={composition().total} window={composition().window} picked={pickedKey()} pick={key => pick(key)} />
+            <Show when={composition().slices.some(slice => slice.scaled)}>
+              <p class={css.note} data-scaled>The conversation's parts are estimates by size, scaled to the conversation of the last request: the context also shrank between requests.</p>
+            </Show>
             <Show when={selected()}>{slice => slice().key === 'system_prompt'
               ? <PromptParts groups={promptGroups(slice().items)} total={slice().tokens} colour={slice().colour} open={openFile} />
               : <div class={css.group}><div class={css.groupHead}><h4>{slice().label}</h4>

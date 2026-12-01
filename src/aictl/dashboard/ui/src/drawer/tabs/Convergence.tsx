@@ -73,10 +73,11 @@ export default function Convergence(props: TabProps) {
           <li><span title={data().definitions[signal.id]}>{signal.label}</span>: {signal.evidence}</li>}</For></ul>
       </Show>
       <Stats items={[
-        { label: 'Requests', value: data().requests, detail: data().truncated ? 'Cut at 20,000 rows.' : undefined },
+        { label: 'Requests', value: data().requests, detail: data().truncated ? 'Not every request was read.' : 'Every request of the session' },
         { label: TOKENS_WITH_CACHE, value: data().summary.tokens },
         { label: 'Repeated calls', ...figures().repeats }, { label: 'Retries after errors', ...figures().retries },
-        { label: 'Accepted edits', value: data().summary.accepted }, { label: 'Commits', value: data().summary.commits },
+        { label: 'Accepted edits', value: data().summary.accepted }, { label: 'git commit calls', value: data().summary.commits,
+          detail: 'Shell calls that ran git commit and did not fail; the Commits tab lists the commits recorded for the session' },
         { label: 'Longest run without a change', value: data().summary.longest_dry, unit: 'requests' },
         { label: 'Requests since the last change', value: data().summary.tail_dry },
         { label: 'Compactions', value: data().summary.compactions },

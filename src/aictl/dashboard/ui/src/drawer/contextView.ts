@@ -6,7 +6,8 @@ import { number, records, text } from './shared'
 const DROP_SHARE = .6
 const DROP_TOKENS = 5_000
 
-export type Drop = { call: number; before: number; after: number }
+/** `freed`: what the compaction of this fall freed, as the tool reported it, when the falls are the compactions. */
+export type Drop = { call: number; before: number; after: number; freed?: number }
 /** A point of the curve: the highest context of calls `call` to `to` (one call when the series is not sampled). */
 export type Point = { call: number; to: number; tokens: number }
 export type Curve = { points: Point[]; peak?: Point; drops: Drop[]; calls: number }
@@ -25,8 +26,19 @@ export function curveOf(series: readonly (number | null)[] | undefined, step = 1
   return { points, peak, drops, calls: last }
 }
 
+/**
+ * One freed figure per compaction. The curve's falls are measured between requests (a sampled curve between the
+ * highest of runs of requests), the compactions as the tool reported them, before and after: a compaction said it
+ * freed 520,013 tokens while its fall on the curve read −422 k. When the falls are the compactions (as many of each),
+ * each fall is labelled with its compaction's figure, the one the lead and the Compactions list give.
+ */
+export function withFreed(curve: Curve, compactions: readonly { freed?: number | null }[]): Curve {
+  if (!compactions.length || compactions.length !== curve.drops.length) return curve
+  return { ...curve, drops: curve.drops.map((drop, index) => ({ ...drop, freed: compactions[index].freed ?? undefined })) }
+}
+
 /** A part of the last request's context: one colour each, the same in the bar and its legend. */
-export type Slice = { key: string; label: string; tokens: number; colour: string; items: Item[]; estimated: boolean }
+export type Slice = { key: string; label: string; tokens: number; colour: string; items: Item[]; estimated: boolean; scaled?: boolean }
 export type Item = { name: string; tokens: number; path?: string; estimated: boolean }
 
 // Blue is the context's size wherever it is drawn (the curve, subagents' peaks, what a compaction kept), so no part
@@ -54,7 +66,7 @@ export function compositionOf(detail: DetailAgent | undefined, basis: 'last' | '
     const key = text(part.key) ?? `part-${index}`
     const items = itemsOf(part)
     return { key, label: text(part.label) ?? key, tokens: number(part.tokens) ?? 0, colour: colourOf(key, index), items,
-      estimated: items.some(item => item.estimated) }
+      estimated: items.some(item => item.estimated), scaled: key === 'conversation' && number(part.scaled) != null }
   }).filter(slice => slice.tokens > 0)
   const rest = source?.rest && typeof source.rest === 'object' ? source.rest as Record<string, unknown> : undefined
   const restTokens = number(rest?.tokens) ?? 0

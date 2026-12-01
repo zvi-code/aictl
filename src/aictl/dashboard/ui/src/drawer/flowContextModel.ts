@@ -20,6 +20,8 @@ export type ContextFacts = {
   files: LoadedFile[]
   /** Instruction files that can affect the session, loaded or not. */
   filesInScope?: number
+  /** Of the files in scope, those the session loaded. */
+  filesInScopeLoaded: number
   servers: ServerFact[]
   tools: ToolFact[]
   /** The agent's tool count as the tool reported it at its last model call. */
@@ -188,9 +190,14 @@ export function contextFacts(detail: DetailAgent | undefined, events: readonly F
   const context = detail?.context
   const breakdown = context?.breakdown
   const reported = breakdown?.reported
+  const files = filesOf(detail)
+  // The files found in the project's folders, and how many of them the session loaded: the loaded files also hold
+  // files outside the project (the user's own), so "4 loaded of 2 in scope" compared two lists.
+  const inScope = new Set((detail?.context_files?.files ?? []).map(row => text(row.path)).filter(Boolean))
   return {
-    files: filesOf(detail),
+    files,
     filesInScope: detail?.context_files?.read ? detail.context_files.total : undefined,
+    filesInScopeLoaded: files.filter(file => inScope.has(file.path)).length,
     servers: serversOf(detail, toolList, mcp),
     tools: toolList,
     toolsAvailable: context?.available_tools ?? undefined,

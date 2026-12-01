@@ -68,7 +68,8 @@ describe('FCP-01 · the pane lists what the session loaded, with counts', () => 
   it('lists instruction files, MCP servers, tools, skills and models with their counts', () => {
     const { host, dispose } = stubParent()
     expect(names(host, 'files')).toEqual(['CLAUDE.md', 'CLAUDE.md'])
-    expect(counts(host, 'files')).toBe('2 loaded of 6 in scope')
+    // One of the two loaded files is in the project's folders; the other is the user's own.
+    expect(counts(host, 'files')).toBe("2 loaded · 1 of the 6 found in the project's folders")
     const files = Array.from(list(host, 'files').querySelectorAll('li')).map(li => li.textContent)
     expect(files).toContain('CLAUDE.mdproject900 tokens')
     expect(files).toContain('CLAUDE.mdoutside the project')
