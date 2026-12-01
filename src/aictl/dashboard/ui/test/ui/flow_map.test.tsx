@@ -150,32 +150,34 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     dispose()
   })
 
-  it('gives each column its exact value and what it counts on hover', () => {
+  it('draws cost and tokens as running totals: each column\'s hover the total so far and its own exact value', () => {
     const { host, dispose } = render(priced, commits)
     const titles = (lane: string) => all(host, `[data-usage-lane="${lane}"] [data-usage-bin] title`).map(title => title.textContent ?? '')
     const cost = titles('cost')
-    expect(cost).toHaveLength(2)
-    expect(cost[0]).toContain('Cost $0.75: the price of 2 priced requests')
+    // Every column of requests has a hover, the one with no price too: it adds nothing to the total.
+    expect(cost).toHaveLength(3)
+    expect(cost[0]).toMatch(/^Cost so far \$0\.75, by .+\nThis column: Cost \$0\.75: the price of 2 priced requests/)
     expect(cost[0]).toContain('2 requests, replies from')
     // A cost below a dollar keeps three significant digits: $0.125 is not rounded to $0.13.
-    expect(cost[1]).toContain('Cost $0.125: the price of 1 priced request\n1 request, its reply at')
-    // The request with no price is in its own column with no cost: the Cost lane draws no column for it.
-    expect(cost.some(title => title.includes('without a price'))).toBe(false)
+    expect(cost.some(title => title.includes('This column: Cost $0.125: the price of 1 priced request\n1 request, its reply at'))).toBe(true)
+    expect(cost.at(-1)).toContain('Cost so far $0.875')
     const tokensIn = titles('in')
-    expect(tokensIn[0]).toContain('Tokens in 3,130 = input 30 + cache read 3,000 + cache write 100')
+    expect(tokensIn[0]).toContain('This column: Tokens in 3,130 = input 30 + cache read 3,000 + cache write 100')
     expect(titles('out')[0]).toContain('Tokens out 12: output tokens the model wrote, tool calls included')
-    // Each lane is scaled to its own largest column, written at its end.
-    expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('max $0.75')
+    // Each lane is drawn to the scale of its own total, written at its end, as one rising area in its own colour.
+    expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('total $0.875')
+    expect(['cost', 'in', 'out'].map(lane => host.querySelectorAll(`[data-running="${lane}"]`).length)).toEqual([1, 1, 1])
+    expect(host.querySelector('[data-running="cost"]')!.getAttribute('d')).toMatch(/L1000,0 L1000,100 Z$/)
     dispose()
   })
 
   it('names each lane in the key with its total over the loaded steps', () => {
     const { host, dispose } = render(priced, commits)
     const key = all(host, '[data-usage-key] li').map(item => item.textContent?.replace(/\s+/g, ' ').trim())
-    expect(key).toEqual(['Requests of the loaded steps:', 'cost $0.88· 3 of 4 priced', 'tokens in 3.1 k', 'tokens out 14', 'commits 1· 1 outside the loaded steps'])
+    expect(key).toEqual(['Running totals of the loaded steps:', 'cost $0.88· 3 of 4 priced', 'tokens in 3.1 k', 'tokens out 14', 'commits 1· 1 outside the loaded steps'])
     expect(host.querySelector('[data-usage-total="in"]')?.getAttribute('title')).toBe(
       'Tokens in 3,138 = input 31 + cache read 3,003 + cache write 104, summed over the 4 model requests in the loaded steps, every agent\'s.')
-    expect(host.querySelector('[data-usage-total="cost"]')?.getAttribute('title')).toContain('1 requests have no price and are not counted.')
+    expect(host.querySelector('[data-usage-total="cost"]')?.getAttribute('title')).toContain('1 request has no price and is not counted.')
     dispose()
   })
 

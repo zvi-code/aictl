@@ -6,7 +6,9 @@ import { num, shortAgent, str, type Fields } from './model'
 import styles from './investigations.module.css'
 
 /** The rows behind a figure: the session's requests or tool calls of a window, an agent, a call key. */
-export type RowsQuery = { kind: 'requests' | 'calls'; since?: number; until?: number; agent?: string; tool?: string; detail?: string; failed?: boolean }
+export type RowsQuery = { kind: 'requests' | 'calls'; since?: number; until?: number; agent?: string; tool?: string; detail?: string; failed?: boolean
+  /** One kind of call, as call_category names it: spawns, edits, tests, reads, shell, ... */
+  category?: string }
 /** What the card of one figure says: the exact value, what it counts, the facts around it, the rows behind it and
  * where a click goes. */
 export type Card = {

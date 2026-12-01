@@ -62,7 +62,7 @@ export function TurnCard(props: {
       <Figure class={styles.tile} card={tile('cost_usd', 'Cost', fmtMoney(cost()),
         `Sum of cost_usd of the priced model requests of every agent, ${within()}.`,
         [['Requests behind it', `${fmtNum(num(turn().requests))} · ${fmtNum(num(turn().main_requests))} of the main agent`],
-          ['Cost of its subagents', fmtMoney(num(turn().sub_cost_usd))],
+          ['Cost of every subagent’s requests in the turn', fmtMoney(num(turn().sub_cost_usd))],
           ['Share of the session', props.total ? `${fmtPct(100 * (cost() ?? 0) / props.total)} of ${fmtMoney(props.total)}` : 'not recorded']],
         { kind: 'requests', ...window() })}>
         <b>{fmtUsd(cost())}</b><span>cost{props.total ? ` · ${fmtPct(100 * (cost() ?? 0) / props.total)} of the session` : ''}</span>
@@ -85,8 +85,9 @@ export function TurnCard(props: {
         <b>{fmtNum(num(turn().calls))}</b><span>tool calls · {fmtNum(num(turn().failures))} failed</span>
       </Figure>
       <Figure class={styles.tile} card={tile('spawns', 'Subagents started', fmtNum(num(turn().spawns)),
-        `Subagents started ${within()}.`, [['Their cost', fmtMoney(num(turn().sub_cost_usd))], ['Spawn calls', fmtNum(num(turn().spawn_calls))]],
-        { kind: 'calls', ...window(), agent: 'main', tool: 'Agent', detail: '' })}>
+        `Subagents started ${within()}.`, [['Cost of every subagent’s requests in the turn', fmtMoney(num(turn().sub_cost_usd))],
+          ['Spawn calls', fmtNum(num(turn().spawn_calls))]],
+        { kind: 'calls', ...window(), agent: 'main', category: 'spawns' })}>
         <b>{fmtNum(num(turn().spawns))}</b><span>subagents started</span>
       </Figure>
       <Figure class={styles.tile} card={tile('writes', 'File writes', fmtNum(num(turn().writes)),

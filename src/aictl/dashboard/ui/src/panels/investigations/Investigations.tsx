@@ -58,7 +58,7 @@ export default function Investigations(props: { ctx: PanelContext; search: strin
   })
   const rowsPath = (query: RowsQuery, after?: string) => path(ctx, ROWS_ROUTE, {
     session_id: session(), kind: query.kind, since: query.since, until: query.until, agent: query.agent, tool: query.tool,
-    detail: query.detail, failed: query.failed ? 1 : undefined, after, limit: 3,
+    detail: query.detail, category: query.category, failed: query.failed ? 1 : undefined, after, limit: 3,
   })
   return <div class={styles.screen}>
     <nav class={styles.crumbs} aria-label="Breadcrumb">

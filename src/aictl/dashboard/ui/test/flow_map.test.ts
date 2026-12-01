@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import { WORK_ORDER } from '../src/drawer/chartModel'
-import { tickRoom } from '../src/drawer/FlowMap'
+import { runningPath, tickRoom } from '../src/drawer/FlowMap'
 import { LANE_ORDER } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
 import { GAP_S, stepsOf } from '../src/drawer/flowSteps'
@@ -232,5 +232,13 @@ describe('DRW-FL-25 · The session map: cost, tokens in and out, and commits on 
     const joined = commitMarks(commitsOf([{ sha: 'a1', ts: 1013 }, { sha: 'b2', ts: 1014 }]), list, axis, 0.05).marks
     expect(joined.map(mark => mark.commits.length)).toEqual([2])
     expect(commitMarks(commits, [], axisOf([])).marks).toEqual([])
+  })
+})
+
+describe('the running total of a usage lane', () => {
+  it('steps up at each column and holds to the end of the axis, its top the total', () => {
+    const bins = [{ x: 0.1, w: 0.1 }, { x: 0.5, w: 0.1 }] as unknown as Parameters<typeof runningPath>[0]
+    expect(runningPath(bins, [1, 4], 4)).toBe('M100,100 L100,100 L200,75 L500,75 L600,0 L1000,0 L1000,100 Z')
+    expect(runningPath([], [], 0)).toBe('')
   })
 })
