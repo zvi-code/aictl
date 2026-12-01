@@ -46,11 +46,19 @@ def _seed(store) -> None:
     seed("session_commits", session_id=SID, sha="abc1234", ts=start + 45, subject="one commit", basis="output")
 
 
-def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_and_files(kusto_store):
+def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_and_files(kusto_store, monkeypatch):
+    # The written rows are inlined into the recorded queries: the id, the clock and the durations are fixed, so the
+    # queries are the same at every run.
+    import uuid
+
+    monkeypatch.setattr(engine.uuid, "uuid4", lambda: uuid.UUID(int=7))
+    monkeypatch.setattr(engine.time, "monotonic", lambda: 0.0)
+    clock = iter(range(1, 10_000))
+    now = lambda: float(NOW + next(clock))  # noqa: E731
     _seed(kusto_store)
     history = HistoryScope.local(kusto_store)
     writer = FixtureWriter(kusto_store.facts)
-    result = engine.run(history, writer, SID, keep_text=True)
+    result = engine.run(history, writer, SID, keep_text=True, now=now)
     sections = {section["section"]: section for section in result["sections"]}
     assert result["status"] == "done", {name: s.get("error") for name, s in sections.items() if s.get("error")}
     assert result["sections_computed"] == len(engine.ANALYZERS)
@@ -72,5 +80,5 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     # Read back through the route, as the dashboard does: the stored report, every section reused on a re-run.
     status, body = routes.read(history, {"session_id": SID}.get)
     assert status == 200 and body["investigation"]["covered_requests"] == 3
-    again = engine.run(history, writer, SID, keep_text=True)
+    again = engine.run(history, writer, SID, keep_text=True, now=now)
     assert (again["run"], again["sections_reused"]) == (2, len(engine.ANALYZERS))

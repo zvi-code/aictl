@@ -197,11 +197,15 @@ if not REAL_HOME_ALLOWED:
         "GEMINI_TELEMETRY_USE_COLLECTOR",
     ):
         os.environ.pop(_variable, None)
-    # The test home hides config.toml but not a Kusto target inherited from the shell.
-    if os.environ.get("AICTL_PARITY_DB") != "aictl_perf_test":
-        for _variable in tuple(os.environ):
-            if _variable.startswith("AICTL_KUSTO_"):
-                os.environ.pop(_variable)
+    # The test home hides config.toml but not a Kusto target inherited from the shell. A recording run
+    # (AICTL_PARITY_DB=aictl_perf_test) needs the cluster: it goes to the recorder alone, under a name no aictl
+    # code reads (kusto_replay.CLUSTER). Left in AICTL_KUSTO_*, every test that starts a daemon, an audit or a
+    # store "without one configured" reached the real cluster in a recording run and failed there.
+    if os.environ.get("AICTL_PARITY_DB") == "aictl_perf_test" and os.environ.get("AICTL_KUSTO_CLUSTER"):
+        os.environ["AICTL_TEST_RECORD_CLUSTER"] = os.environ["AICTL_KUSTO_CLUSTER"]
+    for _variable in tuple(os.environ):
+        if _variable.startswith("AICTL_KUSTO_"):
+            os.environ.pop(_variable)
     # Temp-repo commits in tests have no global git identity under this HOME.
     for _role in ("AUTHOR", "COMMITTER"):
         os.environ.setdefault(f"GIT_{_role}_NAME", "aictl tests")

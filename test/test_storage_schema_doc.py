@@ -226,7 +226,8 @@ def _record_created_schema() -> None:
 
     database = os.environ["AICTL_PARITY_DB"]
     assert database == "aictl_perf_test", "record against the scratch database only"
-    client = KustoClientFactory.client(KustoSettings(os.environ["AICTL_KUSTO_CLUSTER"], database))
+    # conftest hands a recording run's cluster to the recorder alone (AICTL_TEST_RECORD_CLUSTER).
+    client = KustoClientFactory.client(KustoSettings(os.environ["AICTL_TEST_RECORD_CLUSTER"], database))
     command = management(client, database)
     key = N.node_key(_SCHEMA_NODE)
     names = sorted(name for name in LOGICAL if name not in N.SHARED_TABLES)

@@ -26,7 +26,9 @@ from aictl.stores.kusto.tables import TABLES
 from aictl.stores.kusto.writer import stored_value
 
 DATABASE = "aictl_perf_test"
-CLUSTER = os.environ.get("AICTL_KUSTO_CLUSTER", "https://example.swedencentral.dev.kusto.windows.net")
+# The cluster a recording run records from (conftest moves AICTL_KUSTO_CLUSTER here, out of the code's reach).
+CLUSTER = os.environ.get("AICTL_TEST_RECORD_CLUSTER") or os.environ.get(
+    "AICTL_KUSTO_CLUSTER", "https://example.swedencentral.dev.kusto.windows.net")
 RECORDINGS = Path(__file__).parent / "recordings" / "kusto"
 EPOCH = "2026-01-01"
 LOCAL_NODE = "test-node"
