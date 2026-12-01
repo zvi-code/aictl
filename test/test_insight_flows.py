@@ -267,7 +267,20 @@ def test_skills_shape_applies_the_evidence_rule():
     assert [item["name"] for item in body["skills"]] == ["big", "cheap"] and body["summary"]["small_skills"] == 1
     assert body["summary"]["top"]["name"] == "big" and body["summary"]["top"]["cost_share"] == pytest.approx(0.325)
     assert [item["project"] for item in body["projects"]] == ["alpha"] and body["summary"]["small_projects"] == ["beta"]
-    assert body["summary"]["unused_tokens"] is None and body["summary"]["listing_tools"] == ["claude-code"]
+    # No listing row: no tool is named as reporting listings.
+    assert body["summary"]["unused_tokens"] is None and body["summary"]["listing_tools"] == []
+
+
+def test_the_tools_that_report_listings_are_the_tools_with_listing_rows():
+    """The note under Skills and MCP servers names the tools whose listings are drawn. It once named Claude Code only,
+    a fixed list, while Copilot CLI listings were drawn beside it."""
+    skills = insights_flows.skills([
+        {"row_type": "listing", "tool": "copilot-cli", "listed": 3, "unused": 1, "sessions": 2, "list_tokens": 90, "unused_tokens": 30},
+        {"row_type": "listing", "tool": "claude-code", "listed": 2, "unused": 0, "sessions": 1, "list_tokens": 40, "unused_tokens": 0}])
+    assert skills["summary"]["listing_tools"] == ["claude-code", "copilot-cli"]
+    mcp = insights_flows.mcp([{"row_type": "listed", "server": "docs", "tool": "copilot-cli", "sessions": 2, "called_sessions": 0,
+                               "list_tokens": 100, "unused_tokens": 100, "listed_tools": 2}])
+    assert mcp["summary"]["listing_tools"] == ["copilot-cli"]
 
 
 # ─── MCP servers ───────────────────────────────────────────────────────────────

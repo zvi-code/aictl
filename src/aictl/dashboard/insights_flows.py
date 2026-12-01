@@ -223,8 +223,12 @@ def _split_flows(rows: list[dict], order: list[dict], endings: dict, paths: list
 MIN_SKILL_USES = 5
 MIN_SKILL_SESSIONS = 3
 MIN_PROJECT_USES = 5
-# The tools that record which skills are listed to the model (session_context_items of kind skills).
-LISTING_TOOLS = ("claude-code",)
+
+
+def _listing_tools(listings: list[dict]) -> list[str]:
+    """The coding tools that reported a listing to the model in the period: those with a listing row in the answer.
+    Which tools record listings changes with the tools' versions, so it is read from the rows, never fixed here."""
+    return sorted({str(item["tool"]) for item in listings if item.get("tool")})
 
 
 def _names(value: Any) -> list[str]:
@@ -280,7 +284,7 @@ def skills(rows: list[dict], order: list[dict] | None = None) -> dict:
         "uses": sum(tool["uses"] for tool in tools), "skills": len(found) + len(small),
         "sessions": sum(tool["sessions"] for tool in tools), "cost_usd": total_cost,
         "top": found[0] if found and found[0]["cost_usd"] is not None else None,
-        "use_tools": [tool["tool"] for tool in tools], "listing_tools": list(LISTING_TOOLS),
+        "use_tools": [tool["tool"] for tool in tools], "listing_tools": _listing_tools(listings),
         "listed": sum(item["listed"] for item in listings), "unused": sum(item["unused"] for item in listings),
         "unused_tokens": sum(item["unused_tokens"] for item in listings) if listings else None,
         "listed_sessions": max((item["sessions"] for item in listings), default=0),
@@ -376,7 +380,7 @@ def mcp(rows: list[dict], order: list[dict] | None = None) -> dict:
         "output_bytes": sum(_n(item["output_bytes"]) for item in every) if every else None,
         "carried_bytes": sum(carried) if carried else None,
         "failures": sum(item["failures"] for item in every), "servers": len(every),
-        "top": servers[0] if servers else None, "listing_tools": list(LISTING_TOOLS),
+        "top": servers[0] if servers else None, "listing_tools": _listing_tools(listed),
         "listed_servers": len(listed), "never_called": sum(1 for item in listed if not item["called_sessions"]),
         "unused_tokens": sum(item["unused_tokens"] for item in listed) if listed else None,
         "small_servers": len(small), "small_projects": sorted(item["project"] for item in small_projects),
