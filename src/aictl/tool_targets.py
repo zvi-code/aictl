@@ -211,7 +211,8 @@ def describe_call(name: str | None, args: Any, *, keep_text: bool, server_hint: 
     args = args if isinstance(args, dict) else {}
     out: dict[str, Any] = {"target_kind": OTHER, "target": "", "target_chars": None, "target_truncated": None,
                            "command_name": "", "url_host": "", "search_path": "", "arg_names": "",
-                           "read_offset": None, "read_limit": None, "agent_label": ""}
+                           "read_offset": None, "read_limit": None, "agent_label": "", "command_sub": "",
+                           "command_chain": ""}
 
     def text(value: str) -> None:
         out["target"], out["target_chars"], out["target_truncated"] = bounded(value)
@@ -231,7 +232,8 @@ def describe_call(name: str | None, args: Any, *, keep_text: bool, server_hint: 
         return out
     command = _first_string(args, _COMMAND_KEYS)
     if command:
-        out.update(target_kind=COMMAND, command_name=program_name(command))
+        main, subcommand, chain = command_detail(command)
+        out.update(target_kind=COMMAND, command_name=main, command_sub=subcommand, command_chain=chain)
         if keep_text:
             text(command)
         else:
@@ -288,7 +290,8 @@ def _mcp_deeper(args: dict) -> dict[str, str]:
     on (``owner/repo``) or the action it was asked for (``screenshot``), the last two in ``target``."""
     command = _first_string(args, _COMMAND_KEYS)
     if command:
-        return {"command_name": program_name(command)}
+        main, subcommand, chain = command_detail(command)
+        return {"command_name": main, "command_sub": subcommand, "command_chain": chain}
     url = _first_string(args, _URL_KEYS)
     if url.startswith(("http://", "https://")):
         host = url_host(url)
@@ -325,7 +328,7 @@ PROGRAM, AGENT_TYPE, SKILL_NAME, HOST, MCP = "program", "agent", "skill", "host"
 
 def call_detail(tool_name: str | None, *, target_kind: str | None = "", target: str | None = "",
                 command_name: str | None = "", url_host: str | None = "", mcp_server: str | None = "",
-                mcp_tool: str | None = "") -> tuple[str, str]:
+                mcp_tool: str | None = "", command_sub: str | None = "") -> tuple[str, str]:
     """(kind, detail) of a stored call; ("", "") for a tool with no step below its name.
 
     A call of a kind with an empty detail (a shell call whose command was not recorded) keeps its kind, so it reads
@@ -336,13 +339,15 @@ def call_detail(tool_name: str | None, *, target_kind: str | None = "", target: 
     lower = name.lower()
     if mcp_server or is_mcp_name(name):
         deeper = "" if not target or target == mcp_tool or name.endswith(("__" + target, "/" + target)) else target
-        return MCP, command_name or url_host or deeper
+        program = f"{command_name} › {command_sub}" if command_name and command_sub else command_name
+        return MCP, program or url_host or deeper
     if kind == AGENT or lower in AGENT_TOOLS:
         return AGENT_TYPE, target
     if kind == SKILL or lower in SKILL_TOOLS:
         return SKILL_NAME, target
     if kind == COMMAND or lower in SHELL_TOOLS:
-        return PROGRAM, command_name or ""
+        # One step further where the program has a subcommand: "git › commit".
+        return PROGRAM, f"{command_name} › {command_sub}" if command_name and command_sub else command_name or ""
     if kind == URL or url_host:
         return HOST, url_host or ""
     return "", ""

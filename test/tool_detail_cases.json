@@ -131,6 +131,44 @@
     },
     {
       "row": {
+        "tool_name": "Bash",
+        "target_kind": "command",
+        "target": "git",
+        "command_name": "git",
+        "command_sub": "commit"
+      },
+      "kind": "program",
+      "detail": "git › commit",
+      "label": "Bash › git › commit"
+    },
+    {
+      "row": {
+        "tool_name": "powershell",
+        "target_kind": "command",
+        "target": "az",
+        "command_name": "az",
+        "command_sub": "account show"
+      },
+      "kind": "program",
+      "detail": "az › account show",
+      "label": "powershell › az › account show"
+    },
+    {
+      "row": {
+        "tool_name": "mcp__terminal__run_in_terminal",
+        "target_kind": "other",
+        "target": "run_in_terminal",
+        "command_name": "npm",
+        "command_sub": "run build",
+        "mcp_server": "terminal",
+        "mcp_tool": "run_in_terminal"
+      },
+      "kind": "mcp",
+      "detail": "npm › run build",
+      "label": "terminal › run_in_terminal › npm › run build"
+    },
+    {
+      "row": {
         "tool_name": "powershell",
         "target_kind": "command",
         "target": "dotnet",

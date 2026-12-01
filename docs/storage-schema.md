@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 10. The definitions live in the code:
+data layout 11. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 10`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 11`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
@@ -34,6 +34,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 8 | no | | `session_totals`: each node keeps the totals of its sessions per hour, agent, model and fact, with a current view `session_totals_current`, so views read them instead of reducing every row (stores/kusto/session_totals.py). Views compute live the hours of a node that keeps no totals, so a node of layout 7 needs no reset. |
 | 9 | no | | `tool_config` and `environment_vars`: each node publishes its tools' settings when they change (`settings_publication.py`), every row of one publication at its `ts`; the Settings screen of another node and of All nodes reads each node's newest publication. `tool_config` gains `section` (part of the key), `seq`, `scope` and `detail`, `environment_vars` `seq` and `detail`. No aictl wrote these tables before, so no stored row changes meaning. |
 | 10 | no | | `session_prompts.text_bytes`: the UTF-8 size of the whole prompt as the tool gave it, set at ingest whether or not its text is kept; the stored `text` is cut at 8,000 characters. Rows written before have none, and views estimate them from the stored text (`prompt_sizes` in stores/kusto/view_functions.py). The readers of every kind of file that writes prompts read their files again once, which stores the size on the same keys. |
+| 11 | no | | `tool_invocations.command_sub` and `command_chain`: the subcommand of a command's main program (`git commit` gives `commit`) and every program the command line runs with its subcommand, joined by `\|`, identifiers only (`program_chain` in dashboard/shell_program.py). `command_name` of a chain is its first program that is not a helper (cat, echo, sleep, grep...). Rows written before have neither; the readers of every kind of file that writes tool calls read their files again once. |
 
 ### The `schema_version` registry
 
@@ -1356,6 +1357,8 @@ One row per tool call, without its text.
 | `read_offset` | long | Start of a ranged read |
 | `read_limit` | long | Length of a ranged read |
 | `agent_label` | string | The caller's short description of a subagent call |
+| `command_sub` | string | The subcommand of the main program (`commit` of git, `pr create` of gh, `account show` of az, `run build` of npm, make's target); empty for a program with none (layout 11) |
+| `command_chain` | string | Every program the command line runs and its subcommand, in order, joined by `\|` (`git commit\|npm test`), at most 8; identifiers only, kept when text is not (layout 11) |
 | `error_summary` | string | A failed call's error message, redacted, short; only while text is kept |
 | `interrupted` | bool | Claude Code `toolUseResult.interrupted` |
 | `turn_index` | long | The user turn of the session (1 = the first); null when unknown |

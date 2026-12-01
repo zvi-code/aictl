@@ -57,7 +57,7 @@ let all_calls = materialize(tool_invocations_secs
         and (everything or session_id in (active) or coalesce(column_ifexists('_deleted', false), false))
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
     | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, tool_name, is_error, exit_code,
-              source, confirm, target_kind, target, command_name, url_host, mcp_server, mcp_tool
+              source, confirm, target_kind, target, command_name, url_host, mcp_server, mcp_tool, command_sub
     | where not(coalesce(deleted, false)) and ts >= since and ts < until and not(tool_name startswith_cs 'permission:')
     | invoke call_detail()
     | extend failed=coalesce(is_error, 0) == 1 or coalesce(exit_code, 0) != 0

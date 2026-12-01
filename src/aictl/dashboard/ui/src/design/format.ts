@@ -190,16 +190,19 @@ const MCP_NAME = /^mcp(__|_|\.|:)|^[\w.-]+\/[\w.-]+$/
 export type DetailKind = '' | 'program' | 'agent' | 'skill' | 'host' | 'mcp'
 export interface StoredCall {
   tool_name: string; target_kind?: string; target?: string; command_name?: string; url_host?: string; mcp_server?: string; mcp_tool?: string
+  command_sub?: string
 }
 export function callDetail(row: StoredCall): { kind: DetailKind; detail: string } {
   const name = row.tool_name || '', lower = name.toLowerCase(), kind = row.target_kind ?? '', target = row.target ?? ''
+  // One step further where the program has a subcommand: "git › commit".
+  const program = row.command_name && row.command_sub ? `${row.command_name} › ${row.command_sub}` : row.command_name ?? ''
   if (row.mcp_server || MCP_NAME.test(name)) {
     const deeper = !target || target === row.mcp_tool || name.endsWith('__' + target) || name.endsWith('/' + target) ? '' : target
-    return { kind: 'mcp', detail: row.command_name || row.url_host || deeper }
+    return { kind: 'mcp', detail: program || row.url_host || deeper }
   }
   if (kind === 'agent' || AGENT_TOOLS.has(lower)) return { kind: 'agent', detail: target }
   if (kind === 'skill' || SKILL_TOOLS.has(lower)) return { kind: 'skill', detail: target }
-  if (kind === 'command' || isShellTool(name)) return { kind: 'program', detail: row.command_name ?? '' }
+  if (kind === 'command' || isShellTool(name)) return { kind: 'program', detail: program }
   if (kind === 'url' || row.url_host) return { kind: 'host', detail: row.url_host ?? '' }
   return { kind: '', detail: '' }
 }

@@ -389,6 +389,8 @@ _DEFINED = (
                 ("read_offset", "long"),
                 ("read_limit", "long"),
                 ("agent_label", "string"),
+                ("command_sub", "string"),
+                ("command_chain", "string"),
                 ("error_summary", "string"),
                 ("interrupted", "bool"),
                 ("turn_index", "long"),

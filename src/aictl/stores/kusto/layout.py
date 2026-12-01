@@ -28,12 +28,12 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 10
+LAYOUT_VERSION = 11
 COMPATIBLE_SINCE = 7
 # The layout that gave each node its own tables. The database record carries it.
 NODE_TABLES_SINCE = 3
 # sha256 of the table definitions, see fingerprint(). A guard test compares it.
-FINGERPRINT = "bd4829d3dab73b895943316629509159a890009d36eccc4829e26d88f1536c72"
+FINGERPRINT = "bdf407a4d9ff2a5b59f3fde4f9193e8b550ce8f04bbcc1518b917346bf7fd2c9"
 
 
 @dataclass(frozen=True)
@@ -153,6 +153,15 @@ CHANGES: tuple[Change, ...] = (
         "its text is kept; the stored text is cut at 8,000 characters. Rows written before have none, and views estimate "
         "them from the stored text (view_functions.prompt_sizes); the readers of every kind that writes prompts read "
         "their files again once, which stores the size on the same keys.",
+        breaks=False,
+    ),
+    Change(
+        11,
+        "tool_invocations.command_sub and command_chain: the subcommand of a command's main program (git commit -> "
+        "commit) and every program the command line runs with its subcommand, joined by |, identifiers only "
+        "(shell_program.program_chain). Rows written before have none, and command_name of a chain may name a later "
+        "program than before (its first that is not a helper); the readers of every kind that writes tool calls read "
+        "their files again once.",
         breaks=False,
     ),
 )

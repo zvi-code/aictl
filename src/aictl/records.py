@@ -387,6 +387,8 @@ class ToolInvocationRow:
     read_offset: int | None = None
     read_limit: int | None = None
     agent_label: str = ""  # the caller's short description of a subagent call
+    command_sub: str = ""  # the subcommand of the main program (git commit -> "commit")
+    command_chain: str = ""  # every program of the command and its subcommand, "git commit|npm test"
     error_summary: str = ""  # a failed call's error message, redacted and short (text: only while text is kept)
     interrupted: bool | None = None
     turn_index: int | None = None

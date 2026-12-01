@@ -20,7 +20,8 @@ from .tool_targets import describe_call, split_mcp
 _OWN_RECORD = frozenset({"transcript", COPILOT_STORE_SOURCE})
 # The fields of a ToolInvocationRow that say what the call acted on (``target_id`` is column ``target``).
 _TARGET_FIELDS = ("target_kind", "target_id", "target_chars", "target_truncated", "command_name", "url_host",
-                  "search_path", "arg_names", "read_offset", "read_limit", "agent_label")
+                  "search_path", "arg_names", "read_offset", "read_limit", "agent_label",
+                  "command_sub", "command_chain")
 
 if TYPE_CHECKING:
     from .records import ToolInvocationRow
