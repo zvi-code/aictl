@@ -100,3 +100,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Another scope has no settings: why, and the way to this node's. */
+.scopeNotice { display: grid; justify-items: start; gap: var(--space-3); }
+.scopeLink { composes: button small focus from "../ui/control.module.css"; }
