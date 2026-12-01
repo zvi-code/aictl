@@ -1,5 +1,5 @@
 import type { Answers, SavedAnswer } from './bundle'
-import { derive } from './derive'
+import { derive, olderWindow } from './derive'
 import { answerKey, looseKey, urlOf } from './urlKey'
 
 export const NOT_SAVED = 'This view was not saved in the offline copy.'
@@ -33,8 +33,9 @@ export function offlineFetch(answers: Answers): typeof fetch {
     if (method !== 'GET' && method !== 'HEAD') return refusal(405, READ_ONLY)
     const key = answerKey(url)
     // A read the copy saved, else one it answers from the session's whole data (derive.ts), else the same read of
-    // another clock window.
-    const answer = answers[key] ?? derived(key) ?? loose.get(looseKey(url))
+    // another clock window. An older window of the flow is always made from the whole flow: a window saved under
+    // another flow_epoch than the head the copy shows would place its rows at other positions.
+    const answer = (olderWindow(key) ? derived(key) : undefined) ?? answers[key] ?? derived(key) ?? loose.get(looseKey(url))
     return answer ? reply(answer.status, answer.type, answer.body) : refusal(404, NOT_SAVED)
   }
 }

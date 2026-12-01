@@ -124,6 +124,9 @@ const TEXT = ['message', 'preview', 'prompt', 'response', 'response_preview', 't
 const FILTERS = ['q', 'category', 'tool_name', 'flow_agent', 'failed', 'skill_name', 'skill_phase']
 const WINDOW = ['since', 'until']
 const PAGING = ['limit', 'offset', 'load', 'at']
+/** The events of a flow read without a limit, and the most one read gives (FLOW_DEFAULT_EVENTS, MAX_FLOW_EVENTS). */
+const FLOW_DEFAULT = 500
+const FLOW_MAX = 10000
 const LIFECYCLE = new Set(['session_start', 'session_end', 'session_resumed', 'session_shutdown'])
 
 type Flow = { turns: FlowEvent[]; summary?: Row; scope?: Row } & Row
@@ -199,7 +202,8 @@ const without = (params: URLSearchParams, names: readonly string[]) => {
 }
 
 const wholeOnce = new WeakMap<Answers, Map<string, ReturnType<typeof readWhole>>>()
-/** Every event of the saved reads of one flow request (its windows, oldest first), each once, and its newest head. */
+/** Every event of the saved reads of one flow request, in the server's order, each once, with its position, and the
+ * request's head. */
 export function wholeFlow(answers: Answers, base: string) {
   let kept = wholeOnce.get(answers)
   if (!kept) wholeOnce.set(answers, kept = new Map())
@@ -207,28 +211,69 @@ export function wholeFlow(answers: Answers, base: string) {
   return kept.get(base)
 }
 
+/** Where a window of the flow starts among the server's positions (flowPages' windowStart). */
+const startOf = (flow: Flow) => Number(flow.summary?.offset ?? flow.summary?.omitted_events ?? 0)
+
+/**
+ * The flow as the Flow tab assembles it from its windows (flowPages): each window placed at the server's positions,
+ * only windows of the head's flow_epoch (another epoch counts positions from another start, so its rows would land on
+ * the wrong positions and show twice or not at all), a position read twice kept once with the head's row, then each
+ * event once by eventIdentity, at its first position, with the newest row read for it.
+ */
 function readWhole(answers: Answers, base: string) {
   const windows = saved(answers, '/api/board/agent/flow')
     .filter(item => without(item.params, PAGING) === base && Array.isArray(item.body.turns))
-    .map(item => ({ ...item, flow: item.body as Flow }))
+    .map(item => ({ ...item, flow: item.body as Flow, head: !item.params.has('offset') && !item.params.has('at') }))
   if (!windows.length) return
-  const head = windows.find(item => !item.params.has('offset') && !item.params.has('at'))?.flow ?? windows[0].flow
-  const offsetOf = (flow: Flow) => Number(flow.summary?.offset ?? 0)
-  const seen = new Set<string>()
-  const events: Event[] = []
-  for (const { flow } of [...windows].sort((a, b) => offsetOf(a.flow) - offsetOf(b.flow))) {
-    for (const event of flow.turns as Event[]) {
-      const identity = eventIdentity(event)
-      if (seen.has(identity)) continue
-      seen.add(identity)
-      events.push(event)
-    }
+  const head = windows.find(item => item.head)?.flow ?? windows[0].flow
+  const epoch = String(head.summary?.flow_epoch ?? '')
+  const placed = new Map<number, Event>()
+  // The head is placed last: its rows are the ones the tab shows over an older window's (flowPages' events).
+  for (const { flow } of windows.filter(item => String(item.flow.summary?.flow_epoch ?? '') === epoch)
+    .sort((a, b) => Number(a.flow === head) - Number(b.flow === head) || startOf(a.flow) - startOf(b.flow))) {
+    const start = startOf(flow)
+    const rows = flow.turns as Event[]
+    rows.forEach((event, index) => placed.set(start + index, event))
   }
-  return { head, events }
+  const byIdentity = new Map<string, { event: Event; position: number }>()
+  for (const position of [...placed.keys()].sort((a, b) => a - b)) {
+    const event = placed.get(position)!
+    const identity = eventIdentity(event)
+    const known = byIdentity.get(identity)
+    byIdentity.set(identity, { event, position: known?.position ?? position })
+  }
+  const kept = [...byIdentity.values()]
+  return { head, events: kept.map(item => item.event), positions: kept.map(item => item.position),
+    first: kept.length ? kept[0].position : startOf(head) }
 }
 
-/** /api/board/agent/flow with a filter, a window or a position the copy did not save: the matching events of the whole
- * flow the copy holds, in one window that starts at the first of them, with the flow's summary. */
+/** A window of the unfiltered flow by the server's positions, as the route gives it (flow_projection): `offset` and
+ * `limit` choose it, without an offset the newest `limit` events; `at` states the position of its event. The copy
+ * holds every older event it read, so nothing older is offered. */
+function flowWindow(params: URLSearchParams, whole: NonNullable<ReturnType<typeof readWhole>>): SavedAnswer {
+  const { events, positions, first, head } = whole
+  const limit = Math.max(1, Math.min(Number(params.get('limit') || FLOW_DEFAULT), FLOW_MAX))
+  const end = positions.length ? positions.at(-1)! + 1 : first
+  const from = params.has('offset') ? Math.max(first, Math.min(Number(params.get('offset')), end)) : Math.max(first, end - limit)
+  const shown: Event[] = []
+  positions.forEach((position, index) => { if (position >= from && position < from + limit) shown.push(events[index]) })
+  const at = params.has('at') ? Number(params.get('at')) : undefined
+  let atOffset: number | null | undefined
+  if (at !== undefined) {
+    const call = events.findIndex(event => event.type === 'api_call' && Math.abs(event.ts - at) < 1e-3)
+    const after = events.findIndex(event => event.ts >= at)
+    const index = call >= 0 ? call : after >= 0 ? after : events.length - 1
+    atOffset = index >= 0 ? positions[index] : null
+  }
+  const summary = { ...head.summary, offset: from, first_offset: first, matched_events: end, shown_events: shown.length,
+    omitted_events: from - first, older_events: false, complete: true,
+    ...(at !== undefined ? { at_offset: atOffset ?? null } : {}) }
+  return json({ ...head, turns: shown, summary })
+}
+
+/** /api/board/agent/flow the copy did not save: a window of the whole flow by position, or with a filter or a clock
+ * window, the matching events of the whole flow the copy holds, in one window that starts at the first of them, with
+ * the flow's summary. */
 export function deriveFlow(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
   const skills = params.get('category') === 'skills' || params.has('skill_name') || params.has('skill_phase')
   // The skills filters read the session's skill evidence: the saved read of category=skills holds all of it.
@@ -237,6 +282,8 @@ export function deriveFlow(params: URLSearchParams, answers: Answers): SavedAnsw
   baseParams.sort()
   const whole = wholeFlow(answers, baseParams.toString())
   if (!whole) return
+  // Unfiltered, a read gives the very window the server gives: the tab fits it among the windows it has by position.
+  if (![...FILTERS, ...WINDOW].some(name => params.has(name))) return flowWindow(params, whole)
   const since = params.has('since') ? Number(params.get('since')) : -Infinity
   const until = params.has('until') ? Number(params.get('until')) : Infinity
   const inWindow = whole.events.filter(event => event.ts >= since && event.ts < until)
@@ -256,6 +303,14 @@ export function deriveFlow(params: URLSearchParams, answers: Answers): SavedAnsw
     omitted_events: 0, older_events: false, complete: true, turn_marks: turnMarks(visible),
     ...(at !== undefined ? { at_offset: atOffset ?? null } : {}) }
   return json({ ...whole.head, turns: visible, summary, scope: skills ? whole.head.scope : scope })
+}
+
+/** Whether *url* reads an older window of the unfiltered flow by position: the copy makes it from the whole flow of
+ * the head's flow_epoch, even when it saved a read of its own (that read may be of another epoch). */
+export function olderWindow(url: string) {
+  const parsedUrl = new URL(url, BASE)
+  return parsedUrl.pathname === '/api/board/agent/flow' && parsedUrl.searchParams.has('offset')
+    && ![...FILTERS, ...WINDOW].some(name => parsedUrl.searchParams.has(name))
 }
 
 /** The derived answer of *url*, when the copy holds what it is made from. */

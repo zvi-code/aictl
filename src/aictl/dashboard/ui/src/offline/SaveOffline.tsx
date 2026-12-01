@@ -50,7 +50,8 @@ export function SaveOfflineDialog() {
       <p class={styles.lead}>The file holds what this session window shows: every tab, each read to its end, and the
         session's investigation report when it has one. Prompt and response text is in it when the node keeps text.
         Anyone who has the file can read it.</p>
-      <p class={styles.note}>Each tab opens in turn while it is read, then what each step opens; a long session takes a few minutes.</p>
+      <p class={styles.note}>Most tabs are read without opening them, six reads at a time; the rest open in turn. Then what
+        each step, failure and prompt opens is read. A long session takes a few minutes.</p>
     </Show>
     <Show when={reading()}>{job => <div data-save-progress>
       <progress class={styles.progress} max={job().of} value={job().step} />
@@ -61,7 +62,7 @@ export function SaveOfflineDialog() {
     <Show when={writing()}>{job => <p class={styles.figures}>Writing the file from {fmtBytes(job().size)} of answers · {elapsed(job().started)}</p>}</Show>
     <Show when={done()}>{job => <div data-save-done>
       <p class={styles.lead}>Saved <span class={styles.file}>{job().file}</span>: {fmtBytes(job().size)} in {fmtDur(job().seconds)}.</p>
-      <Show when={job().incomplete.length}><p class={styles.problem}>Still reading when the time ran out: {job().incomplete.join(', ')}.</p></Show>
+      <Show when={job().incomplete.length}><p class={styles.problem}>Not read to its end: {job().incomplete.join(', ')}.</p></Show>
       <Show when={job().failed}><p class={styles.problem}>{fmtNum(job().failed)} {job().failed === 1 ? 'read' : 'reads'} failed; the copy shows their error.</p></Show>
     </div>}</Show>
     <Show when={failed()}>{job => <p class={styles.problem} role="alert">Could not save the copy: {job().message}</p>}</Show>

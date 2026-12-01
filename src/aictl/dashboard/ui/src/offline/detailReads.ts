@@ -3,7 +3,7 @@ import { withProjects } from '../data/filters'
 import { contextFacts, type McpRead } from '../drawer/flowContextModel'
 import { callGroup, skillOfCall, toolKey } from '../drawer/flowSteps'
 import { absentSide, memoryDiffPath } from '../drawer/MemoryViews'
-import { filePath, skillPath, toolPath } from '../drawer/OtherDetail'
+import { errorPath, filePath, promptPath, skillPath, toolPath } from '../drawer/OtherDetail'
 import { fileDetail, path } from '../drawer/shared'
 import { windowQuery } from '../panels/overview/b/patternsModel'
 import type { Detail, PanelContext } from '../panels/types'
@@ -103,5 +103,17 @@ export function detailReads(source: DetailSource, answers: Answers): string[] {
   for (const { body } of saved(answers, '/api/board/agent/checkpoint/files')) {
     for (const row of (body as DetailCheckpointFiles).files ?? []) if (row.blob_hash) add(memoryDiffPath(ctx, row.blob_hash, ''))
   }
+
+  // The Failures tab: each failure, and each kind of failure, opens the failures like it (its key). The Turns tab and
+  // Flow's prompts: each prompt opens its Prompt drawer (its totals and whole text).
+  const prompts = new Set<number>()
+  for (const event of events) if (event.type === 'user_message' && typeof event.ts === 'number') prompts.add(event.ts)
+  for (const { params, body } of saved(answers, '/api/board/agent')) {
+    const failures = params.get('list') === 'errors' ? body.rows : params.get('part') === 'errors' ? body.errors : undefined
+    for (const row of asRows<{ key?: string | null }>(failures)) if (row.key) add(errorPath(ctx, row.key))
+    if (params.get('part') === 'turns')
+      for (const row of asRows<{ ts?: number | null }>(body.turns)) if (typeof row.ts === 'number') prompts.add(row.ts)
+  }
+  if (session) for (const ts of prompts) add(promptPath(ctx, ts, session))
   return [...reads]
 }

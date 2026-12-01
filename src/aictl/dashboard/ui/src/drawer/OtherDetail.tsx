@@ -75,7 +75,7 @@ export function File(props: Props) {
 
 function Prompt(props: Props) {
   const ctx = untrack(() => props.shell.ctx)
-  const read = ctx.detail<DetailPrompt>(createMemo(() => path(ctx, '/api/board/prompt', { ts: props.entry.ts, session_id: props.entry.session_id })))
+  const read = ctx.detail<DetailPrompt>(createMemo(() => promptPath(ctx, props.entry.ts, props.entry.session_id)))
   const [source, setSource] = createSignal(false)
   return <Resource read={read}>{data => <>
     <Section title="Prompt totals">
@@ -101,6 +101,8 @@ function Prompt(props: Props) {
 
 /** The routes of the detail drawers (an offline copy reads the ones a session window can open). */
 export const errorPath = (ctx: PanelContext, key: string | undefined) => path(ctx, '/api/board/error', { ...rangeQuery(ctx), key })
+export const promptPath = (ctx: PanelContext, ts: number | undefined, session: string | undefined) =>
+  path(ctx, '/api/board/prompt', { ts, session_id: session })
 export const skillPath = (ctx: PanelContext, name: string | undefined) => path(ctx, '/api/board/skill', { ...rangeQuery(ctx), name })
 // Opened from a session, the file shows every recorded edit: the board's range would hide the session's own.
 export const filePath = (ctx: PanelContext, file: string | undefined, record: string | undefined) =>
