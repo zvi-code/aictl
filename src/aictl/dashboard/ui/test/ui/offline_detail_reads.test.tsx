@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
+import type { DetailMemoryDiff } from '../../src/data/contract.gen'
 import { MemoryDiff, absentSide, memoryDiffPath } from '../../src/drawer/MemoryViews'
 import { File, skillPath, toolPath } from '../../src/drawer/OtherDetail'
 import { fileDetail } from '../../src/drawer/shared'
@@ -75,7 +76,7 @@ describe('OFFLINE · the reads a step opens', () => {
     }
     const reads = keys(detailReads({ ctx, entry: 'sess-1', session: 'sess-1' }, answers))
     // The picker shows two chosen versions in list order: the first chosen row's content is the first side.
-    const drawer = harness({ '/api/board/memory/diff': () => ({ first: { state: 'stored' }, second: { state: 'stored' }, diff: [] }) })
+    const drawer = harness({ '/api/board/memory/diff': () => ({ first: { hash: 'v3', state: 'kept', bytes: 1, text: 'b' }, second: { hash: 'v2', state: 'kept', bytes: 1, text: 'a' }, diff: [], truncated: false }) satisfies DetailMemoryDiff })
     const diff = mount(() => <MemoryDiff ctx={drawer.shell.ctx} label="Diff of the selected versions" first="v3" second="v2" />)
     expect(drawer.asked.length).toBe(1)
     expect(reads).toContain(answerKey(drawer.asked[0]))
