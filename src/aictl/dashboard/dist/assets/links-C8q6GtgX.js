@@ -1,0 +1,1 @@
+import{O as e}from"./index-5846F8Za.js";import{J as t}from"./Shell-7OJi10S_.js";var n={...t,screen:null,sel:null},r=e=>({...n,tools:e}),i=e=>({...n,model:e}),a=e=>({...n,project:[e],repo:null}),o=e=>({...n,repo:[e],project:null}),s=e=>({...t,scope:`node`,node_id:e}),c=()=>({...t,scope:e(`local`),node_id:null,screen:`settings`});export{c as a,o as i,s as n,r as o,a as r,i as t};
