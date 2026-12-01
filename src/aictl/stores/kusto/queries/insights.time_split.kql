@@ -20,7 +20,7 @@ let WaitingWords = dynamic(['sleep', 'until', 'while', 'wait']);
 let ShellWords = dynamic(['for', 'foreach', 'if', 'then', 'else', 'elif', 'fi', 'case', 'esac', 'select', 'function',
     'do', 'done', 'export', 'set', 'unset', 'source', '.', 'eval', 'cd', 'pushd', 'popd', 'chdir', 'printf', 'echo',
     'local', 'declare', 'typeset', 'readonly', 'read', 'trap', 'exec', 'true', 'false', 'test', 'alias', 'shift',
-    'return', 'exit', 'sudo', 'env', 'time', 'nohup', 'nice', 'command', 'builtin', 'end', 'set-location', 'sl']);
+    'return', 'exit', 'sudo', 'env', 'time', 'nohup', 'nice', 'command', 'builtin', 'end', 'try', 'set-location', 'sl']);
 let reqs = materialize(requests_secs
     | where all_nodes or node_id == requested_node
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
