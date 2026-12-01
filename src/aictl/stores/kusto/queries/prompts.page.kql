@@ -7,8 +7,11 @@ let cursor_row = parse_json(after_row);
 // Newest first, nulls last: a page after a cursor with a time reads only the hours up to it.
 let cursor_ts = iff(isempty(after_row), real(null), toreal(cursor_row[0]));
 let read_until = iff(isnull(cursor_ts), until, iff(isnull(until), cursor_ts, min_of(until, cursor_ts)));
+// The sessions are chosen by session_id first, which the string index answers (key_sessions); the whole key, which
+// it does not, only among their rows.
 let session_prompts_secs = session_prompts_current
     | where all_nodes or node_id == requested_node
+    | where session_id in (key_sessions(session_keys))
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | invoke current_rows_around(since, read_until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
