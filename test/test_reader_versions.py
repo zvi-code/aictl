@@ -572,6 +572,38 @@ def test_a_restart_in_the_middle_of_a_session_read_in_parts_resumes_it_with_its_
         assert _current_rows(facts, name) == _current_rows(whole, name), name
 
 
+def test_a_session_whose_re_read_began_is_finished_before_another_session_starts(tmp_path, monkeypatch):
+    # Seen on a real machine after a reader version rose: an old session's main file (changed last) and its
+    # first subagent files were read again in one poll, and its other subagent files, days older than the
+    # main file, then waited behind every other session's newer files. For hours the session's calls were
+    # half of the new reader (with a subcommand) and half of the old one (without).
+    files = huge_recent_tree(tmp_path)
+    other = tmp_path / "claude" / "projects" / "-work" / "eeeeeeee-0000-4000-8000-000000000009.jsonl"
+    write_lines(other, [{**c_user("other prompt", 700), "sessionId": other.stem},
+                        {**c_assistant("o9", "q9", 699), "sessionId": other.stem}])
+    for path in files["small"]:
+        path.unlink()
+    state = StateFile(tmp_path / "state.json")
+    ingester(Facts(), tmp_path, checkpoint=state).poll()
+    as_older_aictl(state)
+    _old(claude_path(tmp_path), 5)
+    _old(other, 6)
+    for path in files["claude"][1:]:
+        _old(path, 8)
+    sub_size = files["claude"][1].stat().st_size
+    monkeypatch.setattr(transcript_usage, "DEFERRED_BYTES_PER_POLL", 3 * sub_size)
+    ing = ingester(Facts(), tmp_path, checkpoint=state, defer_old=True)
+    ing.poll()  # the first poll reads recent files only
+    ing.poll()
+    assert claude_path(tmp_path) in ing._offsets
+    assert any(path in ing._waiting for path in files["claude"][1:])
+    while any(path in ing._waiting for path in files["claude"][1:]):
+        ing.poll()
+        assert other not in ing._offsets, "another session was read before the begun one was finished"
+    ing.poll()
+    assert other in ing._offsets
+
+
 class _CrashAfterWrites(Facts):
     """A process that dies after the store took its *batches*-th fact batch, before anything else."""
 

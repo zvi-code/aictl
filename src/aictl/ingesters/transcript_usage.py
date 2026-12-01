@@ -1763,17 +1763,29 @@ class TranscriptUsageIngester:
         A main file this process has not read and that needs no reading of its own comes too, to
         be read again from its start (its stored rows are not stored again): the subagents' lines
         name their turn by the prompt id it numbers. A session is recent when one of its files of
-        the backlog is. The sessions come in the order of their first file in *items*."""
+        the backlog is. The sessions come in the order of their first file in *items*, except that
+        a session whose re-read has begun (one of its files is read by this reader version, another
+        waits to be read again) comes before every session that is not recent: a session's rows are
+        otherwise half of one reader version and half of another until the backlog reaches its
+        older subagent files, which the main file outlives by days."""
         sessions: dict[str, list[tuple]] = {}
         for item in items:
             sessions.setdefault(_claude_session_id(item[0]), []).append(item)
         listed = {item[0] for item in items}
         mains: dict[str, Path] = {}
+        begun: set[str] = set()
         for p in paths:
             stat = self._stats.get(p)
-            if ("subagents" not in p.parts and p not in listed and p not in self._offsets and p in self._checkpoints
-                    and stat is not None and stat[1] >= cutoff and p.stem in sessions):
+            if p in listed or stat is None or stat[1] < cutoff:
+                continue
+            sid = _claude_session_id(p)
+            if sid in sessions and p in self._checkpoints and self._version_current(p):
+                begun.add(sid)
+            if "subagents" not in p.parts and p not in self._offsets and p in self._checkpoints and p.stem in sessions:
                 mains[p.stem] = p
+        begun = {sid for sid in begun if any(item[3] for item in sessions[sid])}
+        sessions = dict(sorted(sessions.items(), key=lambda entry: (
+            not any(item[4] for item in entry[1]), entry[0] not in begun)))
         ordered = []
         for sid, group in sessions.items():
             recent = any(item[4] for item in group)
