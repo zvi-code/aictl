@@ -313,6 +313,32 @@ class TestClaude:
         assert got["t4"]["duration_ms"] == 0  # no result yet
         assert [r["name"] for r in rows(db, "skill_uses")] == ["ui-review"]
 
+    def test_a_person_rejection_is_denied_and_a_guard_refusal_is_blocked(self, db, tmp_path):
+        rejected = c_tool_result("t1", 90, is_error=True, content="The user doesn't want to proceed", decision={})
+        rejected["toolDenialKind"] = "user-rejected"
+        by_rule = c_tool_result("t2", 80, is_error=True, content="Permission denied",
+                                decision={"decision": "reject", "source": "hook", "reasonType": "hook"})
+        by_rule["toolDenialKind"] = "permission-rule"
+        guard = c_tool_result("t3", 70, is_error=True, content="<tool_use_error>Blocked: invented guard reason</tool_use_error>",
+                              result="Error: Blocked: invented guard reason")
+        validation = c_tool_result("t4", 60, is_error=True, content="<tool_use_error>File has not been read yet</tool_use_error>")
+        write_lines(
+            claude_path(tmp_path),
+            [
+                c_assistant("m1", "r1", 100, blocks=[c_tool_use("t1", "Bash", {"command": "rm -rf build"})]), rejected,
+                c_assistant("m2", "r2", 85, blocks=[c_tool_use("t2", "Bash", {"command": "curl x"})]), by_rule,
+                c_assistant("m3", "r3", 75, blocks=[c_tool_use("t3", "Bash", {"command": "sleep 300 && ls"})]), guard,
+                c_assistant("m4", "r4", 65, blocks=[c_tool_use("t4", "Edit", {"file_path": "/work/proj/a.py"})]), validation,
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        got = {r["source_event_id"]: r for r in rows(db, "tool_invocations")}
+        assert got["t1"]["confirm"] == "denied", "the person refused the call at its prompt"
+        assert got["t1"]["duration_ms"] == 0
+        assert got["t2"]["confirm"] == "blocked"
+        assert (got["t3"]["confirm"], got["t3"]["is_error"]) == ("blocked", 1), "Claude Code's own guard refused it"
+        assert got["t4"]["confirm"] == "", "a failed check of the arguments is a failure, not a refusal"
+
     def test_line_counts_prefer_the_patch_then_the_input(self, db, tmp_path):
         patch = {"filePath": "/work/proj/a.py", "structuredPatch": [{"lines": [" same", "-old", "+new", "+more"]}]}
         write_lines(
@@ -359,8 +385,9 @@ class TestClaude:
         synthetic["message"]["model"] = "<synthetic>"
         write_lines(claude_path(tmp_path), [line, synthetic])
         make_ingester(db, tmp_path).poll()
-        got = rows(db, "requests", "is_error", "error_type", "input_tokens")
-        assert got == [{"is_error": 1, "error_type": "rate_limit", "input_tokens": 0}]
+        got = rows(db, "requests", "is_error", "error_type", "input_tokens", "model")
+        # Kept as a failed request, marked by Claude Code's placeholder model so a count of answered calls skips it.
+        assert got == [{"is_error": 1, "error_type": "rate_limit", "input_tokens": 0, "model": "<synthetic>"}]
 
 
 class TestSupersededRows:

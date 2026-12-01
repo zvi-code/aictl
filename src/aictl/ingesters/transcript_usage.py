@@ -131,7 +131,7 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 6,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "claude-transcript": 7,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 3,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
     "copilot-events": 8,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
@@ -174,6 +174,9 @@ READER_VERSIONS: dict[str, int] = {
     # Version 6 of claude-transcript and vscode-debug-log, 7 of vscode-chat-session: the lines an edit adds and
     # removes, counted from its old and new text, come from a line diff (edit_line_counts): a line the edit keeps
     # between two changed lines is no longer counted as removed and added.
+    # Version 7 of claude-transcript: a call the person refused at its prompt (toolDenialKind user-rejected) is
+    # confirm "denied", not "blocked"; a call Claude Code's own guard refused ("<tool_use_error>Blocked: ...") is
+    # "blocked"; the failed request of an API-error placeholder reply keeps its model, <synthetic>.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.

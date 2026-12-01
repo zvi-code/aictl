@@ -1436,7 +1436,7 @@ class ClaudeFacts:
 
     def _request(self, sid: str, obj: dict, msg: dict, ts: float, agent_id: str, cwd: str) -> None:
         if obj.get("isApiErrorMessage"):
-            self._api_error(sid, obj, ts, agent_id, cwd)
+            self._api_error(sid, obj, ts, agent_id, cwd, str(msg.get("model") or ""))
             return
         usage = msg.get("usage")
         model = str(msg.get("model") or "")
@@ -1580,7 +1580,12 @@ class ClaudeFacts:
         self._touch_turn(turn, ts)
         return turn.prompt_id, turn.turn_index
 
-    def _api_error(self, sid: str, obj: dict, ts: float, agent_id: str, cwd: str) -> None:
+    def _api_error(self, sid: str, obj: dict, ts: float, agent_id: str, cwd: str, model: str) -> None:
+        """The placeholder reply Claude Code writes when a call failed for good (``isApiErrorMessage``).
+
+        It is stored as a failed request under the line's own model, ``<synthetic>``: no model
+        answered it, and a count of the calls a model answered leaves it out by that model
+        (``is_billable_model``), as the session's usage does."""
         prompt_id, turn_index = self._turn_error(sid, agent_id, ts)
         self.buffer.add_request(
             fact_rows.RequestRow(
@@ -1590,6 +1595,7 @@ class ClaudeFacts:
                 agent_id=agent_id,
                 tool="claude-code",
                 project_path=cwd,
+                model=normalize_model_id(model) or model,
                 is_error=1,
                 error_type=str(obj.get("error") or "api_error")[:80],
                 http_status=to_int(obj.get("apiErrorStatus")),
@@ -1874,7 +1880,7 @@ class ClaudeFacts:
                 # This time holds a person's wait, and the file does not say how much of it.
                 row.duration_ms = 0.0
             row.is_error = 1 if failed else 0
-            row.confirm = confirm
+            row.confirm = "blocked" if failed and not confirm and text.startswith(_CLAUDE_GUARD_REFUSAL) else confirm
             result = obj.get("toolUseResult")
             if isinstance(result, dict) and isinstance(result.get("interrupted"), bool):
                 row.interrupted = result["interrupted"]
@@ -2057,10 +2063,19 @@ _PERSON_DECIDED = frozenset({"approved", "denied"})
 _PERSON_TOOLS = frozenset({"AskUserQuestion", "ask_user"})
 
 
+# Claude Code's word for a call the person refused at its prompt (the line has no permissionDecision then).
+_CLAUDE_PERSON_DENIAL = "user-rejected"
+# The result of a call a built-in guard of the tool refused before it ran (such as the Bash guard
+# against a long ``sleep``): no rule file and no person, and the line names no decision.
+_CLAUDE_GUARD_REFUSAL = "<tool_use_error>Blocked: "
+
+
 def _claude_confirm(decision: dict, denial_kind: Any) -> str:
     source = str(decision.get("source") or "")
     if decision.get("decision") == "accept":
         return "approved" if source == "user_temporary" else "auto"
+    if denial_kind == _CLAUDE_PERSON_DENIAL:
+        return "denied"
     if decision.get("decision") == "reject" or denial_kind:
         return "denied" if source.startswith("user") else "blocked"
     return ""
