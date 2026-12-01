@@ -149,5 +149,7 @@ export function healthData(ctx: PanelContext) {
     return (live.value as TableInventory | undefined) ?? read().value?.store?.table_inventory
   })
   const readInventory = () => inventoryRead(inventory(), read())
-  return { now, read, inventory, readInventory, window, boxes, nodeStatus }
+  // After a fleet update request: read the node status (and the requests with it) again at once.
+  const refreshStatus = () => ownStatus.retry()
+  return { now, read, inventory, readInventory, window, boxes, nodeStatus, refreshStatus }
 }

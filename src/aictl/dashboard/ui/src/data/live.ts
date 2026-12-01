@@ -20,6 +20,8 @@ interface LiveOptions extends Partial<LiveRequest> {
   eventSource?: (url: string) => LiveSource
   retryMs?: number
   maxRetryMs?: number
+  /** Each bootstrap's `capabilities.build`: a reconnect after `aictl update` reports the new one (buildWatch.ts). */
+  onBuild?: (build: unknown) => void
 }
 
 function requestedBaselinesReady(store: LiveStore, requiredTopics: readonly string[]) {
@@ -46,7 +48,7 @@ function requestedBaselinesReady(store: LiveStore, requiredTopics: readonly stri
 export function createLiveClient({
   query = '', history = true, live = true, requiredTopics = history ? ['history.board'] : [],
   frames, eventSource = url => new EventSource(url),
-  retryMs = 1000, maxRetryMs = 30000,
+  retryMs = 1000, maxRetryMs = 30000, onBuild,
 }: LiveOptions = {}) {
   const store = createLiveStore({ query, frames })
   const [status, setStatus] = createStore({
@@ -110,7 +112,9 @@ export function createLiveClient({
     const receive = (type: 'bootstrap' | 'change') => (event: MessageEvent<string>) => {
       if (source !== es) return
       try {
-        if (store.receive(type, JSON.parse(event.data))) setStatus(draft => { draft.error = null })
+        const message = JSON.parse(event.data)
+        if (type === 'bootstrap') onBuild?.(message?.capabilities?.build)
+        if (store.receive(type, message)) setStatus(draft => { draft.error = null })
       } catch (error) {
         fail(asError(error), true)
       }

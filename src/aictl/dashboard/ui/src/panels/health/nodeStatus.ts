@@ -1,4 +1,4 @@
-import type { NodeStatus } from '../../data/contract.gen'
+import type { FleetUpdates, NodeStatus } from '../../data/contract.gen'
 import { ago, fmtBps, fmtBytes, fmtDur, fmtNum, fmtPct, NA } from '../../design/format'
 
 /** One node's status row of /api/board/nodes (view=status, or node_status of view=health). */
@@ -22,7 +22,7 @@ export function statusRows(value: unknown): StatusRow[] | undefined {
   return body?.view === 'status' && Array.isArray(body.rows) ? body.rows as StatusRow[] : undefined
 }
 
-export type NodeStatusRead = { rows?: StatusRow[]; error: string | null; loading: boolean }
+export type NodeStatusRead = { rows?: StatusRow[]; error: string | null; loading: boolean; updates?: FleetUpdates }
 type Answer = { data?: unknown; error?: unknown } | undefined
 type Report = { node_status?: StatusRow[] | null; node_status_error?: string | null } | undefined
 
@@ -41,7 +41,9 @@ export function nodeStatusRead(answer: Answer, report?: Report): NodeStatusRead 
     rows = [...own, ...extra.filter(row => !known.has(row.node_id))].sort((a, b) => a.node_id.localeCompare(b.node_id))
   }
   const error = answer?.error != null ? errorText(answer.error) : body?.error ?? (own ? null : report?.node_status_error ?? null)
-  return { rows, error, loading: !rows && !error && !answer }
+  // Fleet scope: the update requests with each node's result come with the same read.
+  const updates = own ? (answer?.data as { updates?: FleetUpdates } | undefined)?.updates : undefined
+  return { rows, error, loading: !rows && !error && !answer, updates }
 }
 
 const reading = (row: StatusRow) => row.status !== 'none' && row.record?.history?.state === 'reading'

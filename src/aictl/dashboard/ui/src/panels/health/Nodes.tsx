@@ -12,6 +12,9 @@ import {
 } from './nodeStatus'
 import styles from './Health.module.css'
 import { nodeNoun, nodeTag, nodeTitle } from '../../data/nodeNames'
+import type { FleetUpdates } from '../../data/contract.gen'
+import { commitState, latestTarget, pollState, requestNodes, STATE_LEVEL, when as stampOf } from './fleetUpdateModel'
+import { UpdateButton } from './FleetUpdates'
 
 type Reader = NonNullable<StatusRecord['readers']>[number]
 type Task = NonNullable<StatusRecord['tasks']>[number]
@@ -20,7 +23,13 @@ type ToolRow = NonNullable<HistoryRead['by_tool']>[number]
 const history = (row: StatusRow) => row.record?.history ?? undefined
 const when = (ts: number | null | undefined) => ts == null ? NA : stamp(ts, true)
 
-function nodeFields(now: () => number): Field<StatusRow>[] {
+function nodeFields(now: () => number, rows: () => readonly StatusRow[], updates: () => FleetUpdates | undefined): Field<StatusRow>[] {
+  const target = () => latestTarget(rows(), updates())
+  const latest = () => updates()?.requests[0]
+  const progress = (row: StatusRow) => {
+    const request = latest()
+    return request ? requestNodes(request, rows()).find(node => node.node_id === row.node_id) : undefined
+  }
   return [
     // The one table that introduces the node numbers: each with its host name.
     { id: 'node_id', label: 'Node', read: row => nodeTitle(row.node_id) },
@@ -29,6 +38,18 @@ function nodeFields(now: () => number): Field<StatusRow>[] {
     { id: 'version', label: 'Version and layout', read: row => row.record
       ? `${row.record.version ?? NA} · layout ${row.record.layout?.version ?? NA}` : undefined,
       hint: row => row.record?.layout?.data_epoch ? `Data epoch ${row.record.layout.data_epoch}` : undefined },
+    // The commit the daemon runs, and whether it is behind the requested (or newest known) commit.
+    { id: 'commit', label: 'Commit', read: row => row.record ? commitState(row, target()).label : undefined,
+      render: row => <span class={styles.toned} data-tone={commitState(row, target()).level}>{commitState(row, target()).label}</span>,
+      hint: row => row.record?.commit ? `${row.record.commit}, committed ${stampOf(row.record.commit_time)}`
+        + (target() ? `\n${target()!.source === 'request' ? 'Requested' : 'Newest known'}: ${target()!.commit}` : '') : undefined },
+    { id: 'update_poll', label: 'Update poll', read: row => row.record ? pollState(row, now()).label : undefined,
+      render: row => <span class={styles.toned} data-tone={pollState(row, now()).level}>{pollState(row, now()).label}</span>,
+      hint: row => row.record?.remote_update?.handled ? `Last request handled: ${row.record.remote_update.handled}` : undefined },
+    ...(updates()?.requests.length ? [{ id: 'update', label: 'Latest update', read: (row: StatusRow) => progress(row)?.state,
+      render: (row: StatusRow) => { const state = progress(row)?.state ?? 'waiting'
+        return <span class={styles.toned} data-tone={STATE_LEVEL[state]}>{state}</span> },
+      hint: (row: StatusRow) => progress(row)?.result?.message || undefined } satisfies Field<StatusRow>] : []),
     { id: 'reported_at', label: 'Last report', read: row => row.reported_at == null ? undefined : reportAge(row, now()),
       hint: row => row.reported_at == null ? undefined : `Reported at ${when(row.reported_at)}` },
     { id: 'files', label: 'History files', read: row => history(row) ? filesText(history(row)!) : undefined,
@@ -87,9 +108,13 @@ const taskFields: Field<Task>[] = [
 ]
 
 /** One row per node, and per node a disclosure with its readers, history per tool, writer and tasks. */
-export function NodeStatusTable(props: { ctx: PanelContext; rows: readonly StatusRow[]; now: () => number }) {
-  const fields = createMemo(() => nodeFields(props.now))
+export function NodeStatusTable(props: { ctx: PanelContext; rows: readonly StatusRow[]; now: () => number;
+  updates?: FleetUpdates; refresh?: () => void }) {
+  const fields = createMemo(() => nodeFields(props.now, () => props.rows, () => props.updates))
   return <>
+    <Show when={props.ctx.scope() === 'fleet' && props.updates?.can_request}>
+      <UpdateButton ctx={props.ctx} rows={props.rows} refresh={() => props.refresh?.()} />
+    </Show>
     <div class={styles.grid} data-columns="wide">
       <Table label="Node status" fields={fields()} rows={props.rows} rowId={row => row.node_id}
         action={props.ctx.scope() === 'fleet' ? {
@@ -133,7 +158,7 @@ export default function Nodes(props: PanelProps) {
       <Show when={status().rows} fallback={<Show when={!status().error}>
         <PanelState state={status().loading ? 'loading' : 'unavailable'} inline /></Show>}>{rows =>
         <Show when={rows().length} fallback={<PanelState state="empty" inline message="No node reported a status." />}>
-          <NodeStatusTable ctx={ctx} rows={rows()} now={health.now} />
+          <NodeStatusTable ctx={ctx} rows={rows()} now={health.now} updates={status().updates} refresh={health.refreshStatus} />
         </Show>}
       </Show>
     </div>

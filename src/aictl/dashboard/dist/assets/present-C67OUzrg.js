@@ -1,1 +1,5 @@
+<<<<<<<< HEAD:src/aictl/dashboard/dist/assets/present-C67OUzrg.js
 import{L as e,P as t}from"./format-BE-BF0Je.js";import{r as n}from"./model-DkcJ9CNu.js";function r(r,i){let a=n(r,i),o=r.metadata(i.datapoint??i.path),s=o?.format===`datetime`||a.unit===`epoch_s`||!o?.format&&i.format===`timestamp`,c=i.format===`path`,l=s?e=>typeof e==`number`?t(e*(i.scale??1)):String(e):c?t=>typeof t==`string`?e(t,2):a.format(t):a.format;return{...a,format:l,path:c,describe:o?.description}}export{r as t};
+========
+import{I as e,N as t}from"./format-CMUqIqN9.js";import{r as n}from"./model-CIRk8QsN.js";function r(r,i){let a=n(r,i),o=r.metadata(i.datapoint??i.path),s=o?.format===`datetime`||a.unit===`epoch_s`||!o?.format&&i.format===`timestamp`,c=i.format===`path`,l=s?e=>typeof e==`number`?t(e*(i.scale??1)):String(e):c?t=>typeof t==`string`?e(t,2):a.format(t):a.format;return{...a,format:l,path:c,describe:o?.description}}export{r as t};
+>>>>>>>> b284b7b6f (Keep the view across an update, and show and request fleet updates under Health):src/aictl/dashboard/dist/assets/present-DqE3XvXL.js
