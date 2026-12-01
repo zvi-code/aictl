@@ -33,6 +33,7 @@ _LOCAL_ONLY_ROUTES = ("/api/copilot-sessions", "/api/session-evidence", "/api/co
 
 _SCOPED_BOARD_ROUTES = frozenset({
     "/api/board/agent", "/api/board/agent/flow", "/api/board/agent/transcript", "/api/board/agent/resolve",
+    "/api/board/agent/offline",
     "/api/board/context", "/api/board/error", "/api/board/file", "/api/board/machine",
     "/api/board/prompt", "/api/board/session/records", "/api/board/sessions",
     "/api/board/skill", "/api/board/tool", "/api/session-evidence",
@@ -64,7 +65,7 @@ GET_ROUTES = {
     "/api/board/agent/flow": "_serve_board_agent_flow",
     "/api/board/agent/transcript": "_serve_board_agent_transcript",
     **dict.fromkeys((
-        "/api/board/agent", "/api/board/error", "/api/board/excerpt", "/api/board/file",
+        "/api/board/agent", "/api/board/agent/offline", "/api/board/error", "/api/board/excerpt", "/api/board/file",
         "/api/board/machine", "/api/board/prompt", "/api/board/session/records", "/api/board/sessions",
         "/api/board/skill", "/api/board/tool", "/api/board/terminal/events", "/api/board/terminal/file",
         "/api/board/terminal/metrics", "/api/board/terminal/resources", "/api/board/terminal/sessions",

@@ -353,6 +353,12 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 if raw_path != one("path"):
                     raise ScopeError("The record does not match the requested path")
             return result(*memory_views.handle(path, one, db, HistoryScope(reader, node, qualified=True), now))
+        if endpoint == "agent/offline":
+            from .offline_details import offline_details
+
+            node, raw = resolve_identity(reader, scope, one("id"))
+            return result(*offline_details(_REPORTED, identity(node, raw), one("part"), history=HistoryScope(reader, node, qualified=True),
+                                           now=now, reported=True))
         if endpoint in {"agent", "agent/flow", "agent/transcript", "/api/session-evidence"}:
             is_agent = endpoint.startswith("agent")
             node, raw = resolve_identity(reader, scope, one("id" if is_agent else "session_id"))

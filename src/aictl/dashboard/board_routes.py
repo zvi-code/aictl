@@ -106,6 +106,10 @@ def handle_get(
             status, payload = memory_views.handle(path, one, db, history, now)
         elif path in thinking.ROUTES:
             status, payload = thinking.handle(path, one, db, history, now, query=query)
+        elif path == "/api/board/agent/offline":
+            from .offline_details import offline_details
+
+            status, payload = offline_details(db, one("id"), one("part"), history=history, now=now)
         elif path == "/api/board/agent" and one("list"):
             # The next page of a list of the detail that stops at its first rows (Changes, Failures, Artifacts).
             try:

@@ -41,7 +41,15 @@ def session_step_counts(history: HistoryScope, sid: str) -> dict:
             "total": sum(item["steps"] for item in kinds), "kinds": kinds}
 
 
-def session_evidence(db: Any, params: dict[str, list[str]], *, history: HistoryScope | None = None) -> dict:
+# The rows one read of an offline copy's bulk evidence asks for, and the furthest it starts (session_evidence bulk).
+BULK_ROWS = 2000
+_BULK_OFFSET = 10_000_000
+
+
+def session_evidence(db: Any, params: dict[str, list[str]], *, history: HistoryScope | None = None,
+                     bulk: bool = False) -> dict:
+    """One page of a session's source steps. *bulk*: a page of up to BULK_ROWS rows from any position, each with its
+    text, as an offline copy reads every step of the session to answer each step's detail (offline_details)."""
     history = history or HistoryScope.local(db)
     reported = history.qualified or getattr(db, "_reported_history", False) is True
     sid = _param(params, "session_id", 4096 if reported else 384)
@@ -49,8 +57,8 @@ def session_evidence(db: Any, params: dict[str, list[str]], *, history: HistoryS
         raise EvidenceInputError("session_id is required")
     if _param(params, "counts") == "1":
         return session_step_counts(history, sid)
-    limit = _number(params, "limit", 100, 1, 100)
-    offset = _number(params, "offset", 0, 0, 10000)
+    limit = _number(params, "limit", 100, 1, BULK_ROWS if bulk else 100)
+    offset = _number(params, "offset", 0, 0, _BULK_OFFSET if bulk else 10000)
     filters = {k: v for k in _FILTERS if (v := _param(params, k))}
     group = {"model_input": "usage", "skills_mcp": "inputs"}.get(_param(params, "context_group"), _param(params, "context_group"))
     if group not in ("", "usage", "changes", "inputs"):
@@ -61,7 +69,7 @@ def session_evidence(db: Any, params: dict[str, list[str]], *, history: HistoryS
         raise EvidenceInputError("Search requires one to eight words")
     keep = capture_mode(db) == "full"
     floor = 0 if reported else text_floor(db, time.time())
-    detail = bool(filters.get("step_key"))
+    detail = bulk or bool(filters.get("step_key"))
     node, raw = history.split(sid)
     if history.qualified:
         from .history_scope import identity, identity_parts

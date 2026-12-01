@@ -97,6 +97,7 @@ def _dashboard_requests(root):
         "/api/board/memory/diff": "/api/board/memory/diff?first=no-sqlite-probe",
         "/api/board/memory/versions": "/api/board/memory/versions?path=/no-sqlite-probe/CLAUDE.md",
         "/api/board/agent/recalls": "/api/board/agent/recalls?id=no-sqlite-probe",
+        "/api/board/agent/offline": "/api/board/agent/offline?id=no-sqlite-probe&part=thinking",
         "/api/board/agent/checkpoint/files": "/api/board/agent/checkpoint/files?id=no-sqlite-probe&message_id=u-1",
         "/api/board/projects": "/api/board/projects?project=/no-sqlite-probe",
         "/api/board/settings": "/api/board/settings?scope=fleet",

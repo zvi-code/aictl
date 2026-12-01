@@ -230,6 +230,10 @@ _VIEWS = {
         "all_nodes requested_node requested_session call_ts call_agent block_key keep_text text_floor",
         "node_id thinking_key request_key ts agent_id model turn_index block_index chars tool text",
     ),
+    "thinking.session": (
+        "all_nodes requested_node requested_session keep_text text_floor after_row",
+        "node_id thinking_key request_key call_ts call_agent ts agent_id model turn_index block_index chars tool text",
+    ),
     "thinking.search": (
         f"{_TIME} search_terms search_phrases restrict_tools requested_tools requested_models sort_key ascending "
         "page_offset page_size keep_text text_floor",
@@ -655,7 +659,7 @@ _PAGED_VIEWS = {
     "sequence.flow", "sequence.otel",
     "sequence.skills", "sessions.commits", "skills.detail", "skills.window", "tools.activity_rows", "tools.detail",
     "memory.changes", "memory.versions", "memory.recalls", "checkpoints.session", "checkpoints.files", "sessions.config",
-    "index.stored_sessions", "index.disk_sessions",
+    "index.stored_sessions", "index.disk_sessions", "thinking.session",
     *(view for view, (names, _fields) in _INVESTIGATION_VIEWS.items() if "after_row" in names.split()),
 }
 
@@ -674,7 +678,7 @@ def _parameter(name: str, value: Any) -> str:
         for item in value
     ):
         return f"dynamic({json.dumps(value)})"
-    if name == "page_offset" and type(value) is int and 0 <= value <= 20_000:
+    if name == "page_offset" and type(value) is int and 0 <= value <= 10_000_000:
         return str(value)
     if name in ("calendar_starts", "segment_bounds") and isinstance(value, (tuple, list)) and all(
         type(item) in (float, int) and math.isfinite(item) for item in value

@@ -1,0 +1,29 @@
+declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_session:string,
+    keep_text:bool=true, text_floor:real=0.0, after_row:string='', row_limit:long);
+// Every thinking block of a session with the model call it belongs to: the session's requests row whose dedup_key is
+// the block's request_key, by its time (seconds, as the flow shows it) and agent. An offline copy of the session
+// answers each call's blocks from these rows (thinking.blocks reads the blocks of one call). Calls in time order,
+// each call's blocks in block order; the rows after after_row, the continuation of the row a page ended with.
+// text is '' when it is not kept (capture without text, or older than text_floor); chars stays the stored length.
+let cursor_row = parse_json(after_row);
+let calls = requests_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and isnotempty(dedup_key)
+    | summarize arg_min(ts, agent_id) by node_id, request_key=dedup_key
+    | project node_id, request_key, call_ts=(ts - datetime(1970-01-01)) / 1s, call_agent=agent_id;
+session_thinking
+| where session_id == requested_session and (all_nodes or node_id == requested_node)
+| summarize arg_max(_v, *) by ['project'], node_id, session_id, thinking_key
+| join kind=inner calls on node_id, request_key
+| extend ts=(ts - datetime(1970-01-01)) / 1s, block_order=coalesce(block_index, -1)
+| where isempty(after_row) or case(
+    call_ts != toreal(cursor_row[0]), call_ts > toreal(cursor_row[0]),
+    node_id != tostring(cursor_row[1]), strcmp(node_id, tostring(cursor_row[1])) > 0,
+    block_order != tolong(cursor_row[2]), block_order > tolong(cursor_row[2]),
+    strcmp(thinking_key, tostring(cursor_row[3])) > 0)
+| order by call_ts asc, node_id asc, block_order asc, thinking_key asc
+| take row_limit
+| project node_id, thinking_key, request_key, call_ts, call_agent, ts, agent_id, model, turn_index, block_index, chars, tool,
+    ['text']=iff(keep_text and ts >= text_floor, ['text'], ''),
+    _page_cursor=tostring(pack_array(call_ts, node_id, block_order, thinking_key))
