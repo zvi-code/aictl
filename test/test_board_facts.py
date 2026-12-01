@@ -866,6 +866,59 @@ class TestCopilot:
         # No SQL and no message is kept outside the call's text.
         assert "no such table" not in json.dumps(rows(db, "context_events"))
 
+    def test_a_shell_call_gets_its_exit_code_from_telemetry_or_the_result_trailer(self, db, tmp_path):
+        """Copilot CLI 1.0.79 sends no shellExecution: the exit code is the toolTelemetry metric exit_code (sent
+        when it is not 0) or the last line of the result, "... completed with exit code N". A call that exited
+        non-zero failed though it reports success, and a test run fails by it."""
+        long_setup = "FOO=" + "a" * 5000
+
+        def call(call_id, ago, command, content, **done):
+            return [ev("tool.execution_start", ago, {"toolCallId": call_id, "toolName": "bash",
+                                                     "arguments": {"command": command, "description": "d"}}),
+                    ev("tool.execution_complete", ago - 1, {"toolCallId": call_id, "success": True,
+                                                            "result": {"content": content}, **done})]
+
+        write_lines(
+            copilot_events(tmp_path),
+            [
+                ev("session.start", 500, {"context": {"cwd": "/work/cli"}}),
+                *call("t1", 450, "pytest -q", "2 failed\n<command with shellId: 1 completed with exit code 1>"),
+                *call("t2", 440, "make build", "error\n<command with shellId: 2 completed with exit code 7>",
+                      toolTelemetry={"metrics": {"exit_code": 7}}),
+                *call("t3", 430, "ls", "a.py\n<command with shellId: 3 completed with exit code 0>"),
+                *call("t4", 420, "echo hi", "hi"),
+                # The whole command is read for the test flag: the stored target is cut before the runner.
+                *call("t5", 410, f"{long_setup} pytest -q", "ok\n<command with shellId: 5 completed with exit code 0>"),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        got = {r["source_event_id"]: r for r in rows(db, "tool_invocations")}
+        fields = ("exit_code", "is_error", "is_test_run", "failed")
+        assert {k: tuple(got[k][f] for f in fields) for k in got} == {
+            "t1": (1, 1, True, True), "t2": (7, 1, False, True), "t3": (0, 0, False, False),
+            "t4": (None, 0, False, False), "t5": (0, 0, True, False)}
+
+    def test_a_call_a_hook_or_a_runtime_rule_refused_is_blocked(self, db, tmp_path):
+        """No permission event is written for a call a preToolUse hook denied or a runtime rule refused (kill,
+        dangerous shell expansion): it is confirm blocked, not auto. Any other failure keeps auto."""
+        def call(call_id, ago, error):
+            return [ev("tool.execution_start", ago, {"toolCallId": call_id, "toolName": "bash",
+                                                     "arguments": {"command": "kill 1", "description": "d"}}),
+                    ev("tool.execution_complete", ago - 1, {"toolCallId": call_id, "success": False, "error": error})]
+
+        write_lines(
+            copilot_events(tmp_path),
+            [
+                *call("h1", 450, {"code": "denied", "message": "Denied by preToolUse hook from a policy"}),
+                *call("r1", 440, {"code": "failure", "message": "Command not executed. The kill command is not allowed."}),
+                *call("r2", 430, {"code": "failure", "message": "Command blocked: contains dangerous shell expansion"}),
+                *call("f1", 420, {"code": "failure", "message": "detached command with shellId x is already running"}),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        got = {r["source_event_id"]: (r["confirm"], r["is_error"]) for r in rows(db, "tool_invocations")}
+        assert got == {"h1": ("blocked", 1), "r1": ("blocked", 1), "r2": ("blocked", 1), "f1": ("auto", 1)}
+
     def test_compaction_is_a_call_unless_it_has_a_record(self, db, tmp_path):
         used = {"inputTokens": 500, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0, "model": MODEL}
         write_lines(
@@ -1768,10 +1821,13 @@ def test_copilot_shell_failure_without_error_object_keeps_its_reason():
     """A Copilot shell call that exits non-zero has no error object: the exit code and last output line say why."""
     from aictl.ingesters.call_facts import _copilot_failure_text
 
-    assert _copilot_failure_text({"message": "boom", "code": "failure"}, {"exitCode": 3}, None) == "boom"
-    assert _copilot_failure_text({}, {"exitCode": 1}, {"content": "line one\nCannot find path\n\n"}) == "Exit code 1: Cannot find path"
-    assert _copilot_failure_text({}, {"exitCode": 2}, {"content": ""}) == "Exit code 2"
-    assert _copilot_failure_text({}, {}, {"content": "anything"}) == ""
+    assert _copilot_failure_text({"message": "boom", "code": "failure"}, 3, None) == "boom"
+    assert _copilot_failure_text({}, 1, {"content": "line one\nCannot find path\n\n"}) == "Exit code 1: Cannot find path"
+    assert _copilot_failure_text({}, 2, {"content": ""}) == "Exit code 2"
+    assert _copilot_failure_text({}, None, {"content": "anything"}) == ""
+    # Copilot CLI 1.0.79 ends the result with its own exit code line: the reason is the line before it.
+    trailer = {"content": "Cannot find path\n<command with shellId: 4 completed with exit code 1>"}
+    assert _copilot_failure_text({}, 1, trailer) == "Exit code 1: Cannot find path"
 
 
 class TestPromptSize:

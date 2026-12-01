@@ -394,6 +394,9 @@ class ToolInvocationRow:
     turn_index: int | None = None
     prompt_id: str = ""
     request_key: str = ""  # dedup_key of the requests row of the model call that asked for this tool call
+    # The whole command line a reader read, for the panel flags at ingest (is_test_run): never stored, since
+    # ``target`` is cut and is only the program while text is not kept.
+    command_text: str = ""
 
 
 @dataclass(slots=True)

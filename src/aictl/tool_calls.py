@@ -134,7 +134,9 @@ class ToolCalls:
                     metadata[field] = previous[field]
             metadata["source"] = previous["source"]
             metadata["project"] = project = metadata["project_path"]
-        command = row.target or (found.get("target") if self._keeps_text() else "") or ""
+        # The whole command where the reader had it: the stored target is cut, and a cut line
+        # can name a test runner its whole line does not run first.
+        command = row.command_text or row.target or (found.get("target") if self._keeps_text() else "") or ""
         if not command and row.input:
             command = describe_call(row.tool_name, row.input, keep_text=True).get("target") or ""
         metadata.update(panel_flags(metadata["tool_name"], command or metadata.get("target") or "",

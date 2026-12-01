@@ -176,6 +176,15 @@ def command_head(command: str) -> str:
     return re.sub(r"[^\w.+-]", "", words[0].replace("\\", "/").rsplit("/", 1)[-1])[:40] if words else ""
 
 
+def command_of(args: Any) -> str:
+    """The whole command line of a call's arguments, or ""; read at ingest only (ToolInvocationRow.command_text)."""
+    if isinstance(args, dict):
+        for key in _COMMAND_KEYS:
+            if isinstance(args.get(key), str) and args[key]:
+                return args[key]
+    return ""
+
+
 def target_of(args: Any, keep_text: bool) -> str:
     """Short text naming what a tool call acted on. Paths stay in every mode, like ``file_write_events.path``."""
     if not isinstance(args, dict):
@@ -1871,6 +1880,7 @@ class ClaudeFacts:
                 input=stored_input(args, self.keep_text),
                 source_event_id=tool_id,
                 target=target_of(args, self.keep_text),
+                command_text=command_of(args),
                 input_bytes=byte_size(block.get("input")),
                 mcp_server=server,
                 mcp_tool=server_tool,
@@ -2952,6 +2962,7 @@ class CopilotFacts:
             input=stored_input(args, self.keep_text),
             source_event_id=call_id,
             target=target_of(args, self.keep_text),
+            command_text=command_of(args),
             input_bytes=byte_size(raw_args),
             mcp_server=server,
             mcp_tool=server_tool,
@@ -2999,22 +3010,24 @@ class CopilotFacts:
         else:
             row.duration_ms = max(0.0, (ts - row.ts) * 1000)
         shell = data.get("shellExecution") if isinstance(data.get("shellExecution"), dict) else {}
-        # A shell command that ran and exited with an error can still report success.
-        failed = data.get("success") is False or (isinstance(shell.get("exitCode"), int) and shell["exitCode"] != 0)
-        row.is_error = 1 if failed else 0
         result = data.get("result")
+        exit_code = _copilot_exit_code(data, shell, result) if row.tool_name in _COPILOT_SHELLS else None
+        # A shell command that ran and exited with an error can still report success.
+        failed = data.get("success") is False or (exit_code is not None and exit_code != 0)
+        row.is_error = 1 if failed else 0
         row.output_bytes = byte_size(result.get("content") if isinstance(result, dict) else result)
         error = data.get("error") if isinstance(data.get("error"), dict) else {}
         if failed and self.keep_text:
-            reason = _copilot_failure_text(error, shell, result)
+            reason = _copilot_failure_text(error, exit_code, result)
             row.result_summary = _redact(reason[:RESULT_MAX_CHARS])
             row.error_summary = error_excerpt(reason, True)
-        if isinstance(shell.get("exitCode"), int):
-            row.exit_code = shell["exitCode"]
+        if exit_code is not None:
+            row.exit_code = exit_code
         # The runtime records a permission event whenever it asks, so no event means nobody was asked.
         row.confirm, row.confirm_wait_ms = self._confirms.pop(call_id, ("auto", 0.0))
-        if error.get("code") == "denied" and row.confirm == "auto":
-            # A preToolUse hook or rule refused the call and nobody was asked: no permission event says so.
+        if row.confirm == "auto" and _copilot_refused(error):
+            # A preToolUse hook or a rule of the runtime refused the call and nobody was asked: no permission
+            # event says so.
             row.confirm = "blocked"
         if row.confirm_wait_ms:
             row.duration_ms = max(0.0, row.duration_ms - row.confirm_wait_ms)
@@ -3322,6 +3335,7 @@ class VSCodeDebugFacts:
             error_summary=error_excerpt(str(attrs.get("error") or ""), self.keep_text) if failed else "",
             source_event_id=span,
             target=target_of(args, self.keep_text),
+            command_text=command_of(args),
             exit_code=int(code.group(1)) if code else None,
             input_bytes=byte_size(attrs.get("args")),
             output_bytes=byte_size(attrs.get("result")),
@@ -3698,17 +3712,49 @@ def target_fields(name: str, args: Any, *, keep_text: bool, server_hint: str = "
     return found
 
 
-def _copilot_failure_text(error: dict, shell: dict, result: Any) -> str:
+# How Copilot CLI ends a shell call's result when it has no shellExecution (1.0.79): "... completed with exit code N".
+_COPILOT_EXIT_TRAILER = re.compile(r"completed with exit code (-?\d+)\W*$")
+# How the runtime words a shell call its own rules refused before it ran (kill, pkill, dangerous expansion).
+_COPILOT_RULE_REFUSAL = re.compile(r"^\s*(?:Command not executed|Command blocked)\b")
+
+
+def _copilot_exit_code(data: dict, shell: dict, result: Any) -> int | None:
+    """The exit code of a Copilot CLI shell call: shellExecution.exitCode, else the toolTelemetry metric exit_code
+    (sent for a non-zero code), else the trailer of the result's last line; None when none says."""
+    if isinstance(shell.get("exitCode"), int):
+        return shell["exitCode"]
+    telemetry = data.get("toolTelemetry") if isinstance(data.get("toolTelemetry"), dict) else {}
+    metrics = telemetry.get("metrics") if isinstance(telemetry.get("metrics"), dict) else {}
+    if (code := to_count(metrics.get("exit_code"))) is not None:
+        return code
+    content = result.get("content") if isinstance(result, dict) else result
+    lines = [line for line in content.splitlines() if line.strip()] if isinstance(content, str) else []
+    trailer = _COPILOT_EXIT_TRAILER.search(lines[-1]) if lines else None
+    return int(trailer[1]) if trailer else None
+
+
+def _copilot_refused(error: dict) -> bool:
+    """Whether a Copilot CLI call was refused before it ran without asking anyone: a preToolUse hook (error code
+    "denied") or one of the runtime's own command rules (code "failure", "Command not executed: ..." /
+    "Command blocked: ..."). The message is read, not kept."""
+    if error.get("code") == "denied":
+        return True
+    message = error.get("message")
+    return error.get("code") == "failure" and isinstance(message, str) and bool(_COPILOT_RULE_REFUSAL.match(message))
+
+
+def _copilot_failure_text(error: dict, code: int | None, result: Any) -> str:
     """Why a Copilot CLI tool call failed: its error, else the shell's exit code and last output line.
 
     A shell command that exits non-zero reports no error object; its reason is in the output.
     """
     reason = str(error.get("message") or error.get("code") or "")
-    code = shell.get("exitCode")
     if reason or not isinstance(code, int) or code == 0:
         return reason
     output = result.get("content") if isinstance(result, dict) else result
     lines = [line.strip() for line in output.splitlines() if line.strip()] if isinstance(output, str) else []
+    if lines and _COPILOT_EXIT_TRAILER.search(lines[-1]):
+        lines.pop()  # the runtime's own "completed with exit code N" line says no more than the code
     return f"Exit code {code}: {lines[-1]}" if lines else f"Exit code {code}"
 
 

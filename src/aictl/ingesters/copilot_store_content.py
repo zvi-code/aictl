@@ -47,7 +47,7 @@ from ..records import (
     _dedup_key,
 )
 from ._common import coerce_ts, open_readonly
-from .call_facts import _keep_text, prompt_fields, stored_input, target_fields, target_of
+from .call_facts import _keep_text, command_of, prompt_fields, stored_input, target_fields, target_of
 
 if TYPE_CHECKING:
     import sqlite3
@@ -427,6 +427,7 @@ class CopilotStoreContent:
             source=COPILOT_STORE_SOURCE,
             source_event_id=f"forge:{row_id}",
             target=target_of(args, keep_text),
+            command_text=command_of(args),
             **target_fields(SHELL_TOOL, args, keep_text=keep_text),
             turn_index=int(turn) + 1 if isinstance(turn, int) else None,
         )
