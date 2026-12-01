@@ -83,8 +83,10 @@ export function OutputsCard(props: Props) {
   return <Section title="Outputs">
     <Stats items={[
       { label: 'Files changed', value: props.data.totals?.changed_files ?? props.data.files?.length },
-      { label: 'Artifacts', value: props.data.artifacts_total ?? counts().artifacts, detail: bytes(props.data.artifacts_bytes) },
-      { label: 'Commits', value: props.data.commits?.length ?? counts().commits },
+      // The Overview part counts them itself: the tab counts arrive later, and a slow read of them left "Not available".
+      { label: 'Artifacts', value: props.data.artifacts_total ?? props.data.artifacts_count ?? counts().artifacts,
+        detail: bytes(props.data.artifacts_bytes) },
+      { label: 'Commits', value: props.data.commits?.length ?? props.data.git?.commits_in_session ?? counts().commits },
     ]} />
     <Show when={rows()}>{list => <Rows label="Output files" rows={list()} identity={['kind', 'path']}
       columns={[[ 'name', 'File' ], 'kind', ['lines_added', 'Added', 'number'], ['lines_removed', 'Removed', 'number'],

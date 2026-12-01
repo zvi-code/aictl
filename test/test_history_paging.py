@@ -82,8 +82,9 @@ def _tests(seed):
         for node in ("test-node", "n2"):
             for i in range(2):
                 seed("tool_invocations", project=project, node_id=node, session_id=SID, ts=TIE, dedup_key=f"t{i}",
-                     id=7, tool_name="Bash", target="python -m pytest test/")
-    return {"item": 8}
+                     id=7, tool_name="Bash", target="python -m pytest test/", is_test_run=True)
+    # The count row of every run comes first.
+    return {"count": 1, "item": 8}
 
 
 def _file_changes(seed):
@@ -344,6 +345,35 @@ def test_the_drawer_reads_each_list_of_a_long_session_to_its_end(kusto_store, mo
     assert [row["path"] for row in artifacts] == [f"/tmp/out{i}.txt" for i in (2, 1, 0)]
     # A continuation the server did not give is refused, not read as the start of the list.
     assert page("files", "[1]")[0] == page("errors", "{}")[0] == page("artifacts", "x")[0] == page("turns", "[]")[0] == 400
+
+
+def test_the_changes_tab_counts_every_test_run_and_reads_them_on(kusto_store, monkeypatch):
+    """Changes said "Tests 200" of a session with 3,527 test runs: the list stopped at 200 rows and the tab counted the
+    list. Runs were picked by a target containing 'test'; they are the calls the writer flagged as test runs."""
+    from kusto_replay import NOW
+
+    from aictl.dashboard import session_details
+
+    monkeypatch.setattr(session_details, "MAX_DETAIL_ROWS", 2)
+    seed = kusto_store.insert
+    seed("sessions", session_id=SID, tool="claude-code", project_path="/p", started_at=NOW - 100, ended_at=NOW - 10)
+    for i in range(5):
+        seed("tool_invocations", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 60 + i, id=i + 1,
+             dedup_key=f"t{i}", tool_name="Bash", target="pytest test/", is_test_run=True,
+             is_error=int(i == 1), failed=i == 1, exit_code=int(i == 1))
+    # A command that only names a test file is no test run.
+    seed("tool_invocations", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 30, id=9, dedup_key="g",
+         tool_name="Bash", target="grep -n foo test/test_x.py", is_test_run=False)
+
+    status, body = session_details.agent_detail(kusto_store, SID, None, NOW, part="changes")
+    assert status == 200, body
+    assert body["test_totals"] == {"runs": 5, "passed": 4, "failed": 1}
+    assert [row["ts"] for row in body["tests"]] == [NOW - 56, NOW - 57]  # the newest first
+    assert body["pages"]["tests"]
+    runs, _ = _read_on(lambda name, after: session_details.detail_page(kusto_store, SID, name, after, now=NOW),
+                       body["tests"], body["pages"]["tests"], "tests")
+    assert [row["ts"] for row in runs] == [NOW - 60 + i for i in (4, 3, 2, 1, 0)]
+    assert [row["passed"] for row in runs] == [True, True, True, False, True]
 
 
 # Views that HistoryScope.read reads without page=True and that have no continuation, each with the

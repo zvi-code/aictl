@@ -8,6 +8,8 @@ session_commits_secs
 | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
 | where not(coalesce(column_ifexists('_deleted', false), false))
-| summarize count=count() by node_id, session_id
+// A commit made in a worktree is recorded under the worktree's project and the repository's: it is one commit, as
+// the Commits tab lists it (sessions.commits).
+| summarize count=dcount(sha) by node_id, session_id
 | order by node_id asc, session_id asc
 | take row_limit

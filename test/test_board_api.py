@@ -174,11 +174,13 @@ def seed(db: SeededStore, now: float) -> None:
     )
     _prompt(conn, t + 5, "done", "claude-code", "/p/alpha", text="Fix the parser token=abcd1234secret", prompt_file="fix.prompt.md")
     _prompt(conn, t + 25, "done", "claude-code", "/p/alpha", text="Now add a test")
-    _call(conn, t + 12, "done", "claude-code", "/p/alpha", "Bash", "pytest test/", duration=4000, confirm="approved", confirm_wait_ms=2000, exit_code=0)
+    _call(conn, t + 12, "done", "claude-code", "/p/alpha", "Bash", "pytest test/", duration=4000, confirm="approved", confirm_wait_ms=2000, exit_code=0,
+          is_test_run=True, failed=False)
     _call(conn, t + 22, "done", "claude-code", "/p/alpha", "Edit", "src/a.py", duration=100, confirm="auto",
           source_event_id="edit-1",
           input=json.dumps({"old_string": "api_key=oldsecretvalue\nb", "new_string": "api_key=newsecretvalue\nb2\nc"}))
-    _call(conn, t + 32, "done", "claude-code", "/p/alpha", "Bash", "pytest test/", is_error=1, duration=6000, confirm="denied", exit_code=1)
+    _call(conn, t + 32, "done", "claude-code", "/p/alpha", "Bash", "pytest test/", is_error=1, duration=6000, confirm="denied", exit_code=1,
+          is_test_run=True, failed=True)
     _call(conn, t + 42, "done", "claude-code", "/p/alpha", "Read", "src/a.py", duration=10, aid="sub-1")
     _call(conn, t + 43, "done", "claude-code", "/p/alpha", "mcp__db__query", "select", is_error=1, duration=20, aid="sub-1", result_summary="Timeout after 30s")
     _insert(conn, "skill_uses", ts=t + 7, session_id="done", tool="claude-code", project_path="/p/alpha", name="review")
@@ -2032,6 +2034,20 @@ class TestDetailParts:
                 continue
             assert value == whole[name], name
 
+    def test_overview_counts_the_artifacts_and_commits_as_their_tabs_do(self, db):
+        """Outputs said Artifacts and Commits "Not available" until the tab counts arrived (138 and 20 in f2cf44a6): the
+        Overview part counts them itself, as the Artifacts and Commits tabs count them. A worktree's commit, recorded
+        under two projects, is one."""
+        for sha, project in (("a" * 40, "/p/alpha"), ("a" * 40, "/p/alpha-wt"), ("b" * 40, "/p/alpha")):
+            db.insert("session_commits", session_id="done", sha=sha, ts=NOW - DAY, subject="Fix", project=project)
+        _insert(db, "file_write_events", ts=NOW - DAY, session_id="done", path="/tmp/report.txt", dedup_key="w-out")
+        whole = agent_detail(db, "done", None, NOW)[1]
+        status, piece = agent_detail(db, "done", None, NOW, part="overview")
+        assert status == 200
+        assert piece["artifacts_count"] == whole["artifacts_total"] >= 1
+        assert piece["git"]["commits_in_session"] == len(whole["commits"]) == 2
+        assert agent_detail(db, "sub-1", None, NOW, part="overview")[1]["artifacts_count"] is None
+
     def test_every_part_the_dashboard_asks_for_exists(self):
         # A part the UI names and the server lacks is a 400; a tab with no part read nothing (the OTel tab).
         import re
@@ -2279,7 +2295,7 @@ class TestDetails:
         """The detail's test runs and failed calls are every call of the agent (tools.detail), not the board's
         call rows, which end 60 s after the open: a call stamped later (the clock of its node ahead) is listed."""
         _call(db, NOW + 600, "done", "claude-code", "/p/alpha", "Bash", "pytest test/late", is_error=1, exit_code=1,
-              result_summary="late failure")
+              result_summary="late failure", is_test_run=True, failed=True)
         d = agent_detail(db, "done", None, NOW)[1]
         assert [t["ts"] for t in d["tests"] if t["command"] == "pytest test/late"] == [NOW + 600]
         assert [e["ts"] for e in d["errors"] if e["detail"] == "late failure"] == [NOW + 600]
@@ -2958,6 +2974,23 @@ class TestAgentSkillsAndContext:
         assert {kind: len(facts.get(kind, [])) for kind in ("calls", "series", "call")} == {"calls": 3, "series": 200, "call": 10}
         assert len(rows) < 400
 
+    def test_the_sampled_context_covers_every_call_to_the_last(self, db):
+        """1,948 calls drew 201 points of 9 calls: calls 1 to 1,809. The step was rounded down and the points cut at 201,
+        so the newest calls were never drawn. The step is rounded up: every call is in a point, the last call in the last."""
+        from aictl.dashboard.projections.history import typed_rows
+
+        self._seed(db)
+        for i in range(409):
+            size = 800_000 if i == 408 else 1000 + i
+            db.insert("requests", ts=3000.0 + i, session_id="ctx", agent_id="tail", tool="claude-code",
+                      dedup_key=f"t{i:03d}", model="m", input_tokens=10, cache_read_tokens=size - 10)
+        history = board_projection.HistoryScope.local(db)
+        facts = typed_rows(history.read("sequence.context", sid="ctx", requested_agent="tail"))
+        ctx = session_details._agent_context(db, "ctx", "tail", False, facts=facts)
+        assert (ctx["series_step"], len(ctx["series"]), ctx["calls"]) == (3, 137, 409)
+        assert len(ctx["series"]) * ctx["series_step"] >= ctx["calls"] > (len(ctx["series"]) - 1) * ctx["series_step"]
+        assert (ctx["series"][0], ctx["series"][-1]) == (1002, 800_000)
+
     def test_context_by_agent_summarises_the_main_agent_and_each_subagent(self, db):
         from aictl.dashboard.projections.history import typed_rows
 
@@ -3415,9 +3448,30 @@ class TestAgentDetailRuns:
         runs = {r["session_id"]: r for r in agent_detail(db, "done", None, NOW)[1]["runs"]}
         # Other runs: durations 100, 300, 200 (median 200); tokens 500, 2000, 1000 (median 1000); files 1, 3, 2 (median 2).
         assert runs["done"]["duration_ratio"] == 1.5
-        assert runs["done"]["tokens_ratio"] == 1.0
+        assert runs["done"]["tokens_ratio"] == 0.465
         assert runs["done"]["churn_ratio"] == 2.0
         assert runs["r1"]["tokens_ratio"] == 0.5
+
+    def test_a_runs_tokens_are_its_requests_as_the_header_sums_them(self, db):
+        """Run history said 25,513,244 tokens of a run whose header said 30,782,380: it read a session_usage summary
+        written before the run's last requests. A run with request rows sums them (input and output), as the header does."""
+        self._seed_runs(db)
+        _insert(db, "session_usage", session_id="done", tool="claude-code", input_tokens=200, output_tokens=20)
+        runs = {r["session_id"]: r for r in agent_detail(db, "done", None, NOW)[1]["runs"]}
+        done = agent_detail(db, "done", None, NOW)[1]["agent"]
+        # The session row says 900 + 100 and the stale summary 200 + 20; its requests 3 x (100 + 50) and a subagent's 10 + 5.
+        assert runs["done"]["tokens"] == done["input"] + done["output"] == 465
+        assert runs["r2"]["tokens"] == 2000  # no request rows: the session row's figures
+
+    def test_runs_with_no_tokens_are_left_out_of_the_tokens_median(self, db):
+        """14 process-only runs with no tokens pulled the median of earlier runs down: a run with no tokens recorded is
+        not a run that used none."""
+        self._seed_runs(db)
+        for n in range(3):
+            _run(db, f"proc{n}", "/p/alpha", NOW - 2 * DAY + n, NOW - 2 * DAY + n + 50)
+        runs = {r["session_id"]: r for r in agent_detail(db, "done", None, NOW)[1]["runs"]}
+        # Tokens of the other runs: 500, 2000, 1000 and three zeros; the median is of the first three, 1000.
+        assert runs["r1"]["tokens_ratio"] == 0.5 and runs["proc0"]["tokens"] == 0
 
     def test_a_median_of_zero_gives_no_ratio(self, db):
         conn = db

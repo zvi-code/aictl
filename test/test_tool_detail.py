@@ -120,6 +120,26 @@ def test_a_sessions_tools_list_their_details_and_these_add_up(kusto_store):
     assert totals["Bash"]["details"][0]["failed"] == 1 and totals["Bash"]["details"][0]["p50_ms"] == 20.0
 
 
+def test_a_call_that_took_0_ms_is_timed_and_one_with_no_time_is_not(kusto_store):
+    """read_agent's median read 3 min of calls whose true median was 1 ms: 13 of 42 calls took 0 ms and the view left
+    every 0 out. A call that ended with 0 ms is a duration; a tool that never reports a time (every call 0) and a call
+    still open (no result) have none."""
+    for i, ms in enumerate((0.0, 0.0, 0.0, 1.0, 180_000.0)):
+        kusto_store.insert("tool_invocations", ts=NOW - 600 + i, session_id="t0", tool="copilot-cli", tool_name="read_agent",
+                           dedup_key=f"r{i}", duration_ms=ms, output_bytes=40)
+    # Still open: no result yet, so its 0 is no duration.
+    kusto_store.insert("tool_invocations", ts=NOW - 500, session_id="t0", tool="copilot-cli", tool_name="read_agent",
+                       dedup_key="open", duration_ms=0.0)
+    for i in range(3):
+        kusto_store.insert("tool_invocations", ts=NOW - 400 + i, session_id="t0", tool="copilot-cli", tool_name="untimed",
+                           dedup_key=f"u{i}", duration_ms=0.0, output_bytes=10)
+    _status, body = session_details.agent_detail(kusto_store, "t0", None, NOW, part="tools")
+    totals = {row["name"]: row for row in body["tool_totals"]}
+    assert (totals["read_agent"]["calls"], totals["read_agent"]["p50_ms"], totals["read_agent"]["p95_ms"]) == (6, 0.0, 180_000.0)
+    assert totals["read_agent"]["total_ms"] == 180_001.0
+    assert totals["untimed"]["p50_ms"] is None and totals["untimed"]["total_ms"] is None
+
+
 def test_the_boards_tool_table_lists_each_tools_details_and_these_add_up(kusto_store):
     _seed_session(kusto_store)
     _seed_session(kusto_store, "s2", NOW - 300.0)

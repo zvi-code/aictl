@@ -31,8 +31,6 @@ from .board_projection import (
     _store_facts,
     _test_failed,
     _tool_error_key,
-    is_command_tool,
-    is_test_command,
 )
 from .history_scope import identity, identity_parts
 from .projection_utils import (
@@ -154,23 +152,24 @@ def _session_board(db: Any, conn: Any, sid: str, snapshot: Any, now: float,
 # (the live drawer and the older callers).
 DETAIL_FIELDS = frozenset({
     "agent", "subagents", "process", "loop", "by_model", "skills", "context", "turns", "tool_totals", "tool_calls",
-    "files", "tests", "errors", "git", "runs", "resources", "otel", "sources", "record", "memory_changes",
-    "checkpoints", "config_timeline", "totals", "session_scope",
+    "files", "tests", "test_totals", "errors", "git", "runs", "resources", "otel", "sources", "record", "memory_changes",
+    "checkpoints", "config_timeline", "totals", "session_scope", "artifacts_count",
 })
 DETAIL_PARTS: dict[str, frozenset[str]] = {
     "header": frozenset({"agent", "loop"}),
     # The numbers on the tabs, as detail_counts gives them: the drawer reads them beside the tab it opens.
     "counts": frozenset({"checkpoints", "record", "turns", "errors", "files", "memory_changes", "totals"}),
     # And the whole-session totals: the turns and failures it lists stop at 200 rows, and its Outputs card counts files.
-    "overview": frozenset({"agent", "by_model", "context", "errors", "loop", "otel", "process", "runs", "skills",
-                           "sources", "subagents", "totals", "turns"}),
+    # Its Outputs card counts the artifacts and commits as their tabs do, without the record's lists.
+    "overview": frozenset({"agent", "artifacts_count", "by_model", "context", "errors", "git", "loop", "otel", "process",
+                           "runs", "skills", "sources", "subagents", "totals", "turns"}),
     "turns": frozenset({"turns", "totals"}),
     # A session's subagent rows, read when its row in the agents list opens.
     "subagents": frozenset({"agent", "subagents"}),
     "tools": frozenset({"agent", "tool_calls", "tool_totals"}),
     "context": frozenset({"checkpoints", "context", "otel", "tool_calls"}),
     "errors": frozenset({"agent", "errors", "loop", "tool_totals", "totals"}),
-    "changes": frozenset({"files", "memory_changes", "tests", "totals"}),
+    "changes": frozenset({"files", "memory_changes", "tests", "test_totals", "totals"}),
     # The memory and instruction file changes alone: Flow and Turns mark the step and turn that made each.
     "memory": frozenset({"memory_changes"}),
     # And the context: Instructions shows what each file took of the last request (the same read as the record's).
@@ -217,7 +216,8 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
     board = ("board",)
     tagged: list[tuple[tuple[str, ...], str, dict]] = [
         (("tool_calls",), "tools.detail", history.params(limit=MAX_DETAIL_ROWS + 1, **detail)),
-        (("tests",), "tools.detail", history.params(query_mode="tests", real_calls=False, **detail)),
+        (("tests", "test_totals"), "tools.detail",
+         history.params(limit=MAX_DETAIL_ROWS + 1, query_mode="tests", real_calls=False, **detail)),
         (("errors",), "tools.detail", history.params(limit=MAX_DETAIL_ROWS, query_mode="errors", **detail)),
         (("by_model",), "requests.models", history.params(**detail)),
         (("turns",), "prompts.turns", history.params(limit=MAX_DETAIL_ROWS, **detail)),
@@ -225,7 +225,7 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
         (("context", "record"), "sequence.context", history.params(sid=sid, requested_agent=requested_agent)),
         (("tool_totals", "otel", "sources"), "tools.totals", history.params(**detail)),
         (("errors",), "requests.errors", history.params(limit=MAX_DETAIL_ROWS, **detail)),
-        (("git", "runs", "record"), "sessions.lookup",
+        (("git", "runs", "record", "artifacts_count"), "sessions.lookup",
          history.params(sid=sid, session_fragment=_raw_session_uuid(raw) or "", limit=1)),
         (("skills",), "skills.agents", history.params(sid=sid, requested_agent="" if root else history.split(bare)[1])),
         (("memory_changes",), "memory.changes", history.params(**detail)),
@@ -326,8 +326,10 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         if wants("tool_calls") else _no_page,
         (lambda: _agent_models(history, sid, requested_agent, root, now)) if wants("by_model") else list,
         (lambda: _agent_turns(history, sid, requested_agent, before=turns_before)) if wants("turns") else list,
-        (lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope))
-        if wants("tests") else list,
+        # The newest test runs, after the count row of every run and the failed ones.
+        (lambda: history.read_page("tools.detail", limit=MAX_DETAIL_ROWS + 1, query_mode="tests", real_calls=False,
+                                   **detail_scope))
+        if need & {"tests", "test_totals"} else _no_page,
         (lambda: typed_rows(history.read("sequence.context", sid=sid, requested_agent=requested_agent)))
         if need & {"context", "record"} else dict,
         (lambda: history.read_page("tools.detail", limit=MAX_DETAIL_ROWS, query_mode="errors", **detail_scope))
@@ -340,7 +342,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         (lambda: _lm_by_extension(history, sid) if root else None) if wants("resources") else none,
         (lambda: history.read_page("requests.errors", limit=MAX_DETAIL_ROWS, **detail_scope))
         if wants("errors") else _no_page,
-        (lambda: _session_row(history, sid)) if need & {"git", "runs", "record"} else dict,
+        (lambda: _session_row(history, sid)) if need & {"git", "runs", "record", "artifacts_count"} else dict,
         (lambda: _agent_skills(history, sid, bare, root)) if wants("skills") else list,
         (lambda: history.read("memory.changes", sid=sid, requested_agent=requested_agent))
         if wants("memory_changes") else list,
@@ -360,7 +362,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
             activity, titles = _gather(_CLUSTER_READS, [
                 lambda: board._activity_for(keys),
                 lambda: board._titles(keys, requested_agent=requested_agent if own_row else None)])
-        (otel_facts, call_page, by_model, turns, test_rows, context_facts, tool_failures, tool_totals, file_page,
+        (otel_facts, call_page, by_model, turns, test_page, context_facts, tool_failures, tool_totals, file_page,
          lm_by_extension, request_failures, session, skills, memory_rows, checkpoint_rows, config_rows, total_rows) = (
             reads.result(i) for i in range(17))
     # Without the board, a part that needs the session's project for its record reads it from the session row.
@@ -400,22 +402,8 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
 
     tool_calls = [_tool_call(r, call_agent) for r in call_page[0] if r["row_type"] == "item"]
     files = [_changed_file(r) for r in file_page[0]]
-    tests = []
-    for r in test_rows:
-        ts, name, target, is_error, exit_code, duration = (
-            r[k] for k in ("ts", "tool_name", "target", "is_error", "exit_code", "duration_ms")
-        )
-        if is_command_tool(name) and is_test_command(target):
-            tests.append(
-                {
-                    "ts": ts,
-                    "command": _one_line(target, 200),
-                    "passed": not _test_failed(is_error, exit_code),
-                    "duration_ms": duration or None,
-                }
-            )
-        if len(tests) >= MAX_DETAIL_ROWS:
-            break
+    tests = [_test_run(r) for r in test_page[0] if r["row_type"] == "item"]
+    test_totals = _test_totals(test_page[0])
     errors, errors_next = _failures_page({"tool": tool_failures, "request": request_failures}, {})
     otel = _agent_otel(conn, sid, root, [t.get("mcp_server") or t["name"] for t in tool_totals], facts=otel_facts) \
         if otel_needed else None
@@ -453,6 +441,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         "tool_calls": lambda: tool_calls,
         "files": lambda: files,
         "tests": lambda: tests,
+        "test_totals": lambda: test_totals,
         "loop": lambda: loop,
         "errors": lambda: errors,
         "git": lambda: git,
@@ -463,6 +452,8 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         "sources": lambda: _agent_sources(conn, sid, otel, facts=otel_facts) if root else None,
         "totals": lambda: _detail_totals(total_rows, root),
         "session_scope": lambda: _session_scope(db, sid, history),
+        "artifacts_count": lambda: None if not root else record["artifacts_total"] if "artifacts_total" in record
+        else _artifacts_count(history, session, sid, row),
     }
     out = {name: make() for name, make in makers.items() if name in need}
     out = {**out, **record} if "record" in need else out
@@ -471,6 +462,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     # The continuation of each list that stops at MAX_DETAIL_ROWS rows (None when it is whole): detail_page reads on.
     pages = {"tool_calls": _last_cursor(call_page) if "tool_calls" in out else _ABSENT,
              "files": _last_cursor(file_page) if "files" in out else _ABSENT,
+             "tests": _last_cursor(test_page) if "tests" in out else _ABSENT,
              "errors": errors_next if "errors" in out else _ABSENT,
              "artifacts": record.get("pages", {}).get("artifacts") if "artifacts" in out else _ABSENT}
     out.pop("pages", None)
@@ -500,13 +492,28 @@ def _tool_call(row: dict, call_agent: Any) -> dict:
             "input_bytes": row["input_bytes"], "output_bytes": row["output_bytes"], "agent_id": address, "agent": name}
 
 
+def _test_run(row: dict) -> dict:
+    """One run of the Test runs list: a call the writer flagged as a test run (tool_calls.panel_flags)."""
+    return {"ts": row["ts"], "command": _one_line(row["target"], 200),
+            "passed": not _test_failed(row["is_error"], row["exit_code"]), "duration_ms": row["duration_ms"] or None}
+
+
+def _test_totals(rows: list[dict]) -> dict | None:
+    """Every test run of the agent, passed and failed, from the count row of the read; None when it was not read."""
+    count = next((r for r in rows if r.get("row_type") == "count"), None)
+    if count is None:
+        return None
+    runs, failed = int(count.get("total") or 0), int(count.get("failed_total") or 0)
+    return {"runs": runs, "passed": runs - failed, "failed": failed}
+
+
 def _changed_file(row: dict) -> dict:
     return {"path": row["path"], "lines_added": _maybe_int(row["added"]), "lines_removed": _maybe_int(row["removed"]),
             "edits": row["edits"]}
 
 
 # The lists of the detail that stop at MAX_DETAIL_ROWS rows and that detail_page reads on, page by page.
-PAGED_LISTS = ("tool_calls", "files", "errors", "artifacts")
+PAGED_LISTS = ("tool_calls", "files", "tests", "errors", "artifacts")
 # The sources of the Failures list, each read newest first: failed tool calls and failed model requests.
 _FAILURE_VIEWS = {"tool": "tools.detail", "request": "requests.errors"}
 
@@ -601,6 +608,11 @@ def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: Histo
                                      requested_agent="" if root else history.split(bare)[1])
             return 200, {"rows": [_tool_call(r, call_agent) for r in page[0] if r["row_type"] == "item"],
                          "next": _last_cursor(page)}
+        if name == "tests":
+            page = history.read_page("tools.detail", limit=MAX_DETAIL_ROWS, after=_cursor(after, 6), sid=sid,
+                                     query_mode="tests", real_calls=False,
+                                     requested_agent="" if root else history.split(bare)[1])
+            return 200, {"rows": [_test_run(r) for r in page[0] if r["row_type"] == "item"], "next": _last_cursor(page)}
         if not root:
             # A subagent lists no files or artifacts: its session's are on the main agent's detail.
             return 200, {"rows": [], "next": None}
@@ -1013,6 +1025,15 @@ RUN_HISTORY_DAYS = 30
 MAX_RUN_ROWS = 200
 
 
+def _artifacts_count(history: HistoryScope, session: dict, sid: str, row: dict) -> int:
+    """The session's artifacts, counted as its Artifacts tab counts them (session_record's rule), without listing them."""
+    from .session_record import _artifact_sids, artifact_counts
+
+    session = session or {}
+    project = str(session.get("project_path") or row.get("project") or "")
+    return artifact_counts({sid: (_artifact_sids(sid, session), project)}, history=history)[sid]
+
+
 def _agent_git(history: HistoryScope, session: dict, sid: str) -> dict:
     """Branch and commit the session started on, and the commits attributed to it so far."""
     sid_stored = session.get("session_id") or sid
@@ -1072,8 +1093,10 @@ def _agent_runs(history: HistoryScope, session: dict, sid: str, row: dict, now: 
     runs.sort(key=lambda r: r["ended_at"], reverse=True)
     runs = runs[:MAX_RUN_ROWS]
     others = [r for r in runs if not r["current"]]
+    # A run with no tokens recorded (a process seen with no model request) is not a run that used none: it is left out
+    # of the tokens median, or the median of a project's runs reads low.
     medians = {
-        key: _median([float(r[key]) for r in others if r[key] is not None])
+        key: _median([float(r[key]) for r in others if r[key] is not None and (key != "tokens" or r[key] > 0)])
         for key in ("duration_s", "tokens", "file_churn")
     }
     for r in runs:

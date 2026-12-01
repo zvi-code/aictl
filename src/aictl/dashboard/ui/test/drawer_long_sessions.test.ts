@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DetailAgent, FlowSummary } from '../src/data/contract.gen'
 import { sessionFolders, TOP_FOLDER, UNINDEXED_FOLDER } from '../src/drawer/artifactModel'
-import { changeFigures } from '../src/drawer/changeFigures'
+import { changeFigures, testFigures } from '../src/drawer/changeFigures'
 import { curveOf, withFreed } from '../src/drawer/contextView'
 import { calledTool, eventDetail, eventSequence, mergePage } from '../src/drawer/eventsModel'
 import { stepRows, textStatus } from '../src/drawer/evidenceModel'
@@ -59,6 +59,15 @@ describe('DRW-LONG-02 · Counts past the 200 rows listed', () => {
     expect(changeFigures(files, undefined)).toEqual({ files: 200, listed: 200, partial: false, added: 200, removed: 200 })
     expect(failureTotals(totals, 377)).toEqual({ toolCalls: 377, requests: 17, total: 394 })
     expect(listedFailures(200, failureTotals(totals).total)).toEqual({ listed: 200, total: 394, partial: true })
+  })
+
+  it('counts every test run, not the 200 newest listed', () => {
+    // Changes said "Tests 200" of a session with 3,527 test runs (3,516 passed).
+    const runs = Array.from({ length: 200 }, (_, i) => ({ passed: i !== 0 }))
+    expect(testFigures(runs, { runs: 3_527, passed: 3_516, failed: 11 }))
+      .toEqual({ runs: 3_527, listed: 200, partial: true, passed: 3_516, failed: 11 })
+    expect(testFigures(runs, undefined)).toEqual({ runs: 200, listed: 200, partial: false, passed: 199, failed: 1 })
+    expect(testFigures(undefined, undefined)).toEqual({ runs: undefined, listed: 0, partial: false, passed: undefined, failed: undefined })
   })
 
   it('gives the tabs the session’s numbers when a tab’s part is read', () => {

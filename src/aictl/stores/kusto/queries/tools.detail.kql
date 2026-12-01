@@ -28,6 +28,8 @@ let calls = materialize(
     | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where not(real_calls) or not(tool_name startswith_cs 'permission:')
     | where query_mode != 'errors' or is_error == 1
+    // A test run as the writer flagged it from the whole command line (tool_calls.panel_flags), not a target naming 'test'.
+    | where query_mode != 'tests' or coalesce(tobool(column_ifexists('is_test_run', false)), false)
     | where not(restrict_tools) or tool in (requested_tools)
     | where query_mode != 'skill_reads' or tolower(tool_name) in ('read','view','read_file','readfile','view_file','open_file')
     // requested_detail: [kind, detail] of call_detail, kind '*' for any; empty for every call.
@@ -46,12 +48,13 @@ let retained = union isfuzzy=true
     | where not(coalesce(_deleted, false))
     | project ['project'], node_id, fact_key=dedup_key, retained_summary=result_summary, retained_target=target;
 union
-    (calls | summarize total=count()
-        | where query_mode == 'calls'
+    // The count row: every call of the list; of the test runs, also the failed ones (the flag the writer set).
+    (calls | summarize total=count(), failed_total=countif(coalesce(tobool(column_ifexists('failed', false)), false))
+        | where query_mode in ('calls', 'tests')
+        | extend failed_total=iff(query_mode == 'tests', failed_total, long(null))
         | extend row_type='count'),
     (calls | join kind=leftouter retained on ['project'], node_id, fact_key
         | extend target=coalesce(retained_target, column_ifexists('target', ''))
-        | where query_mode != 'tests' or target contains 'test' or target contains 'jest' or target contains 'tox'
         | where query_mode != 'skill_reads' or replace_string(target, @'\', '/') endswith strcat('/', requested_skill, '/SKILL.md')
         | project row_type='item', ['project'], node_id, session_id, agent_id, ts, tool, tool_name, project_path, duration_ms, is_error, confirm, exit_code,
                   input_bytes=column_ifexists('input_bytes', long(null)), output_bytes=column_ifexists('output_bytes', long(null)),

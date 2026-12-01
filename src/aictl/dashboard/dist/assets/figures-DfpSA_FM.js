@@ -1,0 +1,5 @@
+<<<<<<<< HEAD:src/aictl/dashboard/dist/assets/figures-BXYAvrtF.js
+import{x as e}from"./format-I070LaS0.js";var t=`Tokens in+out`,n=`Tokens incl. cache`,r=e=>e.some(e=>e!=null)?e.reduce((e,t)=>e+(t??0),0):void 0,i=e=>r([e?.input,e?.output]),a=e=>r([e?.input,e?.output,e?.cache_read,e?.cache_write]);function o(t,n){let r=t?.msgs?.assistant;return r==null?{label:`Model calls`,value:n}:{label:`Model calls`,value:r,detail:t?.includes_subagents&&n!=null?`${e(n)} by the main agent`:void 0}}export{a,i,n,o as r,t};
+========
+import{x as e}from"./format-DTLs0jh_.js";var t=`Tokens in+out`,n=`Tokens incl. cache`,r=e=>e.some(e=>e!=null)?e.reduce((e,t)=>e+(t??0),0):void 0,i=e=>r([e?.input,e?.output]),a=e=>r([e?.input,e?.output,e?.cache_read,e?.cache_write]);function o(t,n){let r=t?.msgs?.assistant;return r==null?{label:`Model calls`,value:n}:{label:`Model calls`,value:r,detail:t?.includes_subagents&&n!=null?`${e(n)} by the main agent`:void 0}}export{a,i,n,o as r,t};
+>>>>>>>> bdb7b8f52 (Count a session's whole figures in its drawer: tests, context, runs, tool times and outputs):src/aictl/dashboard/dist/assets/figures-DfpSA_FM.js

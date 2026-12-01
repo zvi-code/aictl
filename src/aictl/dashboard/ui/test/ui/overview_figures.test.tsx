@@ -5,6 +5,8 @@ import type { DetailAgent } from '../../src/data/contract.gen'
 import { modelCalls, TOKENS_IO, TOKENS_WITH_CACHE, tokensInOut, tokensWithCache } from '../../src/drawer/figures'
 import { Rows, type TabProps } from '../../src/drawer/shared'
 import Overview from '../../src/drawer/tabs/Overview'
+import { OutputsCard } from '../../src/drawer/OverviewCards'
+import { harness } from './drawer_harness'
 import type { DrawerProps } from '../../src/shell/drawerTypes'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
 
@@ -73,6 +75,19 @@ describe('DRW-OV-03 · The Overview tab', () => {
     const usage = Array.from(host.querySelectorAll('section')).find(section => section.querySelector('h3')?.textContent === 'Usage by model')!
     expect(bodyRows(usage).map(cells).map(row => row[0])).toContain(NO_MODEL)
     expect(bodyRows(usage).map(cells).map(row => row[0])).not.toContain('')
+    dispose()
+  })
+})
+
+describe('DRW-OV-09 · Outputs counts what its tabs count', () => {
+  // f2cf44a6: Outputs said Artifacts and Commits "Not available from this source" (138 and 20) while the tab counts
+  // were still out: the Overview part counts them itself.
+  it('shows the artifacts and commits of the Overview part without the tab counts', () => {
+    const { tab } = harness({}, { tab: 'overview' })
+    const data = { artifacts_count: 138, git: { branch: null, commit: null, commits_in_session: 20 } } as unknown as DetailAgent
+    const { host, dispose } = mount(() => <OutputsCard data={data} tab={tab} />)
+    expect(host.textContent).toContain('Artifacts138')
+    expect(host.textContent).toContain('Commits20')
     dispose()
   })
 })

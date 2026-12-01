@@ -248,7 +248,7 @@ _VIEWS = {
     "tools.detail": (
         f"{_TIME} requested_session requested_agent requested_tool_name query_mode restrict_sessions session_keys real_calls inclusive_end "
         "requested_skill restrict_tools requested_tools requested_detail after_row",
-        f"{_BOARD_ID} row_type total ts tool tool_name target project_path duration_ms is_error confirm input_bytes output_bytes result_summary exit_code "
+        f"{_BOARD_ID} row_type total failed_total ts tool tool_name target project_path duration_ms is_error confirm input_bytes output_bytes result_summary exit_code "
         "detail_kind detail",
     ),
     "requests.errors": (

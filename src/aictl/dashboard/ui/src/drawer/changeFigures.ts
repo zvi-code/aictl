@@ -20,3 +20,20 @@ export function changeFigures(files: readonly File[] | null | undefined, totals?
     removed: whole != null ? totals?.lines_removed ?? undefined : sum('lines_removed'),
   }
 }
+
+type TestRun = { passed?: boolean | null }
+
+/**
+ * The Changes tab's test figures: every test run of the agent and how many passed and failed, from the server's
+ * count of all runs. The list holds the newest 200 runs; counting it said "Tests 200" of a session with 3,527 runs.
+ * Without the count (an older server), the list's own figures.
+ */
+export function testFigures(tests: readonly TestRun[] | null | undefined, totals?: DetailAgent['test_totals']) {
+  const listed = tests?.length ?? 0
+  if (totals) return { runs: totals.runs, listed, partial: listed < totals.runs, passed: totals.passed, failed: totals.failed }
+  return {
+    runs: tests ? listed : undefined, listed, partial: false,
+    passed: tests ? tests.filter(run => run.passed === true).length : undefined,
+    failed: tests ? tests.filter(run => run.passed === false).length : undefined,
+  }
+}

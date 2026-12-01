@@ -5,7 +5,7 @@ import { agentPath, type TabProps } from './shared'
 import styles from './drawer.module.css'
 
 /** The lists of the agent detail that stop at their first rows, read on page by page (the server's detail_page). */
-export type PagedList = 'tool_calls' | 'files' | 'errors' | 'artifacts'
+export type PagedList = 'tool_calls' | 'files' | 'tests' | 'errors' | 'artifacts'
 
 /** The rows of one page, as the detail lists them, and the continuation after them (null at the end of the list). */
 export type ListPage<T> = { rows: T[]; next: string | null }

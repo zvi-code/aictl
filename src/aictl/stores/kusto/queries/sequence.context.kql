@@ -55,7 +55,8 @@ let own_last = toscalar(calls | where agent_id == requested_agent | summarize ma
 let own_cut = toscalar(own_compactions | where ts <= own_last | summarize max(ts));
 let own_segment = calls | where agent_id == requested_agent and (isnull(own_cut) or ts > own_cut);
 let own_count = toscalar(calls | where agent_id == requested_agent | count);
-let own_step = max_of(1, own_count / 200);
+// Rounded up: whole runs of own_step calls cover every call in at most 200 points, the first call to the last.
+let own_step = max_of(1, (own_count + 199) / 200);
 let segment = union own_segment,
     (calls | where agent_id == requested_agent and ts == own_last and toscalar(own_segment | count) == 0);
 let segment_from = toscalar(segment | summarize min(ts));
@@ -76,10 +77,9 @@ union
         | project row_type='calls',['project']='',node_id='',ts=last_ts,key=agent_id,values=pack_array(agent_id,calls,
             first_size,last_size,peak,drops,tool_tokens,max_prompt_tokens,request_bytes_last,request_bytes_peak,
             available_tools,last_ts,last_tool,last_model,last_tool_tokens)),
-    // The shown agent's curve: the highest context of each run of `own_step` calls, at most 201 points.
+    // The shown agent's curve: the highest context of each run of `own_step` calls, at most 200 points.
     (calls | where agent_id == requested_agent
         | summarize size=max(size) by point=(n - 1) / own_step
-        | where point <= 200
         | project row_type='series',['project']='',node_id='',ts=real(null),key=tostring(point),values=pack_array(point,size,own_step)),
     // The shown agent's calls since its last compaction: what the split of its last request is measured from.
     (segment

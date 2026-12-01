@@ -153,12 +153,17 @@
       "properties": {
         "tool_calls": {"type": ["string", "null"]},
         "files": {"type": ["string", "null"]},
+        "tests": {"type": ["string", "null"]},
         "errors": {"type": ["string", "null"]},
         "artifacts": {"type": ["string", "null"]}
       },
       "additionalProperties": false
     },
     "artifacts_bytes": {"type": "integer"},
+    "artifacts_count": {
+      "description": "The session's artifacts as the Artifacts tab counts them, without the list (the Overview part); null for a subagent.",
+      "type": ["integer", "null"]
+    },
     "prs_note": {"type": ["string", "null"]},
     "artifacts": {
       "type": "array",
@@ -299,6 +304,16 @@
         },
         "required": ["ts", "command", "passed", "duration_ms"]
       }
+    },
+    "test_totals": {
+      "description": "Every test run of the agent (calls the writer flagged as test runs), passed and failed; the tests list holds the newest MAX_DETAIL_ROWS of them. Null when not read.",
+      "type": ["object", "null"],
+      "properties": {
+        "runs": {"type": "integer"},
+        "passed": {"type": "integer"},
+        "failed": {"type": "integer"}
+      },
+      "required": ["runs", "passed", "failed"]
     },
     "errors": {
       "type": "array",

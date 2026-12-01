@@ -10,15 +10,27 @@ let usage = session_usage_secs
     | summarize arg_max(_v, *) by ['project'], node_id, session_id
     | where not(coalesce(column_ifexists('_deleted', false), false))
     | project ['project'], node_id, usage_session=tolower(session_id), usage_input=input_tokens, usage_output=output_tokens;
-sessions_secs
-| where all_nodes or node_id == requested_node
-| summarize arg_max(_v, *) by ['project'], node_id, session_id
-| where not(coalesce(column_ifexists('_deleted', false), false))
-| where session_id != 'aictl-verify' and tool == requested_tool and project_path == requested_path
-| where started_at >= since and isnotnull(ended_at) and ended_at >= until
+let runs = materialize(sessions_secs
+    | where all_nodes or node_id == requested_node
+    | summarize arg_max(_v, *) by ['project'], node_id, session_id
+    | where not(coalesce(column_ifexists('_deleted', false), false))
+    | where session_id != 'aictl-verify' and tool == requested_tool and project_path == requested_path
+    | where started_at >= since and isnotnull(ended_at) and ended_at >= until);
+// A run's tokens are its model requests' input and output, as the drawer's header sums them (requests.cells): a
+// session_usage row is a summary the tool wrote at one time and can be older than the run's last requests. A run with
+// no request row takes the summary, then the session row's own figures.
+let request_usage = requests_current
+    | where session_id in ((runs | project session_id))
+    | invoke current_rows()
+    | where all_nodes or node_id == requested_node
+    | summarize request_input=sum(input_tokens), request_output=sum(output_tokens),
+                counted=countif(isnotnull(input_tokens) or isnotnull(output_tokens)) by node_id, session_id
+    | where counted > 0;
+runs
 | extend usage_session=tolower(coalesce(extract(@'(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', 0, session_id), session_id))
 | join kind=leftouter usage on ['project'], node_id, usage_session
-| project node_id, session_id, started_at, ended_at, input_tokens=coalesce(usage_input, input_tokens),
-          output_tokens=coalesce(usage_output, output_tokens), files_modified, cost_usd
+| join kind=leftouter request_usage on node_id, session_id
+| project node_id, session_id, started_at, ended_at, input_tokens=coalesce(request_input, usage_input, input_tokens),
+          output_tokens=coalesce(request_output, usage_output, output_tokens), files_modified, cost_usd
 | order by ended_at desc, node_id asc, session_id asc
 | take row_limit
