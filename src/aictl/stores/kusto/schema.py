@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ...kusto.observations import COMPANIONS, CURRENT_STORE
-from ..base import StoreConfigurationError, StorePermissionError
+from ..base import StoreConfigurationError, StoreError, StorePermissionError
 from . import current as C
 from . import layout as L
 from . import nodes as N
@@ -585,13 +585,23 @@ def ensure_current_views(command: Command, state: LayoutState, node_id: str, tab
                         f"Set retention for {view}")
             continue
         backfill = name not in created and name not in C.NO_BACKFILL
-        result = command(C.create_command(name, node_id, key, table.key, backfill=backfill), "Database Admin",
-                         f"Create the current view {view}")
-        if backfill:
-            _wait_for_operation(command, Result.from_response(result).dicts(), view, wait_s)
-        command(C.partitioning_command(name, key), "Database Admin", f"Partition {view} by day")
-        command(C.retention_command(name, key, table.retention_timespan), "Database Admin",
-                f"Set retention for {view}")
+        # A view that fails to build costs its own reads, never the node's ingest: on 2026-12-02 a failed backfill of
+        # one view raised out of the start, the daemon exited, and the node stopped writing. The next start retries.
+        # A missing permission still stops the start: no later start can build it either.
+        try:
+            result = command(C.create_command(name, node_id, key, table.key, backfill=backfill), "Database Admin",
+                             f"Create the current view {view}")
+            if backfill:
+                _wait_for_operation(command, Result.from_response(result).dicts(), view, wait_s)
+            command(C.partitioning_command(name, key), "Database Admin", f"Partition {view} by day")
+            command(C.retention_command(name, key, table.retention_timespan), "Database Admin",
+                    f"Set retention for {view}")
+        except StorePermissionError:
+            raise
+        except StoreError as exc:
+            log.warning("Could not build %s: %s Ingest continues; reads of this view fail until a start builds it.",
+                        view, exc)
+            continue
         made.append(view)
     return made
 
