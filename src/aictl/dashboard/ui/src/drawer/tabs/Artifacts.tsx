@@ -4,6 +4,7 @@ import { CodeView } from '../../ui/CodeView'
 import { Markdown } from '../../ui/Markdown'
 import type { Row } from '../../panels/types'
 import { PanelState } from '../../ui/PanelState'
+import { listPages, MoreRows } from '../listPages'
 import { existence, folderOf, sessionFolders, subagentOfFile, viewable, type FolderGroup } from '../artifactModel'
 import { sharedValues, varyingColumns } from '../columnModel'
 import { SummaryTable, type SummaryColumn } from '../SummaryTable'
@@ -63,8 +64,11 @@ export default function Artifacts(props: TabProps) {
   // The index does not say whether every file can be read; this machine's own files are read to find out.
   const read = ctx.detail<string>(createMemo(() => local() && selected() ? path(ctx, '/api/file', { path: selected() }) : undefined), 'text')
   const open = (file: string) => props.shell.open(fileDetail(props.shell.ctx, file, props.entry.id))
+  // The server lists the 200 newest artifacts; the older ones are read page by page.
+  const pages = listPages(props, 'artifacts', createMemo(() => props.detail()?.data?.artifacts),
+    createMemo(() => props.detail()?.data?.pages?.artifacts))
   return <Resource read={props.detail}>{data => {
-    const list = createMemo(() => data().artifacts?.map((row): Row => ({ ...row, folder_label: folderOf(row), exists_label: existence(row.exists),
+    const list = createMemo(() => pages.rows().map((row): Row => ({ ...row, folder_label: folderOf(row), exists_label: existence(row.exists),
       viewable_label: row.viewable === true ? 'yes' : row.viewable === false ? 'no' : undefined })))
     const listed = () => list()?.length ?? 0
     const folders = createMemo(() => sessionFolders(data().artifacts_folders, list() ?? []))
@@ -114,6 +118,9 @@ export default function Artifacts(props: TabProps) {
           else if (viewable(row)) select(file)
           else open(file)
         } }} />
+      {/* The files the folder index counts past the rows it holds are in no list: they are not rows to read. */}
+      <MoreRows pages={pages} noun="artifacts" total={data().artifacts_total == null ? undefined
+        : data().artifacts_total - (data().artifacts_folders?.find(group => group.folder == null)?.count ?? 0)} />
       <Show keyed when={selected()}>{file => <Section title={file}>
         <div class={styles.bar}>
           <button type="button" class={styles.button} onClick={() => props.shell.ctx.copy(file)}>Copy path</button>

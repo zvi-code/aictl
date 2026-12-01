@@ -3,15 +3,19 @@ import { fmtN, fmtUsd, stampSec } from '../../design/format'
 import { Name } from '../../panels/insights/charts/Open'
 import { failureKinds, failureTotals, listedFailures } from '../failureKindsModel'
 import { failureRow } from '../failureModel'
+import { listPages, MoreRows } from '../listPages'
 import { openAgent, Resource, Rows, Section, Stats, type TabProps } from '../shared'
 import drawer from '../drawer.module.css'
 import styles from '../failureKinds.module.css'
 
 export default function Errors(props: TabProps) {
+  // The server lists the 200 newest failures; the older ones are read page by page, in time order.
+  const errors = listPages(props, 'errors', createMemo(() => props.detail()?.data?.errors),
+    createMemo(() => props.detail()?.data?.pages?.errors))
   return <Resource read={props.detail}>{data => {
-    const kinds = createMemo(() => failureKinds(data().errors, data().tool_totals))
+    const kinds = createMemo(() => failureKinds(errors.rows(), data().tool_totals))
     const whole = createMemo(() => failureTotals(data().totals, data().agent?.failures))
-    const counts = createMemo(() => listedFailures(data().errors?.length, whole().total))
+    const counts = createMemo(() => listedFailures(errors.rows().length, whole().total))
     const largest = () => Math.max(1, ...(kinds() ?? []).map(kind => kind.count))
     const scope = () => counts().partial ? `${fmtN(counts().listed)} of ${fmtN(counts().total)} listed` : undefined
     return <Section title="Failures and loops">
@@ -52,14 +56,15 @@ export default function Errors(props: TabProps) {
         </ol>
       </Show>
       <details class={styles.more}>
-        <summary>{`Each listed failure${scope() ? ` (${scope()})` : data().errors ? ` (${fmtN(data().errors.length)})` : ''}`}</summary>
-        <Rows label="Failures" rows={data().errors?.slice().sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0)).map(failureRow)} identity={['ts', 'key']}
+        <summary>{`Each listed failure${scope() ? ` (${scope()})` : data().errors ? ` (${fmtN(errors.rows().length)})` : ''}`}</summary>
+        <Rows label="Failures" rows={errors.rows().slice().sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0)).map(failureRow)} identity={['ts', 'key']}
           columns={[['ts', 'Time', 'timeSec'], 'tool', 'message']} actionColumn="ts"
           action={{ label: row => `Open the step of the failure at ${stampSec(row.ts)} in Flow`,
             run: row => openAgent(props, props.entry.id, 'flow', { failedAt: row.ts }) }}
           columnActions={{ message: { label: row => `Open all failures like this one: ${row.tool ?? row.key}`,
             run: row => props.shell.open({ type: 'error', key: row.key }) } }} />
       </details>
+      <MoreRows pages={errors} noun="failures" total={counts().total} />
     </Section>
   }}</Resource>
 }

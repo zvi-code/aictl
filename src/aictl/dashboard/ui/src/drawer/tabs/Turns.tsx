@@ -6,6 +6,7 @@ import { json } from '../../panels/data'
 import { numberedTurns, olderTurns } from '../turnModel'
 import { sessionSpan } from '../sessionSpan'
 import { tokenTotals, TOKEN_PARTS, wallTimes } from '../turnTimeModel'
+import { readOn } from '../listPages'
 import { agentPath, openAgent, Resource, Section, type TabProps } from '../shared'
 import { changeKey, changeTitle, linesText, memoryFiles, turnMemory, type MemoryChange } from '../memoryMarks'
 import { Icon } from '../../ui/Icon'
@@ -71,13 +72,14 @@ export default function Turns(props: TabProps) {
     const readOlder = async (every: boolean) => {
       setPaging(true); setPageProblem('')
       try {
-        do {
-          const before = turns().at(-1)?.ts
-          if (before == null) break
+        let listed = turns().length
+        const whole = total()
+        await readOn(turns().at(-1)?.ts, every, async before => {
           const page = (await json<DetailAgent>(agentPath(props, '', { part: 'turns', before }))).turns ?? []
-          if (!page.length) break
           setOlder(old => [...old, ...page])
-        } while (every && more())
+          listed += page.length
+          return page.length && (whole == null || listed < whole) ? page.at(-1)?.ts : undefined
+        })
         if (every) setAll(true)
       } catch (error) {
         setPageProblem(error instanceof Error ? error.message : String(error))

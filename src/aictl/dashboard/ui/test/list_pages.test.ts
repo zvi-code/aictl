@@ -1,0 +1,94 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from 'vitest'
+import { createMemo, createRoot, createSignal, flush } from 'solid-js'
+import type { TabProps } from '../src/drawer/shared'
+
+/** A server list of 450 changed files, newest first, in pages of 200 after a continuation (its last row's index). */
+const files = Array.from({ length: 450 }, (_, i) => ({ path: `/r/f${i}.py` }))
+const reads: string[] = []
+let hold: Promise<void> | undefined
+
+vi.mock('../src/panels/data', () => ({
+  json: async (url: string) => {
+    const params = new URL(url, 'http://x').searchParams
+    reads.push(`${params.get('list')}:${params.get('after')}`)
+    await hold
+    const start = Number(params.get('after')) + 1
+    const rows = files.slice(start, start + 200)
+    return { rows, next: start + 200 < files.length ? String(start + 199) : null }
+  },
+}))
+
+const props = { shell: { ctx: { scope: () => 'local', node: () => undefined } }, entry: { id: 'a1' } } as unknown as TabProps
+
+async function pages() {
+  const { listPages } = await import('../src/drawer/listPages')
+  return createRoot(dispose => {
+    const [detail, setDetail] = createSignal({ rows: files.slice(0, 200), next: '199' as string | null })
+    const list = listPages(props, 'files', createMemo(() => detail().rows), createMemo(() => detail().next))
+    return { list, setDetail, dispose }
+  })
+}
+
+describe('LIST-PAGES · a drawer list read past its first 200 rows', () => {
+  it('reads the next page after the detail’s continuation, then every page to the end, each row once', async () => {
+    reads.length = 0
+    const { list, dispose } = await pages()
+    flush()
+    expect(list.rows()).toHaveLength(200)
+    expect(list.more()).toBe(true)
+    await list.next()
+    flush()
+    expect(list.rows()).toHaveLength(400)
+    // Read all does not flush between its pages: each page continues the one before, not the rows shown.
+    await list.all()
+    flush()
+    expect(list.rows().map(row => row.path)).toEqual(files.map(row => row.path))
+    expect(list.more()).toBe(false)
+    expect(reads).toEqual(['files:199', 'files:399'])
+    dispose()
+  })
+
+  it('starts over from the rows of a detail read again, and drops a page that continues the rows replaced', async () => {
+    reads.length = 0
+    const { list, setDetail, dispose } = await pages()
+    flush()
+    await list.next()
+    flush()
+    expect(list.rows()).toHaveLength(400)
+    // Refresh: the detail is read again, with its own first rows; the pages read before were of the old ones.
+    setDetail({ rows: files.slice(0, 200), next: '199' })
+    flush()
+    expect(list.rows()).toHaveLength(200)
+    let release = () => {}
+    hold = new Promise(resolve => { release = resolve })
+    const reading = list.next()
+    setDetail({ rows: files.slice(0, 200), next: '199' })
+    flush()
+    release()
+    await reading
+    hold = undefined
+    flush()
+    expect(list.rows()).toHaveLength(200)
+    dispose()
+  })
+
+  it('passes each page’s continuation to the next read, never a value read back before a flush', async () => {
+    const { readOn } = await import('../src/drawer/listPages')
+    const starts: number[] = []
+    await readOn(0, true, async start => { starts.push(start); return start + 200 < 600 ? start + 200 : null })
+    expect(starts).toEqual([0, 200, 400])
+    await readOn(0, false, async start => { starts.push(start); return start + 200 })
+    expect(starts).toEqual([0, 200, 400, 0])
+  })
+
+  it('shows nothing more for a list the detail holds whole', async () => {
+    const { listPages } = await import('../src/drawer/listPages')
+    createRoot(dispose => {
+      const list = listPages(props, 'errors', () => [{ ts: 1 }], () => null)
+      expect(list.more()).toBe(false)
+      expect(list.rows()).toEqual([{ ts: 1 }])
+      dispose()
+    })
+  })
+})
