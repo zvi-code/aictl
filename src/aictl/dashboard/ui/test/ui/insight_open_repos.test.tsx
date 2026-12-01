@@ -208,7 +208,7 @@ const repo = (root: string, name: string, values: Partial<Repo> = {}): Repo => (
   repo: root, name, kind: 'repository', projects: 1, nodes: 1, sessions: 10, scripted: 2, person: 8, unclassified: 0, cost_usd: 100,
   cost_share: 0.5, priced: 200, requests: 200, unpriced: 0, agent_ms: 3_600_000, timed_sessions: 10, calls: 50, failed: 2, failed_share: 0.04,
   test_runs: 3, writes: 20, files: 10, lines_added: 100, lines_removed: 10, lines_unknown: 0, commits: 4, commit_sessions: 2, idle_sessions: 1,
-  cost_per_commit: 25, cost_per_file: 10, small: false,
+  cost_per_commit: 25, cost_per_file: 10, small: false, prompts: 0, prompt_tokens: 0, prompt_tokens_p50: null, prompt_tokens_mean: null, prompt_tokens_max: null, cut_prompts: 0,
   models: [{ model: 'claude-opus-5-5', requests: 150, cost_usd: 90 }, { model: null, requests: 50, cost_usd: 10 }],
   top_sessions: [{ session_id: '["n1","s-top"]', node_id: 'n1', tool: 'copilot-cli', repo: root, cost_usd: 40, requests: 60, agent_ms: 600_000,
     files: 3, commits: 1, calls: 20, failed: 0, scripted: false, started_at: range.since + 60 }],

@@ -2,7 +2,7 @@
 // The server returns None for a figure the source does not report; every sentence here says
 // "not reported" for it and never reads it as zero.
 import { createSignal, untrack } from 'solid-js'
-import { fmtBytes, fmtDur, fmtHours, fmtMs, fmtN, fmtNum, fmtShare, fmtUsd } from '../../design/format'
+import { fmtBytes, fmtDur, fmtHours, fmtMs, fmtN, fmtNum, fmtShare, fmtUsd, stamp } from '../../design/format'
 import { parseFilters, PERIODS, windowOf } from '../../data/filters'
 import type { QueryBlock } from '../overview/b/patternsModel'
 import type { AutonomyBody } from './autonomyModel'
@@ -699,6 +699,10 @@ export const orientationNeverRepoMore = (segment: RepoSegment) =>
 
 /** A count and its noun: 1 session, 2 sessions. */
 export const plural = (n: number, noun: string) => `${fmtNum(n)} ${n === 1 ? noun : `${noun}s`}`
+
+/** The period a card's answer covers, as the server stated it: "all stored history" or "<from> to <until>". */
+export const rangeText = (range: { since: number; until: number }) =>
+  range.since <= 0 ? 'all stored history' : `${stamp(range.since, true)} to ${stamp(range.until, true)}`
 
 export const FIXED_LABELS: Record<FixedKind, string> = {
   instruction_file: 'Instruction files', memory_file: 'Memory files', system_prompt_other: 'Other system prompt',

@@ -2,14 +2,14 @@
 // Each row is a repository, drawn in the repository's colour of the screen (repoSplit.ts) where its root is one of
 // repo_order, grey where it is not, so this view agrees with the legend of the others. Each column has its own linear
 // scale from 0 to its largest value. The hover of every bar is built here, from the figures behind it.
-import { fmtNum, fmtShare, fmtUsd } from '../../design/format'
+import { fmtN, fmtNum, fmtShare, fmtUsd } from '../../design/format'
 import { gridLength, type GridCell, type GridColumn, type GridPart, type GridRow } from './charts/BarGrid'
 import {
   OTHER, otherLabel, repoColour, repoColourVar, repoHover, repoName as repoLabel, repoRank, type RepoLegendItem, type RepoRef, type RepoSegment,
 } from './repoSplit'
 import {
-  agentTime, binDay, binSpan, binUnit, binWidth, repoName, repoOutputChart, repoPerCommitChart, repoSpendChart, repoStartChart, rowRepoNote,
-  SHOWN, WEEK, type ColumnChart, type ColumnPart, type Repo, type RepoBin, type RepoBody,
+  agentTime, binDay, binSpan, binUnit, binWidth, promptTokensHover, promptTokensText, repoName, repoOutputChart, repoPerCommitChart,
+  repoSpendChart, repoStartChart, rowRepoNote, SHOWN, WEEK, type ColumnChart, type ColumnPart, type Repo, type RepoBin, type RepoBody,
 } from './workModel'
 
 type Num = number | null
@@ -22,8 +22,8 @@ import { toneFill } from './tones'
 export const PLAIN_FILL = toneFill('measure')
 
 /** The line under the title: what the grid measures, in technical terms. */
-export const REPOS_LINE = 'Per repository or folder, sessions active in the period: list-price spend, sessions, agent working time, ' +
-  'commits, changed files. Each column has its own linear scale from 0.'
+export const REPOS_LINE = 'Per repository or folder (sessions active in the period): list-price spend, sessions, prompt tokens, ' +
+  'agent working time, commits, changed files. Columns have separate linear scales from 0.'
 
 /** A repository's colour index (repoSplit.ts), or undefined when the answer ranks no repository. */
 export function repoRowColour(order: Order, repo: string): number | undefined {
@@ -42,7 +42,7 @@ function repoTops(body: RepoBody) {
   const shown = body.repos.slice(0, SHOWN)
   const top = (read: (repo: Repo) => Num) => Math.max(0, ...shown.map(repo => read(repo) ?? 0))
   return {
-    spend: top(repo => repo.cost_usd), sessions: top(repo => repo.sessions), agent: top(repo => repo.agent_ms),
+    spend: top(repo => repo.cost_usd), sessions: top(repo => repo.sessions), prompts: top(repo => repo.prompt_tokens), agent: top(repo => repo.agent_ms),
     commits: top(repo => repo.commits), files: top(repo => repo.files), perCommit: top(repo => repo.cost_per_commit),
   }
 }
@@ -53,6 +53,7 @@ export function repoColumns(body: RepoBody): GridColumn[] {
   return [
     { id: 'spend', label: 'Spend', scale: `$ at list price, 0 to ${fmtUsd(top.spend)}` },
     { id: 'sessions', label: 'Sessions', scale: `0 to ${fmtNum(top.sessions)}; solid by a person, striped by a script, grey not known` },
+    { id: 'prompts', label: 'Prompt tokens', scale: `estimated tokens of the prompts to the main agent, 0 to ${fmtN(top.prompts)}; median per prompt beside` },
     { id: 'agent', label: 'Agent working time', scale: `hours, 0 to ${agentTime(top.agent)}` },
     { id: 'commits', label: 'Commits', scale: `0 to ${fmtNum(top.commits)}` },
     { id: 'files', label: 'Files changed', scale: `0 to ${fmtNum(top.files)}` },
@@ -68,6 +69,10 @@ export function startHover(repo: Repo, part: string, count: number, detail: stri
   return `${repoName(repo)}, sessions started ${part}: ${fmtNum(count)} of ${plural(repo.sessions, 'session')} ` +
     `(${fmtShare(repo.sessions ? count / repo.sessions : null)}). ${detail}`
 }
+
+/** What a prompt tokens cell writes: the total, then the median per prompt. */
+const promptCell = (figures: Pick<Repo, 'prompt_tokens' | 'prompt_tokens_p50'>) =>
+  `${fmtN(figures.prompt_tokens)} · ${promptTokensText(figures.prompt_tokens_p50)} median`
 
 /** The hover of a repository's agent working time bar. */
 export const agentHover = (repo: Repo) => `${repoName(repo)}: ${agentTime(repo.agent_ms)} of agent working time in ` +
@@ -98,6 +103,9 @@ export function repoGridRows(body: RepoBody): GridRow[] {
           ...one('unknown', 'start not known', repo.unclassified, 'var(--color-border)',
             startHover(repo, 'in a way not known', repo.unclassified, startDetail)),
         ]),
+        prompts: !repo.prompts ? { length: 0, parts: [], text: 'no prompt', muted: true }
+          : cell(repo.prompt_tokens, gridLength(repo.prompt_tokens, top.prompts), promptCell(repo),
+            one('prompts', 'prompt tokens', repo.prompt_tokens, fill, promptTokensHover(repoName(repo), repo, body.range) + note)),
         agent: cell(repo.agent_ms, gridLength(repo.agent_ms, top.agent), agentTime(repo.agent_ms),
           one('agent', 'agent working time', repo.agent_ms ?? 0, fill, agentHover(repo) + note)),
         commits: cell(repo.commits, gridLength(repo.commits, top.commits), fmtNum(repo.commits),
@@ -122,6 +130,10 @@ export function repoGridFoot(body: RepoBody): GridRow {
       spend: text(usd(s.cost_usd), s.unpriced ? [`${plural(s.unpriced, 'request')} unpriced, not counted`] : undefined),
       sessions: text(`${fmtNum(s.sessions)} · ${fmtNum(s.idle_sessions)} changed nothing`,
         [`${fmtNum(s.person)} by a person, ${fmtNum(s.scripted)} by a script`]),
+      prompts: text(s.prompts ? promptCell(s) : 'no prompt', s.prompts ? [
+        `${plural(s.prompts, 'prompt')}, mean ${fmtN(s.prompt_tokens_mean)}, largest ${fmtN(s.prompt_tokens_max)}`,
+        ...(s.cut_prompts ? [`${plural(s.cut_prompts, 'prompt')} sized by stored text cut at 8,000 characters`] : []),
+      ] : undefined),
       agent: text(agentTime(s.agent_ms)), commits: text(fmtNum(s.commits)), files: text(fmtNum(s.files)),
       'per-commit': text(usd(s.cost_per_commit)),
     },

@@ -79,7 +79,7 @@ export const fmtCpu = (v: NumberValue) => {
 };
 export const fmtMem = (mb: NumberValue) => (isNil(mb) ? NA : fmtBytes(mb * 1e6));
 // The one estimate of tokens from text, as aictl.utils.estimate_tokens on the server: UTF-8 bytes / 4, rounded up.
-const BYTES_PER_TOKEN = 4;
+export const BYTES_PER_TOKEN = 4;
 export const estTokensFromSize = (n: NumberValue) => (n == null ? null : n > 0 ? Math.ceil(n / BYTES_PER_TOKEN) : 0);
 export const estTokens = (text: unknown) => (text == null ? null : estTokensFromSize(new TextEncoder().encode(String(text)).length));
 

@@ -12,6 +12,7 @@ import Repositories from '../../src/panels/insights/Repositories'
 import { PLAIN_FILL, repoColumns, repoGridFoot, repoGridRows, repoPeriodChart, REPOS_LINE } from '../../src/panels/insights/reposModel'
 import type { Repo, RepoBody } from '../../src/panels/insights/workModel'
 import type { DetailState, PanelContext } from '../../src/panels/types'
+import { stamp } from '../../src/design/format'
 import { createBoxes } from '../../src/ui/Box'
 import { installDom, layoutHeaders, mount } from './dom'
 
@@ -41,21 +42,25 @@ const repo = (values: Partial<Repo> & { repo: string; name: string }): Repo => (
   priced: 500, requests: 500, unpriced: 0, agent_ms: 7_200_000, timed_sessions: 10, calls: 200, failed: 10, failed_share: 0.05,
   test_runs: 4, writes: 30, files: 20, lines_added: 400, lines_removed: 100, lines_unknown: 0, commits: 10, commit_sessions: 4,
   idle_sessions: 2, cost_per_commit: 10, cost_per_file: 5, small: false, models: [{ model: 'model-a', requests: 500, cost_usd: 100 }],
+  prompts: 20, prompt_tokens: 3_000, prompt_tokens_p50: 100, prompt_tokens_mean: 150, prompt_tokens_max: 600, cut_prompts: 0,
   top_sessions: [], bins: [], ...values,
 })
 const alpha = repo({ repo: '/w/alpha', name: 'alpha', cost_usd: 300, cost_share: 0.6, commits: 4, cost_per_commit: 75, files: 40,
-  agent_ms: 14_400_000 })
+  agent_ms: 14_400_000, prompts: 40, prompt_tokens: 12_000, prompt_tokens_p50: 150, prompt_tokens_mean: 300, prompt_tokens_max: 4_000,
+  cut_prompts: 2 })
 const beta = repo({ repo: '/w/beta', name: 'beta', cost_usd: 150, cost_share: 0.3, commits: 30, cost_per_commit: 5, idle_sessions: 0,
   sessions: 20, scripted: 0, person: 20, unclassified: 0 })
 const gamma = repo({ repo: '/w/gamma', name: 'gamma', kind: 'folder', cost_usd: 50, cost_share: 0.1, priced: 12, requests: 12,
-  small: true, commits: 0, cost_per_commit: null, agent_ms: null })
+  small: true, commits: 0, cost_per_commit: null, agent_ms: null, prompts: 0, prompt_tokens: 0, prompt_tokens_p50: null,
+  prompt_tokens_mean: null, prompt_tokens_max: null })
 const repoBody = {
   ...base, card: 'repos', view: 'insights.repositories', repos: [alpha, beta, gamma], sessions: [],
   repo_order: [{ repo: '/w/alpha', name: 'alpha', cost_usd: 300 }, { repo: '/w/beta', name: 'beta', cost_usd: 150 }],
   repo_others: { repos: 1, cost_usd: 50, requests: 12, sessions: 10 },
   summary: { repos: 3, sessions: 40, cost_usd: 500, commits: 34, files: 80, scripted: 12, person: 26, idle_sessions: 4,
     agent_ms: 21_600_000, unpriced: 4, top: null, dearest_per_commit: null, cheapest_per_commit: null, cost_per_commit: 14.7,
-    small: ['gamma'], folders: 1 },
+    small: ['gamma'], folders: 1, prompts: 60, prompt_tokens: 15_000, prompt_tokens_p50: 120, prompt_tokens_mean: 250,
+    prompt_tokens_max: 4_000, cut_prompts: 2 },
 } as unknown as RepoBody
 
 describe('Work by repository · one grid, a row per repository in its colour of the screen', () => {
@@ -71,12 +76,12 @@ describe('Work by repository · one grid, a row per repository in its colour of 
     const { host, dispose } = mount(() => <Repositories {...props(context(ready(repoBody)))} />)
     const grid = host.querySelector('[data-grid="repos"]')!
     expect([...grid.querySelectorAll('[data-head] [role="columnheader"]')].map(th => th.childNodes[0].textContent))
-      .toEqual(['Repository or folder', 'Spend', 'Sessions', 'Agent working time', 'Commits', 'Files changed', 'Spend per commit'])
+      .toEqual(['Repository or folder', 'Spend', 'Sessions', 'Prompt tokens', 'Agent working time', 'Commits', 'Files changed', 'Spend per commit'])
     expect([...grid.querySelectorAll('[role="row"][data-row]:not([data-row="all"])')].map(tr => tr.getAttribute('data-row'))).toEqual(['alpha', 'beta', 'gamma'])
     const written = (row: string) => [...grid.querySelectorAll(`[data-row="${row}"] [data-value]`)].map(cell => cell.textContent)
-    expect(written('alpha')).toEqual(['$300 · 60%', '10 · 2 changed nothing', '4 h', '4', '40', '$75.00'])
-    expect(written('gamma')).toEqual(['$50.00 · 10%', '10 · 2 changed nothing', 'not reported', '0', '20', 'fewer than 3 commits'])
-    expect(written('all')).toEqual(['$500', '40 · 4 changed nothing', '6 h', '34', '80', '$14.70'])
+    expect(written('alpha')).toEqual(['$300 · 60%', '10 · 2 changed nothing', '12 k · 150 tokens median', '4 h', '4', '40', '$75.00'])
+    expect(written('gamma')).toEqual(['$50.00 · 10%', '10 · 2 changed nothing', 'no prompt', 'not reported', '0', '20', 'fewer than 3 commits'])
+    expect(written('all')).toEqual(['$500', '40 · 4 changed nothing', '15 k · 120 tokens median', '6 h', '34', '80', '$14.70'])
     expect(grid.querySelector('[data-row="all"]')!.textContent).toContain('4 requests unpriced, not counted')
     expect(grid.querySelector('[data-row="all"]')!.textContent).toContain('26 by a person, 12 by a script')
     // Each column on its own scale: the largest value fills its column.
@@ -125,6 +130,29 @@ describe('Work by repository · one grid, a row per repository in its colour of 
     dispose()
   })
 
+  it('states the estimated tokens of the prompts per repository: in total, per prompt, how many, over which period', () => {
+    const { host, dispose } = mount(() => <Repositories {...props(context(ready(repoBody)))} />)
+    const grid = host.querySelector('[data-grid="repos"]')!
+    const width = (row: string) => (grid.querySelector(`[data-row="${row}"] [data-col="prompts"] [style*="inline-size"]`) as HTMLElement | null)?.style.inlineSize
+    expect([width('alpha'), width('beta'), width('gamma')]).toEqual(['100.00%', '25.00%', undefined])
+    const period = `${stamp(SINCE, true)} to ${stamp(UNTIL, true)}`
+    expect(tip(host, '[data-row="alpha"] [data-col="prompts"]')).toBe(`alpha: 12 k estimated tokens in 40 prompts given to the main agent, ${period}. ` +
+      'Per prompt: median 150, mean 300, largest 4.0 k. Each prompt is its UTF-8 size in bytes over 4, rounded up. ' +
+      '2 prompts stored before whole sizes were kept counted only their stored text, cut at 8,000 characters. ' +
+      'Marked in the colour of alpha on every card: rank 1 by list-price cost.')
+    // The prompt bar is drawn in the repository's colour, like every other measure of the row.
+    expect((grid.querySelector('[data-row="beta"] [data-col="prompts"] [data-part]') as HTMLElement).style.background).toContain('var(--color-series-2)')
+    const foot = grid.querySelector('[data-row="all"] [data-col="prompts"]')!.textContent
+    expect(foot).toContain('60 prompts, mean 250, largest 4.0 k')
+    expect(foot).toContain('2 prompts sized by stored text cut at 8,000 characters')
+    // The repository's detail states the same figures, its hover what was counted.
+    const fact = host.querySelector('[data-repo="alpha"] [data-fact="Prompt tokens"]')!
+    expect(fact.textContent).toBe('Prompt tokens12 k estimated in 40 prompts; per prompt median 150 tokens, mean 300 tokens, largest 4.0 k tokens')
+    expect(fact.getAttribute('title')).toMatch(/^alpha: 12 k estimated tokens in 40 prompts given to the main agent/)
+    expect(host.querySelector('[data-repo="gamma"] [data-fact="Prompt tokens"]')!.textContent).toBe('Prompt tokensno prompt to the main agent')
+    dispose()
+  })
+
   it('draws without repo_order: no colour marks, one plain colour', () => {
     const plain = { ...repoBody, repo_order: undefined, repo_others: undefined }
     const rows = repoGridRows(plain as RepoBody)
@@ -139,7 +167,8 @@ describe('Work by repository · one grid, a row per repository in its colour of 
 
   it('names each column\'s unit and scale end, and folds rows past the first 15 into the data table', () => {
     expect(repoColumns(repoBody).map(column => column.scale)).toEqual(['$ at list price, 0 to $300',
-      '0 to 20; solid by a person, striped by a script, grey not known', 'hours, 0 to 4 h', '0 to 30', '0 to 40',
+      '0 to 20; solid by a person, striped by a script, grey not known',
+      'estimated tokens of the prompts to the main agent, 0 to 12 k; median per prompt beside', 'hours, 0 to 4 h', '0 to 30', '0 to 40',
       '$, 0 to $75.00; needs 3 commits'])
     expect(repoGridFoot(repoBody).label).toBe('All 3 repositories or folders')
     const many = { ...repoBody, repos: Array.from({ length: 17 }, (_, i) => repo({ repo: `/w/r${i}`, name: `r${i}` })) } as RepoBody

@@ -9,7 +9,7 @@ import type { Field } from '../../ui/tableModel'
 import { detailPath, detailRead } from '../data'
 import { States } from '../kinds/States'
 import type { PanelContext, Read } from '../types'
-import { learnToolLabels, plural, toolLabel, type CardId, type Hero, type InsightBody, type InsightSession, type QueryBlock } from './insightsModel'
+import { learnToolLabels, plural, rangeText, toolLabel, type CardId, type Hero, type InsightBody, type InsightSession, type QueryBlock } from './insightsModel'
 import { evidenceNote, fewText, withEvidence } from './evidence'
 import { failureText } from './failure'
 import { sessionBranch, sessionHover, sessionName } from './sessionName'
@@ -35,7 +35,7 @@ export function KqlDisclosure(props: { query: QueryBlock; copy: (text: string) =
 
 /** The period a card covers, as the server stated it (when the answer was read follows it, as its age). */
 export function periodText(body: InsightBody) {
-  const since = body.range.since <= 0 ? 'all stored history' : `${stamp(body.range.since, true)} to ${stamp(body.range.until, true)}`
+  const since = rangeText(body.range)
   const data = body.data_range.first_ts != null && body.data_range.last_ts != null
     ? `, data from ${stamp(body.data_range.first_ts, true)} to ${stamp(body.data_range.last_ts, true)}` : ', no data'
   return `Period: ${since}${data}`

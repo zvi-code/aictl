@@ -137,6 +137,8 @@ export const overviewA: readonly PanelDef[] = [
     sources: [{ field: 'projects' }], rowIdentity: ['project'],
     columns: [
       field('project', 'Project'), count('agents', 'Agents', 'board.project.agents'), count('prompts', 'Prompts', 'board.project.prompts'),
+      field('prompt_tokens', 'Prompt tokens', 'board.project.prompt_tokens'),
+      field('prompt_tokens_mean', 'Tokens per prompt', 'board.project.prompt_tokens_mean'),
       count('msgs', 'Messages', 'board.project.msgs'), field('tokens', 'Tokens', 'board.project.tokens'),
       field('cached_share', 'Cached share', 'board.project.cached'), field('cost_usd', 'Cost', 'board.project.cost'),
       // billed (Copilot credits), estimate (list price) or mixed: what the project's sessions show.

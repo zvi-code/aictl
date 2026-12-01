@@ -25,6 +25,7 @@ const repo = (values: Partial<Repo> & { repo: string; name: string }): Repo => (
   priced: 500, requests: 500, unpriced: 0, agent_ms: 7_200_000, timed_sessions: 10, calls: 200, failed: 10, failed_share: 0.05,
   test_runs: 4, writes: 30, files: 20, lines_added: 400, lines_removed: 100, lines_unknown: 0, commits: 10, commit_sessions: 4,
   idle_sessions: 2, cost_per_commit: 10, cost_per_file: 5, small: false, models: [{ model: 'gpt-5', requests: 500, cost_usd: 100 }],
+  prompts: 0, prompt_tokens: 0, prompt_tokens_p50: null, prompt_tokens_mean: null, prompt_tokens_max: null, cut_prompts: 0,
   top_sessions: [{ session_id: 's-top', node_id: 'n', tool: 'copilot-cli', repo: values.repo, cost_usd: 40, requests: 90,
     agent_ms: 600_000, files: 5, commits: 2, calls: 40, failed: 1, scripted: true, started_at: 1_700_000_200 }],
   bins: [{ start: 1_700_000_000, cost_usd: 60, commits: 6, sessions: 6 }, { start: 1_700_604_800, cost_usd: 40, commits: 4, sessions: 4 }],

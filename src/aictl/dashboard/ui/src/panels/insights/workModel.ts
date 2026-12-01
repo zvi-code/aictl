@@ -2,9 +2,9 @@
 // The primary split is the repository (or the folder, where no repository is known). A figure the source does
 // not report is null and reads "not reported", never 0. A repository marked `small` has too little data to compare:
 // it is drawn grey and named in one line. Text states what is shown; every mark's hover text is built here.
-import { dayLabel, fmtHours, fmtLines, fmtMs, fmtNum, fmtShare, fmtUsd } from '../../design/format'
+import { BYTES_PER_TOKEN, dayLabel, fmtHours, fmtLines, fmtMs, fmtN, fmtNum, fmtShare, fmtUsd } from '../../design/format'
 import type { BarRow as SplitRow } from './Bars'
-import type { Base, Hero } from './insightsModel'
+import { rangeText, type Base, type Hero } from './insightsModel'
 import { notSplitNote, OTHER, repoColour, repoName as repoLabel, repoParts, repoRank, type RepoRef, type RepoSegment } from './repoSplit'
 import type { Open } from './charts/Open'
 import type { LegendItem, Tone } from './tones'
@@ -18,7 +18,12 @@ export type RepoSession = {
 }
 export type RepoModel = { model: string | null; requests: number; cost_usd: Num }
 export type RepoBin = { start: number; cost_usd: number; commits: number; sessions: number }
-export type Repo = {
+/** The prompts given to the main agent in the period and their estimated tokens (UTF-8 size / 4): in total, per prompt
+ * (median, mean) and the largest; `cut_prompts` were sized by their stored text, cut at 8,000 characters. */
+export type PromptTokens = {
+  prompts: number; prompt_tokens: number; prompt_tokens_p50: Num; prompt_tokens_mean: Num; prompt_tokens_max: Num; cut_prompts: number
+}
+export type Repo = PromptTokens & {
   repo: string; name: string; kind: 'repository' | 'folder'; projects: number; nodes: number; sessions: number
   scripted: number; person: number; unclassified: number; cost_usd: Num; cost_share: Num; priced: number; requests: number
   unpriced: number; agent_ms: Num; timed_sessions: number; calls: number; failed: number; failed_share: Num; test_runs: number
@@ -32,7 +37,7 @@ export type RepoBody = Base<'repos'> & {
   repos: Repo[]
   /** The bins of every repository past the first 15 by spend (whose own bins are not sent), summed. */
   other_bins?: RepoBin[]
-  summary: {
+  summary: PromptTokens & {
     repos: number; sessions: number; cost_usd: Num; commits: number; files: number; scripted: number; person: number
     idle_sessions: number; agent_ms: Num; unpriced: number; top: RepoBrief | null; dearest_per_commit: RepoBrief | null
     cheapest_per_commit: RepoBrief | null; cost_per_commit: Num; small: string[]; folders: number
@@ -113,6 +118,17 @@ export const binSpan = (start: number, width: number) => width === DAY ? binDay(
 export const SHOWN = 15
 export const agentTime = (value: Num) => value == null ? 'not reported' : fmtHours(value)
 export const repoLines = (repo: Pick<Repo, 'lines_added' | 'lines_removed'>) => fmtLines(repo.lines_added, repo.lines_removed)
+/** A prompt token figure: the estimate in tokens, or "no prompt" where none was given. */
+export const promptTokensText = (value: Num) => value == null ? 'no prompt' : `${fmtN(value)} tokens`
+/** The prompt token figures of a repository (or all of them) in words: what was counted, in which period, how many. */
+export function promptTokensHover(name: string, figures: PromptTokens, range: { since: number; until: number }): string {
+  if (!figures.prompts) return `${name}: no prompt was given to a main agent in ${rangeText(range)}.`
+  return `${name}: ${fmtN(figures.prompt_tokens)} estimated tokens in ${plural(figures.prompts, 'prompt')} given to the main agent, ` +
+    `${rangeText(range)}. Per prompt: median ${fmtN(figures.prompt_tokens_p50)}, mean ${fmtN(figures.prompt_tokens_mean)}, ` +
+    `largest ${fmtN(figures.prompt_tokens_max)}. Each prompt is its UTF-8 size in bytes over ${BYTES_PER_TOKEN}, rounded up.` +
+    (figures.cut_prompts ? ` ${plural(figures.cut_prompts, 'prompt')} stored before whole sizes were kept counted only ` +
+      'their stored text, cut at 8,000 characters.' : '')
+}
 export const startedText = (repo: Pick<Repo, 'scripted' | 'person' | 'unclassified'>) => repo.scripted + repo.person === 0 ? 'start not known'
   : `${fmtNum(repo.scripted)} by a script, ${fmtNum(repo.person)} by a person` +
     (repo.unclassified ? `, ${fmtNum(repo.unclassified)} not known` : '')
