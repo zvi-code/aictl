@@ -2417,6 +2417,31 @@ def _tool_error_key(name: str, summary: str | None) -> str:
     return f"tool:{name}:{_error_key_text(summary)}"
 
 
+_EXIT_CODE = re.compile(r"^exit code #", re.IGNORECASE)
+# A group keeps at most this many of its distinct first lines to count them.
+ERROR_VARIANTS = 1000
+
+
+def _error_first_line(summary: str | None) -> str:
+    return mask_secrets(summary).strip().splitlines()[0] if (summary or "").strip() else ""
+
+
+def error_label(key: str, variants: Iterable[str] = ()) -> str:
+    """What a group of failures is, in words: "Bash: non-zero exit, 6 codes", never its key.
+
+    *variants*: the distinct first lines of the group's failures. A key stands for the lines that differ only
+    in their numbers; an exit code is the number that tells them apart, so the label counts the codes.
+    """
+    kind, name, text = (key.split(":", 2) + ["", ""])[:3]
+    if kind == "api":
+        return " ".join(part for part in ("API error" if name in ("", "error") else f"API {name}", text) if part)
+    if _EXIT_CODE.match(text):
+        codes = {m.group(0) for line in variants if (m := re.search(r"-?\d+", line))}
+        counted = f", {len(codes)} {'code' if len(codes) == 1 else 'codes'}" if codes else ""
+        return f"{name}: non-zero exit{counted}"
+    return f"{name}: {text.replace('#', 'N')}" if text else f"{name}: failed with no error text"
+
+
 def _api_error_key(error_type: str | None, status: int | None) -> str:
     return f"api:{error_type or 'error'}:{status or ''}"
 
@@ -2439,7 +2464,10 @@ def _errors_section(board: _Board) -> tuple[list[dict], list[int], dict[str, int
                 "agents": set(),
                 "last_ts": ts,
                 "sample": _one_line(summary, 200),
+                "variants": set(),
             }
+        if len(row["variants"]) < ERROR_VARIANTS:
+            row["variants"].add(_error_first_line(summary))
         row["count"] += 1
         row["agents"].add(sid)
         row["last_ts"] = max(row["last_ts"], ts)
@@ -2466,7 +2494,8 @@ def _errors_section(board: _Board) -> tuple[list[dict], list[int], dict[str, int
         row["count"] += n
         row["agents"].add(sid)
         row["last_ts"] = max(row["last_ts"], ts)
-    rows = [{"key": key, **row, "agents": len(row["agents"])} for key, row in groups.items()]
+    rows = [{"key": key, **{k: v for k, v in row.items() if k != "variants"}, "agents": len(row["agents"]),
+             "label": error_label(key, row.get("variants", ()))} for key, row in groups.items()]
     rows.sort(key=lambda r: (-r["count"], -r["last_ts"]))
     return rows[:MAX_LIST_ROWS], api_bucket, api_by_project
 

@@ -11,8 +11,9 @@
       "count": {"type": "integer"},
       "agents": {"type": "integer"},
       "last_ts": {"type": ["number", "null"]},
-      "sample": {"type": ["string", "null"]}
+      "sample": {"type": ["string", "null"]},
+      "label": {"type": "string", "description": "What the group is, in words: \"Bash: non-zero exit, 6 codes\"."}
     },
-    "required": ["key", "kind", "count", "agents", "last_ts", "sample"]
+    "required": ["key", "kind", "count", "agents", "last_ts", "sample", "label"]
   }
 }

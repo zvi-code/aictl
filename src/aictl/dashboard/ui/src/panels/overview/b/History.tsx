@@ -143,7 +143,7 @@ const plain = (value: unknown) => typeof value === 'string' ? value.replace(/<\/
  * A grouped error in words: what failed (the tool by its name, or the model API) and why. The
  * grouping key (`tool:<name>:<text>` or `api:<type>:<status>`) stays in the row for the drawer.
  */
-export function errorView(row: { key: string; kind?: string; sample?: string | null }) {
+export function errorView(row: { key: string; kind?: string; sample?: string | null; label?: string }) {
   if (row.key.startsWith('api:')) {
     const [, type = '', status = ''] = row.key.split(':')
     const http = status ? `HTTP ${status}${httpWords[status] ? ` (${httpWords[status]})` : ''}` : ''
@@ -152,6 +152,11 @@ export function errorView(row: { key: string; kind?: string; sample?: string | n
   const rest = row.key.startsWith('tool:') ? row.key.slice(5) : row.key
   const cut = rest.indexOf(':')
   const name = cut < 0 ? rest : rest.slice(0, cut)
+  // A key whose text stands for lines that differ in their numbers is a group: its label names the group
+  // ("non-zero exit, 6 codes"), where one failure's text ("Exit code 134") would name one of them.
+  if (row.label && cut >= 0 && rest.slice(cut + 1).includes('#') && row.label.startsWith(`${name}: `)) {
+    return { source: name || 'Unnamed tool', reason: row.label.slice(name.length + 2) }
+  }
   return { source: name || 'Unnamed tool', reason: plain(row.sample) || plain(cut < 0 ? '' : rest.slice(cut + 1)) || NO_ERROR_TEXT }
 }
 

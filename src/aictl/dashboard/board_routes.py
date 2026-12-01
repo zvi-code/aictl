@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from ..stores.base import StoreError
 from ..tool_scope import normalize_selection
 from . import insights
-from .artifact_details import error_detail, file_detail, file_excerpt, prompt_detail, skill_detail, tool_detail
+from .artifact_details import error_detail, error_page, file_detail, file_excerpt, prompt_detail, skill_detail, tool_detail
 from .board_filters import BoardRequestError, parse_filters
 from .history_scope import ScopeError, identity_parts, parse_scope
 from .http_request import _local_request
@@ -100,7 +100,9 @@ def handle_get(
                 status, payload = 400, {"error": "Missing name"}
         elif path == "/api/board/error":
             filters = parse_filters(query, time.time() if now is None else now) if one("since") and one("until") else None
-            status, payload = error_detail(db, one("key"), now, filters=filters, history=history) if one("key") else (400, {"error": "Missing key"})
+            page = error_page(one("offset"), one("limit"))
+            status, payload = (error_detail(db, one("key"), now, filters=filters, history=history, **page) if one("key") and page
+                               else (400, {"error": "Missing key" if page else "offset and limit must be whole numbers"}))
         elif path == "/api/board/skill":
             if one("name"):
                 tools = normalize_selection(part for raw in qs["tool"] for part in raw.split(",")) if "tool" in qs else None

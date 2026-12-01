@@ -16,7 +16,7 @@ from ..ingesters._common import project_root
 from ..stores import local_node_id, normalize_node_id
 from ..tool_scope import stored_ids_for
 from .board_filters import Filters, _detail_filters
-from .board_projection import _agent_key, _api_error_key, _Board, _tool_error_key
+from .board_projection import ERROR_VARIANTS, _agent_key, _api_error_key, _Board, _error_first_line, _tool_error_key, error_label
 from .projection_utils import MAX_DETAIL_ROWS, _ms, _one_line, _parse_detail, _usd, mask_secrets
 from .projections.history import (
     HistoryScope,
@@ -269,8 +269,25 @@ def tool_detail(db: Any, name: str, now: float | None = None, since: float | Non
     }
 
 
+# The recorded failures a group's detail reads at most, newest first; the drawer pages through them.
+MAX_ERROR_ROWS = 5000
+
+
+def error_page(offset: str, limit: str) -> dict | None:
+    """The page of a group's failures a request asks for (``offset``, ``limit``), or None when either is not a
+    whole number. Absent, the first MAX_DETAIL_ROWS."""
+    try:
+        start = int(offset) if offset else 0
+        size = int(limit) if limit else MAX_DETAIL_ROWS
+    except ValueError:
+        return None
+    return {"offset": max(0, start), "limit": min(max(1, size), MAX_DETAIL_ROWS)} if start >= 0 else None
+
+
 def error_detail(db: Any, key: str, now: float | None = None, *, filters: Filters | None = None,
-                 history: HistoryScope | None = None) -> tuple[int, dict]:
+                 history: HistoryScope | None = None, offset: int = 0, limit: int = MAX_DETAIL_ROWS) -> tuple[int, dict]:
+    """The recorded failures of one group, newest first: *limit* of them from *offset*, the group's label and
+    how many it holds (``total``, of at most MAX_ERROR_ROWS read; ``truncated`` when there were more)."""
     now = time.time() if now is None else now
     history = history or HistoryScope.local(db)
     found: list[tuple[float, str, str, str]] = []
@@ -279,30 +296,39 @@ def error_detail(db: Any, key: str, now: float | None = None, *, filters: Filter
         return 400, {"error": "Bad error key"}
     board = _Board(None, filters, now, history=history).load() if filters is not None and filters.narrowed else None
     params = _detail_scope(history, filters, now, board)
+    read_rows = 0
+    variants: set[str] = set()
     if parts[0] == "tool":
-        for row in history.read("tools.detail", limit=5000, page=True, requested_tool_name=parts[1], query_mode="errors", **params):
+        for row in history.read("tools.detail", limit=MAX_ERROR_ROWS, page=True, requested_tool_name=parts[1],
+                                query_mode="errors", **params):
+            read_rows += 1
             ts, summary, sid, aid = (row[k] for k in ("ts", "result_summary", "session_id", "agent_id"))
             if _tool_error_key(parts[1], summary) == key:
                 found.append((ts, _one_line(summary, 500), sid, aid))
-                if len(found) >= MAX_DETAIL_ROWS:
-                    break
+                if len(variants) < ERROR_VARIANTS:
+                    variants.add(_error_first_line(summary))
     else:
         # The chosen model stands for every spelling the tools stored of it: one read for each, newest first.
         spellings = board.model_spellings() if board is not None and filters is not None and filters.model else [""]
         rows = sorted((row for model in spellings
-                       for row in history.read("requests.errors", limit=5000, page=True, restrict_error=True,
+                       for row in history.read("requests.errors", limit=MAX_ERROR_ROWS, page=True, restrict_error=True,
                                                requested_error="" if parts[1] == "error" else parts[1],
                                                **params, **({"requested_model": model} if model else {}))),
                       key=lambda row: -row["ts"])
+        read_rows = len(rows)
         for row in rows:
             ts, error_type, status, sid, aid = (row[k] for k in ("ts", "error_type", "http_status", "session_id", "agent_id"))
             if _api_error_key(error_type, status) == key:
                 found.append((ts, " ".join(str(p) for p in (error_type, status) if p), sid, aid))
-                if len(found) >= MAX_DETAIL_ROWS:
-                    break
+    total = len(found)
+    found = found[offset:offset + limit]
     titles = _history_titles(history, {(sid, _agent_key(sid, aid)) for _t, _d, sid, aid in found}, now)
     return 200, {
         "key": key,
+        "label": error_label(key, variants),
+        "total": total,
+        "offset": offset,
+        "truncated": read_rows >= MAX_ERROR_ROWS,
         "items": [
             {
                 "ts": ts,

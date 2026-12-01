@@ -45,6 +45,12 @@ describe('Failures and errors', () => {
     expect(errorView({ key: 'api:rate_limit_error:', kind: 'API' })).toEqual({ source: 'Model API', reason: 'Rate limit error' })
   })
 
+  it('names a group of failures that differ in their numbers by the group, not by one of them', () => {
+    // A row once read "Exit code 134" for 1,224 failures with exit codes 1, 2, 127, 255 and more.
+    expect(errorView({ key: 'tool:Bash:Exit code #', kind: 'Tool', sample: 'Exit code 134', label: 'Bash: non-zero exit, 6 codes' }))
+      .toEqual({ source: 'Bash', reason: 'non-zero exit, 6 codes' })
+  })
+
   it('shows no internal key column', () => {
     expect(def('errors').columns.map(column => column.path)).toEqual(['reason', 'source', 'count', 'agents', 'last_ts'])
   })

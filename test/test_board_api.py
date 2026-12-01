@@ -2301,6 +2301,16 @@ class TestDetails:
         assert d["items"][0]["agent_id"] == "vsc"
         assert error_detail(db, "junk", NOW)[0] == 400
 
+    def test_an_error_group_is_named_by_the_group_and_its_failures_are_paged(self, db):
+        """A group once opened as "tool:Bash:Exit code #" listing 200 of its 1,224 failures, with no way to the rest."""
+        key = "tool:Bash:No such file #"
+        whole = error_detail(db, key, NOW)[1]
+        _status, page = error_detail(db, key, NOW, offset=1, limit=1)
+        assert (page["label"], page["total"], page["offset"], page["truncated"]) == ("Bash: No such file N", 3, 1, False)
+        assert page["items"] == whole["items"][1:2]
+        assert error_detail(db, key, NOW, offset=3)[1]["items"] == []
+        assert error_detail(db, "api:rate_limit:429", NOW)[1]["label"] == "API rate_limit 429"
+
     def test_file_diff_from_edit_input(self, db):
         status, d = file_detail(db, "/p/alpha/src/a.py", NOW)
         assert status == 200

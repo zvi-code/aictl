@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 6299e812536f92f4a7a423b2ead6214255430600a774b500b2fb320016d8c212
+// Schema digest: 00f7f544b6509ba92c344fa67c9d76ac0eec6e24c2269d482b73a596db88f715
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -201,6 +201,7 @@ export type BoardErrors = Array<{
   agents: number;
   last_ts: number | null;
   sample: string | null;
+  label: string;
 }>;
 
 export type BoardGeneratedAt = number;
@@ -1357,6 +1358,10 @@ export type DetailEffectiveModels = Record<string, {
 
 export type DetailError = {
   key: string;
+  label: string;
+  total: number;
+  offset: number;
+  truncated: boolean;
   node_scope?: NodeScope;
   items: Array<{
     ts: number;

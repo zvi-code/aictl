@@ -218,8 +218,12 @@ def route(db, scope, path, query, params, now, *, reader=None):
             filters = board_filters.parse_filters(query, now)
             if abs(filters.until - now) <= 10:
                 filters = board_filters._clock_range(filters)
-            detail = artifact_details.tool_detail if endpoint == "tool" else artifact_details.error_detail
-            return result(*detail(db, name, now, filters=filters, history=history))
+            if endpoint == "tool":
+                return result(*artifact_details.tool_detail(db, name, now, filters=filters, history=history))
+            page = artifact_details.error_page(one("offset"), one("limit"))
+            if page is None:
+                raise ScopeError("offset and limit must be whole numbers")
+            return result(*artifact_details.error_detail(db, name, now, filters=filters, history=history, **page))
         if endpoint == "sessions":
             try:
                 finder = finder_query({**params, "limit": [str(integer("limit", 50, 200) or 1)]}, max_limit=200)

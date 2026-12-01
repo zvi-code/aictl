@@ -5,6 +5,10 @@
   "type": "object",
   "properties": {
     "key": {"type": "string"},
+    "label": {"type": "string", "description": "What the group is, in words: \"Bash: non-zero exit, 6 codes\"."},
+    "total": {"type": "integer", "description": "Recorded failures of the group that were read; items is one page of them."},
+    "offset": {"type": "integer"},
+    "truncated": {"type": "boolean", "description": "The read stopped at its limit: the group holds more failures."},
     "node_scope": {"$ref": "node-scope.schema.json"},
     "items": {
       "type": "array",
@@ -20,5 +24,5 @@
       }
     }
   },
-  "required": ["key", "items"]
+  "required": ["key", "label", "total", "offset", "truncated", "items"]
 }
