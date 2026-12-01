@@ -232,6 +232,9 @@ _COMMAND_TOOL_RE = re.compile(r"(?i)bash|shell|terminal|powershell|exec_?command
 
 # Copilot CLI's tool that creates a file is named just "create".
 _EDIT_TOOL_RE = re.compile(r"(?i)edit|write|patch|replace|create_?file|insert|^create$")
+# Names the rule above matches that edit no file: Copilot CLI's calls that talk to a background agent
+# (write_agent, read_agent, list_agents) or write to a running shell's input (write_bash, write_powershell).
+_NOT_EDIT_TOOL_RE = re.compile(r"(?i)_agents?$|^write_(?:bash|powershell)$")
 
 
 _PIPED_TO_FILTER_RE = re.compile(r"\|\s*(?:tail|head|grep|tee|sed|awk|cut|sort|uniq|wc|less|cat)\b")
@@ -251,7 +254,8 @@ def is_command_tool(name: str | None) -> bool:
 
 
 def is_edit_tool(name: str | None) -> bool:
-    return bool(name and _EDIT_TOOL_RE.search(name)) and not is_server_tool(name)
+    return (bool(name and _EDIT_TOOL_RE.search(name)) and not _NOT_EDIT_TOOL_RE.search(name or "")
+            and not is_server_tool(name))
 
 
 def _test_failed(is_error: int, exit_code: int | None) -> bool:

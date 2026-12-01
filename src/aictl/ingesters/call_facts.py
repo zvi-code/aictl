@@ -1038,6 +1038,18 @@ COPILOT_IGNORED_EVENTS = {
 }
 AGENT_LABEL_MAX = 200
 _COPILOT_SHELLS = frozenset({"bash", "powershell"})
+# The commands of Copilot CLI's older str_replace_editor tool that write its file.
+_COPILOT_EDITOR_WRITES = frozenset({"create", "str_replace", "insert", "undo_edit"})
+
+
+def _copilot_write_operation(name: str, args: dict) -> str:
+    """The operation of a Copilot CLI call that writes the one file its ``path`` names: "create" or "edit";
+    "" for a call that writes no file this way (apply_patch names its files in the patch)."""
+    if name in ("create", "edit"):
+        return name
+    if name == "str_replace_editor" and args.get("command") in _COPILOT_EDITOR_WRITES:
+        return "create" if args["command"] == "create" else "edit"
+    return ""
 
 
 def _config_value(value: Any) -> Any:
@@ -2070,6 +2082,9 @@ class CopilotFacts:
         self.turn = 0
         self._tasks: dict[str, tuple[str, dict[str, str]]] = {}
         self._views: dict[str, str] = {}
+        # The file a call that writes one file names, and the operation (create or edit): its completion
+        # lists the file in fileEdits only in later versions (1.0.79 sends none).
+        self._writes: dict[str, tuple[str, str]] = {}
         # The command of each shell call still running: its result may report a commit.
         self._commands: dict[str, str] = {}
         self._summaries = 0
@@ -2787,6 +2802,9 @@ class CopilotFacts:
                                                if isinstance(args.get(k), str)})
         elif kind == FILE and name == "view" and target:
             self._views[call_id] = absolute_path(target, self.cwd)
+        elif kind == FILE and target and (operation := _copilot_write_operation(name, args)):
+            path = args["path"] if isinstance(args.get("path"), str) and args["path"] else target
+            self._writes[call_id] = (absolute_path(path, self.cwd), operation)
         if name in _COPILOT_SHELLS and isinstance(args.get("command"), str):
             self._commands[call_id] = args["command"]
         row = fact_rows.ToolInvocationRow(
@@ -2876,15 +2894,18 @@ class CopilotFacts:
         if viewed and not failed:
             # Writes are summed up by the tool itself in the store's ``session_files``.
             self.buffer.touch_file(self.sid, "", viewed, "read", row.tool_name, row.ts, row.tool, self.cwd)
-        self._file_edits(row, data, patch_counts, ts)
+        self._file_edits(row, data, patch_counts, ts, self._writes.pop(call_id, None))
         if row.tool_name in COPILOT_MEMORY_TOOLS:
             self._memory_tool(row, data)
         elif row.tool_name in COPILOT_CONTEXT_EVENT_TOOLS:
             self._context_tool(row, data)
 
     def _file_edits(self, row: fact_rows.ToolInvocationRow, data: dict, patch_counts: dict[str, tuple[int, int]],
-                    done: float = 0.0) -> None:
+                    done: float = 0.0, written: tuple[str, str] | None = None) -> None:
         edits = data.get("fileEdits")
+        if "fileEdits" not in data and written:
+            # Versions before fileEdits (1.0.79) name the file only in the call's arguments.
+            edits = [{"path": written[0], "kind": written[1]}]
         if row.is_error or not isinstance(edits, list):
             return
         paths = [e for e in edits if isinstance(e, dict) and e.get("path")]

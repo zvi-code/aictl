@@ -568,15 +568,17 @@ def test_orientation_counts_main_agent_requests_up_to_the_first_edit(kusto_store
 
 
 def test_orientation_names_edit_calls_by_the_board_rule():
-    from aictl.dashboard.board_projection import _EDIT_TOOL_RE, is_edit_tool
+    from aictl.dashboard.board_projection import _EDIT_TOOL_RE, _NOT_EDIT_TOOL_RE, is_edit_tool
     from aictl.dashboard.projection_utils import _MCP_TOOL_RE
 
-    edit, server = _kql_regexes("insights.orientation")
-    assert (edit, server) == (_EDIT_TOOL_RE.pattern, _MCP_TOOL_RE.pattern)
+    edit, not_edit, server = _kql_regexes("insights.orientation")
+    assert (edit, not_edit, server) == (_EDIT_TOOL_RE.pattern, _NOT_EDIT_TOOL_RE.pattern, _MCP_TOOL_RE.pattern)
     for name in ("Edit", "Write", "apply_patch", "replace_string_in_file", "create_file", "insert_edit_into_file",
                  "mcp__srv__edit_file", "github/create_file", "Read", "Bash",
-                 "create", "recreate_index"):  # Copilot CLI creates a file with a tool named just "create"
-        assert is_edit_tool(name) == (bool(re.search(edit, name)) and not re.search(server, name)), name
+                 "create", "recreate_index",  # Copilot CLI creates a file with a tool named just "create"
+                 "write_agent", "read_agent", "list_agents", "write_bash", "write_powershell"):
+        assert is_edit_tool(name) == (bool(re.search(edit, name)) and not re.search(not_edit, name)
+                                      and not re.search(server, name)), name
 
 
 def _kql_regexes(view: str) -> list[str]:

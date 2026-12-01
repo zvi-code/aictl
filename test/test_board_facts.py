@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from core_store_fakes import current
 
+from aictl import records as fact_rows
 from aictl.ingesters.call_facts import apply_patch_files, command_head, edit_line_counts, target_of
 from aictl.ingesters.transcript_usage import TranscriptUsageIngester
 from aictl.monitoring import tool_telemetry as tt
@@ -725,6 +726,44 @@ class TestCopilot:
         # The patch is longer than the text that is stored, and the last file is still counted.
         assert got["/work/big.py"]["lines_added"] == 900
         assert got["/work/late.py"] == {"lines_added": 1, "lines_removed": 1}
+
+    def test_a_write_with_no_file_edits_is_stored_from_its_arguments(self, db, tmp_path):
+        """Copilot CLI 1.0.79 sends no fileEdits: an edit or create call names its file in its arguments only,
+        and its line counts in its telemetry. A failed call writes nothing; a completion that lists
+        fileEdits is stored from that list alone."""
+        metrics = {"toolTelemetry": {"metrics": {"linesAdded": 3, "linesRemoved": 1}}}
+        write_lines(
+            copilot_events(tmp_path),
+            [
+                ev("session.start", 500, {"context": {"cwd": "/work/cli"}}),
+                ev("tool.execution_start", 430, {"toolCallId": "e1", "toolName": "edit",
+                                                 "arguments": {"path": "src/a.py", "old_str": "x", "new_str": "y"}}),
+                ev("tool.execution_complete", 429, {"toolCallId": "e1", "success": True, "interactionId": "i1", **metrics}),
+                ev("tool.execution_start", 420, {"toolCallId": "e2", "toolName": "create",
+                                                 "arguments": {"path": "/work/cli/b.py", "file_text": "one\ntwo\n"}}),
+                ev("tool.execution_complete", 419, {"toolCallId": "e2", "success": True,
+                                                    "toolTelemetry": {"metrics": {"linesAdded": 2, "linesRemoved": 0}}}),
+                ev("tool.execution_start", 410, {"toolCallId": "e3", "toolName": "edit",
+                                                 "arguments": {"path": "/work/cli/c.py", "old_str": "x", "new_str": "y"}}),
+                ev("tool.execution_complete", 409, {"toolCallId": "e3", "success": False,
+                                                    "error": {"message": "no match"}, **metrics}),
+                ev("tool.execution_start", 400, {"toolCallId": "e4", "toolName": "edit",
+                                                 "arguments": {"path": "/work/cli/d.py", "old_str": "x", "new_str": "y"}}),
+                ev("tool.execution_complete", 399, {"toolCallId": "e4", "success": True,
+                                                    "fileEdits": [{"path": "/work/cli/e.py", "kind": "edit"}], **metrics}),
+                ev("tool.execution_start", 390, {"toolCallId": "e5", "toolName": "view", "arguments": {"path": "/work/cli/f.py"}}),
+                ev("tool.execution_complete", 389, {"toolCallId": "e5", "success": True}),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        got = {r["source_event_id"]: r for r in rows(db, "file_write_events")}
+        assert sorted(got) == ["e1", "e2", "e4"]
+        e1, e2, e4 = got["e1"], got["e2"], got["e4"]
+        assert (e1["path"], e1["operation"], e1["tool_name"], e1["prompt_id"]) == ("/work/cli/src/a.py", "edit", "edit", "i1")
+        assert json.loads(e1["detail"]) == {"lines_added": 3, "lines_removed": 1}
+        assert (e2["path"], e2["operation"], json.loads(e2["detail"])) == ("/work/cli/b.py", "create", {"lines_added": 2, "lines_removed": 0})
+        assert e4["path"] == "/work/cli/e.py"
+        assert e1["dedup_key"] == fact_rows._dedup_key("copilot-edit", COPILOT_SID, "e1", "/work/cli/src/a.py")
 
     def test_compaction_is_a_call_unless_it_has_a_record(self, db, tmp_path):
         used = {"inputTokens": 500, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0, "model": MODEL}
