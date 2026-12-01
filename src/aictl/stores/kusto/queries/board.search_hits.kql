@@ -23,13 +23,13 @@ let facts = materialize(
     | summarize arg_max(_v, *) by fact_table, ['project'], node_id, fact_key
     | where not(coalesce(column_ifexists('_deleted', false), false)) and ts between (since .. until)
 );
-let retained = union isfuzzy=true
-    (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, target:string, _deleted:bool)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, target, _deleted=column_ifexists('_deleted', false))
+// The retained text of the sessions' calls in the window.
+let retained = tool_invocations_text_current
     | where all_nodes or node_id == requested_node
-    | where dedup_key in (facts | where fact_table == 'tool_invocations' | project dedup_key)
-    | summarize arg_max(_v, *) by ['project'], node_id, dedup_key
-    | where not(coalesce(_deleted, false))
+    | where session_id in (key_sessions(session_keys))
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | where dedup_key in ((facts | where fact_table == 'tool_invocations' | project dedup_key))
+    | invoke current_rows_around(since, until)
     | project ['project'], node_id, fact_key=dedup_key, retained_target=target;
 facts
 | join kind=leftouter retained on ['project'], node_id, fact_key

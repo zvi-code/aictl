@@ -44,12 +44,13 @@ let C = materialize(call_versions
     | where isnotempty(tool_name) and not(tool_name startswith_cs 'permission:')
     | project ['project'], node_id, session_id, stream=strcat(node_id, '|', session_id, '|', agent_id), ts, fact_key, tool_name,
               failed=coalesce(is_error, 0) != 0, confirm, inline_target=column_ifexists('target', ''), inline_input=column_ifexists('input', ''));
-let kept = union isfuzzy=true
-    (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, input:string, target:string, _deleted:bool)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, input, target, _deleted=column_ifexists('_deleted', false))
-    | where (all_nodes or node_id == requested_node) and dedup_key in (C | project fact_key)
-    | summarize arg_max(_v, input, target, _deleted) by ['project'], node_id, dedup_key
-    | where not(coalesce(_deleted, false))
+// The retained text of the calls, read for their sessions and the hours of the window.
+let kept = tool_invocations_text_current
+    | where all_nodes or node_id == requested_node
+    | where session_id == requested_session
+    | where dedup_key in ((C | project fact_key))
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | invoke current_rows_around(since, until)
     | project ['project'], node_id, fact_key=dedup_key, kept_input=input, kept_target=target;
 let T = materialize(C
     | join kind=leftouter kept on ['project'], node_id, fact_key

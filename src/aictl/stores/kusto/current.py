@@ -47,7 +47,10 @@ from .client import quote
 
 # The versioned tables that have a current view, and the time column each view keys by hour.
 CURRENT_TABLES: dict[str, str] = {"requests": "ts", "tool_invocations": "ts", "session_prompts": "ts", "skill_uses": "ts",
-                                  "file_write_events": "ts", "session_totals": "ts"}
+                                  "file_write_events": "ts", "session_totals": "ts",
+                                  # The retained text of a call, by the call's time (layout 14). A row written
+                                  # before has no ts: it sits in no hour, and no view reads it.
+                                  "tool_invocations_text": "ts"}
 SUFFIX = "_current"
 HOUR = "event_hour"
 # How far, in hours, the time of one key may move between versions for a reader to still see

@@ -266,7 +266,7 @@ CLUSTER = "https://help.kusto.windows.net"
 def _run(store, key, sid, path, query, node=None, **values):
     _call(store, key, sid, path, 50.0, "mcp__kusto__kusto_query", node=node, target_kind="other", mcp_server="kusto",
           mcp_tool="kusto_query", duration_ms=100.0, **values)
-    store.insert("tool_invocations_text", dedup_key=key, project=path, target="",
+    store.insert("tool_invocations_text", dedup_key=key, project=path, target="", session_id=sid, ts=50.0,
                  input=json.dumps({"query": query, "cluster": CLUSTER, "database": "Samples"}), **_node(node))
 
 

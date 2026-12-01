@@ -28,12 +28,12 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 13
+LAYOUT_VERSION = 14
 COMPATIBLE_SINCE = 7
 # The layout that gave each node its own tables. The database record carries it.
 NODE_TABLES_SINCE = 3
 # sha256 of the table definitions, see fingerprint(). A guard test compares it.
-FINGERPRINT = "eb8e706055d8277fd54cb59d81139769af9ae8f48157d613142568177b75bbcc"
+FINGERPRINT = "ddb77e29d2263273dde155c9716f01798352e279c61dc6506b323acec4eb7f08"
 
 
 @dataclass(frozen=True)
@@ -177,6 +177,14 @@ CHANGES: tuple[Change, ...] = (
         "update_requests: fleet update requests (a request row by the node a user asked on) and each targeted node's "
         "result row (seen, updating, updated, failed or refused, with its commit before and after), read by every "
         "node's update poll (remote_update.py) and the Nodes view. A new table only: an older aictl does not read it.",
+        breaks=False,
+    ),
+    Change(
+        14,
+        "tool_invocations_text: session_id and ts, the session and time of the call the text belongs to, and a current "
+        "view tool_invocations_text_current keyed by the hour of ts; the views read a session's call text through it, "
+        "not the whole table. Rows written before have neither and are in no hour of the view: the readers of every "
+        "kind that writes tool calls read their files again once and write the text again with both.",
         breaks=False,
     ),
 )

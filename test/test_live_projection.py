@@ -84,7 +84,7 @@ def test_existing_board_aggregate_math_works_through_the_result_memo(monkeypatch
     db.insert("requests", **fields, ts=120, model="gpt-5", input_tokens=7, output_tokens=3)
     db.insert("skill_uses", **fields, ts=130, name="example")
     call = db.insert("tool_invocations", **fields, ts=140, tool_name="Bash")
-    db.insert("tool_invocations_text", dedup_key=call["dedup_key"], target="pytest tests")
+    db.insert("tool_invocations_text", dedup_key=call["dedup_key"], session_id="s", ts=140, target="pytest tests")
     db.insert("session_prompts", **fields, ts=110, text="prompt", prompt_file="example.prompt.md")
     filters = board_filters.Filters(90, 200, buckets=4)
     expected = board_projection.compute_board(db, filters, now=200)

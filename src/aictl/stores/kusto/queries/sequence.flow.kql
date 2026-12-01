@@ -70,13 +70,12 @@ let flow_tools = materialize(tool_invocations_secs
     | where ts >= since and ts < until
     | extend key=iff(isempty(dedup_key), tostring(id), dedup_key)
     | where not(column_ifexists('_deleted', false)));
-let tool_text = union isfuzzy=true
-    (datatable(['project']:string,node_id:string,dedup_key:string,_v:datetime,input:string,result_summary:string,target:string,_deleted:bool)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, input, result_summary, target, _deleted=column_ifexists('_deleted',false))
+let tool_text = tool_invocations_text_current
     | where keep_text and (all_nodes or node_id == requested_node)
+    | where session_id == requested_session
     | where dedup_key in (flow_tools | where ts >= max_of(since,text_floor) and ts < until | project dedup_key)
-    | summarize arg_max(_v, *) by ['project'], node_id, dedup_key
-    | where not(_deleted)
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | invoke current_rows_around(since, until)
     | project ['project'], node_id, key=dedup_key, retained_input=input, retained_result=result_summary, retained_target=target;
 let steps = materialize(session_steps_secs
     | where session_id == requested_session and (all_nodes or node_id == requested_node)

@@ -132,16 +132,16 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 12,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
-    "codex-rollout": 5,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 11,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "claude-transcript": 13,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "codex-rollout": 6,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
+    "copilot-events": 12,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
-    "copilot-store-content": 7,
+    "copilot-store-content": 8,
     # Version 2 of both VS Code kinds: a request whose source does not report the cached part of the
     # prompt is stored with no cost (cost_usd null), not priced as all uncached input.
-    "vscode-debug-log": 7,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
-    "vscode-chat-session": 7,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
+    "vscode-debug-log": 8,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
+    "vscode-chat-session": 8,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
     # Claude workflows/wf_*.json, Copilot session.db todos and session-store.db checkpoints:
     # session_outcomes.MetadataReaders. Small files, read again at once, not paced.
     "session-metadata": 1,
@@ -199,6 +199,9 @@ READER_VERSIONS: dict[str, int] = {
     # when none), and each message and system.notification is a context event.
     # Version 11 of copilot-events: a subagent's spawn_depth, and its cwd and worktree_path from the linked worktree its
     # first call names; a session whose tokens come from the store keeps its events file's start and last activity.
+    # Version 13 of claude-transcript, 6 of codex-rollout, 12 of copilot-events, 8 of copilot-store-content and 8 of
+    # both VS Code kinds (layout 14): a call's retained text (tool_invocations_text) carries the call's session_id and
+    # ts, which its current view keys by hour; a text row written before has neither and no view reads it.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.

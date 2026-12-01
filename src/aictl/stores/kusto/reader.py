@@ -774,7 +774,7 @@ _REDUCE_ONCE_FROM = 3
 _READS_ONLY_ITS_SESSIONS: dict[str, frozenset[str]] = {
     **{f"{table}_current": frozenset(_SESSION_VIEWS)
        for table in ("requests", "tool_invocations", "session_prompts", "skill_uses", "file_write_events")},
-    "tool_invocations_text": frozenset({"board.agents", "tools.activity_rows", "tools.detail"}),
+    "tool_invocations_text_current": frozenset({"board.agents", "tools.activity_rows", "tools.detail"}),
     "agents": frozenset({"board.agent_states", "board.agents", "skills.agents"}),
     "agents_text": frozenset({"board.agents"}),
     "context_events": frozenset({"checkpoints.session", "sequence.context", "sessions.config"}),
@@ -1008,17 +1008,13 @@ class KustoReader:
                     f" | where isnull(aictl_first_at) or {HOUR} >= bin(aictl_first_at, 1h) - {CURRENT_READ_MARGIN}")
                    for table in sorted(CURRENT_TABLES)]
         sources += [(table, f"{table} | where session_id in (aictl_sessions)") for table in _SESSION_KEYED_TABLES]
-        # The retained text of the sessions' calls: a text row is the text of the call with its key.
-        sources.append(("tool_invocations_text",
-                        "tool_invocations_text | where dedup_key in ((aictl_tool_invocations_current | distinct dedup_key))"))
         bodies = {key: body for key, (_j, _view, _signature, body) in functions.items()}
         for table, source in sources:
             # A table read as a source: after "(", "=", ",", ";" or "union", and before "|", ";" or ")".
             pattern = re.compile(rf"(?:(?<=[(=,;])|(?<=\bunion)|^)(\s*){table}(?=\s*[|;)])", re.M)
             uses = [key for key, (_j, view, _signature, body) in functions.items()
                     if view in _READS_ONLY_ITS_SESSIONS.get(table, ()) and pattern.search(body)]
-            if not uses or ("aictl_tool_invocations_current" in source
-                            and not any(name == "tool_invocations_current" for name, _source in shared)):
+            if not uses:
                 continue
             shared.append((table, source))
             for key in uses:

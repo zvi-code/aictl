@@ -27,13 +27,11 @@ let calls = materialize(versions
     | project ['project'], node_id, fact_key, session_id, agent_id, tool_name, ts, duration_ms, is_error, output_bytes,
               inline_summary=column_ifexists('result_summary', ''));
 let failed = materialize(calls | where is_error != 0 | top 500 by ts desc);
-let retained = union isfuzzy=true
-    (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, result_summary:string, _deleted:bool)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, result_summary,
-                                    _deleted=column_ifexists('_deleted', false))
-    | where (all_nodes or node_id == requested_node) and dedup_key in (failed | project fact_key)
-    | summarize arg_max(_v, result_summary, _deleted) by ['project'], node_id, dedup_key
-    | where not(coalesce(_deleted, false))
+// The retained text of the failures, read for their sessions and the hours of the window.
+let retained = tool_invocations_text_current
+    | where all_nodes or node_id == requested_node
+    | where session_id in ((failed | distinct session_id)) and dedup_key in ((failed | project fact_key))
+    | invoke current_rows_around(since, until)
     | project ['project'], node_id, fact_key=dedup_key, kept_summary=result_summary;
 union
     (calls

@@ -128,7 +128,7 @@ def test_sequence_and_tool_pages_prune_keys_without_resurrecting_old_versions(ku
     seed("tool_invocations", dedup_key="deleted", ts=130, session_id="s", _deleted=True, _v="2026-01-02")
     seed("events", kind="hook:PostToolUse", source_key="visible", ts=120, session_id="s",
          full_detail='{"session_id":"retained","message":"kept"}')
-    seed("tool_invocations_text", dedup_key="visible", target="pytest", result_summary="kept")
+    seed("tool_invocations_text", dedup_key="visible", session_id="s", ts=120, target="pytest", result_summary="kept")
     window = {"since": 99, "until": 200, "limit": 1}
     events = reader.read("sequence.event_log", window | {
         "requested_session": "retained", "requested_kinds": ["hook:PostToolUse"],
@@ -167,7 +167,8 @@ def test_activity_rows_return_only_the_text_each_kind_uses(kusto_store):
     seed("tool_invocations", dedup_key="ok", ts=100, session_id="s", tool_name="Bash", is_error=0, exit_code=0)
     seed("tool_invocations", dedup_key="bad", ts=101, session_id="s", tool_name="Bash", is_error=1)
     for key in ("ok", "bad"):
-        seed("tool_invocations_text", dedup_key=key, target=f"pytest {key}", input=f"in {key}", result_summary="out")
+        seed("tool_invocations_text", dedup_key=key, session_id="s", ts=100, target=f"pytest {key}", input=f"in {key}",
+             result_summary="out")
     window = {"since": 99.0, "until": 200.0}
     loops = {row["target"]: row["input_signature"] for row in reader.read("tools.activity_rows", window | {"kind_filter": "loops"}).rows}
     # The loop finder compares the target and input of failing calls only.
@@ -204,7 +205,7 @@ def test_loop_search_reads_the_calls_a_loop_can_hold_not_every_call(kusto_store,
     for i, (key, tool, target, error, exit_code) in enumerate(calls):
         seed("tool_invocations", dedup_key=key, id=i, ts=100.0 + i, session_id="s", tool_name=tool, is_error=error,
              exit_code=exit_code)
-        seed("tool_invocations_text", dedup_key=key, target=target, input=f"in {target}")
+        seed("tool_invocations_text", dedup_key=key, session_id="s", ts=100.0 + i, target=target, input=f"in {target}")
     rows = reader.read("tools.activity_rows", {"since": 99.0, "until": 1000.0, "kind_filter": "loops", "limit": 1000}).rows
     # The edit loop's 3 test runs and the first edit before each, 3 failing calls, and one call for each
     # run of reads around them: the edits after the first of a run are left out.
@@ -227,7 +228,7 @@ def test_test_run_read_leaves_out_commands_that_only_mention_tests(kusto_store):
                 ("Edit", "test/test_x.py"), ("Read", "pytest.ini")]
     for i, (tool, target) in enumerate(commands):
         seed("tool_invocations", dedup_key=f"c{i}", id=i, ts=100.0 + i, session_id="s", tool_name=tool)
-        seed("tool_invocations_text", dedup_key=f"c{i}", target=target)
+        seed("tool_invocations_text", dedup_key=f"c{i}", session_id="s", ts=100.0 + i, target=target)
     rows = reader.read("tools.activity_rows", {"since": 99.0, "until": 1000.0, "kind_filter": "tests", "limit": 100}).rows
     assert [row["target"] for row in rows] == [target for _tool, target in commands[:3]]
 

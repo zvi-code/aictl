@@ -46,11 +46,16 @@ let eligible = (t:real, n:string, s:string, name:string, error:long, confirmatio
              kind_filter == 'tests', command_tool(name),
              false)
 };
-let retained = () { union isfuzzy=true
-    (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, input:string, result_summary:string, target:string, _deleted:bool)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, input, result_summary, target,
-                                    _deleted=column_ifexists('_deleted', false))
+// The retained text of the calls of the sessions and hours read: its current rows (no tombstones).
+let retained = () {
+    tool_invocations_text_current
     | where all_nodes or node_id == requested_node
+    | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
+    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | invoke current_rows_around(since, until)
+    | project ['project'], node_id, dedup_key, _v, input, result_summary, target, _deleted=false
 };
 // A test run is what the writer flagged from the whole command line (is_test_run, tool_calls.panel_flags). A call
 // without the flag has a test-like target in some version, in the call or in its retained text: only the text of

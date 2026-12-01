@@ -42,10 +42,13 @@ let wanted = materialize(calls
     | summarize arg_max(ts, fact_key) by node_id, session_id, agent_id
     | project fact_key
     | union (calls | where tool_name in ('Agent', 'Task', 'task') | project fact_key));
-let texts = tool_invocations_text
+let texts = tool_invocations_text_current
     | where all_nodes or node_id == requested_node
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where dedup_key in (wanted)
-    | summarize arg_max(_v, input, target) by ['project'], node_id, dedup_key;
+    | invoke current_rows()
+    | project ['project'], node_id, dedup_key, input, target;
 let last_calls = calls
     | where isnotempty(agent_id)
     | summarize arg_max(ts, tool_name, fact_key, output_bytes, duration_ms, is_error, ['project']) by node_id, session_id, agent_id

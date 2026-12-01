@@ -80,14 +80,22 @@ class ToolCalls:
         self._sessions: dict[str, set[str]] = defaultdict(set)
         self._coverage: OrderedDict[str, float] = OrderedDict()
         self._pending: OrderedDict[tuple[str, str, str, str], tuple[float, ToolInvocationRow]] = OrderedDict()
+        # While record() takes a batch: per call key changed in it, its newest row and text and the row and text
+        # the store holds (empty when none). A call read twice in one batch (its tool_use, then its result) is
+        # written once, as it stands at the end of the batch, and only when it differs from what is stored.
+        self._unsaved: dict[str, tuple[Row, Row, Row, Row]] | None = None
 
     def record(self, rows: Iterable[ToolInvocationRow]) -> int:
         count = 0
         transcript = False
         with self._lock:
-            for row in rows:
-                transcript = transcript or row.source in _OWN_RECORD
-                count += self._record(row)
+            self._unsaved = {}
+            try:
+                for row in rows:
+                    transcript = transcript or row.source in _OWN_RECORD
+                    count += self._record(row)
+            finally:
+                self._flush()
         if transcript and count:
             pace = getattr(self._writer, "pace", None)
             if callable(pace):
@@ -146,9 +154,17 @@ class ToolCalls:
             metadata.update(is_test_run=True, test_label=previous.get("test_label", ""))
             metadata["failed"] = bool(metadata["is_error"]) or metadata.get("exit_code") not in (0, None)
         if previous and project != previous["project"]:
-            self._writer.delete("tool_invocations", [previous])
+            self._delete(previous)
         text = {}
-        if self._keeps_text() and row.ts >= self._text_floor():
+        if (self._keeps_text() and row.ts >= self._text_floor() and prev_text and not transcript
+                and previous.get("source") in _OWN_RECORD):
+            # The tool's own record of the call holds its text: a hook or telemetry record of the same call
+            # (its arguments serialized another way, its target cut otherwise) does not write it again and only
+            # gives a result the own record has none of. Before, each such record wrote a version of the text
+            # that the next own record wrote back: ~4.6 versions of the text per call.
+            text = prev_text | self._key_fields(metadata) | {
+                "result_summary": prev_text.get("result_summary") or row.result_summary or ""}
+        elif self._keeps_text() and row.ts >= self._text_floor():
             text = self._key_fields(metadata) | {
                 "input": (row.input if isinstance(row.input, str) else json.dumps(row.input, default=str))
                 if row.input else prev_text.get("input", "{}"),
@@ -164,7 +180,9 @@ class ToolCalls:
             for other_key in self._sessions.get(sid, set()).copy():
                 other, _ = self._calls[other_key]
                 if other["source"] in ("hook", "otel") and other["ts"] <= row.ts:
-                    self._writer.delete("tool_invocations", [other])
+                    self._delete(other)
+                    if self._unsaved is not None:
+                        self._unsaved.pop(other_key, None)
                     self._forget(other_key, sid)
         return 1
 
@@ -190,7 +208,10 @@ class ToolCalls:
 
     @staticmethod
     def _key_fields(row: Row) -> Row:
-        return {"project": row["project"], "dedup_key": row["dedup_key"]}
+        """The key of a call's text row, and the session and time of its call: the views read the text of a
+        session's calls through tool_invocations_text_current, which keys it by the hour of ts."""
+        return {"project": row["project"], "dedup_key": row["dedup_key"], "session_id": row["session_id"],
+                "ts": row["ts"]}
 
     def _forget(self, key: str, sid: str) -> None:
         self._calls.pop(key)
@@ -198,18 +219,53 @@ class ToolCalls:
         if not self._sessions[sid]:
             del self._sessions[sid]
 
-    def _save(self, row: Row, text: Row, previous: Row, prev_text: Row) -> None:
-        if row != previous:
-            self._writer.upsert("tool_invocations", [row])
-        if text and text != prev_text:
-            self._writer.upsert("tool_invocations_text", [text])
+    def _stored(self, key: str, row: Row, text: Row) -> tuple[Row, Row]:
+        """The row and text of call *key* the store holds: *row* and *text* (the cache's) unless a batch holds
+        newer ones it has not written yet."""
+        unsaved = self._unsaved.get(key) if self._unsaved is not None else None
+        return (unsaved[2], unsaved[3]) if unsaved else (row, text)
+
+    def _delete(self, row: Row) -> None:
+        """Delete the stored version of call *row* (its key at its project). A call no batch has written yet is
+        not in the store: nothing to delete."""
         key = row["dedup_key"]
+        stored, stored_text = self._stored(key, row, {})
+        if self._unsaved is not None and key in self._unsaved:
+            newest, text, _row, _text = self._unsaved[key]
+            self._unsaved[key] = newest, text, {}, stored_text
+        if stored:
+            self._writer.delete("tool_invocations", [stored])
+
+    def _save(self, row: Row, text: Row, previous: Row, prev_text: Row) -> None:
+        key = row["dedup_key"]
+        if self._unsaved is not None:
+            stored, stored_text = self._stored(key, previous, prev_text)
+            self._unsaved[key] = row, text, stored, stored_text
+        else:
+            self._write(row, text, previous, prev_text)
         self._calls[key] = row, text
         self._calls.move_to_end(key)
         self._sessions[row["session_id"]].add(key)
         if len(self._calls) > self._limit:
             old_key, (old, _) = next(iter(self._calls.items()))
             self._forget(old_key, old["session_id"])
+
+    def _write(self, row: Row, text: Row, stored: Row, stored_text: Row) -> None:
+        """Write a call's row and text where they differ from the stored ones: an unchanged call is no new
+        version (a version per record of a call made ~6 versions of each call and ~4.6 of its text)."""
+        if row != stored:
+            self._writer.upsert("tool_invocations", [row])
+        if text and text != stored_text:
+            self._writer.upsert("tool_invocations_text", [text])
+
+    def _flush(self) -> None:
+        unsaved, self._unsaved = self._unsaved or {}, None
+        rows = [row for row, _text, stored, _stored_text in unsaved.values() if row != stored]
+        texts = [text for _row, text, _stored, stored_text in unsaved.values() if text and text != stored_text]
+        if rows:
+            self._writer.upsert("tool_invocations", rows)
+        if texts:
+            self._writer.upsert("tool_invocations_text", texts)
 
     def expire(self, before: float) -> None:
         with self._lock:

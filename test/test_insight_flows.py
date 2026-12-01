@@ -356,13 +356,15 @@ def test_mcp_shape_applies_the_evidence_rule():
 
 def _kusto_mcp(store, key, ts, args, *, session, project=ALPHA, **values):
     _mcp_call(store, key, ts, "kusto", "kusto_query", session=session, project=project, **values)
-    store.insert("tool_invocations_text", dedup_key=key, project=project, input=json.dumps(args), target="")
+    store.insert("tool_invocations_text", dedup_key=key, project=project, session_id=session, ts=ts,
+                 input=json.dumps(args), target="")
 
 
 def _shell_text(store, key, ts, line, *, session, project=ALPHA, tool="copilot-cli", **values):
     _call(store, key, ts, "bash", session=session, tool=tool, kind="command", target=line, command_name=line.split()[0],
           project=project, **values)
-    store.insert("tool_invocations_text", dedup_key=key, project=project, input=json.dumps({"command": line}), target=line)
+    store.insert("tool_invocations_text", dedup_key=key, project=project, session_id=session, ts=ts,
+                 input=json.dumps({"command": line}), target=line)
 
 
 CLUSTER = "https://help.kusto.windows.net"

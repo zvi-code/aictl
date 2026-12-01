@@ -414,6 +414,10 @@ _DEFINED = (
         "tool_invocations_text": Table(
             (
                 ("dedup_key", "string"),
+                # The call's session and time (its tool_invocations row's), since layout 14: the views read the
+                # text of a session's calls through tool_invocations_text_current, keyed by the hour of ts.
+                ("session_id", "string"),
+                ("ts", "datetime"),
                 ("input", "string"),
                 ("result_summary", "string"),
                 ("target", "string"),

@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 13. The definitions live in the code:
+data layout 14. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 13`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 14`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
@@ -37,6 +37,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 11 | no | | `tool_invocations.command_sub` and `command_chain`: the subcommand of a command's main program (`git commit` gives `commit`) and every program the command line runs with its subcommand, joined by `\|`, identifiers only (`program_chain` in dashboard/shell_program.py). `command_name` of a chain is its first program that is not a helper (cat, echo, sleep, grep...). Rows written before have neither; the readers of every kind of file that writes tool calls read their files again once. |
 | 12 | no | | `investigations`, `investigation_sections` and `investigation_items`: the stored report of a session investigation (`investigations/`), written by the node that holds the session when a user starts one. A header row per investigation, a row per section with the watermark of the rows its analyzer read, and a row per list position of a section. New tables only: no stored row changes meaning, and an older aictl does not read them. |
 | 13 | no | | `update_requests`: fleet update requests (a request row by the node a user asked on) and each targeted node's result row (`seen`, `updating`, `updated`, `failed` or `refused`, with its commit before and after), read by every node's update poll (`remote_update.py`) and the Nodes view. A new table only: an older aictl does not read it. |
+| 14 | no | | `tool_invocations_text.session_id` and `ts`: the session and time of the call the text belongs to, and a current view `tool_invocations_text_current` keyed by the hour of `ts`; the views read the text of a call through it, for the sessions and hours of the calls they join, not the whole table. Rows written before have neither and sit in no hour of the view, so no view reads them: the readers of every kind that writes tool calls read their files again once (their reader versions went up) and write the text again with both. A call whose stored row and text did not change is not written again. |
 
 ### The `schema_version` registry
 
@@ -199,7 +200,7 @@ not what is stored.
 ## Current views
 
 Reducing the versions of a whole table before a time range applies makes a 15-minute read cost
-what a 30-day read costs. For `requests`, `tool_invocations`, `session_prompts`, `skill_uses` and
+what a 30-day read costs. For `requests`, `tool_invocations`, `tool_invocations_text`, `session_prompts`, `skill_uses` and
 `file_write_events` Kusto keeps the current rows in a materialized view per node table, and the
 function `T_current` (`requests_current`, ...) unions the views of every node the functions include:
 
@@ -1522,11 +1523,17 @@ The text of each tool call: arguments and result excerpt. Text, kept 24 hours by
 - Tombstone column: none
 - Ingestion: `streaming`
 - Retention class: `history` (default 365d)
-- Written by: `tool_calls.py`, only while text is kept and the call is newer than the `history` period
+- Written by: `tool_calls.py`, only while text is kept and the call is newer than the `history` period; a new
+  version only when the text changed, and not from a hook or telemetry record of a call the tool's own record holds
+- Current view: `tool_invocations_text_current` (see [Current views](#current-views)); the views read the text of
+  the calls they join through it, for those calls' sessions and hours. A row written before layout 14 has no
+  `session_id` and `ts` and no view reads it
 
 | column | type | meaning |
 |---|---|---|
 | `dedup_key` | string | Joins `tool_invocations.dedup_key` |
+| `session_id` | string | The call's session, as its `tool_invocations` row. Empty in rows written before layout 14 |
+| `ts` | datetime | The call's time, as its `tool_invocations` row. Null in rows written before layout 14 |
 | `input` | string | The arguments as JSON |
 | `result_summary` | string | An excerpt of the result |
 | `target` | string | Short display text of the call: command, file path or query |

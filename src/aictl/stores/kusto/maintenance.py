@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 from ...state_file import StateFile, TextWatermark, restart_directory, sync_data_epoch
 from ..base import StoreError
+from . import current as C
 from . import layout as L
 from . import nodes as N
 from .client import KustoClientFactory, Result, kql_literal, query_memory_error, quote, retrying
@@ -99,6 +100,8 @@ def trim_text(settings, before: float, *, dry_run: bool) -> list[str]:
     node = kql_literal(settings.node_id, "string")
     instant = kql_literal(datetime.fromtimestamp(before, timezone.utc), "datetime")
     names = this_node_tables(state, settings.node_id)
+    # A delete from a table leaves the rows its materialized views took already: the current view of a trimmed table
+    # (session_prompts_current, tool_invocations_text_current) is trimmed the same way.
     completed = []
     for table, (column, kind) in sorted(TRIM_TIMESTAMPS.items()):
         name = names.get(table, table)
@@ -113,6 +116,12 @@ def trim_text(settings, before: float, *, dry_run: bool) -> list[str]:
         command = (f".delete table {quote(name)} records{modifier} <| {quote(name)}"
                    f" | where node_id == {node} | where {age}")
         retrying(lambda command=command: client.execute_mgmt(settings.database, command), f"Trim {table}")
+        if table in C.CURRENT_TABLES and name.startswith(table + N.SEPARATOR):
+            view = C.physical(table, name.removeprefix(table + N.SEPARATOR))
+            if view in state.views:
+                command = (f".delete materialized-view {quote(view)} records{modifier} <| {quote(view)}"
+                           f" | where node_id == {node} | where {age}")
+                retrying(lambda command=command: client.execute_mgmt(settings.database, command), f"Trim {view}")
         completed.append(table)
     return completed
 

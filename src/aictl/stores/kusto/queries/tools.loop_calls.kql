@@ -28,12 +28,12 @@ let streamed = calls
     | order by ts asc, node_id asc, id asc nulls first, fact_key asc, ['project'] asc
     | take row_limit;
 // The input of a failing call, as a signature: the finder compares failing calls by name, target and input.
-let signatures = tool_invocations_text
+let failing = materialize(streamed | where failed | project session_id, fact_key);
+let signatures = tool_invocations_text_current
     | where all_nodes or node_id == requested_node
-    | where dedup_key in (streamed | where failed | project fact_key)
-    | extend deleted=column_ifexists('_deleted', false)
-    | summarize arg_max(_v, input, deleted) by ['project'], node_id, dedup_key
-    | where not(coalesce(deleted, false)) and isnotempty(input)
+    | where session_id in ((failing | distinct session_id)) and dedup_key in ((failing | project fact_key))
+    | invoke current_rows_around(since, until)
+    | where isnotempty(input)
     | project ['project'], node_id, fact_key=dedup_key, input_signature=hash_sha256(input);
 streamed
 | lookup kind=leftouter signatures on ['project'], node_id, fact_key

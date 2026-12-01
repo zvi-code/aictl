@@ -284,7 +284,7 @@ def test_the_store_view_gives_the_pass_the_stored_row_and_the_board_then_names_t
     kusto_store.insert("tool_invocations", ts=T0 - 1, session_id=SID, tool="claude-code", tool_name="Agent",
                        source="transcript", source_event_id="toolu_01Spawn", agent_id="", project="/work/repo",
                        dedup_key="spawn-1")
-    kusto_store.insert("tool_invocations_text", dedup_key="spawn-1", project="/work/repo",
+    kusto_store.insert("tool_invocations_text", dedup_key="spawn-1", project="/work/repo", session_id=SID, ts=T0 - 1,
                        input=json.dumps({"description": "Fix the meta gap", "subagent_type": "general-purpose",
                                          "prompt": "Do it"}), target="")
     projects = tmp_path / "projects"

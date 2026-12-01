@@ -43,16 +43,15 @@ let calls = materialize(
         (tostring(requested_detail[0]) == '*' or detail_kind == tostring(requested_detail[0]))
         and detail == tostring(requested_detail[1]))
 );
-// The retained text of some calls: the newest version of each key, without tombstones.
+// The retained text of some calls: the current row of each key, read for the calls' node, sessions and hours.
 let retained_of = (keys:(fact_key:string)) {
-    union isfuzzy=true
-        (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, result_summary:string, target:string, _deleted:bool)[]),
-        (tool_invocations_text | project ['project'], node_id, dedup_key, _v, result_summary, target,
-                                        _deleted=column_ifexists('_deleted', false))
+    tool_invocations_text_current
     | where all_nodes or node_id == requested_node
+    | where isempty(requested_session) or session_id == requested_session
+    | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where dedup_key in (keys)
-    | summarize arg_max(_v, *) by ['project'], node_id, dedup_key
-    | where not(coalesce(_deleted, false))
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | invoke current_rows_around(since, read_until)
     | project ['project'], node_id, fact_key=dedup_key, retained_summary=result_summary, retained_target=target
 };
 // The skill reads are chosen by the file they read, which the retained text holds: only they join it before the page.

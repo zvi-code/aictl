@@ -53,12 +53,11 @@ let calls = materialize(tool_invocations_secs
     | where isnotempty(route)
     | project ['project'], node_id, fact_key, ts, session_id, tool, route, target, failed=coalesce(failed, false), duration_ms,
               output_bytes, error_summary, project_name=coalesce(extract(@'([^/\\]+)[/\\]*$', 1, project_path), ''));
-let texts = union isfuzzy=true
-    (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, input:string)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, input)
+let texted = materialize(calls | where route != 'mention' | project session_id, fact_key);
+let texts = tool_invocations_text_current
     | where all_nodes or node_id == requested_node
-    | where dedup_key in ((calls | where route != 'mention' | project fact_key))
-    | summarize arg_max(_v, *) by ['project'], node_id, dedup_key
+    | where session_id in ((texted | distinct session_id)) and dedup_key in ((texted | project fact_key))
+    | invoke current_rows_around(since, until)
     | project ['project'], node_id, fact_key=dedup_key, input;
 let runs = materialize(calls
     | where route != 'mention'
