@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { skillPath } from '../../src/drawer/OtherDetail'
 import type { Answers } from '../../src/offline/bundle'
@@ -9,7 +11,7 @@ import { harness } from './drawer_harness'
 import { installDom, layoutHeaders } from './dom'
 
 /** Shared with test/test_offline_bundle.py: the server's bundle names the same drawer reads for these answers. */
-const shared = JSON.parse(readFileSync(new URL('../../../../../../test/offline_drawer_keys.json', import.meta.url), 'utf8')) as {
+const shared = JSON.parse(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../../../../test/offline_drawer_keys.json'), 'utf8')) as {
   entry: string; session_id: string; routes: string[]; answers: Record<string, unknown>
   expected: { route: string; query: [string, string][]; ranged: boolean }[]
 }
