@@ -161,6 +161,30 @@ def test_an_empty_search_lists_the_newest_blocks_with_counts_by_tool_model_and_d
     assert search(kusto_store, "limit=201", status=400)["error"]
 
 
+def test_a_page_in_ascending_order_is_numbered_from_the_oldest(kusto_store):
+    seed_search(kusto_store)
+    page = search(kusto_store, "sort=ts&order=asc&limit=2")
+    assert [(b["thinking_key"], b["position"]) for b in page["blocks"]] == [("s-3", 1), ("s-1", 2)]
+    assert page["total"] == 3 and page["blocks"][1]["snippet"] == "check the parser once more"
+
+
+def test_one_model_spelled_two_ways_is_one_model(kusto_store):
+    """Copilot writes claude-opus-5.5, Claude Code claude-opus-5-5: the split, the filter and the rows name one model
+    by its canonical id (data/model_pricing.canonical_model_id), as the other store views do."""
+    seed = kusto_store.insert
+    for key, ts, tool, model in (("m-1", NOW - 900, "copilot-cli", "claude-opus-5.5"),
+                                 ("m-2", NOW - 600, "claude-code", "claude-opus-5-5"),
+                                 ("m-3", NOW - 300, "claude-code", "model-y")):
+        seed("session_thinking", node_id=LOCAL_NODE, session_id=SID, thinking_key=key, ts=ts, request_key="", tool=tool,
+             model=model, project="/work/demo", chars=10, text="plan the parser", block_index=0)
+    body = search(kusto_store, "")
+    assert {item["name"]: item["blocks"] for item in body["by_model"]} == {"claude-opus-5-5": 2, "model-y": 1}
+    assert {b["thinking_key"]: b["model"] for b in body["blocks"]} == {
+        "m-1": "claude-opus-5-5", "m-2": "claude-opus-5-5", "m-3": "model-y"}
+    for spelling in ("claude-opus-5.5", "claude-opus-5-5"):
+        assert {b["thinking_key"] for b in search(kusto_store, f"model={spelling}")["blocks"]} == {"m-1", "m-2"}
+
+
 def test_the_search_respects_the_project_filter(kusto_store):
     seed_search(kusto_store)
     assert [b["thinking_key"] for b in search(kusto_store, "project=/work/other")["blocks"]] == ["s-3"]

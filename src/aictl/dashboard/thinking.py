@@ -12,6 +12,7 @@ import re
 import time
 from typing import Any
 
+from ..data.model_pricing import canonical_model_id
 from ..tool_scope import stored_ids_for
 from .projection_utils import mask_secrets
 from .projections.history import HistoryScope, capture_mode, text_floor
@@ -107,7 +108,8 @@ def search_thinking(history: HistoryScope, *, since: float, until: float, q: str
     if tools is not None:
         params |= {"restrict_tools": True, "requested_tools": list(stored_ids_for(tools))}
     if model:
-        params["requested_models"] = [model]
+        # The view folds every spelling of a model to its canonical id (KQL canon), so the filter names that id.
+        params["requested_models"] = [canonical_model_id(model)]
     rows = history.read("thinking.search", limit=_SEARCH_ROWS, **params)
     total = next((row for row in rows if row["row_type"] == "total"), {})
     blocks = sorted((row for row in rows if row["row_type"] == "block"), key=lambda row: row["position"])
