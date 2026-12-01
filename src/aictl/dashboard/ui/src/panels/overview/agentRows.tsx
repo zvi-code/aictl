@@ -29,7 +29,46 @@ export function agentRows({ ctx, def }: PanelProps) {
     return data.rows
   })
   const fresh = (at: number | null | undefined) => at != null && at > 0 && ctx.startedAt - at <= 300 && at <= ctx.startedAt + 60
-  const records = createMemo(() => Array.isArray(history().value) ? history().value as BoardAgentRow[] : [])
+  // A node or fleet list comes in pages of session rows: the next page starts after the cursor of the one before.
+  // A session's subagents are read when its row opens. Both belong to one selection: a new one starts over.
+  const selection = () => JSON.stringify([ctx.scope(), ctx.nodeId(), ctx.filters(), ctx.tools()])
+  const [pages, setPages] = createSignal<{ key: string; rows: BoardAgentRow[]; next: string | null; loading?: boolean }>()
+  const [opened, setOpened] = createSignal<{ key: string; rows: Map<string, BoardAgentRow[] | 'loading'> }>()
+  const shownPages = () => pages()?.key === selection() ? pages() : undefined
+  const shownSubs = () => opened()?.key === selection() ? opened()!.rows : new Map<string, BoardAgentRow[] | 'loading'>()
+  const nextPage = () => shownPages() ? shownPages()!.next : history().next ?? null
+  const read = async (path: string) => {
+    const response = await fetch(path)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return response.json()
+  }
+  const loadMore = () => {
+    const after = nextPage(), key = selection(), path = after ? ctx.agentsPage?.(after) : undefined
+    if (!path || shownPages()?.loading) return
+    setPages({ key, rows: shownPages()?.rows ?? [], next: after, loading: true })
+    read(path).then(answer => {
+      const rows = Array.isArray(answer?.fields?.agents) ? answer.fields.agents as BoardAgentRow[] : []
+      if (selection() === key) setPages(old => ({ key, rows: [...old?.key === key ? old.rows : [], ...rows], next: answer?.next_after ?? null }))
+    }, () => setPages(old => old && { ...old, loading: false }))
+  }
+  /** Reads a session's subagent rows once, when its row opens and the list does not hold them. */
+  const loadSubagents = (id: string) => {
+    const key = selection()
+    if (ctx.scope() === 'local' || shownSubs().has(id)) return
+    const mark = (value: BoardAgentRow[] | 'loading') => setOpened(old => ({ key, rows: new Map(old?.key === key ? old.rows : []).set(id, value) }))
+    mark('loading')
+    read(detailPath(ctx, '/api/board/agent', new URLSearchParams({ id, part: 'subagents' }))).then(
+      answer => { if (selection() === key) mark(Array.isArray(answer?.subagents) ? answer.subagents as BoardAgentRow[] : []) },
+      () => setOpened(old => { const rows = new Map(old?.rows); rows.delete(id); return { key, rows } }))
+  }
+  const records = createMemo(() => {
+    const first = Array.isArray(history().value) ? history().value as BoardAgentRow[] : []
+    const listed = new Set(first.map(row => row.id))
+    const extra = (shownPages()?.rows ?? []).filter(row => !listed.has(row.id))
+    const subs = [...shownSubs().values()].flatMap(value => value === 'loading' ? [] : value)
+    extra.forEach(row => listed.add(row.id))
+    return [...first, ...extra, ...subs.filter(row => !listed.has(row.id))]
+  })
   const covered = createMemo(() => hosts()?.filter(row => fresh(row.agents?.captured_at) && Array.isArray(row.agents?.rows)))
   const observed = createMemo(() => {
     if (ctx.scope() === 'local') return (Array.isArray(runtime().value) ? runtime().value as unknown[] : []).flatMap((raw, i) => {
@@ -119,6 +158,8 @@ export function agentRows({ ctx, def }: PanelProps) {
   const runtimeOnly = createMemo(() => agents().filter(agent => !agent.queryable).length)
   return {
     result, rows, unlinked, emptyCount, showEmpty, setShowEmpty,
+    more: () => ctx.scope() !== 'local' && nextPage() ? { loading: !!shownPages()?.loading, load: loadMore } : undefined,
+    subagents: { load: loadSubagents, loading: (id: string) => shownSubs().get(id) === 'loading' },
     flowColumns: ['title', 'status', 'tool', 'messages', 'tool_calls', 'failures'],
     controls: <Choice label="Group agents by" items={groupOptions} value={group} change={setGroup} />,
     description: <p class={css.note}>

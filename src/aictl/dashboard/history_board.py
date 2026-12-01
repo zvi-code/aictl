@@ -241,8 +241,21 @@ def read_section(store, query: str, now: float | None = None) -> bytes:
     except StoreError as exc:
         raise ScopeError(str(exc), 503, "query_failed") from exc
     selection = _selection_for(store, filters, history, scope, now, viewer)
+    after = params.get("after", [""])[0]
+    if after and section != "agents":
+        raise BoardRequestError("after pages the agents section only")
+    next_after = None
     try:
-        fields = compute_section(selection, section)
+        if after:
+            try:
+                rows, next_after = selection.agents_page(after)
+            except ValueError as exc:
+                raise BoardRequestError(str(exc)) from exc
+            fields = {"agents": rows}
+        else:
+            fields = compute_section(selection, section)
+            if section == "agents":
+                next_after = selection.agents_cursor()
     except Abandoned as exc:
         raise ScopeError(str(exc), 409, "superseded") from exc
     except StoreError as exc:
@@ -253,6 +266,7 @@ def read_section(store, query: str, now: float | None = None) -> bytes:
         "section": section,
         "generated_at": selection.now,
         "fields": {name: value for name, value in fields.items() if name in top},
+        **({"next_after": next_after} if section == "agents" else {}),
     }).encode("utf-8")
 
 

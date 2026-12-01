@@ -21,6 +21,8 @@ export type Read = {
   updatedAt?: number
   rowKeys?: readonly string[]
   message?: string
+  /** The agents list of a node or fleet board: the cursor of its next page of session rows, null after the last. */
+  next?: string | null
 }
 export type DetailState<T> = {
   data: T | undefined; status: 'loading' | 'ready' | 'refreshing' | 'error' | 'stale'; error: unknown
@@ -103,6 +105,9 @@ export interface PanelContext {
    * read in sections: only a section some panel on screen needs is asked for. */
   need(sources: readonly Source[]): void
   detail<T>(path: Accessor<string | undefined>, format?: 'text', options?: DetailOptions): DetailResource<T>
+  /** The path of the agents section's page after *after* (the cursor a page gave), or undefined on this node's
+   * own board, whose list comes whole from the live stream. */
+  agentsPage?(after: string): string | undefined
   /** A catalog datapoint from the build (datapoints.gen.ts): its unit, range aggregation and `description`, what it
    * is and counts. */
   metadata(key: string): { label?: string; unit?: string; aggregate?: Aggregate; format?: string; description?: string } | undefined

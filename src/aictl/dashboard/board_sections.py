@@ -224,6 +224,15 @@ class Selection:
         self.credits()
         return self.once("agents", lambda: bp.agents_of(board))
 
+    def agents_page(self, after: str) -> tuple[list[dict], str | None]:
+        """The session rows after the cursor *after*; the selection's board answers every page."""
+        self.agents()
+        return self.status().agents_page(after)
+
+    def agents_cursor(self) -> str | None:
+        self.agents()
+        return self.status().agents_cursor()
+
     def loop_rows(self) -> list[dict]:
         board = self.status()
         return self.once("loop_rows", lambda: bp._loop_rows(board))

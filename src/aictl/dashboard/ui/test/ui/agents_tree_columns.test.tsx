@@ -69,3 +69,40 @@ describe('TBL-COL-20 · agents tree columns', () => {
     dispose()
   })
 })
+
+describe('Agents list in fleet scope: pages of sessions, subagents on opening', () => {
+  // The list once held 200 of 4,378 sessions and no subagent; the rest was reachable only through the finder.
+  it('reads the next sessions after the cursor and a session\'s subagents when its row opens', async () => {
+    const fetched: string[] = []
+    const answers: Record<string, unknown> = {
+      page: { fields: { agents: [{ ...agents[1], id: 'three', title: 'Third session', subagent_count: 0 }] }, next_after: null },
+      subs: { subagents: [{ id: 'one/a1', parent_id: 'one', kind: 'subagent', title: 'A subagent', status: 'ended', queryable: true }] },
+    }
+    const original = globalThis.fetch
+    globalThis.fetch = (async (path: string) => {
+      fetched.push(String(path))
+      return new Response(JSON.stringify(String(path).includes('part=subagents') ? answers.subs : answers.page))
+    }) as typeof fetch
+    const props = panel()
+    const reads = { history: { state: 'ready', value: [{ ...agents[0], subagent_count: 1 }], rowKeys: ['one'], next: '[1, -1, "one"]' },
+      runtime: { state: 'ready', value: [], rowKeys: [] } } as Record<string, unknown>
+    Object.assign(props.ctx, { scope: () => 'fleet', read: (source: { id: string }) => reads[source.id],
+      filters: () => ({ projects: [], repos: [] }),
+      agentsPage: (after: string) => `/api/history/board/section?section=agents&after=${encodeURIComponent(after)}` })
+    const { host, dispose } = mount(() => <AgentsTree {...props} />)
+    try {
+      const more = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'Read the next sessions')!
+      more.click()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(fetched[0]).toContain('after=%5B1%2C%20-1%2C%20%22one%22%5D')
+      expect(host.textContent).toContain('Third session')
+      host.querySelector<HTMLButtonElement>('button[aria-label="Expand First session"]')!.click()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(fetched[1]).toContain('/api/board/agent?id=one&part=subagents')
+      expect(host.textContent).toContain('A subagent')
+    } finally {
+      globalThis.fetch = original
+      dispose()
+    }
+  })
+})

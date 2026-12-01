@@ -274,6 +274,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     let updatedAt: number | undefined
     let stale = ctx.paused(), pending = false, fault: string | undefined, fieldFault: string | undefined
     let note: string | undefined
+    let next: string | null | undefined
     // A field the server names as failed, such as "kpis.prev", covers its own path and the paths under it.
     const fieldPath = 'field' in source ? [source.field, source.path].filter(Boolean).join('.') : ''
     const covers = (listed: string) => fieldPath === listed || fieldPath.startsWith(listed + '.')
@@ -285,6 +286,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
       for (const id of sectionsOf(source.field, source.path)) {
         const { state, earlier } = section(lane, id)
         if (state?.data) {
+          if (source.field === 'agents' && !source.path && 'next_after' in state.data) next = state.data.next_after ?? null
           value = join(value, at(at(state.data.fields, source.field), source.path))
           updatedAt ??= state.data.generated_at
           stale ||= !earlier && (state.status === 'stale' || state.status === 'refreshing')
@@ -341,9 +343,10 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     // A field the server could not read while the rest of the board was read shows its own reason.
     if (value == null && fieldFault) return { state: 'error', message: fieldFault }
     if (value == null) return { state: fault ? 'error' : pending ? 'loading' : 'unavailable', message: fault ?? note }
-    if (stale) return { state: 'stale', value, rowKeys, updatedAt, ...(note ? { message: note } : {}) }
-    if (Array.isArray(value) && !value.length) return { state: 'empty', value, rowKeys, updatedAt }
-    return { state: 'ready', value, rowKeys, updatedAt }
+    const paged = next === undefined ? {} : { next }
+    if (stale) return { state: 'stale', value, rowKeys, updatedAt, ...paged, ...(note ? { message: note } : {}) }
+    if (Array.isArray(value) && !value.length) return { state: 'empty', value, rowKeys, updatedAt, ...paged }
+    return { state: 'ready', value, rowKeys, updatedAt, ...paged }
   }
   return {
     read,
@@ -351,6 +354,10 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     detail,
     board<K extends keyof BoardFields>(field: K, wholeRange = false) {
       return read({ field, wholeRange }).value as BoardFields[K] | undefined
+    },
+    agentsPage(after: string) {
+      const path = sectionPath('shown', 'agents')
+      return path && `${path}&after=${encodeURIComponent(after)}`
     },
     // Units and aggregation ship with the build (datapoints.gen.ts), so a store that lost catalog rows
     // cannot turn a cost into a bare number or make a legend add up percentiles.

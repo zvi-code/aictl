@@ -133,6 +133,8 @@ DETAIL_PARTS: dict[str, frozenset[str]] = {
     "overview": frozenset({"agent", "by_model", "context", "errors", "loop", "otel", "process", "runs", "skills",
                            "sources", "subagents", "turns"}),
     "turns": frozenset({"turns"}),
+    # A session's subagent rows, read when its row in the agents list opens.
+    "subagents": frozenset({"agent", "subagents"}),
     "tools": frozenset({"agent", "tool_calls", "tool_totals"}),
     "context": frozenset({"checkpoints", "context", "otel", "tool_calls"}),
     "errors": frozenset({"agent", "errors", "loop", "tool_totals"}),

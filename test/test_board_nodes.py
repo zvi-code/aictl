@@ -112,7 +112,9 @@ def test_warm_node_failure_returns_marked_sample_with_original_time(monkeypatch)
         load()
 
 
-def test_fleet_discovery_and_health_do_not_substitute_the_serving_node(kusto_store, node_reader):
+def test_fleet_discovery_and_health_do_not_substitute_the_serving_node(kusto_store, node_reader, monkeypatch):
+    # A node's reports are read from a window that ends now, so the recorded queries need a fixed clock.
+    monkeypatch.setattr("aictl.dashboard.node_views.time", SimpleNamespace(time=lambda: 600.0, monotonic=time.monotonic))
     kusto_store.insert("system_snapshots", node_id="host-b", ts=200, host_cpu_percent=0)
     kusto_store.insert("sessions", node_id="", session_id="earlier")
     reader = node_reader
@@ -882,6 +884,7 @@ def test_board_cli_reads_real_loopback_route_and_rejects_remote_settings_edits(t
 
     monkeypatch.setenv("AICTL_NODE_ID", "My-Node")
     monkeypatch.setattr("aictl.dashboard.node_views.local_node_id", lambda: "my-node")
+    monkeypatch.setattr("aictl.dashboard.node_views.time", SimpleNamespace(time=lambda: 600.0, monotonic=time.monotonic))
     db = kusto_store
     sid = 'same id &+ "'
     db.insert("sessions", node_id="my-node", session_id=sid, tool="cli", model="model-a", started_at=100)
@@ -1026,6 +1029,29 @@ def rich_history(history):
     add("file_write_events", "host-a", 2, id=2, path="/shared/CLAUDE.md", ts=3396, session_id=sid, tool="claude-code",
         detail='{"lines_added":1}')
     return history
+
+
+def test_the_agents_section_pages_every_session_once(rich_history, kusto_store, monkeypatch):
+    """A fleet list held 200 of 4,378 sessions; the rest was reachable only through the finder. Each next page
+    starts after the cursor of the page before, and the pages hold the single board's sessions once each."""
+    from urllib.parse import quote
+
+    from aictl.dashboard import board_projection
+    from aictl.dashboard.history_board import read_section
+
+    _fresh_board_state(monkeypatch)
+    every = [row["id"] for row in _single_board(kusto_store, RICH)["agents"] if not row.get("parent_id")]
+    assert len(every) > 1
+    monkeypatch.setattr(board_projection, "MAX_AGENT_ROWS", 1)
+    _fresh_board_state(monkeypatch)
+    first = _section(kusto_store, "agents", RICH)
+    ids = [row["id"] for row in first["fields"]["agents"] if not row.get("parent_id")]
+    after = first["next_after"]
+    while after:
+        page = json.loads(read_section(kusto_store, f"{RICH}&section=agents&after={quote(after)}", now=4000))
+        ids += [row["id"] for row in page["fields"]["agents"]]
+        after = page["next_after"]
+    assert sorted(ids) == sorted(every) and len(ids) == len(set(ids))
 
 
 def test_the_page_asks_each_field_of_the_section_that_answers_it():

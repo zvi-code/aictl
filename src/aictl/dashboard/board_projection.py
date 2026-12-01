@@ -1797,6 +1797,37 @@ class _Board:
             firsts = [live["started_at"]] if live.get("started_at") else []
         return min(firsts) if firsts else None
 
+    def root_order(self, sid: str) -> tuple[int, float, str]:
+        """A session's place in the agents list: status group, newest start first, id. Never the last activity."""
+        started = self._start_of(sid, sid)
+        return (STATUS_GROUP.get(self.status.get(sid, ""), len(STATUS_GROUP)), -(started or 0.0), sid)
+
+    def agents_cursor(self) -> str | None:
+        """Where the next page of session rows starts after the first page (``agents_page``), or None when the
+        first page holds every session."""
+        roots = sorted(self.scope, key=self.root_order)
+        return json.dumps(self.root_order(roots[MAX_AGENT_ROWS - 1])) if len(roots) > MAX_AGENT_ROWS else None
+
+    def agents_page(self, after: str, limit: int = MAX_AGENT_ROWS) -> tuple[list[dict], str | None]:
+        """The session rows after *after* in the list's order, and where the page after them starts.
+
+        *after* is the key of the last row read (``agents_cursor``, or the cursor of the page before): a keyset
+        page, so a page starts where the reader stopped even when rows before it changed. The rows are sessions
+        only; a session's subagents are read when its row opens (the agent detail's ``subagents`` part).
+        """
+        try:
+            group, started, last = json.loads(after)
+            mark = (int(group), float(started), str(last))
+        except (ValueError, TypeError):
+            raise ValueError("after must be a cursor this list gave") from None
+        rest = sorted((sid for sid in self.scope if self.root_order(sid) > mark), key=self.root_order)
+        page = rest[:max(1, limit)]
+        keys = [(sid, sid) for sid in page]
+        activity = self._activity_for(keys)
+        titles = self._titles(keys)
+        rows = [self._agent_row(sid, sid, titles[key], activity[key]) for sid, key in zip(page, keys, strict=True)]
+        return rows, (json.dumps(self.root_order(page[-1])) if len(rest) > len(page) else None)
+
     def _ordered_agent_keys(self) -> list[tuple[str, str]]:
         """Sessions by status group, then newest start first; each session's subagents in spawn order.
 
@@ -1804,11 +1835,7 @@ class _Board:
         when its status group changes. Roots always fit before any subagent.
         """
 
-        def sort_key(sid: str) -> tuple[int, float, str]:
-            started = self._start_of(sid, sid)
-            return (STATUS_GROUP.get(self.status.get(sid, ""), len(STATUS_GROUP)), -(started or 0.0), sid)
-
-        roots = sorted(self.scope, key=sort_key)
+        roots = sorted(self.scope, key=self.root_order)
         shown = roots[:MAX_AGENT_ROWS]
         room = MAX_AGENT_ROWS - len(shown)
         subs: dict[str, list[str]] = defaultdict(list)

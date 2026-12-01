@@ -86,7 +86,13 @@ export default function AgentsTree(props: PanelProps) {
     previous = next
     return moved
   })
-  const toggle = (entry: TreeEntry<Row>) => setFolds(old => new Map(old).set(entry.row.id, !entry.expanded))
+  // A node or fleet list holds session rows; a session's subagents are read when its row opens.
+  const unread = (row: Row) => ctx.scope() !== 'local' && !row.parent_id && typeof row.subagent_count === 'number' &&
+    row.subagent_count > 0 && !kids().get(row.id)?.length
+  const toggle = (entry: TreeEntry<Row>) => {
+    if (unread(entry.row) && typeof entry.row.agent_id === 'string') setup.subagents.load(entry.row.agent_id)
+    setFolds(old => new Map(old).set(entry.row.id, !entry.expanded || unread(entry.row)))
+  }
   // A live session the tool's session file names opens too: the drawer reads its whole stored history.
   const openable = (row: Row) => row.queryable === true || (row.runtime_present === true && typeof row.native_session_id === 'string' && !!row.native_session_id)
   const open = (row: Row) => openable(row) && typeof row.agent_id === 'string' ? () => ctx.openAgent(row.agent_id as string, 'flow') : undefined
@@ -103,9 +109,9 @@ export default function AgentsTree(props: PanelProps) {
     else if (event.key === 'ArrowUp') move(index - 1)
     else if (event.key === 'Home') move(0)
     else if (event.key === 'End') move(list.length - 1)
-    else if (event.key === 'ArrowRight' && entry.children) {
+    else if (event.key === 'ArrowRight' && (entry.children || unread(entry.row))) {
       event.preventDefault()
-      if (!entry.expanded) toggle(entry)
+      if (!entry.expanded || unread(entry.row)) toggle(entry)
       else focusRow(list[index + 1]?.row.id)
     } else if (event.key === 'ArrowLeft') {
       event.preventDefault()
@@ -135,7 +141,7 @@ export default function AgentsTree(props: PanelProps) {
       {agentsHeader(counts(), unlinked().length)}
       <Show when={setup.emptyCount() && !setup.showEmpty()}> · {setup.emptyCount()} with no activity (hidden)</Show>
       <Show when={recorded() !== undefined && recorded()! > listedHistory()}>
-        {' '}· showing {listedHistory().toLocaleString()} of {recorded()!.toLocaleString()} recorded agents (the list holds 200 rows)
+        {' '}· showing {listedHistory().toLocaleString()} of {recorded()!.toLocaleString()} recorded agents{setup.more() ? '; read the next sessions below' : ''}
       </Show>
       . A session's numbers include its subagents.
     </p>
@@ -203,10 +209,12 @@ export default function AgentsTree(props: PanelProps) {
                   name: () => <td data-col="name" class={css.name}>
                     <div class={css.tree} style={{ '--depth': String(Math.min(entry().depth, 4)) }}>
                       <Show when={entry().depth > 0}><span class={css.connector} data-last={entry().last ? '' : undefined} aria-hidden="true" /></Show>
-                      <Show when={entry().children} fallback={<span class={css.foldSpace} aria-hidden="true" />}>
-                        <button type="button" class={css.fold} tabindex={-1} aria-expanded={entry().expanded ? 'true' : 'false'}
-                          aria-label={`${entry().expanded ? 'Collapse' : 'Expand'} ${row().title}`} onClick={() => toggle(entry())}>
-                          {entry().expanded ? '▾' : '▸'}
+                      <Show when={entry().children || unread(row())} fallback={<span class={css.foldSpace} aria-hidden="true" />}>
+                        <button type="button" class={css.fold} tabindex={-1}
+                          aria-expanded={entry().expanded && !unread(row()) ? 'true' : 'false'}
+                          aria-busy={setup.subagents.loading(String(row().agent_id)) ? 'true' : undefined}
+                          aria-label={`${entry().expanded && !unread(row()) ? 'Collapse' : 'Expand'} ${row().title}`} onClick={() => toggle(entry())}>
+                          {entry().expanded && !unread(row()) ? '▾' : '▸'}
                         </button>
                       </Show>
                       <div class={css.label}>
@@ -285,7 +293,7 @@ export default function AgentsTree(props: PanelProps) {
                   </td>,
               }
               return <tr data-row-id={row().id} tabindex={0} aria-level={entry().depth + 1}
-                aria-expanded={entry().children ? (entry().expanded ? 'true' : 'false') : undefined}
+                aria-expanded={entry().children || unread(row()) ? (entry().expanded && !unread(row()) ? 'true' : 'false') : undefined}
                 aria-posinset={entry().position} aria-setsize={entry().siblings}
                 data-kind={group() ? 'group' : sub() ? 'subagent' : 'main'} data-live={isLive(row().status) ? '' : undefined}
                 data-changed={changed().has(row().id) ? '' : undefined} onKeyDown={event => keydown(event, entry())}>
@@ -309,6 +317,12 @@ export default function AgentsTree(props: PanelProps) {
           Show {Math.min(pageRoots, topCount() - roots())} more of {topCount() - roots()} hidden sessions
         </button>
       </Show>
+      {/* The sessions past the list's first page: read from the store a page at a time, after the last row. */}
+      <Show when={topCount() <= roots() && setup.more()}>{more =>
+        <button type="button" class={css.more} disabled={more().loading} onClick={() => more().load()}>
+          {more().loading ? 'Reading more sessions…' : 'Read the next sessions'}
+        </button>
+      }</Show>
     </States>
     <Show when={unlinked().length}>
       <details class={css.guide} data-section="unlinked">

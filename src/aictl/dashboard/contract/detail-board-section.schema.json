@@ -15,6 +15,10 @@
     "generated_at": {
       "$ref": "board-generated-at.schema.json"
     },
+    "next_after": {
+      "type": ["string", "null"],
+      "description": "The agents section only: the cursor of the next page of session rows (send it as after), or null when this page holds the last session."
+    },
     "fields": {
       "type": "object",
       "description": "The section's board fields with the values of /api/history/board. A field split between sections (kpis, kpis.spark, series) holds only this section's keys.",

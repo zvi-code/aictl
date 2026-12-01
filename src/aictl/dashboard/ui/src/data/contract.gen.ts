@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 00f7f544b6509ba92c344fa67c9d76ac0eec6e24c2269d482b73a596db88f715
+// Schema digest: c3106661fc7b0d1ce6be5f2b806f8860616692b9b2bc251baba87b59bdc6d7d4
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1259,6 +1259,7 @@ export type DetailBoardSection = {
   node_scope: BoardNodeScope;
   section: string;
   generated_at: BoardGeneratedAt;
+  next_after?: string | null;
   fields: Record<string, unknown>;
 };
 
