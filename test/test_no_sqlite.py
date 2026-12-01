@@ -118,7 +118,7 @@ def _dashboard_requests(root):
         )},
     }
     posts = {"/api/hooks", "/api/session-kill", "/api/board/action", "/v1/metrics", "/v1/logs", "/v1/traces",
-             "/api/board/investigations/start"}
+             "/api/board/investigations/start", "/api/board/update"}
     puts = {"/api/tool-config/{tool}": "/api/tool-config/copilot-cli", "/api/settings/file": "/api/settings/file"}
     assert reads.keys() == GET_ROUTES.keys()
     assert posts == POST_ROUTES.keys()

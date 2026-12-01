@@ -28,6 +28,13 @@ def runner():
     return CliRunner()
 
 
+@pytest.fixture(autouse=True)
+def own_config_dir(tmp_path, monkeypatch):
+    """reinstall remembers the index in the config folder: each test has its own."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+
+
 # ────────────────────────────────────────────────────────────────
 # _find_project_root
 # ────────────────────────────────────────────────────────────────

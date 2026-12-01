@@ -210,6 +210,7 @@ class BoardRoutes:
                 shared_health=lambda: _cached_health_data(self._db, time.time(), reader),
                 local_inventory=lambda: agent_inventory(getattr(self.server.store, "live_hub", None), time.time()),
                 local_status=self._node_status,
+                can_update=self._can_request_update,
             )
         except NodeViewError as exc:
             self._json_response({"error": str(exc)}, status=exc.status)
@@ -276,6 +277,36 @@ class BoardRoutes:
             self._json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
             return
         self._json_response_raw(body, status=status)
+
+    def _can_request_update(self) -> bool:
+        from .update_route import can_request
+
+        return can_request(self.server.store)
+
+    def _serve_board_update(self) -> None:
+        """Write a fleet update request (or, with dry_run, say what it would name). This machine only."""
+        from .update_route import request_update
+
+        if not _local_request(self.client_address[0], self.headers.get("Host")):
+            self._json_response({"error": "This route answers requests from this machine only."}, status=403)
+            return
+        content_length = self._content_length()
+        if content_length is None:
+            return
+        if content_length > 100_000:
+            self.send_error(413, "Payload too large")
+            return
+        try:
+            data = json.loads(self.rfile.read(content_length) or b"{}")
+        except (json.JSONDecodeError, OSError):
+            self._json_response({"error": "Invalid JSON"}, status=400)
+            return
+        if not isinstance(data, dict):
+            self._json_response({"error": "Invalid JSON"}, status=400)
+            return
+        status, payload = request_update(self.server.store, data, now=time.time(),
+                                         local_status=self._node_status)
+        self._json_response(payload, status=status)
 
     def _node_status(self) -> dict | None:
         reporter = getattr(self.server, "node_status", None)

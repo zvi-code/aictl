@@ -105,6 +105,8 @@ def tool_hint_for_path(path: str) -> str | None:
 
 # Set on a detached ``aictl serve``: the file where the process records its own pid.
 DAEMON_PID_ENV = "AICTL_DAEMON_PID_FILE"
+# "0" on a daemon started with --no-remote-update: it takes no update requests from the store.
+REMOTE_UPDATE_ENV = "AICTL_REMOTE_UPDATE"
 
 
 def pid_alive(pid: int) -> bool:
@@ -771,6 +773,7 @@ class AictlConfig:
     serve_interval: float = 5.0
     serve_open_browser: bool = True
     serve_monitor: bool = True
+    serve_remote_update: bool = True
 
     # monitor
     sample_interval: float = 5.0
@@ -845,6 +848,7 @@ _CONFIG_MAP: dict[str, list[tuple[str, str, type]]] = {
         ("interval", "serve_interval", float),
         ("open_browser", "serve_open_browser", bool),
         ("monitor", "serve_monitor", bool),
+        ("remote_update", "serve_remote_update", bool),
     ],
     "monitor": [
         ("sample_interval", "sample_interval", float),

@@ -997,6 +997,29 @@ _DEFINED = (
             ("project", "node_id", "key"),
             "streaming",
         ),
+        # Fleet updates (remote_update.py): a request row written by the node a user asked on (kind "request"), and
+        # one row per targeted node and request (kind "result") that the node updates as it handles the request.
+        "update_requests": Table(
+            (
+                ("request_id", "string"),
+                ("kind", "string"),
+                ("target_commit", "string"),
+                ("branch", "string"),
+                ("requested_by", "string"),
+                ("requested_at", "datetime"),
+                ("targets", "dynamic"),
+                ("status", "string"),
+                ("commit_before", "string"),
+                ("commit_after", "string"),
+                ("message", "string"),
+                ("ts", "datetime"),
+                ("project", "string"),
+                ("node_id", "string"),
+                ("_v", "datetime"),
+            ),
+            ("project", "node_id", "request_id", "kind"),
+            "streaming",
+        ),
         "data_quality_status": Table(
             (
                 ("component", "string"),

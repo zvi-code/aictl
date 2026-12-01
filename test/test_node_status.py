@@ -176,6 +176,9 @@ def test_the_record_names_the_node_its_readers_writer_and_tasks(monkeypatch):
         "record_version",
         "node_id",
         "version",
+        "commit",
+        "commit_time",
+        "remote_update",
         "layout",
         "daemon_started_at",
         "reported_at",
@@ -199,6 +202,24 @@ def test_the_record_names_the_node_its_readers_writer_and_tasks(monkeypatch):
     (task,) = record["tasks"]
     assert (task["name"], task["state"], task["result"]) == ("schema", "done", "layout 7, data epoch e1")
     assert lines[:2] == ["store schema: started", "store schema: done in 0 s, layout 7, data epoch e1"]
+
+
+def test_the_record_carries_the_commit_the_node_runs(monkeypatch):
+    from aictl import build_info
+
+    monkeypatch.setattr(build_info, "running_commit", lambda: {"commit": "a" * 40, "commit_time": 1_764_000_000.0})
+    record = _reporter(None, [100.0], []).record()
+    assert (record["version"], record["commit"], record["commit_time"]) == (ns._version(), "a" * 40, 1_764_000_000.0)
+
+
+def test_a_node_without_a_git_tree_reports_no_commit_and_no_error(monkeypatch, tmp_path):
+    from aictl import build_info
+
+    package = tmp_path / "venv" / "lib" / "site-packages" / "aictl"
+    package.mkdir(parents=True)
+    monkeypatch.setattr(build_info, "running_commit", lambda: build_info.git_commit(build_info.source_root(package)))
+    record = _reporter(None, [100.0], []).record()
+    assert record["commit"] is None and record["commit_time"] is None
 
 
 def test_publishing_writes_one_row_per_minute_at_most_and_only_on_a_change_or_a_heartbeat(monkeypatch):

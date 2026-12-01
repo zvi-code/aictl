@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aictl.invalid/contract/v1/fleet-updates.schema.json",
+  "title": "FleetUpdates",
+  "description": "The newest fleet update requests with each node's result (update_requests, view update.status), read with the node status in fleet scope. can_request: this server can write a request (a store writer and a git checkout).",
+  "type": "object",
+  "properties": {
+    "can_request": {"type": "boolean"},
+    "error": {"type": ["string", "null"]},
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "request_id": {"type": "string"},
+          "target_commit": {"type": "string"},
+          "branch": {"type": "string"},
+          "requested_by": {"type": "string"},
+          "requested_at": {"type": ["number", "null"]},
+          "targets": {"type": "array", "items": {"type": "string"}},
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "node_id": {"type": "string"},
+                "status": {"enum": ["seen", "updating", "updated", "failed", "refused"]},
+                "commit_before": {"type": "string"},
+                "commit_after": {"type": "string"},
+                "message": {"type": "string"},
+                "ts": {"type": ["number", "null"]}
+              },
+              "required": ["node_id", "status", "commit_before", "commit_after", "message", "ts"]
+            }
+          }
+        },
+        "required": ["request_id", "target_commit", "branch", "requested_by", "requested_at", "targets", "results"]
+      }
+    }
+  },
+  "required": ["can_request", "error", "requests"]
+}

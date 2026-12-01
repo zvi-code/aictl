@@ -13,7 +13,8 @@
         "read_only": {"type": "boolean"},
         "view": {"const": "status"},
         "rows": {"type": "array", "items": {"$ref": "node-status.schema.json"}},
-        "error": {"type": ["string", "null"]}
+        "error": {"type": ["string", "null"]},
+        "updates": {"$ref": "fleet-updates.schema.json"}
       },
       "required": ["scope", "local_node", "fleet_available", "generated_at", "read_only", "view", "rows", "error"]
     },

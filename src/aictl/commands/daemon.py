@@ -26,6 +26,7 @@ from ..orchestrator import start_server
 from ..platforms import (
     DAEMON_PID_ENV,
     IS_WINDOWS,
+    REMOTE_UPDATE_ENV,
     cursor_home_dir,
     is_aictl_process,
     listening_pids,
@@ -84,6 +85,11 @@ REPORTING_INTERVAL_S = 30.0
     default=None,
     help="What to store: full (bounded text), metadata (no text), off (memory only, no files)",
 )
+@click.option(
+    "--remote-update/--no-remote-update",
+    default=None,
+    help="Take update requests from the dashboard or 'aictl update --fleet' (default on; [serve] remote_update)",
+)
 def serve(
     root_dir,
     port,
@@ -101,6 +107,7 @@ def serve(
     stop,
     show_status,
     capture,
+    remote_update,
 ):
     """Start a live web dashboard with REST + SSE API.
 
@@ -112,6 +119,10 @@ def serve(
     hook events and OpenTelemetry only (``--no-receiver`` closes it). View the data from
     any machine that runs the dashboard against the same store.
     """
+    # Before the options below change it: the environment a restart gives the daemon again.
+    start_env = dict(os.environ)
+    if remote_update is not None:
+        os.environ[REMOTE_UPDATE_ENV] = "1" if remote_update else "0"
     if capture:
         os.environ["AICTL_CAPTURE"] = capture
     # The cluster reaches the daemon process (and every store opened in it) the same way.
@@ -170,6 +181,15 @@ def serve(
     # explicit yes here, or by the command the message names.
     _check_store_layout(cfg, interactive=not headless and sys.stdin is not None and sys.stdin.isatty())
 
+    if not os.environ.get(DAEMON_PID_ENV):
+        # A daemon started on Windows runs this again, detached: its parent wrote the record.
+        _write_start_record(
+            pid_file, start_env, daemon_mode=daemon_mode, root_dir=root_dir, port=port, host=host,
+            interval=interval, monitor=include_live_monitor, headless=headless, receiver=receiver, capture=capture,
+            kusto_cluster=kusto_cluster, kusto_database=kusto_database, kusto_ingestion=kusto_ingestion,
+            kusto_table_ingestion=kusto_table_ingestion, remote_update=remote_update,
+        )
+
     if daemon_mode:
         _start_daemon(
             root_dir,
@@ -216,6 +236,25 @@ def serve(
     # Don't join live monitor workers after a clean shutdown. Startup failures
     # must propagate to the caller, not exit successfully from a finally block.
     os._exit(0)
+
+
+def _write_start_record(pid_file: Path, start_env, *, daemon_mode, root_dir, port, host, interval, monitor,
+                        headless, receiver, capture, kusto_cluster, kusto_database, kusto_ingestion,
+                        kusto_table_ingestion, remote_update) -> None:
+    """What ``aictl daemon restart`` and ``aictl update`` start again: the effective options and the environment."""
+    from ..daemon_control import write_record
+
+    args = {
+        "root": str(Path(root_dir).resolve()), "port": port, "host": host, "interval": interval,
+        "monitor": bool(monitor), "headless": bool(headless), "receiver": bool(receiver), "capture": capture,
+        "kusto_cluster": kusto_cluster, "kusto_database": kusto_database, "kusto_ingestion": kusto_ingestion,
+        "kusto_table_ingestion": list(kusto_table_ingestion or ()), "remote_update": remote_update,
+    }
+    try:
+        write_record(pid_file, args, start_env, mode="daemon" if daemon_mode else "foreground")
+    except OSError as exc:
+        click.secho(f"Warning: the start record was not written ({exc}); 'aictl daemon restart' cannot use it.",
+                    fg="yellow", err=True)
 
 
 def _check_store_layout(cfg, *, interactive: bool, echo=click.echo, confirm=click.confirm) -> None:

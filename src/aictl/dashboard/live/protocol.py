@@ -148,9 +148,12 @@ def validate_data(topic: str, data: dict) -> None:
 
 def capabilities() -> dict:
     """Cheap capability discovery: no history, filesystem scan, or SDK request."""
+    from ...build_info import build_identity
     from ..contract import CONTRACT_VERSION
 
     return {
+        # What the page compares after a reconnect: a new dashboard build reloads it (data/buildWatch.ts).
+        "build": build_identity(),
         "enabled": True,
         "protocol": PROTOCOL_VERSION,
         "contract_version": CONTRACT_VERSION,

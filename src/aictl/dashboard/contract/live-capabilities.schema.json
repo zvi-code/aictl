@@ -16,6 +16,15 @@
     "history": {"type": "string"},
     "configuration": {"type": "string"},
     "sequence": {"type": "string"},
+    "build": {
+      "type": "object",
+      "properties": {
+        "commit": {"type": ["string", "null"]},
+        "commit_time": {"type": ["number", "null"]},
+        "dist": {"type": ["string", "null"]}
+      },
+      "required": ["commit", "commit_time", "dist"]
+    },
     "topics": {
       "type": "object",
       "additionalProperties": {

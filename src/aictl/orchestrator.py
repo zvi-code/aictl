@@ -928,11 +928,22 @@ def start_collector(
 
 
 def _start_node_status(store, ingesters, otel):
-    """This node's status: history read progress on the console, and the record other nodes' Health shows."""
+    """This node's status: history read progress on the console, and the record other nodes' Health shows.
+
+    With it the node's update poll (remote_update.py): its state is part of the record."""
     from .node_status import NodeStatus
+    from .remote_update import start_poller
 
     writer = getattr(getattr(store, "history_store", None), "writer", None)
-    return NodeStatus(store, ingesters=ingesters, otel=otel, writer=writer).start()
+    try:
+        poller = start_poller(store)
+    except Exception:  # noqa: BLE001 - a node that cannot poll still reports and serves
+        log.warning("The fleet update poll did not start", exc_info=True)
+        poller = None
+    status = NodeStatus(store, ingesters=ingesters, otel=otel, writer=writer,
+                        remote_update=poller.status if poller is not None else lambda: None).start()
+    status.update_poller = poller
+    return status
 
 
 def _start_receiver(store, receive_at: tuple[str, int] | None):

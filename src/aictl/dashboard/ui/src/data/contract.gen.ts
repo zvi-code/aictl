@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 282b241203092e188d7010380bfb361d8c0ecd527980090a7d2818a9f1ae4254
+// Schema digest: e4dfcae101c607dd6c4289e6aea0ad53179da0109b2a2a1aa1f997dde0ce4e31
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1660,6 +1660,7 @@ export type DetailNodes = {
   view: "status";
   rows: Array<NodeStatus>;
   error: string | null;
+  updates?: FleetUpdates;
 } | {
   scope: string;
   local_node: LocalNode;
@@ -2556,6 +2557,27 @@ export type ExcerptLine = {
   text: string;
 };
 
+export type FleetUpdates = {
+  can_request: boolean;
+  error: string | null;
+  requests: Array<{
+    request_id: string;
+    target_commit: string;
+    branch: string;
+    requested_by: string;
+    requested_at: number | null;
+    targets: Array<string>;
+    results: Array<{
+      node_id: string;
+      status: "seen" | "updating" | "updated" | "failed" | "refused";
+      commit_before: string;
+      commit_after: string;
+      message: string;
+      ts: number | null;
+    }>;
+  }>;
+};
+
 export type FlowEvent = {
   type: string;
   ts: number;
@@ -2893,6 +2915,11 @@ export type LiveCapabilities = {
   history: string;
   configuration: string;
   sequence: string;
+  build?: {
+    commit: string | null;
+    commit_time: number | null;
+    dist: string | null;
+  };
   topics: Record<string, {
     sources: Array<string>;
     fields?: Array<string>;
@@ -3159,6 +3186,14 @@ export type NodeStatus = {
     record_version?: number;
     node_id: string;
     version?: string;
+    commit?: string | null;
+    commit_time?: number | null;
+    remote_update?: {
+      enabled: boolean;
+      polled_at: number | null;
+      error: string | null;
+      handled: string | null;
+    } | null;
     state?: string;
     layout?: {
       version?: number | null;

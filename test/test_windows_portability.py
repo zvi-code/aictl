@@ -25,6 +25,7 @@ ALLOWLIST = {
     ("monitoring/collectors/network.py", "subprocess:nettop"): "only runs after is_available() finds nettop with shutil.which",
     ("commands/admin.py", "unbounded-after-kill:git"): "install command in a terminal, never in the daemon",
     ("commands/integrations.py", "unbounded-after-kill:git"): "setup command in a terminal, never in the daemon",
+    ("commands/update.py", "unbounded-after-kill:git"): "aictl update in a terminal or its own process, never in the daemon",
     ("hook_handler.py", "communicate-without-timeout"): "runs the tool's own hook command; the tool owns its timeout",
 }
 

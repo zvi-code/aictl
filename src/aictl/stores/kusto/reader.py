@@ -313,6 +313,13 @@ _VIEWS = {
                             "newest oldest indexed_at sample_file"),
     "index.snapshot": ("all_nodes requested_node", "node_id computed_at text"),
     "nodes.status": ("all_nodes requested_node", "node_id reported_at text"),
+    # Fleet updates (remote_update.py): a node's poll for its next request, and the newest requests with their results.
+    "update.poll": ("requested_node after_at", "request_id target_commit branch requested_by requested_at targets"),
+    "update.status": (
+        "requested_request request_limit",
+        "row_type request_id node_id target_commit branch requested_by requested_at targets status commit_before "
+        "commit_after message ts",
+    ),
     "prompts.files": (f"{_TIME} restrict_sessions session_keys", "node_id session_id path project_path uses last_ts"),
     "requests.calls": (
         f"{_SCOPE} requested_session after_row",
@@ -512,6 +519,8 @@ _VIEWS = {
     ),
 }
 _PARAMETER_TYPES = {
+    "after_at": float,
+    "request_limit": int,
     "null_timestamp": bool,
     "include_unreported": bool,
     "ascending": bool,

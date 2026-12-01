@@ -17,6 +17,24 @@
             "record_version": {"type": "integer"},
             "node_id": {"type": "string"},
             "version": {"type": "string"},
+            "commit": {"type": ["string", "null"], "description": "The git commit of the source tree the daemon runs; null without a git checkout."},
+            "commit_time": {"type": ["number", "null"]},
+            "remote_update": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "description": "The node's update poll (remote_update.py): on or opted out, when it last read the store, its last error and the last request it handled.",
+                  "properties": {
+                    "enabled": {"type": "boolean"},
+                    "polled_at": {"type": ["number", "null"]},
+                    "error": {"type": ["string", "null"]},
+                    "handled": {"type": ["string", "null"]}
+                  },
+                  "required": ["enabled", "polled_at", "error", "handled"]
+                },
+                {"type": "null"}
+              ]
+            },
             "state": {"type": "string"},
             "layout": {
               "anyOf": [

@@ -952,9 +952,12 @@ def _ui_has_local_edits(root: Path, ui_dir: Path) -> bool:
     "--index-url",
     envvar="AICTL_INDEX_URL",
     default=None,
-    help="Install Python packages only from this index (http, https or file URL). Also skips the npm UI build.",
+    help="Install Python packages only from this index (http, https or file URL); remembered for later runs"
+    " ('' forgets it). Also skips the npm UI build.",
 )
-def reinstall(skip_ui, force_ui, index_url):
+@click.option("--forget-index-url", "forget", is_flag=True, help="Forget the remembered package index.")
+@click.pass_context
+def reinstall(ctx, skip_ui, force_ui, index_url, forget):
     """Rebuild and reinstall aictl so code changes take effect.
 
     \b
@@ -967,8 +970,9 @@ def reinstall(skip_ui, force_ui, index_url):
     """
     import subprocess
 
-    if index_url and not _is_index_url(index_url):
-        raise click.BadParameter("must be an http, https or file URL", param_hint="--index-url")
+    from .update import resolve_index
+
+    index_url = resolve_index(ctx, index_url, forget)
 
     root = _find_project_root()
     if root is None:
@@ -1005,6 +1009,27 @@ def reinstall(skip_ui, force_ui, index_url):
             click.secho(f"  ⚠ UI build failed: {exc}", fg="yellow")
 
     # ── Step 2: Python reinstall ────────────────────────────────────────────
+    if not _IS_WINDOWS:
+        try:
+            from ..platforms import load_config
+            from .daemon import _stop_daemon
+
+            cfg = load_config()
+            _stop_daemon(cfg.effective_pid_file(), cfg.serve_port)
+        except Exception as exc:  # noqa: BLE001 - best-effort daemon stop before replacing the environment
+            click.echo(f"  (could not stop running daemon before reinstall: {exc})", err=True)
+    python_install(root, index_url)
+    click.echo("\nRun 'aictl --version' to verify.")
+
+
+def python_install(root: Path, index_url: str | None, *, after_windows: list[str] | None = None) -> None:
+    """``pipx install --force -e <root>[all]`` (pip without pipx), with packages from *index_url*.
+
+    On Windows the install runs in a new console after this process exits (see _reinstall_detached_windows);
+    *after_windows* is a command it runs when the install succeeded.
+    """
+    import subprocess
+
     pipx = shutil.which("pipx")
     if pipx:
         install_cmd = [pipx, "install", "--force", "-e", f"{root}[all]"]
@@ -1024,17 +1049,8 @@ def reinstall(skip_ui, force_ui, index_url):
         # locked, so an in-process pip/pipx reinstall fails with WinError 32 and
         # leaves the environment half-uninstalled. Hand the install off to a new
         # console that waits for THIS process to exit before replacing the exe.
-        _reinstall_detached_windows(install_cmd, root, install_env)
+        _reinstall_detached_windows(install_cmd, root, install_env, after=after_windows)
         return
-
-    try:
-        from ..platforms import load_config
-        from .daemon import _stop_daemon
-
-        cfg = load_config()
-        _stop_daemon(cfg.effective_pid_file(), cfg.serve_port)
-    except Exception as exc:  # noqa: BLE001 - best-effort daemon stop before replacing the environment
-        click.echo(f"  (could not stop running daemon before reinstall: {exc})", err=True)
 
     click.echo(f"→ Reinstalling via {installer_label} from {root}...")
     try:
@@ -1042,8 +1058,6 @@ def reinstall(skip_ui, force_ui, index_url):
         click.secho("✅ aictl reinstalled", fg="green", bold=True)
     except subprocess.CalledProcessError as exc:
         raise click.ClickException(f"reinstall failed: {exc}")
-
-    click.echo("\nRun 'aictl --version' to verify.")
 
 
 def _pipx_venv_dir() -> Path:
@@ -1072,7 +1086,8 @@ def _batch_quote(arg: str) -> str:
     return '"' + arg.replace("%", "%%") + '"'
 
 
-def _reinstall_detached_windows(install_cmd: list[str], root: Path, env: dict[str, str] | None = None) -> None:
+def _reinstall_detached_windows(install_cmd: list[str], root: Path, env: dict[str, str] | None = None,
+                                after: list[str] | None = None) -> None:
     """Relaunch the Python reinstall in a new console that waits for this
     process to exit first.
 
@@ -1120,6 +1135,7 @@ def _reinstall_detached_windows(install_cmd: list[str], root: Path, env: dict[st
         else ""
     )
 
+    then = ("echo Starting the daemon again...\r\n" + " ".join(_batch_quote(arg) for arg in after) + "\r\n") if after else ""
     bat = (
         "@echo off\r\n"
         # The file is UTF-8, so a non-ASCII profile path survives.
@@ -1182,6 +1198,7 @@ def _reinstall_detached_windows(install_cmd: list[str], root: Path, env: dict[st
         "echo ============================================================\r\n"
         "echo DONE: aictl is reinstalled. Check it with: aictl --version\r\n"
         "echo ============================================================\r\n"
+        f"{then}"
         ":done\r\n"
         "echo.\r\n"
         "echo Press any key to close this window.\r\n"

@@ -74,6 +74,7 @@ AUTO_INLINE_TABLES = frozenset(
         "session_context_items",
         "context_lists",
         "maintenance_state",
+        "update_requests",
         "data_quality_status",
         "path_defs",
         "process_defs",

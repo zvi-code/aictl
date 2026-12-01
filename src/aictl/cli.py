@@ -83,6 +83,7 @@ main = LazyGroup(
         "db": ".commands.admin:db",
         "build-ui": ".commands.admin:build_ui",
         "reinstall": ".commands.admin:reinstall",
+        "update": ".commands.update:update",
         "disable": ".commands.disable:disable",
         "audit": ".commands.disable:audit",
         "session": ".commands.session:session_group",
@@ -111,6 +112,7 @@ daemon_group = LazyGroup(
         "serve": ".commands.daemon:serve",
         "monitor": ".commands.daemon:monitor",
         "dashboard": ".commands.daemon:dashboard",
+        "restart": ".commands.update:restart",
     },
 )
 main.add_command(daemon_group)

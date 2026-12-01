@@ -115,3 +115,24 @@ def test_context_still_reports_unexpected_errors_as_server_errors(monkeypatch):
     request._serve_board_context()
     assert request.status == 500
     assert "unexpected context failure" in json.loads(request.wfile.getvalue())["error"]
+
+
+def test_live_capabilities_name_the_build_the_page_compares(tmp_path, monkeypatch):
+    """A reconnecting page reloads when the dashboard build changed (ui data/buildWatch.ts)."""
+    from aictl import build_info
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<script src=assets/index-AAAA1111.js>", encoding="utf-8")
+    monkeypatch.setattr("aictl.dashboard.http_assets._static_dist_candidates", lambda: [dist])
+    first = json.loads(_get_capabilities())["build"]
+    (dist / "index.html").write_text("<script src=assets/index-BBBB2222.js>", encoding="utf-8")
+    second = json.loads(_get_capabilities())["build"]
+    assert first["dist"] and second["dist"] and first["dist"] != second["dist"]
+    assert first["commit"] == (build_info.running_commit() or {}).get("commit")
+
+
+def _get_capabilities():
+    request = handler("/api/live/capabilities")
+    request._do_GET()
+    return request.wfile.getvalue()

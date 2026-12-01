@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 12. The definitions live in the code:
+data layout 13. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 12`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 13`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
@@ -36,6 +36,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 10 | no | | `session_prompts.text_bytes`: the UTF-8 size of the whole prompt as the tool gave it, set at ingest whether or not its text is kept; the stored `text` is cut at 8,000 characters. Rows written before have none, and views estimate them from the stored text (`prompt_sizes` in stores/kusto/view_functions.py). The readers of every kind of file that writes prompts read their files again once, which stores the size on the same keys. |
 | 11 | no | | `tool_invocations.command_sub` and `command_chain`: the subcommand of a command's main program (`git commit` gives `commit`) and every program the command line runs with its subcommand, joined by `\|`, identifiers only (`program_chain` in dashboard/shell_program.py). `command_name` of a chain is its first program that is not a helper (cat, echo, sleep, grep...). Rows written before have neither; the readers of every kind of file that writes tool calls read their files again once. |
 | 12 | no | | `investigations`, `investigation_sections` and `investigation_items`: the stored report of a session investigation (`investigations/`), written by the node that holds the session when a user starts one. A header row per investigation, a row per section with the watermark of the rows its analyzer read, and a row per list position of a section. New tables only: no stored row changes meaning, and an older aictl does not read them. |
+| 13 | no | | `update_requests`: fleet update requests (a request row by the node a user asked on) and each targeted node's result row (`seen`, `updating`, `updated`, `failed` or `refused`, with its commit before and after), read by every node's update poll (`remote_update.py`) and the Nodes view. A new table only: an older aictl does not read it. |
 
 ### The `schema_version` registry
 
@@ -299,7 +300,7 @@ changes one. The defaults:
 | `text` | 365d | `session_digests` |
 | `file_text` | 365d | `file_blobs` |
 | `otel` | 365d | `OTELLogs`, `OTELMetrics`, `OTELPayloads`, `OTELTraces` |
-| `metrics` | 365d | `data_quality_status`, `datapoint_catalog`, `environment_vars`, `events`, `file_history`, `files`, `hook_calls`, `maintenance_state`, `memory_snapshots`, `metrics`, `path_defs`, `process_defs`, `process_snapshots`, `schema_version`, `system_snapshots`, `tool_config`, `tool_stats`, `tools` |
+| `metrics` | 365d | `data_quality_status`, `datapoint_catalog`, `environment_vars`, `events`, `file_history`, `files`, `hook_calls`, `maintenance_state`, `memory_snapshots`, `metrics`, `path_defs`, `process_defs`, `process_snapshots`, `schema_version`, `system_snapshots`, `tool_config`, `tool_stats`, `tools`, `update_requests` |
 | `large_payload` | 24h | `text_payloads` |
 
 A table is in a class by name in `tables.py`. The text table of a data point
@@ -2561,6 +2562,41 @@ minutes so that the Index screen of another node can show it. Read by the view `
 | `value` | datetime | When the breakdown was computed, UTC |
 | `text` | string | The breakdown as JSON, with its session id lists and file lists cut to stay under 700 KB |
 | `project` | string | Part of the key. No current writer sets it |
+| `node_id` | string | Part of the key. The node that wrote the row. Set by the writer |
+| `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
+
+### update_requests
+
+Fleet updates. A user asks for an update in the Nodes view or with `aictl update --fleet`: the node they asked on
+writes one `request` row naming the commit (the head of origin's branch after a fetch) and the nodes (none: every
+node). Each node's daemon reads new requests about every 60 seconds (view `update.poll`); a node a request targets
+writes one `result` row for it and updates that row as it handles the request: `seen`, then `updating` (it runs
+`aictl update --to <commit>` in a process of its own), then `updated` or `failed`, written by its daemon after the
+restart; or `refused` (remote update is off, local changes, the commit is not on the branch the node tracks, or no
+fast-forward). The view `update.status` reads the newest requests with their results.
+
+- Key: `project`, `node_id`, `request_id`, `kind`
+- Version column: `_v`
+- Tombstone column: none
+- Ingestion: `streaming`
+- Retention class: `metrics` (default 365d)
+- Written by: `dashboard/update_route.py` (the request), `remote_update.UpdatePoller` (the results)
+
+| column | type | meaning |
+|---|---|---|
+| `request_id` | string | Part of the key. The request: a random id |
+| `kind` | string | Part of the key. `request` or `result` |
+| `target_commit` | string | The commit the nodes update to (full sha). On a result: the request's |
+| `branch` | string | origin's branch the commit is the head of, when requested |
+| `requested_by` | string | The node the user asked on |
+| `requested_at` | datetime | When the request was written, UTC. On a result: the request's |
+| `targets` | dynamic | The node ids the request names; empty for every node |
+| `status` | string | A request: `requested`. A result: `seen`, `updating`, `updated`, `failed` or `refused` |
+| `commit_before` | string | A result: the commit the node ran when it took the request |
+| `commit_after` | string | A result: the commit the node runs after it (`updated`, `failed`) |
+| `message` | string | A result: what happened, in a line (why it was refused or failed) |
+| `ts` | datetime | When the row's status was written, UTC |
+| `project` | string | Part of the key. Always empty |
 | `node_id` | string | Part of the key. The node that wrote the row. Set by the writer |
 | `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 

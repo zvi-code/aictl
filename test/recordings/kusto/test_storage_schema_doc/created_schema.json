@@ -1,5 +1,5 @@
 {
- "fingerprint": "e1f79c9ada9515ab14c8bf340d22c591b1b7cf8e18bfc4a81552c336cecf9c2d",
+ "fingerprint": "eb8e706055d8277fd54cb59d81139769af9ae8f48157d613142568177b75bbcc",
  "tables": {
   "OTELLogs": [
    [
@@ -4749,6 +4749,68 @@
    [
     "_deleted",
     "bool"
+   ]
+  ],
+  "update_requests": [
+   [
+    "request_id",
+    "string"
+   ],
+   [
+    "kind",
+    "string"
+   ],
+   [
+    "target_commit",
+    "string"
+   ],
+   [
+    "branch",
+    "string"
+   ],
+   [
+    "requested_by",
+    "string"
+   ],
+   [
+    "requested_at",
+    "datetime"
+   ],
+   [
+    "targets",
+    "dynamic"
+   ],
+   [
+    "status",
+    "string"
+   ],
+   [
+    "commit_before",
+    "string"
+   ],
+   [
+    "commit_after",
+    "string"
+   ],
+   [
+    "message",
+    "string"
+   ],
+   [
+    "ts",
+    "datetime"
+   ],
+   [
+    "project",
+    "string"
+   ],
+   [
+    "node_id",
+    "string"
+   ],
+   [
+    "_v",
+    "datetime"
    ]
   ],
   "vscode_chat_messages": [

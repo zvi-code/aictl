@@ -333,6 +333,14 @@ def _version() -> str:
     return _aictl_version()
 
 
+def _commit() -> dict:
+    """The commit of the source tree the daemon runs; None for both without a git checkout."""
+    from .build_info import running_commit
+
+    found = running_commit() or {}
+    return {"commit": found.get("commit"), "commit_time": found.get("commit_time")}
+
+
 def writer_summary(writer: Any) -> dict | None:
     health = getattr(writer, "health", None)
     if health is None:
@@ -437,7 +445,9 @@ def change_key(record: dict) -> str:
         [
             record.get("state"),
             record.get("version"),
+            record.get("commit"),
             record.get("layout"),
+            [(record.get("remote_update") or {}).get(k) for k in ("enabled", "error", "handled")],
             record.get("daemon_started_at"),
             [h.get(k) for k in ("state", "files", "complete", "reading", "waiting", "bytes", "bytes_read")],
             [(r["name"], r["state"], r["last_error"]) for r in record.get("readers") or ()],
@@ -465,6 +475,7 @@ class NodeStatus:
         history_days: int | None = None,
         node_id: str | None = None,
         started_at: float | None = None,
+        remote_update: Callable[[], dict | None] = lambda: None,
     ) -> None:
         self.store = store
         self.ingesters = ingesters
@@ -476,6 +487,7 @@ class NodeStatus:
         self.history_days = history_days
         self.node_id = node_id
         self.started_at = started_at
+        self.remote_update = remote_update
         self.history = HistoryRead()
         self.next_scan = 0.0
         self.last_scan_s = 0.0
@@ -562,6 +574,8 @@ class NodeStatus:
             "record_version": RECORD_VERSION,
             "node_id": self.node_id or normalize_node_id(local_node_id()),
             "version": _version(),
+            **_commit(),
+            "remote_update": self.remote_update(),
             "layout": {"version": layout.get("version"), "data_epoch": layout.get("data_epoch")} if layout else None,
             "daemon_started_at": self.started_at,
             "reported_at": now,

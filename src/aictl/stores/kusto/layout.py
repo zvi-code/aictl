@@ -28,12 +28,12 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 12
+LAYOUT_VERSION = 13
 COMPATIBLE_SINCE = 7
 # The layout that gave each node its own tables. The database record carries it.
 NODE_TABLES_SINCE = 3
 # sha256 of the table definitions, see fingerprint(). A guard test compares it.
-FINGERPRINT = "e1f79c9ada9515ab14c8bf340d22c591b1b7cf8e18bfc4a81552c336cecf9c2d"
+FINGERPRINT = "eb8e706055d8277fd54cb59d81139769af9ae8f48157d613142568177b75bbcc"
 
 
 @dataclass(frozen=True)
@@ -170,6 +170,13 @@ CHANGES: tuple[Change, ...] = (
         "(investigations/), written by the node that holds the session when a user starts one. A header row per "
         "investigation, a row per section with the watermark of the rows its analyzer read, and a row per list position "
         "of a section. New tables only: no stored row changes meaning, and an older aictl does not read them.",
+        breaks=False,
+    ),
+    Change(
+        13,
+        "update_requests: fleet update requests (a request row by the node a user asked on) and each targeted node's "
+        "result row (seen, updating, updated, failed or refused, with its commit before and after), read by every "
+        "node's update poll (remote_update.py) and the Nodes view. A new table only: an older aictl does not read it.",
         breaks=False,
     ),
 )

@@ -181,7 +181,7 @@ _MONITORING = frozenset({"metrics", "system_snapshots", "process_snapshots", "to
 _FILES_CONFIG = frozenset({
     "memory_snapshots", "tool_config", "environment_vars", "path_defs", "process_defs", "datapoint_catalog", "tools",
 })
-_BOOKKEEPING = frozenset({"schema_version", "maintenance_state", "data_quality_status"})
+_BOOKKEEPING = frozenset({"schema_version", "maintenance_state", "update_requests", "data_quality_status"})
 
 
 def logical_table(name: str) -> str:

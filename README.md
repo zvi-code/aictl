@@ -767,7 +767,10 @@ Details: [how-to](HOWTO.md#find-a-copilot-session-and-its-files).
 | `aictl reinstall` | Rebuild UI + reinstall Python package so code changes take effect |
 | `aictl reinstall --build-ui` | Also build the dashboard when its source has no local changes |
 | `aictl reinstall --skip-ui` | Never build the dashboard, even with local UI changes |
-| `aictl reinstall --index-url URL` | Reinstall using only this Python package index, under `pip` and `uv` |
+| `aictl reinstall --index-url URL` | Reinstall using only this Python package index, under `pip` and `uv`; the index is remembered for later runs (`--index-url ''` or `--forget-index-url` forgets it) |
+| `aictl update` | Update this node in one step: `git pull --ff-only` in the checkout aictl runs from (refused with local changes or no fast-forward), install only what pyproject.toml's change needs (usually nothing), and restart the daemon with the arguments and settings it was started with |
+| `aictl daemon restart` | Stop the daemon and start it again as it was started (its start record, `aictl.start.json` next to the pid file) |
+| `aictl update --fleet [--node NAME ...] [--wait]` | Ask other nodes, through this node's dashboard and the store, to update to the head of origin's branch; each node checks, updates and restarts itself. `--status [REQUEST]` shows each node's state. The Health screen's Nodes and Fleet updates panels show the same and have an Update nodes button. A node opts out with `serve --no-remote-update` or `[serve] remote_update = false` |
 
 ### Watching agents: `aictl ps` and `aictl top`
 

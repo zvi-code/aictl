@@ -103,6 +103,7 @@ POST_ROUTES = {
     "/api/session-kill": "_serve_session_kill",
     "/api/board/action": "_serve_board_action",
     "/api/board/investigations/start": "_serve_investigation_start",
+    "/api/board/update": "_serve_board_update",
     "/v1/metrics": "_receive_otel_metrics",
     "/v1/logs": "_receive_otel_logs",
     "/v1/traces": "_receive_otel_traces",

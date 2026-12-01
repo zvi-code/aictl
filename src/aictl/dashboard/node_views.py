@@ -325,8 +325,19 @@ def _session_view(reader, view, scope, p, sid, since, until, now):
         raise NodeViewError(str(exc), 503) from exc
 
 
+def fleet_updates(reader, can_update=None) -> dict:
+    """The newest fleet update requests with each node's result (remote_update.py), read with the node status."""
+    from ..remote_update import status_rows
+
+    try:
+        requests, error = status_rows(reader), None
+    except StoreError as exc:
+        requests, error = [], str(exc)
+    return {"can_request": bool(can_update and can_update()), "error": error, "requests": requests}
+
+
 def node_view(db, query, *, reader: Reader | None = None, now=None, local_health=None,
-              shared_health=None, local_inventory=None, local_status=None):
+              shared_health=None, local_inventory=None, local_status=None, can_update=None):
     reader = reader if reader is not None else configured_reader(db)
     now = time.time() if now is None else now
     valid = {"view", "scope", "node_id", "session_id", "since", "until"}
@@ -425,6 +436,8 @@ def node_view(db, query, *, reader: Reader | None = None, now=None, local_health
             raise NodeViewError("Fleet history requires a shared Kusto store", 409)
         rows, error = node_status_rows(reader, scope, node, local, now, local_status=local_status,
                                        fleet_available=fleet_available)
+        if scope == "fleet" and fleet_available:
+            out["updates"] = fleet_updates(reader, can_update)
         return {**out, "rows": rows, "error": error}
     if view == "nodes" and not fleet_available and (scope != "node" or node == local):
         return {**out, "rows": [{"node_id": local, "captured_at": None}]}
