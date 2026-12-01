@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 9`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 10`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
