@@ -34,8 +34,7 @@
       "avg_input_bytes",
       "avg_output_bytes",
       "output_bytes",
-      "trend",
-      "details"
+      "trend"
     ]
   }
 }

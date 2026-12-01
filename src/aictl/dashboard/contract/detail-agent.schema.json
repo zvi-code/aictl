@@ -384,8 +384,7 @@
           "output_bytes",
           "avg_input_bytes",
           "avg_output_bytes",
-          "max_output_bytes",
-          "details"
+          "max_output_bytes"
         ]
       }
     },

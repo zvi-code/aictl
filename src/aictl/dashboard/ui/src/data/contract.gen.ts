@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 569fdbc3c55576ee2da5e657b3d0c9c0754828d5cb624d574ad9dc13d71eaf6a
+// Schema digest: 5563d957e0259f12727fd77e3b14af647ea3e3d74cbfcf84664a78aba15c417e
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -606,7 +606,7 @@ export type BoardTools = Array<{
   avg_output_bytes: number | null;
   output_bytes: number | null;
   trend: Array<number | null>;
-  details: Array<ToolDetailRow>;
+  details?: Array<ToolDetailRow>;
 }>;
 
 export type BoardUnpriced = {
@@ -1142,7 +1142,7 @@ export type DetailAgent = {
     avg_input_bytes: number | null;
     avg_output_bytes: number | null;
     max_output_bytes: number | null;
-    details: Array<ToolDetailRow>;
+    details?: Array<ToolDetailRow>;
   }>;
   skills: Array<{
     name: string;
@@ -2526,9 +2526,9 @@ export type DetailToolConfig = {
 export type DetailTool = {
   name: string;
   total: number;
-  kind: string | null;
-  detail: string | null;
-  details: Array<ToolDetailRow>;
+  kind?: string | null;
+  detail?: string | null;
+  details?: Array<ToolDetailRow>;
   node_scope?: NodeScope;
   calls: Array<{
     ts: number;
@@ -2538,8 +2538,8 @@ export type DetailTool = {
     duration_ms: number | null;
     failed: boolean;
     confirm: string | null;
-    detail_kind: string;
-    detail: string;
+    detail_kind?: string;
+    detail?: string;
   }>;
 };
 

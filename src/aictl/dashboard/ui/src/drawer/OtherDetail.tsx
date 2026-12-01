@@ -116,12 +116,12 @@ function Tool(props: Props) {
   const chosen = (row: { kind: string; detail: string }) => !!props.entry.group
     && (props.entry.group.kind === '*' || props.entry.group.kind === row.kind) && props.entry.group.detail === row.detail
   return <Resource read={read}>{data => <>
-    <Show when={data().details.some(row => row.kind)}>
-      <Section title={`Calls of ${toolDisplayName(name())} by ${detailNoun(data().details)}`}>
-        <p class={styles.muted} data-tool-details>{fmtNum(data().details.length)} {data().details.length === 1 ? 'group' : 'groups'} adding up to{' '}
-          {fmtNum(data().details.reduce((sum, row) => sum + row.calls, 0))} calls. Open one for its calls only.</p>
+    <Show when={(data().details ?? []).some(row => row.kind)}>
+      <Section title={`Calls of ${toolDisplayName(name())} by ${detailNoun((data().details ?? []))}`}>
+        <p class={styles.muted} data-tool-details>{fmtNum((data().details ?? []).length)} {(data().details ?? []).length === 1 ? 'group' : 'groups'} adding up to{' '}
+          {fmtNum((data().details ?? []).reduce((sum, row) => sum + row.calls, 0))} calls. Open one for its calls only.</p>
         <Rows label="Calls by detail" identity={['kind', 'detail']} actionColumn="label"
-          rows={data().details.map(row => ({ ...row, label: `${detailText(row.kind, row.detail)}${chosen(row) ? ' (shown)' : ''}` }))}
+          rows={(data().details ?? []).map(row => ({ ...row, label: `${detailText(row.kind, row.detail)}${chosen(row) ? ' (shown)' : ''}` }))}
           columns={[['label', 'Detail'], 'calls', 'failed', ['total_ms', 'Total time', 'ms'], ['p50_ms', 'P50', 'ms'], ['p95_ms', 'P95', 'ms'], ['max_ms', 'Slowest', 'ms']]}
           hints={{ label: row => `${toolDetailLabel(name(), row.kind, row.detail)}: ${fmtNum(row.calls)} calls, ${fmtNum(row.failed)} failed` }}
           action={{ label: row => `Open ${toolDetailLabel(name(), row.kind, row.detail)}: its calls only`,

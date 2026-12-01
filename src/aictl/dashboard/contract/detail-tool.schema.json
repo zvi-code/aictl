@@ -25,9 +25,9 @@
           "detail_kind": {"type": "string"},
           "detail": {"type": "string"}
         },
-        "required": ["ts", "target", "agent_id", "title", "duration_ms", "failed", "confirm", "detail_kind", "detail"]
+        "required": ["ts", "target", "agent_id", "title", "duration_ms", "failed", "confirm"]
       }
     }
   },
-  "required": ["name", "total", "kind", "detail", "details", "calls"]
+  "required": ["name", "total", "calls"]
 }
