@@ -26,9 +26,10 @@ RULES: dict[str, SessionFileRules] = {
         ignored={
             "*.jsonl.bak": "a backup copy of a transcript; the transcript itself is read",
             # <session>/subagents/workflows/<run>/journal.jsonl holds the lines started, launched,
-            # result and failed of a workflow run. No reader takes it yet.
+            # result and failed of a workflow run: read beside each agent's transcript for its end
+            # (call_facts.claude_agent_end), never as a transcript.
             "journal.jsonl": "a workflow run's journal of its agents' starts and results, not a transcript; "
-                             "the agents' own transcripts beside it are read",
+                             "read with the agents' own transcripts beside it for their ends",
         },
     ),
     "codex-cli": SessionFileRules(read=("rollout-*.jsonl", "rollout-*.jsonl" + ZSTD)),

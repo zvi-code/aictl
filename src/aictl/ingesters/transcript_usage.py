@@ -64,6 +64,7 @@ from .call_facts import (
     FactBuffer,
     VSCodeChatFacts,
     VSCodeDebugFacts,
+    claude_agent_end,
     copilot_call_key,
     copilot_model,
     list_price,
@@ -131,7 +132,7 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 8,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "claude-transcript": 9,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 3,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
     "copilot-events": 8,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
@@ -181,6 +182,9 @@ READER_VERSIONS: dict[str, int] = {
     # copied that session's history with the new id) leaves out every line whose uuid that session's file holds:
     # the copied compaction, summary, prompts, notices, attachments and checkpoints no longer give the new
     # session its start, turns, prompts or compactions.
+    # Version 9 of claude-transcript: a subagent's end comes from its workflow run's journal.jsonl (result:
+    # completed; failed: failed, though its last line is a final reply) or its meta.json (finished: true), as
+    # well as from its final reply; a workflow agent ends on a StructuredOutput call, which no line rule sees.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
@@ -621,6 +625,16 @@ def _meta_signature(transcript: Path) -> tuple[int, int] | None:
     except OSError:
         return None
     return st.st_mtime_ns, st.st_size
+
+
+def _end_signature(transcript: Path) -> tuple:
+    """(mtime, size) of the workflow journal and of the ``meta.json`` beside a subagent's transcript."""
+    try:
+        st = transcript.with_name("journal.jsonl").stat()
+        journal = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        journal = None
+    return journal, _meta_signature(transcript)
 
 
 def iter_claude_files(projects_dir: Path) -> Iterable[Path]:
@@ -1492,6 +1506,9 @@ class TranscriptUsageIngester:
         self._bad_zst: dict[Path, tuple[tuple[int, int], str]] = {}
         # Subagent transcripts read while their meta file gave no spawning call: (session, agent, meta signature).
         self._meta_pending: dict[Path, tuple[str, str, tuple[int, int] | None]] = {}
+        # Live subagents whose end is not recorded yet (no journal entry, no meta mark):
+        # (session, agent, latest line time, signature of the journal and meta files).
+        self._end_pending: dict[Path, tuple[str, str, float, tuple]] = {}
         self._written: dict[str, tuple] = {}
         self._pending_sessions: dict[str, SessionUsage] = {}
         # Names kept outside the transcripts (Copilot and Codex metadata files), and the
@@ -1989,6 +2006,7 @@ class TranscriptUsageIngester:
                 self.facts.replaying = False
 
         self._read_late_agent_meta()
+        self._read_late_agent_ends(now)
         for path in _parents_first(self._changed(claude_files, cutoff, "claude-code")):
             sid = _claude_session_id(path)
             agent_id, meta = self._claude_agent(path)
@@ -2025,6 +2043,8 @@ class TranscriptUsageIngester:
                 own = True
                 self._claude.feed(sid, obj, main=main)
                 self._claude_facts.feed(sid, obj, agent_id=agent_id, role=role, meta=meta)
+            if agent_id and own:
+                self._agent_end(path, sid, agent_id, meta, now)
             if whole and copied and not own and agent_id:
                 # A subagent file copied into a resumed session: the agent is the earlier session's.
                 # An older aictl stored it under this session too; that row goes.
@@ -2519,6 +2539,33 @@ class TranscriptUsageIngester:
                 del self._meta_pending[path]
             else:
                 self._meta_pending[path] = (sid, agent_id, now_sig)
+
+    def _agent_end(self, path: Path, sid: str, agent_id: str, meta: dict, now: float) -> None:
+        """After a subagent's lines: its end as its workflow journal or meta file records it. The
+        engine writes the journal entry (and Claude Code the meta mark) after the agent's last line,
+        so a live agent without one is looked at again when either file changes."""
+        last = self._claude_facts.agent_last_seen(sid, agent_id)
+        end = claude_agent_end(path, meta)
+        if end is not None:
+            self._claude_facts.agent_end(sid, agent_id, *end, last)
+            self._end_pending.pop(path, None)
+        elif last >= now - IDLE_END_S:
+            self._end_pending[path] = (sid, agent_id, last, _end_signature(path))
+
+    def _read_late_agent_ends(self, now: float) -> None:
+        for path, (sid, agent_id, last, sig) in list(self._end_pending.items()):
+            now_sig = _end_signature(path)
+            if now_sig == sig:
+                if last < now - IDLE_END_S:
+                    del self._end_pending[path]  # quiet, and nothing recorded its end
+                continue
+            last = max(last, self._claude_facts.agent_last_seen(sid, agent_id))
+            end = claude_agent_end(path, read_claude_agent_meta(path))
+            if end is None:
+                self._end_pending[path] = (sid, agent_id, last, now_sig)
+                continue
+            self._claude_facts.agent_end(sid, agent_id, *end, last)
+            del self._end_pending[path]
 
     def scan_agent_meta(self, since: float = 0.0) -> dict[tuple[str, str], dict]:
         """(session, agent id) -> the ``meta.json`` of every Claude Code subagent, whatever the age of

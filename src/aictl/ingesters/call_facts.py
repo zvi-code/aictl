@@ -20,6 +20,7 @@ part of the prompt: see data.provenance.CACHE_NOT_REPORTED.
 from __future__ import annotations
 
 import difflib
+import functools
 import json
 import logging
 import os
@@ -1413,6 +1414,27 @@ class ClaudeFacts:
         if (row := self._open_agents.get((sid, agent_id))) is not None:
             fill_agent_meta(row, meta)
 
+    def agent_last_seen(self, sid: str, agent_id: str) -> float:
+        """The time of the subagent's latest user or assistant line read; 0 when it is not in memory."""
+        row = self._open_agents.get((sid, agent_id))
+        return row.observed_at if row is not None else 0.0
+
+    def agent_end(self, sid: str, agent_id: str, completed: bool, status: str, last_seen: float) -> None:
+        """The subagent's end as Claude Code recorded it outside its transcript (``claude_agent_end``).
+
+        It ended with its latest line, *last_seen*: that is the time of the observation. It wins over what
+        the lines alone say, such as a final reply of a workflow agent the journal says failed."""
+        row = self._open_agents.get((sid, agent_id))
+        if row is None:
+            if last_seen:
+                self.buffer.add_agent(fact_rows.AgentRow(
+                    agent_id=agent_id, session_id=sid, tool="claude-code", is_sidechain=1, status=status,
+                    completed=1 if completed else 0, ended_at=last_seen, observed_at=last_seen))
+            return
+        last = max(row.observed_at, last_seen)
+        row.completed, row.status = (1 if completed else 0), status
+        row.ended_at, row.observed_at = (last or None), last
+
     def close_idle_agents(self, before: float) -> None:
         """Let go of subagents whose file has gone quiet. Quiet is not finished: a row says
         completed only after the agent's final reply (or its caller's result says so)."""
@@ -2008,6 +2030,53 @@ def read_claude_agent_meta(path: Path) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+@functools.lru_cache(maxsize=64)
+def _journal_ends(path: str, _mtime_ns: int, _size: int) -> dict[str, str]:
+    ends: dict[str, str] = {}
+    try:
+        with open(path, "rb") as fh:
+            for line in fh:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict) and obj.get("type") in ("result", "failed") and isinstance(obj.get("agentId"), str):
+                    ends[obj["agentId"]] = obj["type"]
+    except OSError:
+        return {}
+    return ends
+
+
+def read_claude_workflow_journal(path: Path) -> dict[str, str]:
+    """{agent id: ``result`` or ``failed``} of a workflow run's ``journal.jsonl``.
+
+    The workflow engine writes one line per step of its agents: ``started``, then ``result`` (the agent
+    returned its structured output) or ``failed``; ``launched`` names the run. The lines carry no time."""
+    try:
+        st = path.stat()
+    except OSError:
+        return {}
+    if st.st_size > 16_000_000:
+        return {}
+    return _journal_ends(str(path), st.st_mtime_ns, st.st_size)
+
+
+def claude_agent_end(transcript: Path, meta: dict) -> tuple[bool, str] | None:
+    """(completed, status) of a subagent as Claude Code recorded its end outside its transcript, or None.
+
+    A workflow agent ends on a successful StructuredOutput call, not on a final reply: its run's
+    ``journal.jsonl`` beside its transcript says ``result`` or ``failed``. Another agent's
+    ``meta.json`` says ``finished``: true once it has."""
+    end = read_claude_workflow_journal(transcript.with_name("journal.jsonl")).get(transcript.stem.removeprefix("agent-"))
+    if end == "result":
+        return True, "completed"
+    if end == "failed":
+        return False, "failed"
+    if meta.get("finished") is True:
+        return True, "completed"
+    return None
 
 
 def agent_meta_fields(meta: dict) -> dict[str, Any]:

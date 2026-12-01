@@ -126,6 +126,78 @@ def subagent(folder: Path, agent: str, lines: list[dict], meta: dict | None) -> 
         path.with_name(f"agent-{agent}.meta.json").write_text(json.dumps(meta), encoding="utf-8")
 
 
+def workflow_run(folder: Path, journal: list[dict] | None) -> Path:
+    """A workflow run of session A: agent w1 ends on a StructuredOutput call, w2 on a final reply,
+    w3 is still on a tool call; the run's journal (no times) records what the engine saw."""
+    run = folder / A / "subagents" / "workflows" / "wf_1"
+    write(folder / f"{A}.jsonl", [user(A, "run it", 900), assistant(A, "a1", 890)])
+    for agent, ago, lines in (
+        ("w1", 800, [assistant(A, "w1a", 790, agent="w1", tools=[("t-so", "StructuredOutput", {"answer": 1})]),
+                     result(A, "t-so", 780, agent="w1")]),
+        ("w2", 700, [assistant(A, "w2a", 690, agent="w2", stop="stop_sequence")]),
+        ("w3", 600, [assistant(A, "w3a", 590, agent="w3", tools=[("t-b", "Bash", {"command": "ls"})]),
+                     result(A, "t-b", 580, agent="w3")]),
+    ):
+        write(run / f"agent-{agent}.jsonl", [user(A, "do part", ago, agent=agent), *lines])
+        (run / f"agent-{agent}.meta.json").write_text(json.dumps({"agentType": "general-purpose", "workflowPhase": "Run"}))
+    if journal is not None:
+        write(run / "journal.jsonl", journal)
+    return run
+
+
+JOURNAL = [{"type": "launched"},
+           *({"type": "started", "key": k, "agentId": k, "label": "part", "phase": "Run"} for k in ("w1", "w2", "w3")),
+           {"type": "result", "key": "w1", "agentId": "w1", "result": {"answer": 1}},
+           {"type": "failed", "key": "w2", "agentId": "w2"}]
+
+
+def test_a_workflow_agent_ends_as_its_run_journal_records_it(tmp_path):
+    projects = tmp_path / "projects"
+    workflow_run(projects / "-work-repo", JOURNAL)
+    db = Facts()
+    ingester(db, projects).poll()
+    rows = agents(db)
+    w1, w2, w3 = rows[(A, "w1")], rows[(A, "w2")], rows[(A, "w3")]
+    assert (w1["completed"], w1["status"]) == (1, "completed"), "it ended on a successful StructuredOutput call"
+    assert w1["ended_at"] == pytest.approx(NOW - 780, abs=1)
+    assert (w2["completed"], w2["status"]) == (0, "failed"), "a final reply, but the engine says the agent failed"
+    assert (w3["completed"], w3["status"]) == (0, ""), "the journal says only that it started"
+
+
+def test_a_journal_entry_written_after_the_agents_last_line_still_ends_it(tmp_path):
+    projects = tmp_path / "projects"
+    folder = projects / "-work-repo"
+    run = folder / A / "subagents" / "workflows" / "wf_1"
+    write(folder / f"{A}.jsonl", [user(A, "run it", 30), assistant(A, "a1", 29)])
+    write(run / "agent-w1.jsonl", [user(A, "do part", 20, agent="w1"),
+                                   assistant(A, "w1a", 10, agent="w1", tools=[("t-so", "StructuredOutput", {})]),
+                                   result(A, "t-so", 9, agent="w1")])
+    write(run / "journal.jsonl", JOURNAL[:2])
+    db = Facts()
+    reader = ingester(db, projects)
+    reader.poll()
+    assert agents(db)[(A, "w1")]["completed"] == 0
+    write(run / "journal.jsonl", [JOURNAL[4]])  # the engine's result, after the transcript's last line
+    reader.poll()
+    assert (agents(db)[(A, "w1")]["completed"], agents(db)[(A, "w1")]["status"]) == (1, "completed")
+
+
+def test_a_subagent_its_meta_file_marks_finished_is_completed(tmp_path):
+    projects = tmp_path / "projects"
+    folder = projects / "-work-repo"
+    write(folder / f"{A}.jsonl", [user(A, "go", 900), assistant(A, "a1", 890, tools=[agent_tool("toolu_a")]),
+                                  result(A, "toolu_a", 880, agent_result={"agentId": "bg", "status": "async_launched"})])
+    subagent(folder / A, "bg", [user(A, "find it", 870, agent="bg"),
+                                assistant(A, "s1", 860, agent="bg", tools=[("t-r", "Read", {"file_path": "/a"})]),
+                                result(A, "t-r", 850, agent="bg")],
+             {"agentType": "Explore", "toolUseId": "toolu_a", "requestShape": "background", "finished": True})
+    db = Facts()
+    ingester(db, projects).poll()
+    row = agents(db)[(A, "bg")]
+    assert (row["completed"], row["status"]) == (1, "completed")
+    assert row["ended_at"] == pytest.approx(NOW - 850, abs=1)
+
+
 # ── 1. Two sessions, same agent types, one nested ─────────────────────
 
 
