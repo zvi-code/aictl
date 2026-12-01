@@ -4,9 +4,12 @@ declare query_parameters(
 );
 // One session's model calls, newest first, a page at a time (requests.records holds their totals).
 let cursor_row = parse_json(after_row);
+// Newest first: a page after a cursor reads only the hours up to the cursor's time (and the session's own hours).
+let read_until = iff(isempty(after_row), real(null), toreal(cursor_row[0]));
 requests_current
 | where session_id == requested_session and (all_nodes or node_id == requested_node) and (isempty(requested_project) or ['project'] == requested_project)
-| invoke current_rows()
+| invoke session_hours(all_nodes, requested_node, requested_session)
+| invoke current_rows_around(real(null), read_until)
 | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error)
 // The rows after after_row, the continuation of the row a page ended with, in the order below.
 | where isempty(after_row) or case(

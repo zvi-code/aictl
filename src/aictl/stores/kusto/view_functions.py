@@ -81,6 +81,34 @@ FUNCTIONS: dict[str, str] = {
         "};"
     ),
 
+    "key_sessions": (
+        "// The session ids of session keys ('<length of node>:<node><session>'), for a where on session_id that the"
+        " string index\n"
+        "// answers: a test of the whole key (strcat(...) in (keys)) reads every extent.\n"
+        "let key_sessions = (keys:dynamic) {\n"
+        "    toscalar(print key=keys | mv-expand key to typeof(string)\n"
+        "        | extend at=indexof(key, ':')\n"
+        "        | summarize make_set(substring(key, at + 1 + toint(substring(key, 0, at)))))\n"
+        "};"
+    ),
+    "session_hours": (
+        "// The rows of the hours of one session's life, from its sessions row: from the hour it started, and up to the"
+        " time it ended\n"
+        f"// when it has ended, with {CURRENT_READ_MARGIN} either side. Open where the row does not say (no row, no start,"
+        " not ended).\n"
+        f"let session_hours = (rows:({HOUR}:datetime), all_nodes:bool, requested_node:string, requested_session:string) {{\n"
+        "    let lives = sessions\n"
+        "        | where isnotempty(requested_session) and session_id == requested_session and (all_nodes or node_id == requested_node)\n"
+        "        | summarize arg_max(_v, started_at, ended_at, last_activity_at) by ['project'], node_id;\n"
+        "    let first_at = toscalar(lives | summarize iff(countif(isnull(started_at)) > 0, datetime(null), min(started_at)));\n"
+        "    let last_at = toscalar(lives | summarize iff(countif(isnull(ended_at)) > 0, datetime(null),\n"
+        "        max(max_of(ended_at, coalesce(last_activity_at, ended_at)))));\n"
+        "    rows\n"
+        f"    | where isnull(first_at) or {HOUR} >= bin(first_at, 1h) - {CURRENT_READ_MARGIN}\n"
+        f"    | where isnull(last_at) or {HOUR} <= last_at + {CURRENT_READ_MARGIN}\n"
+        "};"
+    ),
+
     "prompt_sizes": (
         "// The size of each prompt row and its estimated tokens (utils.estimate_tokens_from_size: UTF-8 bytes per"
         f" {BYTES_PER_TOKEN},\n"

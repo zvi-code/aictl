@@ -7,25 +7,30 @@ declare query_parameters(
     requested_detail:dynamic = dynamic([])
 );
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
-// The node and sessions are chosen first: a tombstone carries both.
+// A page costs its own rows, not the session's: the cursor bounds the hours read, the page is taken before the
+// retained text is joined, and the count row is made on the first page only (tests: test_paged_view_costs.py).
+let cursor_row = parse_json(after_row);
+let first_page = isempty(after_row);
+// An item cursor (newest first) is followed only by rows at or before its time (the current views hold no row
+// without a time: a call's hour is its time's).
+let cursor_ts = iff(not(first_page) and tostring(cursor_row[0]) == 'item', toreal(cursor_row[1]), real(null));
+let read_until = iff(isnull(cursor_ts), until, iff(isnull(until), cursor_ts, min_of(until, cursor_ts)));
+// The node and sessions are chosen first: a tombstone carries both. The hours read are those of the session's life,
+// the range and the cursor, with the margin a key's time may move between versions (current.py).
 let tool_invocations_secs = tool_invocations_current
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke current_rows()
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | invoke current_rows_around(since, read_until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let cursor_row = parse_json(after_row);
 let calls = materialize(
     tool_invocations_secs
-    | where all_nodes or node_id == requested_node
-    | where isempty(requested_session) or session_id == requested_session
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
     | where not(coalesce(column_ifexists('_deleted', false), false))
     | where isempty(requested_agent) or agent_id == requested_agent
     | where isempty(requested_tool_name) or tool_name == requested_tool_name
     | where (isnull(since) or ts >= since) and (isnull(until) or iff(inclusive_end, ts <= until, ts < until))
-    | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where not(real_calls) or not(tool_name startswith_cs 'permission:')
     | where query_mode != 'errors' or is_error == 1
     // A test run as the writer flagged it from the whole command line (tool_calls.panel_flags), not a target naming 'test'.
@@ -38,37 +43,54 @@ let calls = materialize(
         (tostring(requested_detail[0]) == '*' or detail_kind == tostring(requested_detail[0]))
         and detail == tostring(requested_detail[1]))
 );
-let retained = union isfuzzy=true
-    (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, result_summary:string, target:string, _deleted:bool)[]),
-    (tool_invocations_text | project ['project'], node_id, dedup_key, _v, result_summary, target,
-                                    _deleted=column_ifexists('_deleted', false))
+// The retained text of some calls: the newest version of each key, without tombstones.
+let retained_of = (keys:(fact_key:string)) {
+    union isfuzzy=true
+        (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, result_summary:string, target:string, _deleted:bool)[]),
+        (tool_invocations_text | project ['project'], node_id, dedup_key, _v, result_summary, target,
+                                        _deleted=column_ifexists('_deleted', false))
     | where all_nodes or node_id == requested_node
-    | where dedup_key in (calls | project dedup_key)
+    | where dedup_key in (keys)
     | summarize arg_max(_v, *) by ['project'], node_id, dedup_key
     | where not(coalesce(_deleted, false))
-    | project ['project'], node_id, fact_key=dedup_key, retained_summary=result_summary, retained_target=target;
+    | project ['project'], node_id, fact_key=dedup_key, retained_summary=result_summary, retained_target=target
+};
+// The skill reads are chosen by the file they read, which the retained text holds: only they join it before the page.
+let listed = union
+    (calls | where query_mode != 'skill_reads'),
+    (calls | where query_mode == 'skill_reads'
+        | join kind=leftouter (calls | where query_mode == 'skill_reads' | project fact_key | invoke retained_of()) on ['project'], node_id, fact_key
+        | where replace_string(coalesce(retained_target, column_ifexists('target', '')), @'\', '/')
+            endswith strcat('/', requested_skill, '/SKILL.md')
+        | project-away retained_target, retained_summary, project1, node_id1, fact_key1);
+let page = materialize(
+    listed
+    | extend row_type='item'
+    | where first_page or case(
+        row_type != tostring(cursor_row[0]), strcmp(row_type,tostring(cursor_row[0])) > 0,
+        isnull(ts) != isnull(cursor_row[1]), isnull(ts),
+        ts != toreal(cursor_row[1]), ts < toreal(cursor_row[1]),
+        node_id != tostring(cursor_row[2]), strcmp(node_id,tostring(cursor_row[2])) > 0,
+        isnull(id) != isnull(cursor_row[3]), isnotnull(id),
+        id != tolong(cursor_row[3]), id > tolong(cursor_row[3]),
+        fact_key != tostring(cursor_row[4]), strcmp(fact_key,tostring(cursor_row[4])) > 0,
+        strcmp(['project'],tostring(cursor_row[5])) > 0)
+    | order by ts desc nulls last, node_id asc, id asc nulls first, fact_key asc, ['project'] asc
+    | take row_limit
+);
 union
-    // The count row: every call of the list; of the test runs, also the failed ones (the flag the writer set).
-    (calls | summarize total=count(), failed_total=countif(coalesce(tobool(column_ifexists('failed', false)), false))
-        | where query_mode in ('calls', 'tests')
+    // The count row, on the first page only: every call of the list; of the test runs, also the failed ones (the
+    // flag the writer set). Filtered after the summarize, which gives a row even of no calls.
+    (calls | where first_page | summarize total=count(), failed_total=countif(coalesce(tobool(column_ifexists('failed', false)), false))
+        | where first_page and query_mode in ('calls', 'tests')
         | extend failed_total=iff(query_mode == 'tests', failed_total, long(null))
         | extend row_type='count'),
-    (calls | join kind=leftouter retained on ['project'], node_id, fact_key
+    (page | join kind=leftouter (page | project fact_key | invoke retained_of()) on ['project'], node_id, fact_key
         | extend target=coalesce(retained_target, column_ifexists('target', ''))
-        | where query_mode != 'skill_reads' or replace_string(target, @'\', '/') endswith strcat('/', requested_skill, '/SKILL.md')
         | project row_type='item', ['project'], node_id, session_id, agent_id, ts, tool, tool_name, project_path, duration_ms, is_error, confirm, exit_code,
                   input_bytes=column_ifexists('input_bytes', long(null)), output_bytes=column_ifexists('output_bytes', long(null)),
                   target, detail_kind, detail,
                   result_summary=coalesce(retained_summary, column_ifexists('result_summary', '')), id, fact_key)
-| where isempty(after_row) or case(
-    row_type != tostring(cursor_row[0]), strcmp(row_type,tostring(cursor_row[0])) > 0,
-    isnull(ts) != isnull(cursor_row[1]), isnull(ts),
-    ts != toreal(cursor_row[1]), ts < toreal(cursor_row[1]),
-    node_id != tostring(cursor_row[2]), strcmp(node_id,tostring(cursor_row[2])) > 0,
-    isnull(id) != isnull(cursor_row[3]), isnotnull(id),
-    id != tolong(cursor_row[3]), id > tolong(cursor_row[3]),
-    fact_key != tostring(cursor_row[4]), strcmp(fact_key,tostring(cursor_row[4])) > 0,
-    strcmp(['project'],tostring(cursor_row[5])) > 0)
 | order by row_type asc, ts desc nulls last, node_id asc, id asc nulls first, fact_key asc, ['project'] asc
 | take row_limit
 | extend _page_cursor=tostring(pack_array(row_type,ts,node_id,id,fact_key,['project']))

@@ -7,10 +7,14 @@ declare query_parameters(
 // The requests table has a column requested_model, which hides a parameter of that name in its pipeline.
 let wanted_model = requested_model;
 let cursor_row = parse_json(after_row);
+// Newest first: a page after a cursor reads only the hours up to the cursor's time.
+let cursor_ts = iff(isempty(after_row), real(null), toreal(cursor_row[0]));
+let read_until = iff(isnull(cursor_ts), until, iff(isnull(until), cursor_ts, min_of(until, cursor_ts)));
 requests_current
 | where all_nodes or node_id == requested_node
 | where isempty(requested_session) or session_id == requested_session
-| invoke current_rows_around(since, until)
+| invoke session_hours(all_nodes, requested_node, requested_session)
+| invoke current_rows_around(since, read_until)
 | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error)
 | where is_error == 1
 | where (isnull(since) or ts >= since) and (isnull(until) or ts <= until)

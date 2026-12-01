@@ -6,9 +6,21 @@ declare query_parameters(
 // 'spawn': one Agent/Task call that started a subagent, with the caller's description, agent type and model.
 // An agent id is unique only within its session: every key, join and dedup of agents includes session_id.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-let agents_text_secs = agents_text | extend ts = (ts - datetime(1970-01-01)) / 1s;
+let session_ids = key_sessions(session_keys);
+let agents_secs = agents
+    | where all_nodes or node_id == requested_node
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
+let agents_text_secs = agents_text
+    | where all_nodes or node_id == requested_node
+    | where strcat(strlen(node_id), ':', node_id, tostring(column_ifexists('session_id', ''))) in (session_keys)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s;
+// The sessions are chosen before any reduction: a tombstone of an agent or a call carries its session.
 let tool_invocations_secs = tool_invocations_current
+    | where all_nodes or node_id == requested_node
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let tasks = union isfuzzy=true
@@ -19,14 +31,20 @@ let tasks = union isfuzzy=true
     | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
     | where not(coalesce(_deleted, false))
     | project ['project'], node_id, session_id, agent_id, retained_task=task;
-let calls = tool_invocations_secs
-    | where all_nodes or node_id == requested_node
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+let calls = materialize(tool_invocations_secs
     | where not(tool_name startswith_cs 'permission:')
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | where not(coalesce(column_ifexists('_deleted', false), false));
+    | where not(coalesce(column_ifexists('_deleted', false), false)));
+// The retained text of the calls this reads only (each agent's newest call, the spawning calls): reduced whole, the
+// text table took 1.5 GB and 7 CPU-seconds per read.
+let wanted = materialize(calls
+    | where isnotempty(agent_id)
+    | summarize arg_max(ts, fact_key) by node_id, session_id, agent_id
+    | project fact_key
+    | union (calls | where tool_name in ('Agent', 'Task', 'task') | project fact_key));
 let texts = tool_invocations_text
     | where all_nodes or node_id == requested_node
+    | where dedup_key in (wanted)
     | summarize arg_max(_v, input, target) by ['project'], node_id, dedup_key;
 let last_calls = calls
     | where isnotempty(agent_id)

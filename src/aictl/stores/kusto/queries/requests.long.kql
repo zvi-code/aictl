@@ -4,9 +4,13 @@ declare query_parameters(
     after_row:string = '', row_limit:long
 );
 let cursor_row = parse_json(after_row);
+// Oldest first: a page after a cursor reads only the hours from its time on.
+let read_since = iff(isempty(after_row), since, max_of(since, toreal(cursor_row[0])));
 requests_current
 | where all_nodes or node_id == requested_node
-| invoke current_rows_around(since, until)
+| where isempty(requested_session) or session_id == requested_session
+| where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+| invoke current_rows_around(read_since, until)
 | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error)
 | where ts between (since .. until) and isnotempty(session_id)
 | where isempty(requested_session) or session_id == requested_session

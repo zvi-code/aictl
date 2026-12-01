@@ -547,7 +547,6 @@ UNPRUNED: dict[tuple[str, str], tuple[str, str]] = {
     ("sessions.search", "sessions"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("sessions.search", "tool_invocations"): ("ALL_HOURS", ALL_HOURS),
     ("skills.detail", "skill_uses"): ("ALL_HOURS", ALL_HOURS),
-    ("tools.detail", "tool_invocations"): ("ALL_HOURS", ALL_HOURS),
     ("tools.mcp", "tool_invocations"): ("ALL_HOURS", ALL_HOURS),
     ("tools.mcp_detail", "tool_invocations"): ("ALL_HOURS", ALL_HOURS),
     ("usage.sessions", "requests"): ("ALL_HOURS", ALL_HOURS),

@@ -13,9 +13,13 @@ let range_start = todatetime(from_at);
 let range_end = todatetime(to_at);
 let wanted_agent = requested_agent;
 let cursor_row = parse_json(after_row);
+// Oldest first: a page after a cursor reads only the hours from its time on.
+let cursor_at = iff(isempty(after_row), datetime(null), unixtime_seconds_todatetime(toreal(cursor_row[0])));
+let read_start = iff(isnull(cursor_at), range_start, iff(isnull(range_start), cursor_at, max_of(range_start, cursor_at)));
 let requests_rows = requests_current
     | where row_kind == 'requests' and session_id == requested_session
-    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | where isnull(read_start) or event_hour >= bin(read_start, 1h) - 1h
     | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
     | invoke current_rows()
     | where all_nodes or node_id == requested_node
@@ -27,7 +31,8 @@ let requests_rows = requests_current
               cost_usd, duration_ms, failed=tolong(coalesce(is_error, false)), tool_name='', detail='', exit_code='';
 let call_rows = tool_invocations_current
     | where row_kind == 'calls' and session_id == requested_session
-    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | invoke session_hours(all_nodes, requested_node, requested_session)
+    | where isnull(read_start) or event_hour >= bin(read_start, 1h) - 1h
     | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
     | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')

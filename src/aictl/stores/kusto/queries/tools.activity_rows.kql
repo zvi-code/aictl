@@ -28,10 +28,12 @@ let current_calls = materialize(
     tool_invocations_current
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | invoke current_rows_around(since, until)
     | where ts between (since_t .. until_t)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), fact_key=dedup_key
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), fact_key=dedup_key,
+             test_flag=tobool(column_ifexists('is_test_run', bool(null)))
 );
 let eligible = (t:real, n:string, s:string, name:string, error:long, confirmation:string) {
     t between (since .. until) and isnotempty(s)
@@ -50,20 +52,25 @@ let retained = () { union isfuzzy=true
                                     _deleted=column_ifexists('_deleted', false))
     | where all_nodes or node_id == requested_node
 };
-// A test run has a test-like target in some version, in the call or in its retained text.
-let text_tests = retained() | where kind_filter == 'tests' and names_runner(target)
+// A test run is what the writer flagged from the whole command line (is_test_run, tool_calls.panel_flags). A call
+// without the flag has a test-like target in some version, in the call or in its retained text: only the text of
+// the window's unflagged command calls is searched (the whole text table took 8 CPU-seconds a read).
+let text_tests = retained() | where kind_filter == 'tests'
+    | where dedup_key in (current_calls | where command_tool(tool_name) and isnull(test_flag) | project fact_key)
+    | where names_runner(target)
     | distinct dedup_key;
 // The current calls the kind selects; a test run names a test runner in its target or retained text.
 let calls = materialize(current_calls
     | where eligible(ts,node_id,session_id,tool_name,is_error,confirm)
     | extend inline_test=kind_filter == 'tests' and names_runner(target)
-    | where kind_filter != 'tests' or inline_test or fact_key in (text_tests)
+    | where kind_filter != 'tests' or coalesce(test_flag, inline_test or fact_key in (text_tests))
     | project ['project'], node_id, fact_key, _v, id, ts, session_id, agent_id, tool_name, is_error, exit_code,
-              duration_ms, confirm, confirm_wait_ms, inline_test, dedup_key, inline_target=target
+              duration_ms, confirm, confirm_wait_ms, inline_test, test_flag, dedup_key, inline_target=target
 );
 let call_text = () { retained() | where dedup_key in (calls | project dedup_key) };
 let test_targets = call_text()
     | where kind_filter == 'tests'
+    | where dedup_key in (calls | where isnull(test_flag) | project dedup_key)
     | extend has_target=isnotempty(target), is_test=names_runner(target)
     | summarize arg_max(_v, _deleted, has_target, is_test) by ['project'], node_id, dedup_key
     | where not(coalesce(_deleted, false))
@@ -92,7 +99,7 @@ let streamed = union
         | project-away agent_part, failing, edit, relevant, plain_edit, stream_start, keep);
 let page = materialize(streamed
     | lookup kind=leftouter test_targets on ['project'], node_id, fact_key
-    | where kind_filter != 'tests' or iff(has_target, is_test, inline_test)
+    | where kind_filter != 'tests' or coalesce(test_flag, iff(has_target, is_test, inline_test))
     | where isempty(after_row) or case(
         ts != toreal(cursor_row[0]), ts > toreal(cursor_row[0]),
         node_id != tostring(cursor_row[1]), strcmp(node_id,tostring(cursor_row[1])) > 0,
@@ -102,7 +109,7 @@ let page = materialize(streamed
         strcmp(['project'],tostring(cursor_row[4])) > 0)
     | sort by ts asc,node_id asc,id asc nulls first,fact_key asc,['project'] asc
     | take row_limit
-    | project-away has_target, is_test, inline_test, dedup_key);
+    | project-away has_target, is_test, inline_test, test_flag, dedup_key);
 let text_keys = page
     | where not(wants_input) or coalesce(is_error, 0) != 0 or (isnotnull(exit_code) and exit_code != 0)
     | project fact_key;
