@@ -190,3 +190,49 @@ def test_the_flow_reads_the_calls_of_its_window_in_the_hours_around_it():
     assert calls.split("\n", 1)[0].strip().endswith("requests_window_secs")
     window = text[text.index("let requests_window_secs"):]
     assert "invoke current_rows_around(since, until)" in window[: window.index(";")]
+
+
+def _statement(text: str, start: str) -> str:
+    """The text of the statement that starts with *start*, up to its closing ';'."""
+    at = text.index(start)
+    return text[at: text.index(";", at)]
+
+
+def test_tools_detail_chooses_the_agent_and_tool_name_before_it_reads_hours_or_reduces():
+    """A tool's or an agent's drawer list reduced every call of the session's hours and only then kept the tool's:
+    a tombstone carries agent_id and tool_name, so both filters come at the source read."""
+    read = _statement(_text("tools.detail"), "let tool_invocations_secs =")
+    hours = read.index("invoke session_hours")
+    for condition in ("tool_name == requested_tool_name", "agent_id == requested_agent"):
+        assert condition in read and read.index(condition) < hours, condition
+    calls = _statement(_text("tools.detail"), "let calls = materialize(")
+    assert "requested_tool_name" not in calls and "requested_agent" not in calls
+
+
+def test_tools_detail_reads_the_text_for_the_hours_of_the_calls_it_joins():
+    """With no session and no range the text read had only its dedup_key filter, over every hour the store keeps; the
+    text rows are read for the hours of the calls whose text is joined (a text row has its call's time)."""
+    text = _text("tools.detail")
+    body = text[text.index("let retained_of = (keys:(fact_key:string, ts:real))"):]
+    body = body[: body.index("};")]
+    assert re.search(r"let keys_first = toscalar\(keys \| summarize min\(ts\)\)", body)
+    assert re.search(r"let keys_last = toscalar\(keys \| summarize max\(ts\)\)", body)
+    assert "invoke current_rows_around(keys_first, keys_last)" in body
+    assert "since" not in body and "read_until" not in body
+    joins = re.findall(r"\| project fact_key, ts \| invoke retained_of\(\)", text)
+    assert len(joins) == 2, "both joins of the text give their calls' times"
+
+
+def test_board_agents_reads_calls_and_text_for_the_hours_of_its_sessions():
+    """board.agents read its sessions' calls and their text in every hour the store keeps; both are read for the
+    hours from the first start of the sessions, with no end bound (open where a session's row does not say)."""
+    text = _text("board.agents")
+    lives = _statement(text, "let lives =")
+    assert re.search(r"=\s*sessions\b", lives) and "in (session_keys)" in lives
+    assert "min(started_at)" in _statement(text, "let lives_first =")
+    # No end bound: a call stamped after its session's recorded end must still be read.
+    assert _statement(text, "let lives_last =").strip() == "let lives_last = real(null)"
+    for table in ("tool_invocations_current", "tool_invocations_text_current"):
+        read = _statement(text, f"= {table}")
+        assert "invoke current_rows_around(lives_first, lives_last)" in read, table
+        assert not re.search(r"invoke current_rows\(\)", read), table

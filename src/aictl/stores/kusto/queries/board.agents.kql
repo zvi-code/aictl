@@ -16,12 +16,26 @@ let agents_text_secs = agents_text
     | where all_nodes or node_id == requested_node
     | where strcat(strlen(node_id), ':', node_id, tostring(column_ifexists('session_id', ''))) in (session_keys)
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
+// The hours of the sessions' lives, from the first start to the last end (epoch seconds, as current_rows_around takes
+// them), open where a session has no row, no start or has not ended: the calls and their text are read for those
+// hours only, not every hour the store keeps.
+let lives = sessions
+    | where all_nodes or node_id == requested_node
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | summarize arg_max(_v, started_at) by ['project'], node_id, session_id;
+let missing_lives = toscalar(lives | summarize dcount(strcat(strlen(node_id), ':', node_id, session_id)))
+    < array_length(set_difference(session_keys, dynamic([])));
+let lives_first = iff(missing_lives, real(null),
+    toscalar(lives | summarize iff(countif(isnull(started_at)) > 0, real(null), (min(started_at) - datetime(1970-01-01)) / 1s)));
+// No end bound: a call can be stamped after its session's recorded end (a node whose clock runs ahead, a late result).
+let lives_last = real(null);
 // The sessions are chosen before any reduction: a tombstone of an agent or a call carries its session.
 let tool_invocations_secs = tool_invocations_current
     | where all_nodes or node_id == requested_node
     | where session_id in (session_ids)
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke current_rows()
+    | invoke current_rows_around(lives_first, lives_last)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let tasks = union isfuzzy=true
     (datatable(['project']:string, node_id:string, session_id:string, agent_id:string, _v:datetime, task:string,
@@ -47,7 +61,7 @@ let texts = tool_invocations_text_current
     | where session_id in (session_ids)
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where dedup_key in (wanted)
-    | invoke current_rows()
+    | invoke current_rows_around(lives_first, lives_last)
     | project ['project'], node_id, dedup_key, input, target;
 let last_calls = calls
     | where isnotempty(agent_id)

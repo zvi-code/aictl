@@ -15,12 +15,14 @@ let first_page = isempty(after_row);
 // without a time: a call's hour is its time's).
 let cursor_ts = iff(not(first_page) and tostring(cursor_row[0]) == 'item', toreal(cursor_row[1]), real(null));
 let read_until = iff(isnull(cursor_ts), until, iff(isnull(until), cursor_ts, min_of(until, cursor_ts)));
-// The node and sessions are chosen first: a tombstone carries both. The hours read are those of the session's life,
-// the range and the cursor, with the margin a key's time may move between versions (current.py).
+// The node, sessions, agent and tool name are chosen first: a tombstone carries each. The hours read are those of the
+// session's life, the range and the cursor, with the margin a key's time may move between versions (current.py).
 let tool_invocations_secs = tool_invocations_current
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | where isempty(requested_agent) or agent_id == requested_agent
+    | where isempty(requested_tool_name) or tool_name == requested_tool_name
     | invoke session_hours(all_nodes, requested_node, requested_session)
     | invoke current_rows_around(since, read_until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
@@ -28,8 +30,6 @@ let calls = materialize(
     tool_invocations_secs
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
     | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where isempty(requested_agent) or agent_id == requested_agent
-    | where isempty(requested_tool_name) or tool_name == requested_tool_name
     | where (isnull(since) or ts >= since) and (isnull(until) or iff(inclusive_end, ts <= until, ts < until))
     | where not(real_calls) or not(tool_name startswith_cs 'permission:')
     | where query_mode != 'errors' or is_error == 1
@@ -43,22 +43,25 @@ let calls = materialize(
         (tostring(requested_detail[0]) == '*' or detail_kind == tostring(requested_detail[0]))
         and detail == tostring(requested_detail[1]))
 );
-// The retained text of some calls: the current row of each key, read for the calls' node, sessions and hours.
-let retained_of = (keys:(fact_key:string)) {
+// The retained text of some calls: the current row of each key, read for the calls' node and sessions and the hours
+// of the calls themselves (a text row has its call's time), never every hour when no session or range is given.
+let retained_of = (keys:(fact_key:string, ts:real)) {
+    let keys_first = toscalar(keys | summarize min(ts));
+    let keys_last = toscalar(keys | summarize max(ts));
     tool_invocations_text_current
+    | where isnotnull(keys_first)
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | where dedup_key in (keys)
-    | invoke session_hours(all_nodes, requested_node, requested_session)
-    | invoke current_rows_around(since, read_until)
+    | where dedup_key in ((keys | project fact_key))
+    | invoke current_rows_around(keys_first, keys_last)
     | project ['project'], node_id, fact_key=dedup_key, retained_summary=result_summary, retained_target=target
 };
 // The skill reads are chosen by the file they read, which the retained text holds: only they join it before the page.
 let listed = union
     (calls | where query_mode != 'skill_reads'),
     (calls | where query_mode == 'skill_reads'
-        | join kind=leftouter (calls | where query_mode == 'skill_reads' | project fact_key | invoke retained_of()) on ['project'], node_id, fact_key
+        | join kind=leftouter (calls | where query_mode == 'skill_reads' | project fact_key, ts | invoke retained_of()) on ['project'], node_id, fact_key
         | where replace_string(coalesce(retained_target, column_ifexists('target', '')), @'\', '/')
             endswith strcat('/', requested_skill, '/SKILL.md')
         | project-away retained_target, retained_summary, project1, node_id1, fact_key1);
@@ -84,7 +87,7 @@ union
         | where first_page and query_mode in ('calls', 'tests')
         | extend failed_total=iff(query_mode == 'tests', failed_total, long(null))
         | extend row_type='count'),
-    (page | join kind=leftouter (page | project fact_key | invoke retained_of()) on ['project'], node_id, fact_key
+    (page | join kind=leftouter (page | project fact_key, ts | invoke retained_of()) on ['project'], node_id, fact_key
         | extend target=coalesce(retained_target, column_ifexists('target', ''))
         | project row_type='item', ['project'], node_id, session_id, agent_id, ts, tool, tool_name, project_path, duration_ms, is_error, confirm, exit_code,
                   input_bytes=column_ifexists('input_bytes', long(null)), output_bytes=column_ifexists('output_bytes', long(null)),
