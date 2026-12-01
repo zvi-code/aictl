@@ -30,6 +30,9 @@ def _seed(store) -> None:
              input_tokens=10, output_tokens=5, cost_usd=cost, source="transcript", _v=V1)
     seed("requests", session_id=SID, tool="claude-code", project_path="/repo", ts=start + 20, dedup_key="r1", model="m1",
          input_tokens=10, output_tokens=5, cost_usd=1.0, source="transcript", _v=V2)
+    # The last request of turn 1 failed and carries no tokens: it is no size of the context.
+    seed("requests", session_id=SID, tool="claude-code", project_path="/repo", ts=start + 400, dedup_key="r4", model="m1",
+         input_tokens=0, output_tokens=0, is_error=True, source="transcript", _v=V1)
     calls = (
         ("c1", start + 25, "Bash", "git", "commit", "git commit|npm test", 0),
         ("c2", start + 30, "Bash", "git", "commit", "git commit", 1),
@@ -44,6 +47,9 @@ def _seed(store) -> None:
     seed("file_write_events", session_id=SID, tool="claude-code", project_path="/repo", ts=start + 40, dedup_key="w1",
          path="/repo/a.py", tool_name="Edit", operation="edit", lines_added=3, lines_removed=1)
     seed("session_commits", session_id=SID, sha="abc1234", ts=start + 45, subject="one commit", basis="output")
+    # The same commit recorded under a worktree's project too: it is still one commit.
+    seed("session_commits", session_id=SID, sha="abc1234", ts=start + 45, subject="one commit", basis="output",
+         project="/repo/.claude/worktrees/lane-a")
 
 
 def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_and_files(kusto_store, monkeypatch):
@@ -62,8 +68,8 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     sections = {section["section"]: section for section in result["sections"]}
     assert result["status"] == "done", {name: s.get("error") for name, s in sections.items() if s.get("error")}
     assert result["sections_computed"] == len(engine.ANALYZERS)
-    # Three requests, not four stored versions; four calls; two prompts.
-    assert (result["covered_requests"], result["covered_tool_calls"], result["covered_turns"]) == (3, 4, 2)
+    # Four requests (the failed one too), not five stored versions; four calls; two prompts.
+    assert (result["covered_requests"], result["covered_tool_calls"], result["covered_turns"]) == (4, 4, 2)
     turns = sections["turns"]["data"]
     assert turns["totals"]["cost_usd"] == 7.0
     assert turns["focus"]["costliest"]["turn"] == 2
@@ -82,6 +88,7 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     by_turn = {item["name"]: item["detail"] for item in
                storage.read_items(history, result["investigation_id"], "turns", sections["turns"]["items"])}
     assert (by_turn["1"]["prompt_id"], by_turn["2"]["prompt_id"]) == ("pr1", "pr2")
+    assert (by_turn["1"]["ctx_first"], by_turn["1"]["ctx_last"]) == (10, 10)
     assert [(f["key"], f["failed"], f["recovered"]) for f in by_turn["1"]["failures_by_key"]] == [
         ("Bash › git › commit", 1, False)]
     assert by_turn["1"]["steps"] == [{"kind": "commit", "label": "git › commit", "count": 2},
@@ -99,9 +106,12 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     assert status == 200 and [row["cost_usd"] for row in first["rows"]] == [1.0] and first["next"]
     status, second = routes.rows(history, {**window, "after": first["next"]}.get)
     assert [row["cost_usd"] for row in second["rows"]] == [2.0] and second["next"] is None
+    # One kind of call, whatever the tool names it: the shell calls, not the Read.
+    status, shell = routes.rows(history, {"session_id": SID, "kind": "calls", "category": "shell"}.get)
+    assert status == 200 and [row["ts"] for row in shell["rows"]] == [start + 25, start + 30, start + 70]
 
     # Read back through the route, as the dashboard does: the stored report, every section reused on a re-run.
     status, body = routes.read(history, {"session_id": SID}.get)
-    assert status == 200 and body["investigation"]["covered_requests"] == 3
+    assert status == 200 and body["investigation"]["covered_requests"] == 4
     again = engine.run(history, writer, SID, keep_text=True, now=now)
     assert (again["run"], again["sections_reused"]) == (2, len(engine.ANALYZERS))

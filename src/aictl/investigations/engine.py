@@ -315,9 +315,18 @@ def _subagents(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any],
         if agent_id in top_model:
             a["model"] = top_model[agent_id][1]
         first, last = a.get("first_ts"), a.get("last_ts")
-        a["duration_s"] = (last - first) if first is not None and last is not None else None
+        # Its run as the tool recorded it (start to end); its requests' and calls' span only when the tool recorded no
+        # end: a subagent prompted again after it finished would otherwise count the idle gap as running time.
+        begun, ended = a.get("started_ts"), a.get("ended_ts")
+        a["run"] = (begun, ended) if begun is not None and ended is not None and ended >= begun else (first, last)
+        a["duration_s"] = (a["run"][1] - a["run"][0]) if None not in a["run"] else None
         a["tokens"] = sum(a.get(f) or 0 for f in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"))
-        a["structured_result"] = bool(a.get("structured_bytes") or a.get("returned_bytes")
+        # A result came back in the call that started it only when that call ran to the subagent's end; a background
+        # launch (Copilot's task in background mode) answers at once with an acknowledgement, not a result.
+        spawn_end = (a["spawn_ts"] + (a.get("spawn_ms") or 0) / 1000) if a.get("spawn_ts") is not None else None
+        agent_end = ended if ended is not None else last
+        returned = bool(a.get("returned_bytes")) and spawn_end is not None and agent_end is not None and spawn_end >= agent_end - 1
+        a["structured_result"] = bool(a.get("structured_bytes") or returned
                                       or any(c.get("tool_name") == "StructuredOutput" for c in own))
         # in_commit: the first session commit at or after the subagent's last write and before an hour past its last
         # request or call. A commit's files are not stored, so whether it holds what this subagent wrote is not
@@ -335,8 +344,7 @@ def _subagents(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any],
                           (("duration_median_s", "duration_p90_s", "duration_max_s"), durations)):
         spread.update(zip(names, _spread(values)))
     data = {**spread, "structured_results": sum(1 for a in agents if a["structured_result"]),
-            "max_concurrent": _max_concurrent([(a["first_ts"], a["last_ts"]) for a in agents
-                                               if a.get("first_ts") is not None and a.get("last_ts") is not None]),
+            "max_concurrent": _max_concurrent([a["run"] for a in agents if None not in a["run"]]),
             "cost_share": (sum(costs) / session_cost) if session_cost else None,
             "subagents": len(agents), "completed": sum(1 for a in agents if a.get("completed")),
             "cost_usd": sum(a.get("cost_usd") or 0 for a in agents),
@@ -344,6 +352,8 @@ def _subagents(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any],
             "failed": sum(a.get("failed") or 0 for a in agents), "writes": sum(a.get("writes") or 0 for a in agents),
             "costliest": [{f: a.get(f) for f in ("agent_id", "label", "agent_type", "cost_usd", "requests", "calls",
                                                  "writes", "files_written", "failed")} for a in agents[:TOP]]}
+    for a in agents:
+        a["run_start_ts"], a["run_end_ts"] = a.pop("run")
     items = [{"kind": "subagent", "ts": a.get("started_ts") or a.get("first_ts"), "name": a.get("label") or a.get("agent_id", ""),
               "agent_id": a.get("agent_id", ""), "detail": a} for a in agents]
     return data, items
@@ -374,13 +384,13 @@ def _memory(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Ro
 ANALYZERS: tuple[Analyzer, ...] = (
     Analyzer("summary", 1, ("sessions", "requests", "tool_invocations", "session_prompts", "agents", "file_write_events",
                             "session_commits"), _summary),
-    Analyzer("turns", 3, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
+    Analyzer("turns", 4, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
                           "context_events", "agents", "session_turns"), _turns),
     Analyzer("commands", 2, ("tool_invocations",), _commands),
     Analyzer("files", 2, ("tool_invocations", "file_write_events", "context_events", "session_prompts", "requests"), _files),
-    Analyzer("subagents", 2, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts",
+    Analyzer("subagents", 3, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts",
                               "session_commits"), _subagents),
-    Analyzer("commits", 1, ("session_commits",), _commits),
+    Analyzer("commits", 2, ("session_commits",), _commits),
     Analyzer("memory", 1, ("file_write_events",), _memory),
 )
 

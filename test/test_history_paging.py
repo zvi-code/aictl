@@ -61,7 +61,8 @@ def _commits(seed):
         for node in ("test-node", "n2"):
             for sha in ("a", "b"):
                 seed("session_commits", project=project, node_id=node, session_id=SID, ts=TIE, sha=sha, subject=sha)
-    return {None: 8}
+    # A commit recorded under two projects (a worktree's and its repository's) is one commit: two shas on two nodes.
+    return {None: 4}
 
 
 def _artifacts(seed):

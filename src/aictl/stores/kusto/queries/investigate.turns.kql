@@ -96,6 +96,8 @@ let placed = materialize(union session_prompts_rows, requests_rows, tool_invocat
 let context_sizes = placed
     | where fact == 'request' and main
     | extend ctx=input_tokens + cache_read_tokens + cache_creation_tokens
+    // A failed request carries no tokens: it is no size of the context.
+    | where ctx > 0
     | summarize (first_at, ctx_first)=arg_min(ts, ctx), (last_at, ctx_last)=arg_max(ts, ctx), ctx_peak=max(ctx) by turn
     | project turn, ctx_first, ctx_last, ctx_peak;
 placed

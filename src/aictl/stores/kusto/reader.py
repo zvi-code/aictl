@@ -54,7 +54,7 @@ _INVESTIGATION_VIEWS = {
     "investigate.steps": (f"{_SESSION_READ} after_row", "row_type d"),
     # The rows behind one figure of a report: requests or tool calls of a window, an agent or a call key.
     "investigate.rows": (
-        f"{_SCOPED_READ} row_kind key_tool key_detail failed_only after_row",
+        f"{_SCOPED_READ} row_kind key_tool key_detail key_category failed_only after_row",
         "node_id ts agent_id model tokens cost_usd duration_ms failed tool_name detail exit_code",
     ),
     # The stored reports (investigations/storage.py).

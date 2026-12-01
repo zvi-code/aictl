@@ -113,7 +113,7 @@ def rows(history: Any, one: Any) -> tuple[int, dict[str, Any]]:
     page, cursors, more = history.read_page(
         "investigate.rows", sid=session_id, limit=limit, after=one("after") or None, row_kind=kind, from_at=since,
         to_at=until, agent_scope="main" if agent == "main" else "agent" if agent else "",
-        requested_agent="" if agent == "main" else agent, key_tool=one("tool"), key_detail=one("detail"),
+        requested_agent="" if agent == "main" else agent, key_tool=one("tool"), key_detail=one("detail"), key_category=one("category"),
         failed_only="1" if one("failed") == "1" else "")
     return 200, {"rows": page, "next": cursors[-1] if more and cursors else None}
 

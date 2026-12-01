@@ -10,6 +10,8 @@ session_commits_secs
     and (isempty(requested_project) or ['project'] == requested_project)
 | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
 | where not(coalesce(column_ifexists('_deleted', false), false))
+// A commit made in a worktree is recorded under the worktree's project and the repository's: it is one commit.
+| summarize arg_min(ts, *) by node_id, session_id, sha
 | where isempty(after_row) or case(
     isnull(ts) != isnull(cursor_row[0]), isnotnull(ts),
     ts != toreal(cursor_row[0]), ts > toreal(cursor_row[0]),

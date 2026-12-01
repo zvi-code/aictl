@@ -63,12 +63,13 @@ class Store:
         if view == "investigate.subagents":
             return [{"row_type": "agent", "d": agent} for agent in (
                 {"agent_id": "a2", "label": "plan", "cost_usd": 1.0, "requests": 6, "started_ts": 126.0, "first_ts": 126.0,
-                 "last_ts": 200.0, "returned_bytes": 50},
+                 "last_ts": 200.0, "ended_ts": 190.0, "returned_bytes": 50, "spawn_ts": 120.0, "spawn_ms": 70000},
                 {"agent_id": "a1", "label": "explore", "completed": True, "cost_usd": 0.4, "requests": 2, "calls": 3,
                  "writes": 1, "started_ts": 130.0, "spawn_ts": 125.0, "first_ts": 130.0, "last_ts": 230.0,
                  "input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 300, "cache_creation_tokens": 5,
                  "last_write_ts": 210.0, "model": "recorded"},
-                {"agent_id": "a3", "label": "check", "cost_usd": 0.1, "requests": 1, "first_ts": 300.0, "last_ts": 310.0})]
+                {"agent_id": "a3", "label": "check", "cost_usd": 0.1, "requests": 1, "first_ts": 300.0, "last_ts": 310.0,
+                 "spawn_ts": 299.0, "spawn_ms": 20, "returned_bytes": 270})]
         if view == "investigate.steps":
             def call(ts, tool, detail, category, *, agent="", failed=False, exit_code=None, confirm=""):
                 kind = "program" if tool == "Bash" else ("agent" if tool == "Task" else "")
@@ -209,9 +210,11 @@ def test_a_subagent_names_its_turn_model_commit_and_steps_and_the_section_its_sp
     assert (a1["parent_turn"], a2["parent_turn"], a3["parent_turn"]) == (1, 1, 2)
     # The model of most of its requests; the recorded one when no request names a model.
     assert (a1["model"], a2["model"], a3.get("model")) == ("m-big", "m-big", None)
-    assert (a1["duration_s"], a2["duration_s"], a3["duration_s"]) == (100.0, 74.0, 10.0)
+    # The run as the tool recorded it (a2: 126 to 190), not its activity's span (to 200) that may hold an idle gap.
+    assert (a1["duration_s"], a2["duration_s"], a3["duration_s"]) == (100.0, 64.0, 10.0)
     assert (a1["tokens"], a2["tokens"]) == (425, 0)
-    # A StructuredOutput call (a1) or a returned result (a2) is a structured result.
+    # A StructuredOutput call (a1) or a result returned by the call that ran to the subagent's end (a2) is a structured
+    # result; a background launch's acknowledgement (a3's call answered at once) is not.
     assert (a1["structured_result"], a2["structured_result"], a3["structured_result"]) == (True, True, False)
     # The commit at 450 is at or after a1's last write (210) and within an hour of its last call (230).
     assert (a1["in_commit"], a2["in_commit"], a3["in_commit"]) == ("abc123", None, None)
@@ -222,7 +225,7 @@ def test_a_subagent_names_its_turn_model_commit_and_steps_and_the_section_its_sp
                                  "duration_median_s", "duration_p90_s", "duration_max_s", "structured_results",
                                  "max_concurrent")} == {
         "cost_median": 0.4, "cost_p90": 1.0, "cost_max": 1.0, "requests_median": 2.0, "requests_p90": 6.0,
-        "requests_max": 6.0, "duration_median_s": 74.0, "duration_p90_s": 100.0, "duration_max_s": 100.0,
+        "requests_max": 6.0, "duration_median_s": 64.0, "duration_p90_s": 100.0, "duration_max_s": 100.0,
         "structured_results": 2, "max_concurrent": 2}
     # Subagents cost 1.5 of the session's 4.0.
     assert data["cost_share"] == pytest.approx(0.375)
