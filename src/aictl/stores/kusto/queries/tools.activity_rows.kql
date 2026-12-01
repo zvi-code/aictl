@@ -46,9 +46,12 @@ let eligible = (t:real, n:string, s:string, name:string, error:long, confirmatio
              kind_filter == 'tests', command_tool(name),
              false)
 };
-// The retained text of the calls of the sessions and hours read: its current rows (no tombstones).
-let retained = () {
+// The retained text of the calls of *keys*: its current rows (no tombstones). The keys are applied first, before the
+// versions are reduced (a reduction per key gives the same rows for those keys): reduced first, each read reduced the
+// text of every call of the fleet's window, three reads a query, and the read ran past the 60 s timeout on a dev cluster.
+let retained = (keys:(dedup_key:string)) {
     tool_invocations_text_current
+    | where dedup_key in (keys)
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
@@ -60,8 +63,8 @@ let retained = () {
 // A test run is what the writer flagged from the whole command line (is_test_run, tool_calls.panel_flags). A call
 // without the flag has a test-like target in some version, in the call or in its retained text: only the text of
 // the window's unflagged command calls is searched (the whole text table took 8 CPU-seconds a read).
-let text_tests = retained() | where kind_filter == 'tests'
-    | where dedup_key in (current_calls | where command_tool(tool_name) and isnull(test_flag) | project fact_key)
+let text_tests = retained(current_calls
+        | where kind_filter == 'tests' and command_tool(tool_name) and isnull(test_flag) | project dedup_key=fact_key)
     | where names_runner(target)
     | distinct dedup_key;
 // The current calls the kind selects; a test run names a test runner in its target or retained text.
@@ -72,10 +75,7 @@ let calls = materialize(current_calls
     | project ['project'], node_id, fact_key, _v, id, ts, session_id, agent_id, tool_name, is_error, exit_code,
               duration_ms, confirm, confirm_wait_ms, inline_test, test_flag, dedup_key, inline_target=target
 );
-let call_text = () { retained() | where dedup_key in (calls | project dedup_key) };
-let test_targets = call_text()
-    | where kind_filter == 'tests'
-    | where dedup_key in (calls | where isnull(test_flag) | project dedup_key)
+let test_targets = retained(calls | where kind_filter == 'tests' and isnull(test_flag) | project dedup_key)
     | extend has_target=isnotempty(target), is_test=names_runner(target)
     | summarize arg_max(_v, _deleted, has_target, is_test) by ['project'], node_id, dedup_key
     | where not(coalesce(_deleted, false))
@@ -120,8 +120,7 @@ let text_keys = page
     | project fact_key;
 // The retained text of the calls on the page (read by their keys, not through calls: a join of the page
 // with a statement over calls exceeded Kusto's 64 MB limit on a 100,000-call week).
-let text_rows = retained()
-    | where dedup_key in (text_keys)
+let text_rows = retained(text_keys | project dedup_key=fact_key)
     | project ['project'], node_id, dedup_key, _v, _deleted, target,
               input=iff(wants_input, input, ''), result_summary=iff(wants_summary, result_summary, '')
     | summarize arg_max(_v, _deleted, input, result_summary, target) by ['project'], node_id, dedup_key

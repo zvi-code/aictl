@@ -131,7 +131,20 @@ def test_tests_activity_reads_the_ingest_flag_before_any_text():
     assert "column_ifexists('is_test_run'" in text
     tests = text[text.index("let text_tests"):]
     tests = tests[: tests.index(";")]
-    assert "isnull(test_flag)" in tests and "dedup_key in (current_calls" in tests
+    assert "isnull(test_flag)" in tests and "retained(current_calls" in tests
+
+
+def test_activity_rows_narrows_the_call_text_to_its_keys_before_reducing_it():
+    """2026-12-02: each of three reads of the call text reduced the text of every call in the fleet's window and then
+    kept its keys; the query ran past the 60 s timeout ("timed out during the query planning phase") on a dev cluster.
+    The key filter is the first step of the text read, and every read passes its keys."""
+    text = _text("tools.activity_rows")
+    body = text[text.index("let retained = (keys:"):]
+    body = body[: body.index("};")]
+    steps = [line.strip() for line in body.splitlines() if line.strip().startswith("|")]
+    assert steps[0] == "| where dedup_key in (keys)", steps
+    assert body.index("in (keys)") < body.index("current_rows_around")
+    assert "retained()" not in text
 
 
 @pytest.mark.parametrize("view", ["tools.detail", "requests.calls", "requests.errors", "investigate.rows"])
