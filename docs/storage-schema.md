@@ -237,7 +237,9 @@ requests_current
   columns the table's tombstones carry, as for the table itself.
 - aictl's views read these tables only through their current views and `current_rows`
   (`board.revision` excepted: it counts the stored rows of every version), and never reduce those rows
-  again by key: they are one row per key already. A view of a time range filters `event_hour` before it
+  again by key: they are one row per key already. The session drawer reads its views of one session in one
+  query (`KustoReader.read_many`); from three views that reduce, that query reduces each current view of the
+  session once, and the views take its rows as they are. A view of a time range filters `event_hour` before it
   reads times as seconds, unless a use of the rows there is not limited to the range (a session read
   whole); test_tombstone_scope.py lists each view that reads a table without that filter, and why.
 - The view keeps rows for the table's retention period. `aictl db reset` drops a node's views

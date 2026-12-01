@@ -124,6 +124,34 @@ FUNCTIONS: dict[str, str] = {
 }
 
 
+# A ``read_many`` bundle reduces each current view of its sessions once, with ``REDUCE_ONCE`` (reader.py): its views
+# then read rows that are current already, and these stand for the shared reads. Reduced in each view, the same rows
+# were reduced once per view that reads them: a fifth of the cluster time of a long session's detail.
+REDUCE_ONCE = "aictl_current_rows"
+REDUCED: dict[str, str] = {
+    "current_rows": (
+        "// The rows are current already: the bundle reduced its sessions' current views once (read_many).\n"
+        f"let current_rows = (rows:({_KEY})) {{\n"
+        "    rows\n"
+        "};"
+    ),
+    "current_rows_around": (
+        f"// The hours from {CURRENT_READ_MARGIN} before since to {CURRENT_READ_MARGIN} after until of rows that are"
+        " current already (read_many).\n"
+        f"let current_rows_around = (rows:({HOUR}:datetime, {_KEY}), since:real, until:real) {{\n"
+        "    rows\n"
+        f"    | where isnull(since) or {HOUR} >= bin({_SINCE}, 1h) - {CURRENT_READ_MARGIN}\n"
+        f"    | where isnull(until) or {HOUR} <= {_UNTIL} + {CURRENT_READ_MARGIN}\n"
+        "};"
+    ),
+}
+
+
+def reduce_once() -> str:
+    """The definition of ``REDUCE_ONCE``: ``current_rows`` under the name a bundle's shared reads call."""
+    return FUNCTIONS["current_rows"].replace("let current_rows = ", f"let {REDUCE_ONCE} = ", 1)
+
+
 _COMMENT_OR_STRING = re.compile(r"""//[^\n]*|@?"(?:\\.|[^"\\\n])*"|@?'(?:\\.|[^'\\\n])*'""")
 _DECLARE = re.compile(r"declare\s+query_parameters\s*\(.*?\)\s*;", re.S)
 
@@ -143,9 +171,11 @@ def used(text: str) -> list[str]:
     return [name for name in FUNCTIONS if name in names]
 
 
-def definitions(text: str) -> str:
-    """The definitions of the functions *text* calls, one after the other; "" when it calls none."""
-    return "\n".join(FUNCTIONS[name] for name in used(text))
+def definitions(text: str, *, reduced: bool = False) -> str:
+    """The definitions of the functions *text* calls, one after the other; "" when it calls none.
+
+    *reduced*: the current views *text* reads hold current rows only (``REDUCED``)."""
+    return "\n".join((REDUCED if reduced else FUNCTIONS).get(name, FUNCTIONS[name]) for name in used(text))
 
 
 def with_functions(text: str) -> str:

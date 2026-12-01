@@ -20,9 +20,7 @@ union (requests_secs | extend table_name='requests'),
       (session_prompts_secs | extend table_name='session_prompts')
 | where all_nodes or node_id == requested_node
 | where isempty(requested_project) or ['project'] == requested_project
-| extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-| summarize arg_max(_v, *) by table_name, ['project'], node_id, fact_key
-| where not(coalesce(column_ifexists('_deleted', false), false))
+// current_rows left one row per key, without tombstones: the rows are not reduced again.
 | where session_id == requested_session
 | summarize first_ts=min(ts)
 | take row_limit

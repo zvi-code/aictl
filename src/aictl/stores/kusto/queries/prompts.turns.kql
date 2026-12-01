@@ -22,8 +22,7 @@ let facts = materialize(
           (tool_invocations_secs | extend fact_table='tool_invocations')
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, *) by fact_table, ['project'], node_id, fact_key
-    | where not(coalesce(column_ifexists('_deleted', false), false))
+    // current_rows left one row per key, without tombstones: the rows are not reduced again.
     | extend prompt=fact_table == 'session_prompts', call=fact_table == 'requests'
     | where (prompt and agent_id == requested_agent)
         or (not(prompt) and (isempty(requested_agent) or agent_id == requested_agent))

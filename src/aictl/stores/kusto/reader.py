@@ -27,7 +27,7 @@ from .project_scope import restricted_query
 from .query_cpu import _cpu_ticks
 from .session_scope import MODELS_PARAMETER, SESSIONS_PARAMETER, TOOLS_PARAMETER
 from .session_scope import PARAMETERS as SCOPE_PARAMETERS
-from .view_functions import definitions, with_functions
+from .view_functions import _COMMENT_OR_STRING, REDUCE_ONCE, definitions, reduce_once, with_functions
 
 _SCOPE = "all_nodes requested_node requested_project"
 _EVENT = f"{_SCOPE} since until requested_tool requested_kinds requested_session raw_session"
@@ -708,6 +708,8 @@ _SESSION_VIEWS = (
     "skills.agents", "tools.activity", "tools.activity_rows", "tools.agent_totals", "tools.confirm_counts",
     "tools.detail", "tools.totals", "usage.sessions",
 )
+# A read_many bundle reduces its current views once when at least this many of its views reduce them (read_many).
+_REDUCE_ONCE_FROM = 3
 # Per table, the views whose every read of it, given a session (requested_session or session_keys), is of that
 # session's rows only: ``read_many`` reads it once for them. Any other view reads the table itself.
 _READS_ONLY_ITS_SESSIONS: dict[str, frozenset[str]] = {
@@ -931,7 +933,8 @@ class KustoReader:
                 functions[text] = (len(functions), view, signature, text[: head.start()] + text[head.end():])
             calls.append(f"aictl_view{functions[text][0]}({', '.join(f'aictl_p{i}_{name}' for name in names)});")
             limits.append(limit)
-        shared = []
+        shared: list[tuple[str, str]] = []
+        current = {logical(table) for table in CURRENT_TABLES}
         sources = [(logical(table), f"{logical(table)} | where session_id in (aictl_sessions)")
                    for table in sorted(CURRENT_TABLES)]
         sources += [(table, f"{table} | where session_id in (aictl_sessions)") for table in _SESSION_KEYED_TABLES]
@@ -945,17 +948,28 @@ class KustoReader:
             uses = [key for key, (_j, view, _signature, body) in functions.items()
                     if view in _READS_ONLY_ITS_SESSIONS.get(table, ()) and pattern.search(body)]
             if not uses or ("aictl_tool_invocations_current" in source
-                            and not any(line.startswith("let aictl_tool_invocations_current ") for line in shared)):
+                            and not any(name == "tool_invocations_current" for name, _source in shared)):
                 continue
-            shared.append(f"let aictl_{table} = materialize({source});")
+            shared.append((table, source))
             for key in uses:
                 bodies[key] = pattern.sub(rf"\g<1>aictl_{table}", bodies[key])
+        # Every current view the parts read is a shared read: its rows are reduced to the current ones once, there
+        # (REDUCE_ONCE), and the views' own reductions (current_rows, current_rows_around) take them as they are.
+        # A part that reads a current view of its own keeps the reductions as they are written. Measured on a
+        # 36,000-call session, reducing once pays from three views that reduce: the detail's overview takes 30 %
+        # less cluster time, its turns (two such views) 15 % more.
+        joined = "\n".join(bodies.values())
+        code = _COMMENT_OR_STRING.sub(" ", f"{joined}\n{definitions(joined)}")
+        reducing = sum(1 for body in bodies.values() if re.search(r"invoke\s+current_rows", body))
+        once = reducing >= _REDUCE_ONCE_FROM and any(name in current for name, _source in shared) and not any(
+            re.search(rf"(?<![\w.]){name}(?!\w)", code) for name in current)
         # The shared functions any part calls (view_functions.py), defined once for all of them.
-        called = definitions("\n".join(bodies.values()))
+        called = "\n".join(filter(None, [reduce_once() if once else "", definitions(joined, reduced=once)]))
         text = "\n".join([
             f"declare query_parameters({', '.join(declared)});",
             *([called] if called else []),
-            *shared,
+            *(f"let aictl_{name} = materialize({source}"
+              f"{f' | invoke {REDUCE_ONCE}()' if once and name in current else ''});" for name, source in shared),
             *(f"let aictl_view{j} = ({signature}) {{\n{bodies[key].strip()}\n}};"
               for key, (j, _view, signature, _body) in functions.items()),
             *calls,

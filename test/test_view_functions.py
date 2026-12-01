@@ -10,7 +10,15 @@ from test_tombstone_scope import bundle_text
 
 from aictl.stores.kusto import reader as R
 from aictl.stores.kusto.current import CURRENT_READ_MARGIN
-from aictl.stores.kusto.view_functions import FUNCTIONS, definitions, used, with_functions
+from aictl.stores.kusto.view_functions import (
+    FUNCTIONS,
+    REDUCE_ONCE,
+    REDUCED,
+    definitions,
+    reduce_once,
+    used,
+    with_functions,
+)
 
 QUERIES = Path(__file__).resolve().parent.parent / "src" / "aictl" / "stores" / "kusto" / "queries"
 VIEWS = sorted(path.stem for path in QUERIES.glob("*.kql"))
@@ -73,4 +81,62 @@ def test_reads_read_together_define_each_function_once():
     assert sum(bool(used(R._view_text(view))) for view, _ in parts) > 1
     text = bundle_text(parts)
     assert _defined(text) == used(text)
-    assert text.index(FUNCTIONS["current_rows"]) < text.index("let aictl_view0 = ")
+    # The bundle reduces each current view of its sessions once; the views' own reductions take its rows as they are.
+    assert text.index(reduce_once()) < text.index("let aictl_requests_current = ") < text.index("let aictl_view0 = ")
+    assert text.index(REDUCED["current_rows"]) < text.index("let aictl_view0 = ")
+
+
+# The views that still reduce, by its key again, rows that current_rows reduced: current_rows leaves one row per key
+# and no tombstone, so a second `arg_max(_v, *)` by the key is a pass over every row that changes none. None of them
+# is read by the session drawer; sessions.first_activity (each part of the drawer that shows the session's board)
+# and prompts.turns (its Turns tab) took a third of their cluster time for it on a 36,000-call session.
+REDUCED_AGAIN = {"board.search_hits", "insights.problem_sessions", "prompts.detail", "sessions.first_activities"}
+
+
+def test_rows_current_rows_reduced_are_not_reduced_again_by_their_key():
+    comment = re.compile(r"//[^\n]*")
+    found = {path.stem for path in QUERIES.glob("*.kql")
+             if "invoke current_rows" in (code := comment.sub("", path.read_text()))
+             and re.search(r"arg_max\(_v, \*\) by [^\n|]*fact_key", code)}
+    assert found == REDUCED_AGAIN
+
+
+def _shared_reads(text: str) -> dict[str, str]:
+    return dict(re.findall(r"^let (aictl_\w+_current) = materialize\((.*)\);$", text, re.M))
+
+
+def test_a_bundle_of_three_views_that_reduce_reduces_each_current_view_once():
+    """A view reduces the versions of a current view itself (current_rows). Read together, three such views of one
+    session reduced the same rows three times; the bundle reduces them once, where it reads them, and the views'
+    reductions (REDUCED) only keep the hours they ask for. One or two such views reduce as they are written: once
+    pays from three (reader._REDUCE_ONCE_FROM, measured on a 36,000-call session)."""
+    from aictl.dashboard.board_filters import _detail_filters
+    from aictl.dashboard.history_scope import identity
+    from aictl.dashboard.projections.history import HistoryScope
+    from aictl.dashboard.session_details import DETAIL_PARTS, _reads_ahead
+
+    history = HistoryScope(object(), "n1", qualified=True)
+    sid = identity("n1", "s1")
+    many = bundle_text(_reads_ahead(history, sid, sid, True, "", _detail_filters(1.8e9), DETAIL_PARTS["header"]))
+    shared = _shared_reads(many)
+    assert shared and all(source.endswith(f"| invoke {REDUCE_ONCE}()") for source in shared.values())
+    assert FUNCTIONS["current_rows"] not in many and REDUCED["current_rows_around"] in many
+    few = bundle_text(_reads_ahead(history, sid, sid, True, "", None, DETAIL_PARTS["turns"]))
+    assert _shared_reads(few) and not any(REDUCE_ONCE in source for source in _shared_reads(few).values())
+    assert FUNCTIONS["current_rows"] in few and REDUCE_ONCE not in few
+
+
+def test_a_bundle_that_reads_a_current_view_of_its_own_keeps_the_reductions():
+    """A part whose view the bundle does not read through its shared reads (it reads more than its sessions) reads a
+    current view of its own: the reductions must then stay as written, or that view would read every version."""
+    from aictl.dashboard.history_scope import identity
+    from aictl.dashboard.projections.history import HistoryScope
+
+    history = HistoryScope(object(), "n1", qualified=True)
+    sid = identity("n1", "s1")
+    parts = [(view, history.params(sid=sid, limit=10)) for view in ("prompts.turns", "sessions.detail_counts")]
+    parts.append(("sessions.first_activity", history.params(sid=sid, limit=1)))
+    text = bundle_text(parts)
+    # sessions.first_activity reads its session's current views through no shared read.
+    assert re.search(r"(?<![\w.])requests_current\s*\|\s*where session_id == requested_session", text)
+    assert REDUCE_ONCE not in text and FUNCTIONS["current_rows"] in text
