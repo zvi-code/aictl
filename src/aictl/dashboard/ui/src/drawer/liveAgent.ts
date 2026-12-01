@@ -22,7 +22,8 @@ export function supportsLiveAgent(client: LiveClient) {
 }
 
 export function agentView(tab?: string): View {
-  return tab === 'transcript' ? 'transcript' : tab === 'flow' || tab === 'timeline' || tab === 'kql' || !tab ? 'flow' : 'detail'
+  // KQL reads the detail's scope part (the session's id, node and Kusto link), not the flow.
+  return tab === 'transcript' ? 'transcript' : tab === 'flow' || tab === 'timeline' || !tab ? 'flow' : 'detail'
 }
 
 // The last streamed answer of each watched view: a tab that changes the watch reads the stream again from a new

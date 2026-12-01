@@ -246,6 +246,21 @@ describe('DRW-PRES-05 · reads in the order the reader looks', () => {
     dispose()
   })
 
+  // KQL waited for the whole Flow read (12–41 s) for the session's id, node and Kusto link.
+  it('opens KQL with the detail\'s scope part, never the session flow', async () => {
+    const id = '["laptop","s1"]'
+    const { shell, asked } = drawer({ type: 'agent', id, tab: 'kql' }, 'fleet', {
+      '/api/board/agent': query => query.get('part') === 'scope' ? { session_scope: { session_id: id, node_id: 'mini', session_kql_url: null } }
+        : query.get('part') === 'header' ? { agent: { id, title: 't', status: 'ended' } } : { counts: {} },
+    })
+    const { dispose } = mount(() => <DrawerView {...shell} />)
+    await settle()
+    await settle()
+    expect(asked[0]).toBe(`/api/board/agent?id=${encodeURIComponent(id)}&part=scope&scope=fleet`)
+    expect(asked.filter(path => path.startsWith('/api/board/agent/flow'))).toEqual([])
+    dispose()
+  })
+
   it('disables Native output outside This node, with a hover that says why', () => {
     expect(tabUnavailable('native', 'fleet')).toMatch(/only in This node scope/)
     expect(tabUnavailable('native', 'local')).toBeUndefined()
