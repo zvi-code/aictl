@@ -376,7 +376,7 @@ ANALYZERS: tuple[Analyzer, ...] = (
                             "session_commits"), _summary),
     Analyzer("turns", 3, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
                           "context_events", "agents", "session_turns"), _turns),
-    Analyzer("commands", 1, ("tool_invocations",), _commands),
+    Analyzer("commands", 2, ("tool_invocations",), _commands),
     Analyzer("files", 2, ("tool_invocations", "file_write_events", "context_events", "session_prompts", "requests"), _files),
     Analyzer("subagents", 2, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts",
                               "session_commits"), _subagents),

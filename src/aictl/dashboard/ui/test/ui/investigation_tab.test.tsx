@@ -52,17 +52,19 @@ function tabFor(answer: Answer, opened: unknown[], paths: string[] = []) {
 beforeEach(() => { installDom(); layoutHeaders() })
 
 describe('DRW-IN-01 · The Investigation tab draws the stored report, every figure with its data and a link', () => {
-  it('names each focus turn with the value that picked it, and opens it in Flow', () => {
+  it('names each focus turn with the value that picked it, and leads to its analysis and to its steps in Flow', () => {
     const opened: unknown[] = []
     const { host, dispose } = mount(() => <Investigation {...tabFor({ investigation: report, source: 'store' } as Answer, opened)} />)
     expect(host.querySelector('[data-investigation-status]')?.textContent).toContain('Run 2')
     const costliest = host.querySelector<HTMLButtonElement>('[data-focus="costliest"]')!
     expect(costliest.textContent).toBe('CostliestTurn 2$875')
-    expect(costliest.title).toMatch(/^Costliest: turn 2, \$875\.44, .+\. Click to open it in Flow\.$/)
+    expect(costliest.title).toMatch(/^Costliest: turn 2, \$875\.44, .+\. Click for the turn's analysis\.$/)
     // A figure no turn has (no turn has a duration) is not offered.
     expect(host.querySelector('[data-focus="longest"]')).toBeNull()
+    // The pick's details: the turn on the Investigations screen; its source: the turn's steps in Flow.
     costliest.click()
-    expect(opened).toEqual([{ type: 'agent', id: 's', tab: 'flow', promptAt: T0 + 200 }])
+    host.querySelector<HTMLButtonElement>('[data-focus-source="costliest"]')!.click()
+    expect(opened).toEqual([{ navigate: { screen: 'investigations', session: 's', turn: 2 } }, { type: 'agent', id: 's', tab: 'flow', promptAt: T0 + 200 }])
     dispose()
   })
 

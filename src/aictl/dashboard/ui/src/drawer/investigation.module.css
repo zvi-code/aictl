@@ -11,6 +11,13 @@
 }
 .pick span { color: var(--color-muted); font-size: var(--text-sm); }
 .pick:hover { background: var(--color-hover); border-color: var(--color-accent); }
+.pickBox { display: grid; gap: 2px; }
+.pickSource {
+  justify-self: start; padding: 0 var(--space-1); border: 0; background: none; color: var(--color-accent); font: inherit;
+  font-size: var(--text-sm); text-decoration: underline; cursor: pointer;
+}
+.pickSource:disabled { color: var(--color-muted); text-decoration: none; cursor: default; }
+.pickSource:focus-visible { outline: var(--focus-size) solid var(--color-focus); }
 .pick:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: var(--space-1); }
 
 /* One bar per turn; the hit area is the whole column, so a short bar is easy to hover and click. */

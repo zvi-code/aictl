@@ -1,7 +1,8 @@
-import { createMemo, untrack } from 'solid-js'
+import { createMemo, createSignal, Show, untrack } from 'solid-js'
 import { fmtMs, fmtNum, stampSec, toolDetailLabel } from '../../design/format'
 import { dataOf, type Investigation as Stored } from '../../drawer/investigationModel'
 import { Resource } from '../../drawer/shared'
+import { Segmented } from '../../ui/Segmented'
 import type { PanelContext } from '../types'
 import { HBars, TickRows, Treemap } from './charts'
 import type { Card } from './HoverCard'
@@ -38,24 +39,32 @@ export function KeysAndFiles(props: { ctx: PanelContext; session: string; report
   const ctx = untrack(() => props.ctx)
   const commands = useItems(ctx, props, 'commands')
   const files = useItems(ctx, props, 'files')
+  // The treemap and the file lists show the most used first; each expands to all of them.
+  const [allKeys, setAllKeys] = createSignal(false)
+  const [allFiles, setAllFiles] = createSignal(false)
   const commandData = () => dataOf(props.report, 'commands')
   const fileData = () => dataOf(props.report, 'files')
   return <div class={styles.columns}>
     <section class={styles.part} aria-label="Tools and commands by key">
       <div class={styles.partHead}><h3>Tools and commands by key <span class={styles.muted}>· whole session · every agent · {fmtNum(num(commandData().calls))} calls,
-        {' '}{fmtNum(num(commandData().failed))} failed · area: calls</span></h3></div>
+        {' '}{fmtNum(num(commandData().failed))} failed · area: calls</span></h3>
+        <Show when={(num(commandData().keys) ?? 0) > KEYS_SHOWN}>
+          <Segmented label="Keys drawn" value={allKeys() ? 'all' : 'top'} onChange={value => setAllKeys(value === 'all')}
+            options={[{ id: 'top', label: `${KEYS_SHOWN} most used` }, { id: 'all', label: `All ${fmtNum(num(commandData().keys))}` }]} />
+        </Show></div>
       <Resource read={commands} what="the call keys" part>{data => {
         const rows = createMemo(() => {
           const all = (data().items ?? []).map(item => item.detail as Fields).sort((a, b) => (num(b.calls) ?? 0) - (num(a.calls) ?? 0))
-          const rest = all.slice(KEYS_SHOWN)
-          return rest.length ? [...all.slice(0, KEYS_SHOWN), { tool_name: `${fmtNum(rest.length)} more keys`, detail_kind: '', detail: '', rest: true,
+          const shown = allKeys() ? all.length : KEYS_SHOWN, rest = all.slice(shown)
+          return rest.length ? [...all.slice(0, shown), { tool_name: `${fmtNum(rest.length)} more keys`, detail_kind: '', detail: '', rest: true,
             calls: rest.reduce((sum, row) => sum + (num(row.calls) ?? 0), 0), failed: rest.reduce((sum, row) => sum + (num(row.failed) ?? 0), 0) }] : all
         })
         const total = () => num(commandData().calls) ?? 0
         return <Treemap rows={rows()} value={row => num(row.calls) ?? 0} part={row => num(row.failed) ?? 0} label={keyLabel}
           group={row => row.rest ? 'other' : keyGroup(row)} groups={KEY_GROUPS}
           card={row => row.rest ? () => ({ title: str(row.tool_name), value: `${fmtNum(num(row.calls))} calls`,
-            definition: `The call keys past the ${KEYS_SHOWN} most used, in one tile.`, facts: [['Failed', fmtNum(num(row.failed))]] })
+            definition: `The call keys past the ${KEYS_SHOWN} most used, in one tile.`, facts: [['Failed', fmtNum(num(row.failed))]],
+            open: { label: 'Draw every key', run: () => setAllKeys(true) } })
             : keyCard(row, total(), props.opens)} />
       }}</Resource>
     </section>
@@ -63,8 +72,10 @@ export function KeysAndFiles(props: { ctx: PanelContext; session: string; report
       <div class={styles.partHead}><h3>Files, named <span class={styles.muted}>· whole session · every agent · {fmtNum(num(fileData().files))} files</span></h3></div>
       <Resource read={files} what="the files" part>{data => {
         const rows = createMemo(() => (data().items ?? []).map(item => item.detail as Fields))
-        const read = createMemo(() => rows().filter(row => num(row.reads)).sort((a, b) => (num(b.reads) ?? 0) - (num(a.reads) ?? 0)).slice(0, FILES_SHOWN))
-        const written = createMemo(() => rows().filter(row => num(row.writes)).sort((a, b) => (num(b.writes) ?? 0) - (num(a.writes) ?? 0)).slice(0, FILES_SHOWN))
+        const allRead = createMemo(() => rows().filter(row => num(row.reads)).sort((a, b) => (num(b.reads) ?? 0) - (num(a.reads) ?? 0)))
+        const allWritten = createMemo(() => rows().filter(row => num(row.writes)).sort((a, b) => (num(b.writes) ?? 0) - (num(a.writes) ?? 0)))
+        const read = createMemo(() => allFiles() ? allRead() : allRead().slice(0, FILES_SHOWN))
+        const written = createMemo(() => allFiles() ? allWritten() : allWritten().slice(0, FILES_SHOWN))
         const names = createMemo(() => distinctNames([...read(), ...written()].map(row => str(row.path))))
         const nameOf = (row: Fields) => names().get(str(row.path)) ?? str(row.path)
         const fileCard = (row: Fields) => (): Card => ({
@@ -77,7 +88,13 @@ export function KeysAndFiles(props: { ctx: PanelContext; session: string; report
         })
         const edits = (row: Fields) => (Array.isArray(row.edits) ? row.edits as Fields[] : []).filter(edit => num(edit.ts) != null)
         return <>
-          <h4>Edits over time <span class={styles.muted}>· the {FILES_SHOWN} files written most · a tick per write, taller for more lines changed</span></h4>
+          <Show when={allRead().length > FILES_SHOWN || allWritten().length > FILES_SHOWN}>
+            <Segmented label="Files listed" value={allFiles() ? 'all' : 'top'} onChange={value => setAllFiles(value === 'all')}
+              options={[{ id: 'top', label: `${FILES_SHOWN} most used` }, { id: 'all', label: `All ${fmtNum(rows().length)} files` }]} />
+          </Show>
+          <h4>Edits over time <span class={styles.muted}>· {allFiles() ? `all ${fmtNum(allWritten().length)} files written` : `the ${FILES_SHOWN} files written most`} · a tick per write, taller for more lines changed</span></h4>
+          <Show when={written().length} fallback={<p class={styles.muted} data-no-writes>No file write is recorded for this session{
+            num(fileData().reads) ? `; its ${fmtNum(num(fileData().reads))} reads are below` : ''}.</p>}>
           <TickRows name="Edits over time" rows={written()} events={edits} at={edit => num(edit.ts)!} weight={edit => (num(edit.lines_added) ?? 0) + (num(edit.lines_removed) ?? 0) + 1}
             label={row => `${nameOf(row)} · ${fmtNum(num(row.writes))}`} rowCard={fileCard}
             card={(row, list) => () => {
@@ -89,9 +106,10 @@ export function KeysAndFiles(props: { ctx: PanelContext; session: string; report
                   ['Tools', [...new Set(list.map(edit => str(edit.tool_name)))].join(', ')]],
                 open: { label: 'Open the file: its versions and diffs', run: () => props.opens.file(str(row.path)) } }
             }} />
-          <h4>Read most <span class={styles.muted}>· {fmtNum(num(fileData().reads))} reads, {fmtNum(num(fileData().repeat_reads))} of a file read before</span></h4>
+          </Show>
+          <h4>{allFiles() ? 'Read' : 'Read most'} <span class={styles.muted}>· {fmtNum(num(fileData().reads))} reads, {fmtNum(num(fileData().repeat_reads))} of a file read before</span></h4>
           <HBars rows={read()} value={row => num(row.reads) ?? 0} tone="reads" label={nameOf} card={fileCard}
-            note={row => `${fmtNum(num(row.read_agents))} agents · ${fmtNum(num(row.repeat_reads))} read again · ${fmtNum(num(row.reads_after_compaction))} after a compaction`} />
+            note={row => `${fmtNum(num(row.read_agents))} ${num(row.read_agents) === 1 ? 'agent' : 'agents'} · ${fmtNum(num(row.repeat_reads))} read again · ${fmtNum(num(row.reads_after_compaction))} after a compaction`} />
         </>
       }}</Resource>
     </section>

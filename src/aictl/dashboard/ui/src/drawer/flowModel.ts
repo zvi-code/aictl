@@ -141,10 +141,11 @@ export function localInput(ts: number) {
 }
 
 /** The filter Flow opens with when it is asked to show one window of time (a turn): the custom range, applied. The
- * window starts a second early, since a prompt is matched within a second. */
+ * window starts a second early, since a prompt is matched within a second, and ends at the whole second before its
+ * end, so the next turn's prompt (its end) stays out. */
 export function openingWindow(window: { since: number; until: number } | undefined) {
   if (!window || !(window.until > window.since)) return undefined
-  const since = Math.max(0, Math.floor(window.since) - 1), until = Math.ceil(window.until)
+  const since = Math.max(0, Math.floor(window.since) - 1), until = Math.max(since + 1, Math.floor(window.until))
   return { draft: { range: 'custom', start: localInput(since), end: localInput(until) }, applied: { since, until } }
 }
 

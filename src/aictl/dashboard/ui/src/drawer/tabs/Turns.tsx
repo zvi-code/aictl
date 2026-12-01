@@ -122,7 +122,7 @@ export default function Turns(props: TabProps) {
               <div class={css.turnHead}>
                 <button type="button" class={css.name} title={`Open turn ${row.n} in Flow, at its prompt`}
                   onClick={() => openAgent(props, props.entry.id, 'flow', { promptAt: row.ts,
-                    ...(row.wall_ms == null ? {} : { window: { since: row.ts, until: row.ts + row.wall_ms / 1000 + 1 } }) })}>Turn {row.n}</button>
+                    ...(row.wall_ms == null ? {} : { window: { since: row.ts, until: row.ts + row.wall_ms / 1000 } }) })}>Turn {row.n}</button>
                 <span class={css.count}>{stampSec(row.ts)}</span>
                 <Show when={row.model}>{model => <ModelLink class={css.chip} model={model()} />}</Show>
                 <Show when={memory().byTurn.get(row.ts)}>{changes => <TurnMemory tab={props} changes={changes()} turn={row.n} />}</Show>

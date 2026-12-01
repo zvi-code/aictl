@@ -18,6 +18,9 @@ const FAILED_READ = 200
 type Failure = { label: string; key: string; tool: string; kind?: string; detail: string; failed: number; exits: Record<string, number>; recovered?: boolean;
   next_success_s?: number | null; calls_until_success?: number | null }
 
+/** The calls of any key and agent between a failure and the next success of its key. */
+const between = (calls: number | null | undefined) => !calls ? 'no call between' : `${fmtNum(calls)} ${calls === 1 ? 'call' : 'calls'} between`
+
 export function TurnCard(props: {
   id: string; ctx: PanelContext; session: string; turns: Fields[]; index: number; total?: number; opens: Opens
   select: (turn: number) => void; rank: (field: string, value: number) => number
@@ -157,13 +160,14 @@ export function TurnCard(props: {
         <Show when={failures()} fallback={<p class={styles.muted}>Reading the failed calls…</p>}>{list =>
           <Show when={list().length} fallback={<p class={styles.muted}>No call failed in this turn.</p>}>
             <HBars rows={list()} value={failure => failure.failed} tone="failed" label={failure => failure.label}
-              note={failure => `exit ${Object.keys(failure.exits).join(', ') || 'not recorded'} · ${failure.recovered === undefined ? 'recovery not measured yet'
-                : failure.recovered ? `next success after ${fmtNum(failure.calls_until_success)} calls, ${fmtDur(failure.next_success_s)}` : 'no later success in the turn'}`}
+              note={failure => [Object.keys(failure.exits).length ? `exit ${Object.keys(failure.exits).join(', ')}` : '', failure.recovered === undefined ? 'recovery not measured yet'
+                : failure.recovered ? `next success ${fmtDur(failure.next_success_s)} later, ${between(failure.calls_until_success)}`
+                : 'no later success in the turn'].filter(Boolean).join(' · ')}
               card={failure => () => ({ title: `${failure.label} in turn ${n()}`, value: `${fmtNum(failure.failed)} failed calls`,
                 definition: 'Calls of this call key that failed in the turn: a non-zero exit, an error result, or a call a rule blocked.',
                 facts: [...Object.entries(failure.exits).map(([code, count]) => [`Exit ${code}`, fmtNum(count)] as [string, string]),
                   ['Next success of the same key', failure.recovered === undefined ? 'not measured yet' : failure.recovered
-                    ? `after ${fmtNum(failure.calls_until_success)} calls · ${fmtDur(failure.next_success_s)}` : 'none in the turn']],
+                    ? `${fmtDur(failure.next_success_s)} later, ${between(failure.calls_until_success)}` : 'none in the turn']],
                 rows: { kind: 'calls', ...window(), tool: failure.tool, detail: failure.detail, failed: true },
                 open: { label: `Open ${failure.label}: its calls, failures and sessions`, run: () => props.opens.key(failure.tool, failure.kind ?? (failure.detail ? 'program' : ''), failure.detail) } })} />
           </Show>}

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { fmtDur, fmtMoney, fmtNum, fmtPct, fmtUsd, stampSec } from '../../design/format'
 import { dataOf, type Investigation as Stored } from '../../drawer/investigationModel'
 import { Resource } from '../../drawer/shared'
@@ -80,11 +80,14 @@ export function SubagentsPart(props: { ctx: PanelContext; session: string; repor
   const read = useItems(ctx, props, 'subagents')
   const data = () => dataOf(props.report, 'subagents')
   const [lanes, setLanes] = createSignal<'costliest' | 'all'>('costliest')
+  const cards = useCards()
   return <section class={styles.part} aria-label="Subagents">
     <div class={styles.partHead}><h3>Subagents <span class={styles.muted}>· {fmtNum(num(data().subagents))} started · whole session</span></h3>
       <span class={styles.muted}>every dot and lane opens its subagent</span></div>
     <Resource read={read} what="the subagents" part>{answer => {
       const agents = createMemo(() => agentsOf(answer().items ?? []))
+      // The rows behind any figure of the page name a subagent by its description, not by its id.
+      createEffect(agents, list => { cards?.nameAgents(new Map(list.filter(agent => agent.label).map(agent => [agent.id, agent.label]))) })
       const costs = () => agents().map(agent => agent.cost ?? 0)
       const requests = () => agents().map(agent => num(agent.requests) ?? 0)
       const durations = () => agents().flatMap(agent => agent.duration == null ? [] : [agent.duration])

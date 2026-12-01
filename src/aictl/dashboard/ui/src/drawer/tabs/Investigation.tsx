@@ -127,12 +127,17 @@ function Findings(props: { tab: TabProps; report: Stored }) {
       <div class={own.focus} role="group" aria-label="Turns to focus on">
         <For each={FOCUS.filter(item => focus()[item.key])}>{item => {
           const pick = () => focus()[item.key]!
-          return <button type="button" class={own.pick} data-focus={item.key}
-            title={`${item.label}: turn ${pick().turn}, ${item.exact(pick().value)}${pick().ts == null ? '' : `, ${stampSec(pick().ts)}`}. Click to open it in Flow.`}
-            onMouseEnter={() => setPicked(pick().turn)} onMouseLeave={() => setPicked(undefined)}
-            onClick={() => { const ts = pick().ts; if (ts != null) openTurn(ts) }}>
-            <span>{item.label}</span><b>Turn {pick().turn}</b><span>{item.format(pick().value)}</span>
-          </button>
+          // A pick leads to its details (the turn's analysis: its tiles, activity, failures) and to its source (its steps in Flow).
+          return <div class={own.pickBox} onMouseEnter={() => setPicked(pick().turn)} onMouseLeave={() => setPicked(undefined)}>
+            <button type="button" class={own.pick} data-focus={item.key}
+              title={`${item.label}: turn ${pick().turn}, ${item.exact(pick().value)}${pick().ts == null ? '' : `, ${stampSec(pick().ts)}`}. Click for the turn's analysis.`}
+              onClick={() => props.tab.shell.ctx.navigate({ screen: 'investigations', session: props.tab.session() ?? null, turn: pick().turn })}>
+              <span>{item.label}</span><b>Turn {pick().turn}</b><span>{item.format(pick().value)}</span>
+            </button>
+            <button type="button" class={own.pickSource} data-focus-source={item.key} disabled={pick().ts == null}
+              title={`Open turn ${pick().turn} in Flow: its steps, from its prompt to the next one`}
+              onClick={() => { const ts = pick().ts; if (ts != null) openTurn(ts) }}>Steps in Flow</button>
+          </div>
         }}</For>
       </div>
       <Resource read={turnRead} part what="the turns">{data => {

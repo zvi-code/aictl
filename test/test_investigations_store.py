@@ -39,7 +39,7 @@ def _seed(store) -> None:
     for key, ts, tool_name, program, sub, chain, failed in calls:
         seed("tool_invocations", session_id=SID, tool="claude-code", project_path="/repo", ts=ts, dedup_key=key,
              tool_name=tool_name, command_name=program, command_sub=sub, command_chain=chain, is_error=failed,
-             target_kind="command" if program else "path", target="/repo/a.py" if not program else f"{program} {sub}".strip(),
+             target_kind="command" if program else "file", target="/repo/a.py" if not program else f"{program} {sub}".strip(),
              _v=V1)
     seed("file_write_events", session_id=SID, tool="claude-code", project_path="/repo", ts=start + 40, dedup_key="w1",
          path="/repo/a.py", tool_name="Edit", operation="edit", lines_added=3, lines_removed=1)
@@ -72,6 +72,8 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     named = {item["name"]: item["detail"] for item in commands}
     assert named["Bash › git › commit"]["calls"] == 2 and named["Bash › git › commit"]["failed"] == 1
     assert named["Bash › pytest"]["calls"] == 1
+    # Each key carries what its calls act on, so a report groups any tool's keys (Copilot's view, create) by it.
+    assert named["Bash › pytest"]["target_kind"] == "command" and named["Read"]["target_kind"] == "file"
     # Files are named, with what was written to them.
     files = storage.read_items(history, result["investigation_id"], "files", sections["files"]["items"])
     assert "/repo/a.py" in [item["name"] for item in files]

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Answer } from '../../src/drawer/investigationModel'
 import Investigations from '../../src/panels/investigations/Investigations'
 import { layoutMarks, squarify } from '../../src/panels/investigations/charts'
-import { distinctNames, extraFocus, failuresByKey, keyGroup, maxConcurrent, percentile, turnWindow } from '../../src/panels/investigations/model'
+import { distinctNames, extraFocus, shortAgent, failuresByKey, keyGroup, maxConcurrent, percentile, turnWindow } from '../../src/panels/investigations/model'
 import type { PanelContext } from '../../src/panels/types'
 import { installDom, layoutHeaders, mount } from './dom'
 
@@ -15,7 +15,8 @@ const turn = (n: number, extra: Record<string, unknown> = {}) => ({ turn: n, ts:
 const turns = [turn(0, { ts: undefined }), turn(1, { writes: 2 }),
   turn(2, { cost_usd: 875.44, commits: 4, failures: 2, prompt_bytes: 212, preview: 'make it so',
     failures_by_key: [{ key: 'Bash › cargo › test', tool_name: 'Bash', detail_kind: 'program', detail: 'cargo › test', failed: 2,
-      exit_codes: { 101: 2 }, recovered: true, next_success_s: 252, calls_until_success: 3 }],
+      exit_codes: { 101: 2 }, recovered: true, next_success_s: 252, calls_until_success: 3 },
+      { key: 'edit', tool_name: 'edit', detail_kind: '', detail: '', failed: 1, exit_codes: {}, recovered: true, next_success_s: 5, calls_until_success: 1 }],
     steps: [{ kind: 'workflow', label: 'Workflow', count: 4 }, { kind: 'test', label: 'cargo › test', count: 9 }],
     activity: { start: T0 + 200, step_s: 1.25, calls: [3, 0, 5], main: [1, 0, 5], failed: [0, 0, 2], writes: [0, 0, 1], commits: [0, 1, 0] } })]
 const report = {
@@ -24,6 +25,7 @@ const report = {
   sections: [
     { section: 'turns', items: 3, data: { turns: 2, totals: { cost_usd: 876.44 },
       focus: { costliest: { turn: 2, value: 875.44, ts: T0 + 200 }, most_commits: { turn: 2, value: 4, ts: T0 + 200 } } } },
+    { section: 'summary', items: 0, data: { started_ts: T0, first_prompt_ts: T0 + 100, first_commit_ts: T0 + 250 } },
     { section: 'commands', items: 1, data: { keys: 1, calls: 6, failed: 2 } },
     { section: 'files', items: 1, data: { reads: 3, writes: 2, written: 1 } },
     { section: 'subagents', items: 2, data: { subagents: 2, completed: 2, structured_results: 1 } },
@@ -84,7 +86,9 @@ describe('INV-01 · The Investigations screen draws a session report to the appr
     expect(text).toContain('Prompt of 212 bytes, typed by a person')
     expect(text).toContain('make it so')
     expect(text).toMatch(/Workflow 4→cargo › test 9/)
-    expect(text).toContain('exit 101 · next success after 3 calls, 4 min 12 s')
+    expect(text).toContain('exit 101 · next success 4 min 12 s later, 3 calls between')
+    // A tool that reports no exit code says nothing of one, and one call is one call.
+    expect(text).toContain('edit1next success 5 s later, 1 call between')
     // The turn's activity: a column per part, with its figures on hover.
     const parts = host.querySelectorAll('[aria-label="Activity of turn 2"] [data-mark]')
     expect(parts.length).toBe(3)
@@ -112,9 +116,31 @@ describe('INV-01 · The Investigations screen draws a session report to the appr
     const url = new URL(fetched.find(path => path.includes('/investigation/rows'))!, 'http://x')
     expect(Object.fromEntries(url.searchParams)).toMatchObject({ session_id: 's', kind: 'requests', since: String(T0 + 200), limit: '3' })
     expect(card).toContain('claude-opus-5-5')
+    // A row names its subagent by the description the subagents section gives it, not by its id.
+    expect(card).toContain('explore')
     cost.click()
     // The turn opens in Flow on its own window: the last turn runs to a second past its last event.
     expect(calls.agents).toEqual([['s', 'flow', { promptAt: T0 + 200, window: { since: T0 + 200, until: T0 + 261 } }]])
+    dispose()
+  })
+
+  it('leads from a pick and a milestone to their details and their source', async () => {
+    const { ctx, calls } = context('')
+    const { host, dispose } = mount(() => <Investigations ctx={ctx} search="?screen=investigations&session=s" />)
+    // The costliest pick: its turn below (the click), the requests behind it and the turn's steps in Flow.
+    host.querySelector<HTMLElement>('[data-focus="costliest"]')!.closest('button')!.dispatchEvent(new Event('pointerenter'))
+    await settle()
+    const card = host.ownerDocument.querySelector<HTMLElement>('[data-hover-card]')!
+    expect(card.textContent).toContain('Show turn 2')
+    const url = new URL(fetched.filter(path => path.includes('/investigation/rows')).at(-1)!, 'http://x')
+    expect(url.searchParams.get('kind')).toBe('requests')
+    Array.from(card.querySelectorAll('button')).find(button => button.textContent === 'Open turn 2 in Flow')!.click()
+    expect(calls.agents.at(-1)).toEqual(['s', 'flow', { promptAt: T0 + 200, window: { since: T0 + 200, until: T0 + 261 } }])
+    // A milestone opens the session in Flow from its moment.
+    host.querySelector<HTMLButtonElement>('[aria-label="Session milestones"] [data-mark]')!.click()
+    const [, tab, extra] = calls.agents.at(-1) as [string, string, { window: { since: number; until: number } }]
+    expect(tab).toBe('flow')
+    expect(extra.window.until - extra.window.since).toBe(900)
     dispose()
   })
 
@@ -190,11 +216,21 @@ describe('INV-02 · The figures the screen computes from a report’s rows', () 
     expect(Math.round(boxes.reduce((sum, box) => sum + box.w * box.h, 0))).toBe(10000)
   })
 
+  it('cuts a subagent id to what tells it apart, past the prefix every Copilot id shares', () => {
+    expect(shortAgent('toolu_01AbCdEfGhIjK')).toBe('AbCdEfGh')
+    expect(shortAgent('toolu_vrtx_01XyZ12345')).toBe('XyZ12345')
+    expect(shortAgent('a1b2c3d4e5f6')).toBe('1b2c3d4e')
+  })
+
   it('names files apart by the folder that differs, and groups call keys by tool family', () => {
     const names = distinctNames(['/r/.claude/worktrees/a/src/store/v.rs', '/r/.claude/worktrees/b/src/store/v.rs', '/r/README.md'])
     expect([...names.values()]).toEqual(['a/…/v.rs', 'b/…/v.rs', 'README.md'])
     expect([keyGroup({ tool_name: 'Bash', detail_kind: 'program' }), keyGroup({ tool_name: 'Read' }), keyGroup({ tool_name: 'mcp__x__y', detail_kind: 'mcp' }),
       keyGroup({ tool_name: 'Agent', detail_kind: 'agent' }), keyGroup({ tool_name: 'WebFetch', detail_kind: 'host' })]).toEqual(['shell', 'files', 'mcp', 'agents', 'other'])
+    // Copilot CLI's tools group by what their calls act on: files, shells and background agents are not "other".
+    expect([keyGroup({ tool_name: 'create', target_kind: 'file' }), keyGroup({ tool_name: 'view' }), keyGroup({ tool_name: 'read_bash' }),
+      keyGroup({ tool_name: 'write_agent' }), keyGroup({ tool_name: 'read_file', target_kind: 'file' }), keyGroup({ tool_name: 'sql', target_kind: 'query' })])
+      .toEqual(['files', 'files', 'shell', 'agents', 'files', 'other'])
   })
 
   it('groups failed calls by key with their exit codes', () => {

@@ -91,7 +91,9 @@ export function failuresByKey(rows: readonly Fields[]): { key: string; tool: str
 }
 
 /** The short form of a subagent's id the tables show; the full id is the hover. */
-export const shortAgent = (id: string) => id.replace(/^a/, '').slice(0, 8)
+/** A subagent's id cut to what tells it apart: Claude's ids start with "a", Copilot's are tool call ids that all start
+ * with "toolu_01" (or "call_"), so that prefix is dropped before the cut. */
+export const shortAgent = (id: string) => id.replace(/^(toolu_(vrtx_)?\d*|call_|a)/, '').slice(0, 8)
 
 /** The shortest name that tells each path apart from the others: its base name, with as many parent folders as it
  * takes ("volume-rest/…/volume.rs" and "vr-tables/…/volume.rs" for two files of one name in two worktrees). */
@@ -115,9 +117,16 @@ export const KEY_GROUPS = [
   { id: 'shell', label: 'shell programs' }, { id: 'files', label: 'file tools' }, { id: 'mcp', label: 'MCP tools' },
   { id: 'agents', label: 'subagents and workflows' }, { id: 'other', label: 'other tools' },
 ] as const
-const FILE_TOOLS = new Set(['read', 'edit', 'write', 'multiedit', 'glob', 'grep', 'notebookedit', 'ls'])
+// The group of a call key comes from what its calls act on, as ingest named it for every tool (target_kind); the names
+// are a fallback for a report computed before the key carried it, and for the tools that manage shells and agents.
+const FILE_TOOLS = new Set(['read', 'edit', 'write', 'multiedit', 'glob', 'grep', 'notebookedit', 'ls', 'view', 'create'])
 const AGENT_TOOLS = new Set(['agent', 'task', 'workflow', 'sendmessage', 'taskstop'])
+const SHELL_TOOL = /^(read|write|stop|list)_(bash|powershell)$|^(get_terminal_output|kill_terminal|bashoutput|killshell)$/
+const AGENT_TOOL = /^(read|write|list)_agents?$|^runsubagent$/
 export function keyGroup(row: Fields): string {
-  const kind = str(row.detail_kind), tool = str(row.tool_name).toLowerCase()
-  return kind === 'program' ? 'shell' : kind === 'mcp' ? 'mcp' : kind === 'agent' || AGENT_TOOLS.has(tool) ? 'agents' : FILE_TOOLS.has(tool) ? 'files' : 'other'
+  const kind = str(row.detail_kind), tool = str(row.tool_name).toLowerCase(), target = str(row.target_kind)
+  if (kind === 'program' || target === 'command' || SHELL_TOOL.test(tool)) return 'shell'
+  if (kind === 'mcp') return 'mcp'
+  if (kind === 'agent' || target === 'agent' || AGENT_TOOLS.has(tool) || AGENT_TOOL.test(tool)) return 'agents'
+  return target === 'file' || (!target && FILE_TOOLS.has(tool)) ? 'files' : 'other'
 }

@@ -5,11 +5,11 @@ import { path, Resource } from '../../drawer/shared'
 import { json } from '../data'
 import type { PanelContext } from '../types'
 import { ColumnStrip, TimeMarks, type Lane } from './charts'
-import { Figure } from './HoverCard'
+import { Figure, type Card } from './HoverCard'
 import type { Opens } from './Investigations'
 import { CommitsAndMemory } from './CommitsAndMemory'
 import { KeysAndFiles } from './KeysAndFiles'
-import { extraFocus, num, rankOf, type Fields } from './model'
+import { extraFocus, num, rankOf, turnWindow, type Fields } from './model'
 import { SubagentsPart } from './SubagentsPart'
 import { TurnCard } from './TurnCard'
 import control from '../../ui/control.module.css'
@@ -30,6 +30,12 @@ const LANES: TurnLane[] = [
   { id: 'duration', label: 'Duration', tone: 'duration', value: turn => num(turn.duration_s) ?? 0, format: value => fmtDur(value),
     exact: value => fmtDur(value), definition: 'From the turn’s first event to its last.' },
 ]
+
+// The rows a pick's card lists: the model requests behind a cost, a request count or a context, the failed calls
+// behind a failure count, the tool calls otherwise.
+const PICK_ROWS: Record<string, 'requests' | 'calls' | 'failed'> = {
+  costliest: 'requests', most_requests: 'requests', largest_context: 'requests', largest_prompt: 'requests', most_failures: 'failed',
+}
 
 const EXTRA_FOCUS = [
   { key: 'largest_prompt', label: 'Largest prompt typed', format: (value: number) => `${fmtNum(value)} bytes` },
@@ -78,7 +84,10 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
       <div class={styles.partHead}><h3>The session <span class={styles.muted}>· its milestones on its time · hover for the time and how long after the start</span></h3></div>
       <TimeMarks rows={milestones(dataOf(props.report, 'summary'))} at={mark => mark.ts} label={mark => mark.label}
         card={mark => () => ({ title: mark.label, value: stampSec(mark.ts), definition: 'A point in the session, from its stored rows.',
-          facts: mark.after_s == null ? [] : [['After the start', fmtDur(mark.after_s)]] })} />
+          facts: mark.after_s == null ? [] : [['After the start', fmtDur(mark.after_s)]],
+          rows: { kind: mark.id.includes('request') ? 'requests' : 'calls', since: Math.floor(mark.ts) },
+          open: { label: 'Open the session in Flow from here', run: () => props.opens.at(Math.floor(mark.ts)) },
+          also: mark.id.includes('commit') ? [{ label: 'Open the session’s commits', run: () => props.opens.commits() }] : [] })} />
     </section>
     <Resource read={turnsRead} what="the turns">{data => {
       const turns = createMemo(() => (data().items ?? []).map(item => item.detail as Fields)
@@ -88,13 +97,19 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
       // The turn shown: the one asked for, else the costliest.
       const shown = createMemo(() => props.turn ?? focus().costliest?.turn ?? num(asked()[0]?.turn) ?? 0)
       const index = createMemo(() => turns().findIndex(turn => num(turn.turn) === shown()))
-      const pickCard = (label: string, pick: FocusPick, value: string) => () => {
-        const turn = turns().find(row => num(row.turn) === pick.turn)
+      // A pick leads to its details (the turn, below) and to its source: the rows behind its figure, the turn's steps
+      // in Flow, and for commits the session's commits.
+      const pickCard = (label: string, pick: FocusPick, value: string, key: string) => (): Card => {
+        const at = turns().findIndex(row => num(row.turn) === pick.turn), turn = turns()[at]
+        const span = () => at < 0 ? {} : turnWindow(turns(), at), since = () => span().since ?? pick.ts ?? undefined
         return {
           title: `${label}: turn ${pick.turn}`, value: value || `turn ${pick.turn}`,
           definition: `The turn with the largest value of this figure among the ${fmtNum(asked().length)} prompted turns; turn 0, before the first prompt, is never one.`,
           facts: [['Turn started', stampSec(pick.ts)], ...(turn ? [['Its cost', fmtMoney(num(turn.cost_usd))] as const] : [])] as [string, string][],
+          rows: { kind: PICK_ROWS[key] === 'failed' ? 'calls' : PICK_ROWS[key] ?? 'calls', ...span(), failed: PICK_ROWS[key] === 'failed' },
           open: { label: `Show turn ${pick.turn}`, run: () => props.select(pick.turn) },
+          also: [...(since() == null ? [] : [{ label: `Open turn ${pick.turn} in Flow`, run: () => props.opens.turn(since()!, span().until) }]),
+            ...(key === 'most_commits' || key === 'first_commit' ? [{ label: 'Open the session’s commits', run: () => props.opens.commits() }] : [])],
         }
       }
       // Jumping to a turn keeps the page where it is: the turn card is right below the jumps.
@@ -107,7 +122,7 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
             <For each={FOCUS.filter(item => focus()[item.key])}>{item => {
               const pick = () => focus()[item.key]!
               return <Figure class={pick().turn === shown() ? styles.chipOn : styles.chip}
-                card={() => ({ ...pickCard(item.label, pick(), item.exact(pick().value))(),
+                card={() => ({ ...pickCard(item.label, pick(), item.exact(pick().value), item.key)(),
                   facts: [['Value', item.exact(pick().value)], ['Turn started', stampSec(pick().ts)],
                     ['Rank', `1 of ${fmtNum(asked().length)} turns`]] as [string, string][] })}>
                 <span data-focus={item.key}>{item.label} · turn {pick().turn} · {item.format(pick().value)}</span>
@@ -116,7 +131,7 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
             <For each={EXTRA_FOCUS.filter(item => extra()[item.key])}>{item => {
               const pick = () => extra()[item.key]!
               return <Figure class={pick().turn === shown() ? styles.chipOn : styles.chip}
-                card={pickCard(item.label, pick(), item.format(pick().value))}>
+                card={pickCard(item.label, pick(), item.format(pick().value), item.key)}>
                 <span data-focus={item.key}>{item.label} · turn {pick().turn}{item.format(pick().value) ? ` · ${item.format(pick().value)}` : ''}</span>
               </Figure>
             }}</For>

@@ -86,7 +86,8 @@ describe('FLOW-AT · a reference named by its time is located by the server, a t
 describe('FLOW-WINDOW · a turn opens in Flow on its own window of time', () => {
   it('applies the turn as the custom range, a second early, and shows it in the filter', () => {
     const opened = openingWindow({ since: 1700000000.4, until: 1700003600.2 })!
-    expect(opened.applied).toEqual({ since: 1699999999, until: 1700003601 })
+    // The next turn's prompt, at the window's end, stays out of it.
+    expect(opened.applied).toEqual({ since: 1699999999, until: 1700003600 })
     expect(opened.draft.range).toBe('custom')
     expect(flowBounds('custom', null, opened.draft.start, opened.draft.end)).toEqual(opened.applied)
     expect(openingWindow(undefined)).toBeUndefined()

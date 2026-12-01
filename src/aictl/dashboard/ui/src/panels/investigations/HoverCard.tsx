@@ -14,16 +14,22 @@ export type Card = {
   facts?: readonly (readonly [string, string])[]
   rows?: RowsQuery
   open?: { label: string; run: () => void }
+  /** More places the figure leads to: its source (the steps in Flow, the commits), beside the click's own link. */
+  also?: readonly { label: string; run: () => void }[]
 }
 type Cards = {
   show(card: Card, source: HTMLElement): void
   hide(): void
   rowsPath(query: RowsQuery, after?: string): string
   openAgent(agent: string): void
+  /** The name a subagent goes by in the report (its description), once the subagents are read. */
+  agentName(agent: string): string | undefined
+  nameAgents(names: ReadonlyMap<string, string>): void
 }
 const CardContext = createContext<Cards>()
 
 const ROWS_SHOWN = 3
+const clip = (text: string, length: number) => text.length > length ? `${text.slice(0, length - 1)}…` : text
 
 function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
   const [rows, setRows] = createSignal<Fields[]>()
@@ -44,9 +50,9 @@ function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
           <ol class={styles.cardList}><For each={list()}>{row => <li>
             <span>{stampSec(num(row.ts))}</span>
             <Show when={str(row.agent_id)} fallback={<span>main</span>}>{agent =>
-              <button type="button" class={styles.link} title={`Open subagent ${agent()}`} onClick={() => props.cards.openAgent(agent())}>{shortAgent(agent())}</button>}</Show>
+              <button type="button" class={styles.link} title={`Open subagent ${props.cards.agentName(agent()) ?? ''} ${agent()}`.trim()} onClick={() => props.cards.openAgent(agent())}>{clip(props.cards.agentName(agent()) ?? shortAgent(agent()), 28)}</button>}</Show>
             <span>{requests() ? str(row.model) : [toolDisplayName(str(row.tool_name)), str(row.detail)].filter(Boolean).join(' › ')}</span>
-            <span class={styles.numeric}>{requests() ? `${fmtNum(num(row.tokens))} tokens` : `exit ${str(row.exit_code) || (num(row.failed) ? 'failed' : 'ok')}`}</span>
+            <span class={styles.numeric}>{requests() ? `${fmtNum(num(row.tokens))} tokens` : (str(row.exit_code) ? `exit ${str(row.exit_code)}` : num(row.failed) ? 'failed' : 'ok')}</span>
             <span class={styles.numeric}>{requests() ? fmtMoney(num(row.cost_usd)) : fmtMs(num(row.duration_ms))}</span>
           </li>}</For></ol>
           <Show when={next()}>{after => <button type="button" class={styles.link} onClick={() => load(after())}>Next {ROWS_SHOWN} rows</button>}</Show>
@@ -60,6 +66,7 @@ function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
  * so its rows and its link can be used. */
 export function HoverCards(props: { rowsPath: Cards['rowsPath']; openAgent: Cards['openAgent']; children: JSX.Element }) {
   const [card, setCard] = createSignal<Card>()
+  const [names, setNames] = createSignal<ReadonlyMap<string, string>>(new Map())
   let element!: HTMLDivElement
   let timer: ReturnType<typeof setTimeout> | undefined
   let anchor: HTMLElement | undefined
@@ -80,6 +87,8 @@ export function HoverCards(props: { rowsPath: Cards['rowsPath']; openAgent: Card
   const cards: Cards = {
     rowsPath: (query, after) => props.rowsPath(query, after),
     openAgent: agent => props.openAgent(agent),
+    agentName: agent => names().get(agent),
+    nameAgents: next => setNames(next),
     show(next, source) {
       clearTimeout(timer)
       setCard(next)
@@ -107,7 +116,12 @@ export function HoverCards(props: { rowsPath: Cards['rowsPath']; openAgent: Card
           <For each={shown().facts ?? []}>{([label, value]) => <div><dt>{label}</dt><dd>{value}</dd></div>}</For>
         </dl>
         <Show when={shown().rows}>{query => <RowsBehind query={query()} cards={cards} />}</Show>
-        <Show when={shown().open}>{open => <button type="button" class={styles.cardAction} onClick={() => open().run()}>{open().label}</button>}</Show>
+        <Show when={shown().open || shown().also?.length}>
+          <div class={styles.cardActions}>
+            <Show when={shown().open}>{open => <button type="button" class={styles.cardAction} onClick={() => open().run()}>{open().label}</button>}</Show>
+            <For each={shown().also ?? []}>{link => <button type="button" class={styles.cardLink} onClick={() => link.run()}>{link.label}</button>}</For>
+          </div>
+        </Show>
       </>}</Show>
     </div>
   </CardContext>
