@@ -101,16 +101,23 @@ export const onlyStored = (row: Compare) => sum(row.stored_only)
 export const OPEN_REASONS = ['not_read', 'unreadable', 'database_no_row'] as const
 export const openGap = (row: Compare) => OPEN_REASONS.reduce((n, key) => n + (row.missing[key] ?? 0), 0)
 
+/** What the "on disk" side of a comparison counts: sessions found on disk, or sessions of the files the node's reader
+ * indexed in the store. Both count sessions, not files; the headers say so. */
+export type Source = { where: string; sessions: string; files: string; size: string }
+export const DISK: Source = { where: 'on disk', sessions: 'Sessions on disk', files: 'Session files', size: 'Size on disk' }
+export const INDEXED: Source = { where: 'with indexed files', sessions: 'Sessions with indexed files', files: 'Indexed files',
+  size: 'Size of indexed files' }
+
 /** The lead of the comparison: per tool, the sessions on disk the store does not hold yet, then those it holds no row
  * of for a stated reason (read with nothing to store, older than history_days, a folder without a transcript). */
-export function gapFinding(rows: readonly Compare[], label: (tool: string) => string) {
+export function gapFinding(rows: readonly Compare[], label: (tool: string) => string, source: Source = DISK) {
   const compared = rows.filter(row => row.comparable)
   if (!compared.length) return rows.length ? 'No tool could be compared: ' + rows[0].reason + '.' : 'No session found on disk or in the store.'
   const open = compared.filter(row => openGap(row) > 0)
-    .map(row => `${label(row.tool)}: ${fmtNum(openGap(row))} of ${fmtNum(row.on_disk)} on disk not stored yet or unreadable`)
+    .map(row => `${label(row.tool)}: ${fmtNum(openGap(row))} of ${fmtNum(row.on_disk)} ${source.where} not stored yet or unreadable`)
   const known = compared.filter(row => notStored(row) - openGap(row) > 0)
     .map(row => `${label(row.tool)} ${fmtNum(notStored(row) - openGap(row))}`)
-  const lead = open.length ? open.join(' · ') : 'Every session on disk that has something to store is stored.'
+  const lead = open.length ? open.join(' · ') : `Every session ${source.where} that has something to store is stored.`
   return known.length ? `${lead} Not stored for a stated reason (see below): ${known.join(', ')}.` : lead
 }
 

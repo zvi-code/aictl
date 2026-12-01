@@ -112,4 +112,31 @@ describe('Index screen', () => {
     expect(host.querySelector('[data-node]')).toBeNull()
     dispose()
   })
+
+  // The header "On disk" counted sessions found on disk in one table and sessions of indexed files in the next, and
+  // tool, folder and node names led nowhere.
+  it('names what each count column counts, and opens what each tool, project and node names', () => {
+    const navigations: unknown[] = []
+    const fleet: IndexBody = { ...body, scope: { kind: 'fleet', node_id: null }, nodes: [{ ...live, origin: 'published',
+      store_index: { as_of: 1_700_000_000, since_daemon_start: null, locations: [], compare: [compare({ tool: 'copilot-cli', on_disk: 170, stored: 120, matched: 118, missing: { not_read: 50 } })] } }] }
+    const ctx = { ...context({ data: fleet, status: 'ready', error: null }, 'fleet'), navigate: (patch: unknown) => navigations.push(patch) } as PanelContext
+    const { host, dispose } = mount(() => <Index ctx={ctx} />)
+    flush()
+    const headers = (id: string) => [...host.querySelectorAll(`#${id}-win-box ~ * th, section[aria-labelledby="${id}-win-box"] th`)].map(th => th.querySelector("[data-sort]")?.firstChild?.textContent ?? th.textContent)
+    expect(headers('index-compare')).toEqual(expect.arrayContaining(['Sessions on disk', 'Sessions stored', 'Sessions in both', 'Session files']))
+    expect(headers('index-stored-compare')).toEqual(expect.arrayContaining(['Sessions with indexed files', 'Sessions stored', 'Indexed files']))
+    expect(headers('index-compare')).not.toContain('On disk')
+    const section = host.querySelector('section[aria-labelledby="index-stored-compare-win-box"]')!
+    expect(section.textContent).toContain('Copilot CLI: 50 of 170 with indexed files not stored yet or unreadable')
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === label)!
+    button('Show Copilot CLI on the board').click()
+    button('Show the project C:\\Work\\RepoA on the board').click()
+    host.querySelector<HTMLButtonElement>('h2 button')!.click()
+    expect(navigations).toEqual([
+      expect.objectContaining({ tools: 'copilot-cli', screen: null }),
+      expect.objectContaining({ project: ['C:\\Work\\RepoA'], repo: null, screen: null }),
+      expect.objectContaining({ scope: 'node', node_id: 'win-box' }),
+    ])
+    dispose()
+  })
 })
