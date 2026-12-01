@@ -123,3 +123,19 @@ def test_the_first_events_page_has_no_bound_and_every_kind():
     body = scoped_records(HistoryScope(reader, "host-a"), "s1", "events")
     page = next(params for view, params in reader.calls if view == "events.page")
     assert "until" not in page and "requested_kinds" not in page and body["more"] is False
+
+
+def test_the_kql_tab_names_the_cluster_and_node_of_a_session_read_in_all_nodes_scope():
+    """In All nodes scope the KQL tab said "Kusto not configured": the scope part read the connection settings from
+    the request's stand-in store, which has no reader, not from the reader the scope reads the session with."""
+    from types import SimpleNamespace
+
+    from aictl.dashboard.history_scope import identity
+
+    settings = SimpleNamespace(cluster="https://example.kusto.windows.net", database="aictl", node_id="serving-node")
+    reader = SimpleNamespace(connection_info=lambda: settings)
+    sid = identity("host-a", "s1")
+    scope = session_details._session_scope(SimpleNamespace(), sid, HistoryScope(reader, None, qualified=True))
+    assert scope["node_id"] == "host-a"
+    assert scope["session_kql_url"] and "example.kusto.windows.net" in scope["session_kql_url"]
+    assert "host-a" in scope["session_kql_url"] and "s1" in scope["session_kql_url"]

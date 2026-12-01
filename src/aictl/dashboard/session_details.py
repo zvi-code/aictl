@@ -265,7 +265,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     conn = None
     sid, bare = resolved or _resolve_agent(history, agent_id)
     if part == "scope":
-        return 200, {"session_scope": _session_scope(db, sid)}
+        return 200, {"session_scope": _session_scope(db, sid, history)}
     # The board keys a subagent by its address, "<session>/<agent>"; the store reads take the agent id.
     agent = _agent_key(sid, bare)
     root = agent == sid
@@ -428,7 +428,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         "otel": lambda: otel,
         "sources": lambda: _agent_sources(conn, sid, otel, facts=otel_facts) if root else None,
         "totals": lambda: _detail_totals(total_rows, root),
-        "session_scope": lambda: _session_scope(db, sid),
+        "session_scope": lambda: _session_scope(db, sid, history),
     }
     out = {name: make() for name, make in makers.items() if name in need}
     out = {**out, **record} if "record" in need else out
@@ -599,15 +599,20 @@ def _detail_totals(rows: list[dict], root: bool) -> dict | None:
     return out | (files if root else dict.fromkeys(files))
 
 
-def _session_scope(db: Any, sid: str) -> dict:
+def _session_scope(db: Any, sid: str, history: HistoryScope | None = None) -> dict:
     """The session as the KQL tab names it: its id (on This node the stored id, else the pair ["node","session"]),
-    the node that serves the dashboard, and the Kusto link of its steps, as the session flow gives them."""
+    the node that recorded it, and the Kusto link of its steps, as the session flow gives them.
+
+    The cluster is the one *history* reads: in a node or All nodes scope the detail's *db* is a stand-in with no
+    reader, and the tab said "Kusto not configured" for a session read from Kusto."""
     from ..stores import reader_feature
     from .flow_filters import session_kql_url
 
-    settings = reader_feature(HistoryScope.local(db).reader, "connection_info")
-    return {"session_id": sid, "node_id": settings.node_id if settings else None,
-            "session_kql_url": session_kql_url(settings, sid, None, None)}
+    reader = history.reader if history is not None and history.reader is not None else HistoryScope.local(db).reader
+    settings = reader_feature(reader, "connection_info")
+    parts = identity_parts(sid)
+    node = parts[0] if parts else settings.node_id if settings else None
+    return {"session_id": sid, "node_id": node, "session_kql_url": session_kql_url(settings, sid, None, None)}
 
 
 def detail_counts(detail: dict) -> dict[str, int]:
