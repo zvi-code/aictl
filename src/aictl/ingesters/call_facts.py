@@ -23,7 +23,9 @@ import json
 import logging
 import os
 import re
+import subprocess
 import sys
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import replace
@@ -355,6 +357,8 @@ class FactBuffer:
         # True while a reader goes again over lines whose rows an earlier run stored: the
         # reader rebuilds its state from them and the rows are not stored a second time.
         self.replaying = False
+        # The HEAD reflogs of the worktrees shell calls committed in (``shell_commits``).
+        self.reflog = CommitReflog()
 
     def _in_window(self, ts: float) -> bool:
         return not self.replaying and (not self.cutoff or not ts or ts >= self.cutoff)
@@ -541,6 +545,16 @@ class FactBuffer:
             self.commits[(row["session_id"], row["sha"])] = row
             self._maybe_flush()
 
+    def add_shell_commits(self, command: Any, output: Any, *, session_id: str, cwd: str, start: float, end: float,
+                          keep_text: bool, call_id: str = "", agent_id: str = "", prompt_id: str = "") -> None:
+        """The commits of a successful shell call (``shell_commits``). No git process runs for a
+        line read again whose rows are already stored, nor for a call before the cutoff."""
+        reflog = self.reflog if self._in_window(end) else None
+        for row in shell_commits(command, output, session_id=session_id, cwd=cwd, start=start, end=end,
+                                 keep_text=keep_text, call_id=call_id, agent_id=agent_id, prompt_id=prompt_id,
+                                 reflog=reflog):
+            self.add_commit(row)
+
     def _take_marked(self) -> None:
         for (kind, *key), row in self._marked.items():
             # Not _in_window: a flush can start while a line read again is being handled.
@@ -642,19 +656,161 @@ class FactBuffer:
 # The line git commit prints for the commit it made: "[<branch> <sha>] <subject>", "(root-commit)"
 # after the branch for a first commit. Its branch may say "detached HEAD".
 _COMMIT_LINE = re.compile(r"^\[(?P<branch>[^\]\n]+?)(?: \(root-commit\))? (?P<sha>[0-9a-f]{7,40})\] (?P<subject>.*)$", re.M)
-_GIT_COMMIT = re.compile(r"(?:^|[\s;&|(])git(?:\s+-C\s+\S+|\s+-c\s+\S+)*\s+commit\b")
+# A shell word: quoted and unquoted parts, so ``-c user.name="A B"`` is one word.
+_WORD = r"(?:\"[^\"]*\"|'[^']*'|[^\s\"';&|()<>])+"
+# git at a command position (after settings and a launcher; by name or by path), not text that
+# names it (echo, grep, a message).
+_GIT_COMMIT = re.compile(
+    rf"(?:^|[;&|(){{}}\n]|\b(?:then|do|else)\b)[ \t]*(?:\w+={_WORD}[ \t]+)*(?:(?:env|command|time|nice|sudo)[ \t]+)*"
+    rf"(?:[\w./~-]*/)?git(?P<opts>(?:\s+-C\s+{_WORD}|\s+-c\s+{_WORD}|\s+--no-pager|\s+-P)*)\s+commit(?![\w-])"
+    rf"(?P<args>(?:[ \t]+{_WORD})*)")
+_CD = re.compile(rf"(?:^|[;&|(\n])\s*cd\s+(?P<dir>{_WORD})")
+_OPTION_C = re.compile(rf"-C\s+({_WORD})")
+_HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|\Z)", re.S)
+_QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
+# What git commit writes in the reflog of the HEAD it moved; other entries (merge, rebase, reset) are not commits it made.
+_REFLOG_COMMIT = re.compile(r"commit(?: \((?:amend|initial|merge)\))?: (?P<subject>.*)")
+_REFLOG_TIME = re.compile(r"@\{(\d+)\}$")
+# Reflog times are whole seconds; transcript times are when the call's lines were written.
+REFLOG_SLACK_S = 2.0
+_REFLOG_ENTRIES = 20000
+_REFLOG_TIMEOUT_S = 5.0
+_REFLOG_WORKTREES = 512
+
+
+def _unquote(word: str) -> str:
+    return _QUOTED.sub(lambda m: m[1] if m[1] is not None else m[2], word)
+
+
+def _directory(base: str, word: str) -> str:
+    """*word* as a folder resolved against *base*; empty when the shell would have to expand it."""
+    path = _unquote(word)
+    if not path or path == "-" or any(c in path for c in "$`*?"):
+        return ""
+    path = os.path.expanduser(path)
+    return os.path.normpath(path if os.path.isabs(path) else os.path.join(base, path)) if base or os.path.isabs(path) else ""
+
+
+def _subject_of(args: str, bodies: list[tuple[int, str]], at: int) -> str:
+    """The subject a ``git commit`` sets: its ``-m`` text, or the first line of the here-document it
+    reads (``-F -`` or ``-m "$(cat <<EOF``). Empty when the command does not say."""
+    words = re.findall(_WORD, args)
+    for i, word in enumerate(words):
+        value = None
+        if (word == "--message" or re.fullmatch(r"-[a-zA-Z]*m", word)) and i + 1 < len(words):  # -m, -am
+            value = words[i + 1]
+        elif word.startswith("--message="):
+            value = word[len("--message="):]
+        elif word.startswith("-m") and len(word) > 2 and not word.startswith("--"):
+            value = word[2:]
+        elif word in ("-F", "--file") and i + 1 < len(words) and words[i + 1] == "-":
+            value = "$("
+        if value is not None:
+            text = _unquote(value)
+            if "$(" in text or "`" in text:
+                return next((body for start, body in bodies if start > at), "")
+            return text.strip().split("\n", 1)[0].strip()
+    return ""
+
+
+def commit_targets(command: str, cwd: str) -> list[tuple[str, str]]:
+    """Each ``git commit`` of a shell command: (the folder it commits in, the subject it sets).
+    The folder is *cwd*, after a ``cd`` before it in the command and its ``git -C`` options; empty
+    when the command does not name it plainly. Text inside here-documents is not read as commands."""
+    # The command without its here-document bodies; each body's first line, at its place in that text.
+    bodies: list[tuple[int, str]] = []
+    parts: list[str] = []
+    pos = size = 0
+    for m in _HEREDOC.finditer(command):
+        parts.append(command[pos:m.start(3)])
+        size += len(parts[-1])
+        bodies.append((size, next((line.strip() for line in m[3].split("\n") if line.strip()), "")))
+        pos = m.end()
+    text = "".join(parts) + command[pos:]
+    targets = []
+    for m in _GIT_COMMIT.finditer(text):
+        base = cwd
+        for cd in _CD.finditer(text, 0, m.start() + 1):
+            base = _directory(base, cd["dir"])
+        for option in _OPTION_C.finditer(m["opts"]):
+            base = _directory(base, option[1])
+        targets.append((base, _subject_of(m["args"], bodies, m.start())))
+    return targets
+
+
+def _worktree_top(folder: str) -> str:
+    """The top folder of the worktree that holds *folder* (where its ``.git`` is), or empty. A home
+    folder is never one, as for ``project_root``. A folder that is gone (a removed worktree) has
+    none: the checkout that held it has a HEAD of its own."""
+    if not folder or not os.path.isabs(folder) or not os.path.isdir(folder):
+        return ""
+    home = Path.home()
+    path = Path(folder)
+    for candidate in [path, *list(path.parents)[:16]]:
+        if candidate == home or candidate in home.parents:
+            return ""
+        if os.path.lexists(candidate / ".git"):
+            return str(candidate)
+    return ""
+
+
+class CommitReflog:
+    """The commits in the HEAD reflog of each worktree shell calls committed in: one git process per
+    worktree, read again only for a call that ended after the last read (a commit is in the reflog
+    before its call's result is written). A linked worktree has a HEAD reflog of its own."""
+
+    def __init__(self) -> None:
+        self._read: dict[str, tuple[float, list[tuple[float, str, str, str, str]]]] = {}
+        self.reads = 0
+
+    def _entries(self, top: str) -> list[tuple[float, str, str, str, str]]:
+        from ..platforms import run_bounded
+
+        self.reads += 1
+        fmt = "%H%x1f%gd%x1f%gs%x1f%an%x1f%ae"
+        args = ["git", "-c", "log.showSignature=false", "-C", top, "log", "-g", "--date=unix",
+                f"--format={fmt}", f"--max-count={_REFLOG_ENTRIES}", "HEAD", "--"]
+        try:
+            done = run_bounded(args, timeout=_REFLOG_TIMEOUT_S, capture_output=True, check=False,  # noqa: S603
+                               env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
+        except (subprocess.TimeoutExpired, OSError):
+            log.debug("git reflog unreadable in %s", top, exc_info=True)
+            return []
+        if done.returncode != 0:
+            return []
+        entries = []
+        for line in done.stdout.decode("utf-8", "replace").splitlines():
+            parts = line.split("\x1f")
+            if len(parts) != 5:
+                continue
+            sha, selector, action, name, email = parts
+            when, made = _REFLOG_TIME.search(selector), _REFLOG_COMMIT.fullmatch(action)
+            if when and made:
+                entries.append((float(when[1]), sha, made["subject"], name, email))
+        return entries
+
+    def commits(self, top: str, start: float, end: float) -> list[tuple[float, str, str, str, str]]:
+        """The commits made in *top* from *start* to *end* (with REFLOG_SLACK_S around): (time, sha,
+        subject, author name, author email)."""
+        read = self._read.pop(top, None)
+        if read is None or read[0] < end + REFLOG_SLACK_S:
+            read = (time.time(), self._entries(top))
+        self._read[top] = read  # the most recently used last
+        while len(self._read) > _REFLOG_WORKTREES:
+            self._read.pop(next(iter(self._read)))
+        return [e for e in read[1] if start - REFLOG_SLACK_S <= e[0] <= end + REFLOG_SLACK_S]
 
 
 def commits_of(command: Any, output: Any, *, session_id: str, cwd: str, ts: float, keep_text: bool,
                call_id: str = "", agent_id: str = "", prompt_id: str = "") -> list[dict]:
     """The commits a successful shell call that ran ``git commit`` reports making: each
     ``[branch sha] subject`` line of its output, a session_commits row under the repository that
-    holds *cwd* (a worktree's repository). Nothing is read from git and nothing is inferred from
-    time: a commit made with ``-q`` or whose output was not kept is not found. The subject is text,
-    kept only while text is kept; the author is not in the output and stays empty."""
+    holds the folder it committed in (a worktree's repository). The subject is text, kept only
+    while text is kept; the author is not in the output and stays empty."""
     if not isinstance(command, str) or not isinstance(output, str) or not _GIT_COMMIT.search(command):
         return []
-    project = project_root(cwd)
+    projects = {project_root(folder) for folder, _ in commit_targets(command, cwd) if folder}
+    project = next(iter(projects)) if len(projects) == 1 else project_root(cwd)
     rows = []
     for m in _COMMIT_LINE.finditer(output):
         rows.append({"session_id": session_id, "sha": m["sha"], "author_name": "", "author_email": "", "ts": ts,
@@ -662,6 +818,45 @@ def commits_of(command: Any, output: Any, *, session_id: str, cwd: str, ts: floa
                      # The shell call that printed the commit: a key, not a time window.
                      "basis": "output", "source_event_id": call_id[:120], "agent_id": agent_id,
                      "prompt_id": prompt_id})
+    return rows
+
+
+def shell_commits(command: Any, output: Any, *, session_id: str, cwd: str, start: float, end: float, keep_text: bool,
+                  call_id: str = "", agent_id: str = "", prompt_id: str = "",
+                  reflog: CommitReflog | None = None) -> list[dict]:
+    """The commits a successful shell call that ran ``git commit`` made: those its output names
+    (basis ``output``, ``commits_of``), and those it made without printing them (``-q``, output piped
+    away or not kept): basis ``reflog``, a ``commit`` entry of the HEAD reflog of the worktree it
+    committed in, written while the call ran. Each worktree has its own HEAD reflog, so a commit of
+    another worktree is never taken. Another session can commit in the same folder at the same time:
+    a command that sets its subjects (``-m``, a here-document) takes only commits with those subjects,
+    and a call takes none when its window holds more commits than its command runs."""
+    rows = commits_of(command, output, session_id=session_id, cwd=cwd, ts=end, keep_text=keep_text,
+                      call_id=call_id, agent_id=agent_id, prompt_id=prompt_id)
+    if reflog is None or not isinstance(command, str) or not _GIT_COMMIT.search(command):
+        return rows
+    named = [row["sha"] for row in rows]
+    by_top: dict[str, list[str]] = {}
+    for folder, subject in commit_targets(command, cwd):
+        if top := _worktree_top(folder):
+            by_top.setdefault(top, []).append(subject)
+    for top, subjects in by_top.items():
+        found = reflog.commits(top, start or end, end)
+        project = project_root(top)
+        for row in rows:
+            if any(e[1].startswith(row["sha"]) for e in found):
+                row["project_path"] = project  # the worktree the printed commit was made in
+        made = [e for e in found if not any(e[1].startswith(sha) for sha in named)]
+        expected = len(subjects) - (len(found) - len(made))
+        if all(subjects):
+            made = [e for e in made if e[2] in subjects]
+        if len(made) > expected:
+            made = []
+        for when, sha, subject, name, email in made:
+            rows.append({"session_id": session_id, "sha": sha, "author_name": name[:200], "author_email": email[:200],
+                         "ts": when, "subject": _redact(subject[:300]) if keep_text else "", "project_path": project,
+                         "basis": "reflog", "source_event_id": call_id[:120], "agent_id": agent_id,
+                         "prompt_id": prompt_id})
     return rows
 
 
@@ -1677,10 +1872,10 @@ class ClaudeFacts:
             if row.tool_name == "Bash":
                 result = obj.get("toolUseResult")
                 stdout = result.get("stdout") if isinstance(result, dict) else text
-                for commit in commits_of(args.get("command"), stdout, session_id=row.session_id, cwd=cwd, ts=ts,
-                                         keep_text=self.keep_text, call_id=row.source_event_id,
-                                         agent_id=row.agent_id, prompt_id=row.prompt_id):
-                    self.buffer.add_commit(commit)
+                self.buffer.add_shell_commits(args.get("command"), stdout, session_id=row.session_id, cwd=cwd,
+                                              start=started, end=ts, keep_text=self.keep_text,
+                                              call_id=row.source_event_id, agent_id=row.agent_id,
+                                              prompt_id=row.prompt_id)
             if row.tool_name in _CLAUDE_WRITE_TOOLS:
                 self._file_edit(row, cwd, args, obj.get("toolUseResult"), ts)
             elif row.tool_name in _CLAUDE_READ_TOOLS and row.target_kind == FILE and row.target_id:
@@ -2674,9 +2869,9 @@ class CopilotFacts:
         command = self._commands.pop(call_id, None)
         if command is not None and not failed:
             output = result.get("content") if isinstance(result, dict) else result
-            for commit in commits_of(command, output, session_id=self.sid, cwd=self.cwd, ts=ts, keep_text=self.keep_text,
-                                     call_id=call_id, agent_id=row.agent_id, prompt_id=row.prompt_id):
-                self.buffer.add_commit(commit)
+            self.buffer.add_shell_commits(command, output, session_id=self.sid, cwd=self.cwd, start=row.ts, end=ts,
+                                          keep_text=self.keep_text, call_id=call_id, agent_id=row.agent_id,
+                                          prompt_id=row.prompt_id)
         viewed = self._views.pop(call_id, "")
         if viewed and not failed:
             # Writes are summed up by the tool itself in the store's ``session_files``.

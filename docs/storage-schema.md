@@ -730,7 +730,7 @@ Git commits made in a session's folder while the session ran.
 | `author_email` | string | Commit author email; "" for a commit read from a `git commit` output |
 | `ts` | datetime | Commit time, UTC; for a commit read from a `git commit` output, the time of the call's result |
 | `subject` | string | First line of the commit message; from a `git commit` output only while text is kept |
-| `basis` | string | How the commit was tied to the session: `output` (a shell call of the session printed it) or `window` (git log of the session's folder within its time window: by time, not a key) |
+| `basis` | string | How the commit was tied to the session: `output` (a shell call of the session printed it), `reflog` (a successful shell call of the session ran git commit and the HEAD reflog of the worktree it committed in has a commit entry written while the call ran, with the subject its command set when it set one; read at ingest on the node, while the worktree is on disk) or `window` (git log of the session's folder within its time window: by time, not a key) |
 | `source_event_id` | string | With `output`: the `tool_invocations.source_event_id` of the shell call that printed the commit |
 | `agent_id` | string | With `output`: the agent that ran that call ("" for the main agent) |
 | `prompt_id` | string | With `output`: the turn that call ran in; joins `session_turns.prompt_id` |

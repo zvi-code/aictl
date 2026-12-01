@@ -157,6 +157,9 @@ READER_VERSIONS: dict[str, int] = {
     # Version 3 of claude-transcript, vscode-debug-log and copilot-store-content, 4 of vscode-chat-session, 5 of
     # copilot-events: each prompt row stores text_bytes, the UTF-8 size of the whole prompt (its text is cut at
     # PROMPT_MAX_CHARS and not kept while text is off), so the prompt token estimates count long prompts whole.
+    # With the same versions, a successful shell call that ran git commit
+    # without printing the commit (-q, output piped away) gets its commits from the HEAD reflog of the
+    # worktree it committed in (session_commits basis "reflog"), while that worktree is on disk.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
