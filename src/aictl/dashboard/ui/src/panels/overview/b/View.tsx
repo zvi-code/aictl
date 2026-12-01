@@ -1,8 +1,9 @@
 import { createEffect, createMemo, createSignal, type ParentProps } from 'solid-js'
 import { createResourceCache } from '../../../data/resource'
-import { nodeCell } from '../../../data/nodeNames'
+import { nodeColumnShown, nodeNameCell } from '../../../data/nodeNames'
 import { at } from '../../data'
-import { keyedRows, nodeColumn, presentation, presentFields, scalar } from '../../kinds/model'
+import { keyedRows, presentFields, scalar } from '../../kinds/model'
+import { boardPresentation } from '../../kinds/present'
 import { States } from '../../kinds/States'
 import type { DetailState, FieldRef, PanelContext, Read, Row } from '../../types'
 import { Table } from '../../../ui/Table'
@@ -49,8 +50,25 @@ export function View(props: ParentProps<{ result: () => Read; empty?: string; re
   </States>
 }
 
-/** The catalog's presentation already writes each unit (`rate_bps` as "11.7 KB/s"); never add one here. */
-export const displayField = (ctx: PanelContext, field: FieldRef) => presentation(ctx, field)
+/** The catalog's presentation already writes each unit (`rate_bps` as "11.7 KB/s"); never add one here. Times read
+ *  in the board's one format and paths by their last parts (boardPresentation). */
+export const displayField = (ctx: PanelContext, field: FieldRef) => boardPresentation(ctx, field)
+
+/** The fields of a board table from its columns, by one rule for every board table: a Node column (by host name) only
+ *  when the rows come from two nodes or more, a path column by its last parts with the full path on hover, and each
+ *  cell's hover naming the column, its value and what it means. */
+export function boardFields(ctx: PanelContext, columns: readonly FieldRef[], rows: readonly Entry[],
+  extra: (column: FieldRef) => Partial<Field<Entry>> = () => ({})): Field<Entry>[] {
+  const node = nodeColumnShown(ctx.scope(), rows)
+  const shown = [...(node ? [{ path: 'node_id', label: 'Node' }] : []), ...columns.filter(column => column.path !== 'node_id' || node)]
+  return presentFields(shown.map<Field<Entry>>(column => {
+    const { label, format, describe, path } = displayField(ctx, column)
+    const full = path ? ({ row }: Entry) => text(at(row, column.path)) : undefined
+    return { id: column.path, label, read: ({ row }: Entry) => scalar(at(row, column.path)), format, describe: describe ?? '',
+      hint: column.hint ? ({ row }: Entry) => text(at(row, column.hint!)) : full,
+      ...column.path === 'node_id' ? nodeNameCell<Entry>(({ row }) => at(row, column.path)) : {}, ...extra(column) }
+  }), rows).map(field => columns.some(column => column.path === field.id && column.format === 'path') ? { ...field, clip: undefined } : field)
+}
 
 export function useCached<T>(cache: ReturnType<typeof createResourceCache<string, T>>, path: () => string | undefined, revision: () => number) {
   const [handle, setHandle] = createSignal<{ path: string; resource: ReturnType<typeof cache.acquire> }>()
@@ -76,15 +94,9 @@ export function DataTable(props: {
   ctx: PanelContext; label: string; columns: readonly FieldRef[]; rows: readonly Entry[]
   action?: Action; fields?: readonly Field<Entry>[]
 }) {
-  const node = createMemo(() => nodeColumn(props.ctx.scope(), props.rows))
-  const fields = createMemo(() => presentFields([
-    ...(node() ? [{ path: 'node_id', label: 'Node' }] : []),
-    ...props.columns,
-  ].map<Field<Entry>>(column => {
-    const { label, format } = displayField(props.ctx, column)
-    return { id: column.path, label, read: ({ row }: Entry) => scalar(at(row, column.path)), format,
-      ...column.path === 'node_id' ? nodeCell<Entry>(({ row }) => at(row, column.path)) : {} }
-  }).concat(props.fields ?? []), props.rows))
+  // Fields the caller names itself (one column per tool) keep their names: the rule that drops a first word three
+  // headers share would turn "Copilot CLI", "Copilot Desktop" into "CLI", "Desktop".
+  const fields = createMemo(() => [...boardFields(props.ctx, props.columns, props.rows), ...props.fields ?? []])
   // Hidden columns from the earlier per-panel menu carry over once.
   return <Table label={props.label} fields={fields()} rows={props.rows} rowId={entry => entry.id} action={props.action}
     legacyKeys={{ hidden: `aictl-panel-columns-${props.label}` }} />

@@ -6,15 +6,22 @@ type Board = <K extends keyof BoardFields>(field: K) => BoardFields[K] | undefin
 const sum = (values: readonly (number | null | undefined)[]) => values.reduce<number>((total, value) => total + (value ?? 0), 0)
 const plural = (count: number, one: string, many = `${one}s`) => `${fmtN(count)} ${count === 1 ? one : many}`
 
+/** What the rail says while a figure of the line is still being read. */
+export const READING = 'Reading…'
+
 // One line of current values under each Overview section in the rail. An empty
 // string hides the line while the selected board has not delivered the field.
+// Outside "This node" the KPIs arrive section by section: a figure not there yet
+// (undefined, unlike null, which the source reports as missing) reads as being read, never as n/a.
 export function sectionSummary(id: string, board: Board): string {
   const kpis = board('kpis')
+  const arrived = (...keys: (keyof NonNullable<typeof kpis>)[]) => kpis != null && keys.every(key => kpis[key] !== undefined)
   switch (id) {
-    case 'top': return kpis ? `${fmtN(kpis.messages)} messages · ${fmtN(kpis.tokens)} tokens` : ''
-    case 'usage': return kpis ? `${fmtUsd(kpis.cost_usd)} · ${fmtShare(kpis.cached_share)} cached` : ''
+    case 'top': return !kpis ? '' : !arrived('messages', 'tokens') ? READING : `${fmtN(kpis.messages)} messages · ${fmtN(kpis.tokens)} tokens`
+    case 'usage': return !kpis ? '' : !arrived('cost_usd', 'cached_share') ? READING : `${fmtUsd(kpis.cost_usd)} · ${fmtShare(kpis.cached_share)} cached`
     case 'agents': {
       if (!kpis) return ''
+      if (!arrived('running')) return READING
       const attention = board('attention')?.length ?? 0
       const parts = [kpis.running != null && `${fmtN(kpis.running)} running`, kpis.idle != null && `${fmtN(kpis.idle)} idle`,
         attention > 0 && `${fmtN(attention)} need attention`]
@@ -32,7 +39,7 @@ export function sectionSummary(id: string, board: Board): string {
       const memory = files.filter(file => file.category === 'memory').length
       return `${plural(memory, 'memory file')} · ${plural(files.length - memory, 'instruction file')}`
     }
-    case 'tools': return kpis ? `${fmtN(kpis.tool_calls)} calls · ${fmtRate(kpis.fail_rate)} failed` : ''
+    case 'tools': return !kpis ? '' : !arrived('tool_calls', 'fail_rate') ? READING : `${fmtN(kpis.tool_calls)} calls · ${fmtRate(kpis.fail_rate)} failed`
     case 'changes': {
       const changes = board('changes'), tests = board('tests')
       if (!changes) return ''

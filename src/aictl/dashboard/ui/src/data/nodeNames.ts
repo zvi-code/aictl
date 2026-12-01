@@ -47,3 +47,28 @@ export function nodeCell<T>(id: (row: T) => unknown) {
     hint: (row: T) => { const value = text(row); return value && nodeTitle(value) },
   }
 }
+
+/** A node by its host name, as a board table shows it: never by its number. */
+export const nodeName = (id: string | null | undefined) => id ? id.trim() : ''
+
+/** A board table's node column: the host name as the value (it sorts by name) and the number with the name on hover. */
+export function nodeNameCell<T>(id: (row: T) => unknown) {
+  const text = (row: T) => { const value = id(row); return typeof value === 'string' && value ? value : undefined }
+  return {
+    read: (row: T) => { const value = text(row); return value && nodeName(value) },
+    hint: (row: T) => { const value = text(row); return value && `Node ${nodeTitle(value)}` },
+  }
+}
+
+/** Whether a board table needs a Node column: outside "This node", only when its rows come from two nodes or
+    more. When one node reports, every row would read the same name, and the scope already says which. */
+export function nodeColumnShown(scope: 'local' | 'node' | 'fleet', rows: readonly { row: Readonly<Record<string, unknown>> }[]) {
+  if (scope === 'local') return false
+  const ids = new Set<string>()
+  for (const { row } of rows) {
+    const id = row.node_id
+    if (typeof id === 'string' && id) ids.add(id.trim().toLowerCase())
+    if (ids.size > 1) return true
+  }
+  return false
+}

@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, lazy, Show, untrack } from 'solid-js'
 import type { BoardRange, BoardSeries } from '../../data/contract.gen'
-import { fmtN } from '../../design/format'
+import { fmtDur, fmtN, fmtNum, stamp } from '../../design/format'
 import { Chart } from '../../ui/Chart'
 import { Meter } from '../../ui/Meter'
 import { PanelState } from '../../ui/PanelState'
@@ -15,7 +15,8 @@ import styles from './AgentActivity.module.css'
 
 type Bucket = ReturnType<typeof messageBuckets>[number]
 const BucketTable = lazy(() => import('../../ui/Table').then(m => ({ default: m.Table<Bucket> })))
-const date = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+// The board's one time format: "Nov 4 14:20".
+const date = (ts: number) => stamp(ts, true)
 const modelLimit = 4
 
 function Messages(props: { range?: BoardRange; messages?: BoardSeries['messages']; panel: PanelProps }) {
@@ -26,9 +27,9 @@ function Messages(props: { range?: BoardRange; messages?: BoardSeries['messages'
   const partial = () => props.range?.bucket_starts?.[props.range.partial_bucket ?? -1]
   const description = () => {
     const s = props.range?.bucket_s
-    const duration = s && s > 0 ? s >= 3600 && s % 900 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s` : 'Time'
+    const duration = s && s > 0 ? fmtDur(s) : 'Time'
     if (partial() == null) return `${duration} buckets`
-    return `${duration} buckets · ${partial() === props.range?.bucket_starts.at(-1) ? 'Final bucket partial' : `Partial bucket at ${date.format(partial()! * 1000)}`}`
+    return `${duration} buckets · ${partial() === props.range?.bucket_starts.at(-1) ? 'Final bucket partial' : `Partial bucket at ${date(partial()!)}`}`
   }
   const available = () => points().some(p => p.values.some(v => v !== null))
   return <section class={styles.trend} aria-label="Message activity">
@@ -45,7 +46,7 @@ function Messages(props: { range?: BoardRange; messages?: BoardSeries['messages'
       <Show when={!values()} fallback={
         <BucketTable label="Message counts by bucket" pageSize={6} rows={points()} rowId={row => String(row.x)}
           fields={[{ id: 'bucket', label: 'Bucket start', read: row => row.x,
-            format: value => `${date.format(Number(value) * 1000)}${value === partial() ? ' (partial)' : ''}` },
+            format: value => `${date(Number(value))}${value === partial() ? ' (partial)' : ''}` },
             ...fields().map(({ id, label, format }, i) => ({ id, label, format,
               numeric: true, read: (row: Bucket) => row.values[i] }))]} />
       }>
@@ -74,7 +75,7 @@ export default function AgentActivity(props: PanelProps) {
   const window = () => range().value as BoardRange | undefined
   const period = () => {
     const v = window()
-    if (v && Number.isFinite(v.since) && Number.isFinite(v.until) && v.until >= v.since) return date.formatRange(v.since * 1000, v.until * 1000)
+    if (v && Number.isFinite(v.since) && Number.isFinite(v.until) && v.until >= v.since) return `${date(v.since)} – ${date(v.until)}`
   }
   const calls = () => metric(kpis(), 'tool_calls')
   const rate = () => metric(kpis(), 'fail_rate')
@@ -84,8 +85,8 @@ export default function AgentActivity(props: PanelProps) {
   }>
     <div class={styles.activity}>
       <div class={styles.context}>
-        <span><strong>{metric(population(), 'shown_agents')?.toLocaleString() ?? 'N/A'}</strong> agents
-          {' · '}<strong>{metric(population(), 'shown_sessions')?.toLocaleString() ?? 'N/A'}</strong> sessions with activity in the selected time</span>
+        <span><strong>{fmtNum(metric(population(), 'shown_agents'))}</strong> agents
+          {' · '}<strong>{fmtNum(metric(population(), 'shown_sessions'))}</strong> sessions with activity in the selected time</span>
           <span>
           <Show when={period()}>{label => <span class={styles.period}>{label()}</span>}</Show></span>
         <Show when={history().state === 'stale'}>

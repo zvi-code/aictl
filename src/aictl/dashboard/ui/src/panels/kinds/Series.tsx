@@ -5,7 +5,7 @@ import { laneDomain, Lanes } from '../../ui/Lanes'
 import { stepOf } from '../../ui/chartData'
 import { PanelState } from '../../ui/PanelState'
 import { seriesToken, type SeriesColour } from '../../ui/seriesColours'
-import { fmtN, fmtPct } from '../../design/format'
+import { dayLabel, fmtN, fmtPct, hourLabel, stamp } from '../../design/format'
 import { at } from '../data'
 import type { Breakdown, ChartOptions, FieldRef, PanelProps, Read } from '../types'
 import { presentation } from './model'
@@ -87,7 +87,8 @@ export function SeriesView(props: {
       (data().some(column => !Array.isArray(column))
         ? { state: 'stale', message: 'Some series are not available from this source' } : { state: 'ready' })
   }
-  const formatX = (value: number) => props.time ? new Date(value * 1000).toLocaleString() : String(value)
+  // The board's one time format: "14:20" today, "Nov 4 14:20" before.
+  const formatX = (value: number) => props.time ? stamp(value) : String(value)
   const label = () => props.label ?? def.title
   const active = () => index() == null ? null : Math.min(index()!, Math.max(rows().length - 1, 0))
   const bucketSeconds = () => ctx.board('range', true)?.bucket_s ?? 0
@@ -180,8 +181,7 @@ export function SeriesView(props: {
     label: field.label, colour: colour(i), reading: reading().items[i], values: points().map(point => point.values[i] ?? null),
   }]))
   const domain = createMemo(() => laneDomain(lanes(), ratio() || unit() === '%' ? 100 : undefined))
-  const tick = (x: number, day: boolean) => new Date(x * 1000).toLocaleString(undefined, day || step() >= 86400
-    ? { month: 'numeric', day: 'numeric' } : { hour: 'numeric' })
+  const tick = (x: number, day: boolean) => day || step() >= 86400 ? dayLabel(x) : hourLabel(x)
   const axisValue = (value: number) => unit() === '%' ? `${Number(value.toPrecision(3))}%` : display()[0]?.format(value) ?? String(value)
   const lanePlot = () => <Lanes label={label()} description={props.description} lanes={lanes()} xs={rows().map(row => row.x)}
     domain={domain()} domainText={`One scale: ${axisValue(domain()[0])} at the foot of a row, ${axisValue(domain()[1])} at its top. A gap: too little input in that bucket.`}

@@ -1,7 +1,9 @@
 import { createMemo, For, Show, untrack } from 'solid-js'
 import { Stat } from '../../ui/Stat'
-import type { BoardKpis } from '../../data/contract.gen'
-import { fmtMs, sparkPath } from '../../design/format'
+import { Spark, sparkPoints } from '../../ui/Spark'
+import { errorParts } from '../../ui/errorParts'
+import type { BoardKpis, BoardRange } from '../../data/contract.gen'
+import { fmtMs } from '../../design/format'
 import type { PanelProps } from '../types'
 import { presentation, scalar } from '../kinds/model'
 import { States } from '../kinds/States'
@@ -24,11 +26,23 @@ const metrics = [
   ['loops', 'Loops', 'tools', 'loops'],
 ] as const
 
-function Spark(props: { values: readonly (number | null)[] }) {
-  const path = createMemo(() => sparkPath(props.values, 60, 18))
-  return <svg class={styles.spark} viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">
-    <path d={path() ?? undefined} stroke="currentColor" fill="none" vector-effect="non-scaling-stroke" />
-  </svg>
+/** What each tile counts, where the datapoint catalog has no words for it. */
+const COUNTS: Record<string, string> = {
+  running: 'Sessions and subagents with a running status in the selected range.',
+  cached_share: 'Cache reads as a share of all input tokens (input, cache read and cache write).',
+  cost_usd: 'List price of the recorded tokens, or what Copilot billed where it records credits.',
+  failures: 'Tool calls that ended in an error.',
+  p95_ms: 'The reply time that 95 of 100 model replies stay under.',
+  loops: 'Agents that repeated the same call without progress.',
+}
+
+/** A tile's hover: its value, what it is (the datapoint catalog, else the board's own words) and how the range began
+ *  and ended on its trend, the twelfth of the range at each end. */
+export function tileTitle(label: string, value: string | null | undefined, description: string | undefined,
+  points: readonly string[]) {
+  return [`${label}: ${value ?? 'Not available from this source'}`, description,
+    points.length > 1 ? `First twelfth of the range ${points[0]}` : '', points.length > 1 ? `Last twelfth ${points.at(-1)}` : '',
+  ].filter(Boolean).join('\n')
 }
 
 export default function Kpis(props: PanelProps) {
@@ -36,6 +50,7 @@ export default function Kpis(props: PanelProps) {
   const history = createMemo(() => ctx.read({ field: 'kpis' }))
   const data = () => history().value as BoardKpis | undefined
   const report = monitoredReport(ctx)
+  const range = () => ctx.board('range') as BoardRange | undefined
   const runtime = createMemo(() => {
     if (ctx.scope() !== 'local') return
     const index = ctx.client.store.topic('runtime.agent')
@@ -57,7 +72,7 @@ export default function Kpis(props: PanelProps) {
       <Stat label="Sessions live now" value={monitored()?.count} detail="Independent of the selected history range." />
     </Show>
     <States result={history} retry={ctx.refresh} reserveStaleSpace>
-      <div class={`${styles.stats} ${styles.kpiStats}`}>
+      <div class={styles.kpiFrame}><div class={`${styles.stats} ${styles.kpiStats}`}>
         <Stat label="Sessions live now" value={monitored()?.count}
           detail={ctx.scope() === 'local' ? [ctx.paused() ? 'Last received runtime data' : 'Live runtime, independent of filters',
             runtime()?.unlinked ? unlinkedText(runtime()!.unlinked) : ''].filter(Boolean).join(' · ') :
@@ -68,7 +83,7 @@ export default function Kpis(props: PanelProps) {
         const tile = createMemo(() => ctx.read({ field: 'kpis', path: key }))
         const missing = () => tile().state === 'loading' ? 'Reading…' : tile().state === 'error' ? 'Could not be read' : undefined
         const detail = () => {
-          if (tile().state === 'error') return <span title={tile().message}>{tile().message}{' '}
+          if (tile().state === 'error') return <span title={tile().message}>{errorParts(tile().message ?? '').summary}{' '}
             <button type="button" class={styles.tileRetry} onClick={event => { event.preventDefault(); event.stopPropagation(); ctx.refresh() }}>Retry</button>
           </span>
           if (key === 'cost_usd' && copilotBilledText(ctx.board('credits'))) return copilotBilledText(ctx.board('credits'))
@@ -82,14 +97,20 @@ export default function Kpis(props: PanelProps) {
           }
           return null
         }
-        return <a href={`#sec-${section}`} onClick={event => { event.preventDefault(); ctx.jump(section) }}>
-          <Stat label={key === 'cost_usd' ? costTitle(ctx.board('credits')) : label} value={format(key, (key === 'running' ? runtime()?.running : undefined) ??
-            (key === 'cost_usd' ? billedCost(ctx.board('credits')) : undefined) ?? data()?.[key])} missing={missing()}
+        const title = () => key === 'cost_usd' ? costTitle(ctx.board('credits')) : label
+        const value = () => format(key, (key === 'running' ? runtime()?.running : undefined) ??
+          (key === 'cost_usd' ? billedCost(ctx.board('credits')) : undefined) ?? data()?.[key])
+        const trend = () => data()?.spark?.[spark] ?? []
+        const points = createMemo(() => sparkPoints(trend(), range(), item => format(key, item) ?? ''))
+        const describe = () => ctx.metadata(`board.kpi.${key}`)?.description ?? COUNTS[key]
+        return <a href={`#sec-${section}`} onClick={event => { event.preventDefault(); ctx.jump(section) }}
+          title={tileTitle(title(), value(), describe(), points())}>
+          <Stat label={title()} value={value()} missing={missing()}
             detail={<div class={styles.kpiDetail}>
-              <span>{detail()}</span><Spark values={data()?.spark?.[spark] ?? []} />
+              <span>{detail()}</span><Spark class={styles.spark} values={trend()} points={points()} />
             </div>} />
         </a>
-      }}</For></div>
+      }}</For></div></div>
     </States>
   </>
 }

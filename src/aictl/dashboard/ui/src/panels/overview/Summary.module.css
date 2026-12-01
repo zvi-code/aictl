@@ -1,10 +1,9 @@
+/* Tiles wrap to another row before a label must break inside a word ("Confirmatio n"). */
 .stats {
   display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-  align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--space-8) * 4)), 1fr));
+  align-items: stretch;
   gap: var(--space-2);
-  block-size: calc(var(--space-8) * 3);
   font-size: var(--text-sm);
 }
 .stats > dl {
@@ -17,8 +16,8 @@
   border-radius: var(--radius-md);
   align-content: start;
 }
-.stats dt { min-block-size: 2lh; overflow-wrap: anywhere; }
-.stats dd { font-size: var(--text-lg); overflow-wrap: anywhere; }
+.stats dt { min-block-size: 2lh; overflow-wrap: break-word; hyphens: manual; }
+.stats dd { font-size: var(--text-lg); overflow-wrap: break-word; }
 .comparisons {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--panel-sm)), 1fr));

@@ -199,6 +199,19 @@ export function modelCoverage(agents: readonly { id: string; models?: readonly s
   return { listed, inRows, none, several, text: parts.join(' · ') }
 }
 
+/** The agents table a kind of agent is listed in: the Agents section's table of sessions and their subagents. */
+export function openAgentList(ctx: Pick<PanelProps['ctx'], 'jump'>) {
+  ctx.jump('agents')
+  requestAnimationFrame(() => {
+    const table = document.getElementById('p-agentsT')
+    table?.scrollIntoView({ block: 'start' })
+    table?.focus({ preventScroll: true })
+  })
+}
+
 export const roleRows = ({ ctx, def }: PanelProps) => ({
   result: () => ctx.read(def.sources[0]), flowColumns: ['kind', 'runs', 'tokens'],
+  // A kind's name opens the table that lists the agents of each kind, main agents with their subagents under them.
+  action: (entry: KeyedRow) => typeof entry.row.kind === 'string' && entry.row.kind
+    ? { label: `List the agents of kind ${entry.row.kind}`, run: () => openAgentList(ctx) } : undefined,
 })

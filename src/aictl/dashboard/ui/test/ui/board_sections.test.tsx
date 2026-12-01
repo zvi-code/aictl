@@ -110,7 +110,9 @@ describe('BOARD-SECTIONS-02 · a tile shows its figure when its own section answ
       await vi.waitFor(() => expect(host.textContent).toContain('Could not be read'))
       const tile = (label: string) => [...host.querySelectorAll('dl')].find(dl => dl.querySelector('dt')?.textContent === label)!
       expect(tile('Agents running').textContent).toContain('Reading…')
-      expect(tile('Tool calls').textContent).toContain(reason)
+      // The store's text is said in words; the full text stays on the tile's hover.
+      expect(tile('Tool calls').textContent).toContain('The history store did not answer in time.')
+      expect(tile('Tool calls').querySelector(`[title="${reason}"]`)).not.toBeNull()
       expect(board.ctx.read({ field: 'kpis', path: 'tool_calls' })).toEqual({ state: 'error', message: reason })
       expect(board.ctx.read({ field: 'kpis', path: 'p95_ms' })).toMatchObject({ state: 'ready', value: 2400 })
       // The retry reads the failed section again; the others are answered by the server's selection.

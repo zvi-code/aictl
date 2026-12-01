@@ -5,12 +5,16 @@
 }
 .stats a { color: var(--color-accent); text-decoration: none; }
 .stats a:focus-visible { outline: var(--focus-size) solid var(--color-focus); }
+/* The ten tiles sit in one row, two rows of five or five rows of two: never one tile alone on a row. */
+.kpiFrame { container-type: inline-size; }
 .kpiStats {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--space-8) * 4)), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
   font-size: var(--text-sm);
   line-height: var(--leading-tight);
 }
+@container (min-width: 36rem) { .kpiStats { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@container (min-width: 80rem) { .kpiStats { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
 .kpiStats > * { min-inline-size: 0; padding-inline-start: var(--space-4); border-inline-start: var(--border-size) solid var(--color-border); }
 .kpiStats > :first-child { border-inline-start-color: transparent; padding-inline-start: 0; }
 .kpiStats dl { gap: 0; }

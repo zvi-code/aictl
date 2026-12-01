@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show, untrack, type Access
 import type { JSX } from '@solidjs/web'
 import { defaultRangeExtractor, elementScroll, observeElementOffset, observeElementRect, Virtualizer } from '@tanstack/virtual-core'
 import type { SortingState } from '@tanstack/table-core'
-import { actionName, createTableModel, formatValue, isMissing, makeColumns, updateTableModel, type Field, type RowIdentity } from './tableModel'
+import { actionName, cellTitle, createTableModel, formatValue, isMissing, makeColumns, updateTableModel, type Field, type RowIdentity } from './tableModel'
 import { NA } from '../design/format'
 import { createColumnLayout, tableKey, type LegacyKeys } from './columnState'
 import { columnStyles, createColumnControls } from './ColumnControls'
@@ -33,6 +33,10 @@ export type TableProps<T> = {
 }
 
 type Column<T> = { id: string; label: string; pin?: 'start' | 'end'; field?: Field<T> }
+
+/** The narrowest a fixed-layout table gets: every column keeps room for a number of nine digits and its header
+ *  words, and the region scrolls sideways beyond that, instead of cutting values to "8,282,…". */
+export const columnFloor = (columns: number) => `calc(${Math.max(1, columns)} * var(--table-column-min))`
 
 function useColumns<T extends object>(props: TableProps<T>) {
   const columns = createMemo((): Column<T>[] => [
@@ -137,10 +141,12 @@ function Cells<T extends object>(props: SortedTableProps<T> & { row: T }) {
       </>}</Show>
       const text = <Show when={field().render && !missing()} fallback={plain}>{field().render!(props.row)}</Show>
       // A cut text shows in full on hover.
+      // A drawn cell (a trend) keeps its value in words for assistive technology.
+      const drawn = () => field().render && !missing() ? <>{field().render!(props.row)}<span class={styles.visuallyHidden}>{display()}</span></> : text
       return <td class={styles.cell} data-col={field().id} data-numeric={props.pageSize && (typeof value() === 'number' || field().numeric) ? '' : undefined}
-        title={field().hint?.(props.row) ?? display()}>
+        title={cellTitle(field(), props.row, display())}>
         <Show when={index() === 0 && props.primaryCell && props.fields[0]?.id === field().id} fallback={
-          <Show when={field().action?.label(props.row)} fallback={text}>{label =>
+          <Show when={field().action?.label(props.row)} fallback={drawn()}>{label =>
             <button type="button" class={styles.action} aria-label={actionName(display(), label())}
               onClick={() => field().action?.run(props.row)}>{text}</button>}
           </Show>}>
@@ -275,7 +281,7 @@ function VirtualTable<T extends object>(props: SortedTableProps<T>): JSX.Element
       <div ref={setScroll} class={styles.viewport} role="region" aria-label={`${props.label} scroll area`} tabindex={0}>
         <span class={styles.ruler} data-row-ruler aria-hidden="true" />
         <table ref={element => controls().setTable(element)} class={styles.table} aria-label={props.label} aria-rowcount={rows().length + 1}
-          data-sized={controls().sized() ? '' : undefined} style={controls().tableStyle(props.minWidth)}>
+          data-sized={controls().sized() ? '' : undefined} style={controls().tableStyle(props.minWidth ?? columnFloor(colSpan()))}>
           <props.columns.controls.ColGroup />
           <Header {...props} changeSort={field => {
             props.changeSort(field)

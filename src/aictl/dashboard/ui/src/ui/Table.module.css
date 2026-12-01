@@ -40,6 +40,16 @@
   vertical-align: middle;
 }
 .table th { color: var(--color-muted); font-size: var(--text-sm); font-weight: var(--weight-medium); }
+/* A header wraps at word boundaries instead of ending in "Promp…"; the row grows to its tallest header. */
+.table th {
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+  line-height: var(--leading-tight);
+  vertical-align: bottom;
+  padding-block: var(--space-1);
+}
+.table th .sort { white-space: normal; text-overflow: clip; }
 .table th:first-child:not(:nth-last-child(-n+3)) { inline-size: 24%; }
 .table th .sort { color: inherit; font: inherit; }
 .table th .sort:hover { color: var(--color-text); }

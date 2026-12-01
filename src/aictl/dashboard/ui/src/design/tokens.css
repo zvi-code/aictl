@@ -35,6 +35,8 @@
   --control-size-sm: 1.625rem;
   --icon-size-sm: .875rem;
   --row-size: calc(var(--control-size) - var(--space-2));
+  /* The narrowest column of a fixed-layout table: a nine-digit number with its separators, or two header words. */
+  --table-column-min: 7rem;
   --panel-sm: 10rem;
   --panel-md: 16rem;
   --panel-lg: 24rem;

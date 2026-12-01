@@ -11,7 +11,8 @@ export type BoardSource = { field: keyof BoardFields; path?: string; wholeRange?
 export type Source = BoardSource | { topic: keyof LiveTopicData; entity?: string; path?: string } |
   { route: '/api/board/context' | '/api/board/sessions' | '/api/board/nodes' | '/api/board/mcp' | '/api/board/convergence'; path?: string }
 /** `hint` names a row field whose text is the cell's tooltip, such as why a status holds. */
-export type FieldRef = { path: string; label?: string; datapoint?: string; format?: 'timestamp'; scale?: number; hint?: string }
+/** `format: 'path'` shows a file path by its last parts, with the full path on hover. */
+export type FieldRef = { path: string; label?: string; datapoint?: string; format?: 'timestamp' | 'path'; scale?: number; hint?: string }
 export type Row = Readonly<Record<string, unknown>>
 export type Read = {
   state: 'loading' | 'empty' | 'error' | 'unavailable' | 'stale' | 'ready'
@@ -101,7 +102,8 @@ export interface PanelContext {
    * read in sections: only a section some panel on screen needs is asked for. */
   need(sources: readonly Source[]): void
   detail<T>(path: Accessor<string | undefined>, format?: 'text', options?: DetailOptions): DetailResource<T>
-  metadata(key: string): { label?: string; unit?: string; format?: string } | undefined
+  /** A datapoint of the catalog: its label, unit and format, and `description`, what it is and counts. */
+  metadata(key: string): { label?: string; unit?: string; format?: string; description?: string } | undefined
   navigate(patch: UrlPatch): void
   jump(section: string): void
   select(window: TimeWindow | null): void

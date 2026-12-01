@@ -39,7 +39,11 @@ export function MetricItems(props: MetricProps & {
   return <For each={props.columns}>{column => {
     const field = createMemo(() => (props.describe ?? presentation)(props.ctx, column))
     const value = () => (props.numericOnly ? measured : scalar)(at(props.value, column.path))
-    return <Stat label={field().label} value={value() == null ? undefined : field().format(value()!)} />
+    const shown = () => value() == null ? undefined : field().format(value()!)
+    // The tile's hover: its value and, where the catalog has the datapoint, what it counts.
+    const title = () => [`${field().label}: ${shown() ?? 'Not available from this source'}`,
+      props.ctx.metadata(column.datapoint ?? column.path)?.description].filter(Boolean).join('\n')
+    return <Stat label={field().label} value={shown()} title={title()} />
   }}</For>
 }
 

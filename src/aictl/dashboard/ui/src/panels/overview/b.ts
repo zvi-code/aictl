@@ -4,6 +4,8 @@ import { loadRows } from '../kinds/adapters'
 export const metric = (path: string, datapoint: string, label?: string): FieldRef => ({ path, datapoint, label })
 export const field = (path: string, label: string): FieldRef => ({ path, label })
 export const stamp = (path: string, label: string): FieldRef => ({ path, label, format: 'timestamp' })
+/** A file path column: the last folders and the file name, the full path on hover. */
+export const filePath = (path: string, label: string): FieldRef => ({ path, label, format: 'path' })
 const count = (path: string, label: string) => metric(path, 'board.kpi.tool_calls', label)
 const token = (path: string, label: string) => metric(path, 'board.kpi.tokens', label)
 const duration = (path: string, label: string, key = 'board.latency.tool'): FieldRef =>
@@ -47,7 +49,7 @@ export const overviewB: readonly PanelDef[] = [
       field('cost_quality', 'Cost basis'), field('token_quality', 'Token quality')],
     load: () => import('./b/Context').then(m => ({ default: m.Lifetime })) },
   // A tool table needs drawer actions, trends and a separate unnamed-call count.
-  { ...base, id: 'toolCalls', title: 'Tool calls', kind: 'custom', sources: [{ field: 'tools' }, { field: 'kpis', path: 'tool_calls' }],
+  { ...base, id: 'toolCalls', title: 'Tool calls', kind: 'custom', sources: [{ field: 'tools' }, { field: 'kpis', path: 'tool_calls' }, { field: 'range' }],
     columns: [field('name', 'Tool'), field('mcp_server', 'MCP server'), count('calls', 'Calls'),
       metric('failed', 'board.kpi.failures', 'Failed'), metric('fail_rate', 'board.kpi.fail_rate', 'Failure rate'),
       duration('p50_ms', 'p50'), duration('p95_ms', 'p95'), duration('max_ms', 'Max'),
@@ -95,7 +97,7 @@ export const overviewB: readonly PanelDef[] = [
     empty: 'No loops in this time.', load: () => loadRows(import('./RowSummaries').then(m => m.loopOptions)) },
   // Changes pair the reported totals with a capped file table and source links.
   { ...base, id: 'changesT', title: 'Changes', kind: 'custom', sources: [{ field: 'changes' }],
-    columns: [field('path', 'File'), field('project', 'Project'), metric('lines_added', 'board.project.lines', 'Added'),
+    columns: [filePath('path', 'File'), field('project', 'Project'), metric('lines_added', 'board.project.lines', 'Added'),
       metric('lines_removed', 'board.project.lines', 'Removed'), count('edits', 'Edits'), field('sessions', 'Sessions'), stamp('last_ts', 'Last')],
     empty: 'No file changes in this time.', load: () => import('./b/History').then(m => ({ default: m.Changes })) },
   // Testing needs a chart, a command table and the pipe status caveat.
@@ -107,7 +109,7 @@ export const overviewB: readonly PanelDef[] = [
   // The file table needs file drawer actions and a join to resolve editor names.
   { ...base, id: 'memfiles', title: 'Memory and instruction files', kind: 'custom',
     sources: [{ field: 'memory_files' }, { field: 'agents' }],
-    columns: [field('path', 'File'), field('project', 'Project'), field('declared_for', 'Declared for'),
+    columns: [filePath('path', 'File'), field('project', 'Project'), field('declared_for', 'Declared for'),
       field('loaded_text', 'Loaded by'), field('scope', 'Where'), token('tokens', 'Tokens each call'),
       metric('lines_added', 'board.project.lines', 'Added'), metric('lines_removed', 'board.project.lines', 'Removed'),
       field('editor', 'Changed by'), stamp('changed_ts', 'Changed by a session'), stamp('modified_ts', 'File modified'),

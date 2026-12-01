@@ -1,20 +1,20 @@
 import { createMemo, Show, untrack } from 'solid-js'
-import type { BoardConfirms, BoardErrors, BoardTools } from '../../../data/contract.gen'
+import type { JSX } from '@solidjs/web'
+import type { BoardConfirms, BoardErrors, BoardRange, BoardTools } from '../../../data/contract.gen'
 import { Table } from '../../../ui/Table'
-import type { Field } from '../../../ui/tableModel'
+import { Spark, sparkPoints } from '../../../ui/Spark'
 import { at } from '../../data'
-import { nodeColumn, presentFields, scalar } from '../../kinds/model'
 import Series from '../../kinds/Series'
 import type { FieldRef, PanelContext, PanelDef, PanelProps } from '../../types'
 import { breakdown, field, metric, stamp } from '../b'
 import { Bars, FieldStats, fileName, measured, StatStrip, topRows, usable } from '../Summary'
-import { displayField, entries, type Entry, identity, Metrics, number, rowsFrom, styles, text, View } from './View'
-import { fmtN } from '../../../design/format'
-import { nodeCell } from '../../../data/nodeNames'
+import { boardFields, displayField, entries, type Entry, identity, number, rowsFrom, styles, text, View } from './View'
+import { fmtN, fmtNum } from '../../../design/format'
 
 export const OUTSIDE_PROJECTS = 'Outside any project'
 export const OUTSIDE_HINT = 'not under a known project folder, so in no row of Projects'
 
+const PAGE = 10
 type RowAction = { label: (entry: Entry) => string; run: (entry: Entry) => void }
 /**
  * A table whose first column opens the row: its cell is the button, named in full for assistive
@@ -23,20 +23,15 @@ type RowAction = { label: (entry: Entry) => string; run: (entry: Entry) => void 
 export function LinkTable(props: {
   ctx: PanelContext; label: string; columns: readonly FieldRef[]; rows: readonly Entry[]; action?: RowAction
   hints?: Record<string, (entry: Entry) => string | undefined>
+  render?: Record<string, (entry: Entry) => JSX.Element>
 }) {
-  const fields = createMemo(() => presentFields([
-    ...(nodeColumn(props.ctx.scope(), props.rows) ? [{ path: 'node_id', label: 'Node' }] : []),
-    ...props.columns,
-  ].map<Field<Entry>>(column => {
-    const { label, format } = displayField(props.ctx, column)
-    const action = column.path === props.columns[0]?.path ? props.action : undefined
-    return { id: column.path, label, read: ({ row }: Entry) => scalar(at(row, column.path)), format,
-      hint: props.hints?.[column.path] ?? (column.hint
-        ? ({ row }: Entry) => { const value = at(row, column.hint!); return typeof value === 'string' && value ? value : undefined }
-        : undefined), action,
-      ...column.path === 'node_id' ? nodeCell<Entry>(({ row }) => at(row, column.path)) : {} }
-  }), props.rows))
-  return <Table label={props.label} fields={fields()} rows={props.rows} rowId={entry => entry.id}
+  const fields = createMemo(() => boardFields(props.ctx, props.columns, props.rows, column => ({
+    ...column.path === props.columns[0]?.path && props.action ? { action: props.action } : {},
+    ...props.hints?.[column.path] ? { hint: props.hints[column.path] } : {},
+    ...props.render?.[column.path] ? { render: props.render[column.path], sortable: false } : {},
+  })))
+  // A board panel is not a scroll box: its table pages in the page's flow, so the panel takes the rows' height.
+  return <Table label={props.label} fields={fields()} rows={props.rows} rowId={entry => entry.id} pageSize={PAGE}
     legacyKeys={{ hidden: `aictl-panel-columns-${props.label}` }} />
 }
 
@@ -44,11 +39,19 @@ export function ToolCalls(props: PanelProps) {
   const { ctx, def } = untrack(() => props)
   const result = () => ctx.read(def.sources[0])
   const total = () => number(ctx.read(def.sources[1]).value)
-  const rows = createMemo(() => entries(result(), ['name']).map(entry => ({
-    ...entry, row: { ...entry.row, mcp_server: entry.row.mcp_server === '' ? 'Unknown server' : entry.row.mcp_server,
-      trend: Array.isArray(entry.row.trend)
-      ? entry.row.trend.map(value => number(value) ?? 'Not available').join(', ') : undefined },
-  })))
+  const range = () => ctx.read(def.sources[2]).value as BoardRange | undefined
+  // The calls of each twelfth of the range are drawn as a trend; the cell's words give the peak, each point its own value.
+  const rows = createMemo(() => entries(result(), ['name']).map(entry => {
+    const trend = Array.isArray(entry.row.trend) ? entry.row.trend.map(value => number(value) ?? null) : undefined
+    const known = trend?.filter((value): value is number => value != null) ?? []
+    return { ...entry, row: { ...entry.row, mcp_server: entry.row.mcp_server === '' ? 'Unknown server' : entry.row.mcp_server,
+      trend_values: trend,
+      trend: trend ? `Peak ${known.length ? fmtNum(Math.max(...known)) : 'n/a'} calls in one of ${trend.length} equal parts of the range` : undefined } }
+  }))
+  const trendCell = ({ row }: Entry) => {
+    const values = (row.trend_values ?? []) as (number | null)[]
+    return <Spark values={values} points={sparkPoints(values, range(), fmtNum, 'calls')} />
+  }
   const unnamed = () => {
     const calls = total()
     const tools = result().value as BoardTools | undefined
@@ -57,11 +60,11 @@ export function ToolCalls(props: PanelProps) {
   }
   const state = () => result().state === 'empty' && (unnamed() ?? 0) > 0 ? { state: 'ready' } as const : result()
   return <View result={state} retry={ctx.refresh} empty={def.empty}>
-    <Metrics ctx={ctx} columns={[
+    <FieldStats label="Tool call totals" ctx={ctx} columns={[
       metric('total', 'board.kpi.tool_calls', 'Total calls'), metric('unnamed', 'board.kpi.tool_calls', 'Calls without a tool name'),
     ]} value={{ total: total(), unnamed: unnamed() }} />
     <Show when={rows().length} fallback={<p>No named tool calls in this time.</p>}>
-      <LinkTable ctx={ctx} label={def.title} columns={def.columns} rows={rows()} action={toolAction(ctx)} />
+      <LinkTable ctx={ctx} label={def.title} columns={def.columns} rows={rows()} action={toolAction(ctx)} render={{ trend: trendCell }} />
     </Show>
   </View>
 }
@@ -169,16 +172,23 @@ export function HistoryBreakdown(props: PanelProps) {
   return <div class={styles.stack}>
     <Series {...props} def={chartDef} />
     <Show when={(piped() ?? 0) > 0}>
-      <p class={styles.note}>{piped()} passed runs use a pipe without pipefail. A failed test can count as passed.</p>
+      <p class={styles.note}>{fmtNum(piped())} passed runs use a pipe without pipefail. A failed test can count as passed.</p>
     </Show>
     <View result={result} retry={ctx.refresh} empty={def.empty}>
       <LinkTable ctx={ctx} label={breakdownLabels[id]} columns={def.columns} rows={rows()} action={id === 'errors' ? {
         label: ({ row }) => `Open failures of ${row.source}: ${row.reason}`,
         run: ({ row }) => openError(row as BoardErrors[number]),
-      } : undefined} />
+      } : id === 'tests' ? testAction(ctx) : undefined} />
     </View>
   </div>
 }
+
+/** A test command is run in a project: its name shows the board, this panel included, for that project. A command
+ *  run outside any project has nothing more to land on. */
+const testAction = (ctx: PanelContext): RowAction => ({
+  label: ({ row }) => text(row.project) ? `Show the board for project ${text(row.project)}` : '',
+  run: ({ row }) => { const project = text(row.project); if (project) ctx.navigate({ project: [project] }) },
+})
 
 const fileAction = (ctx: PanelProps['ctx']): RowAction => ({
   label: ({ row }) => `Open file ${row.path}`,

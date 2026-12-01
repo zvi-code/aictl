@@ -24,8 +24,10 @@ export type Field<T> = {
   action?: { label: (row: T) => string | undefined; run: (row: T) => void }
   /** Tooltip text for this row's cell. */
   hint?: (row: T) => string | undefined
-  /** The cell's content in place of its text, such as the text with its matches marked; read, format and sort still
-      use the value. */
+  /** What the column means, for the hover of each cell beside its value; '' names the column and value only. */
+  describe?: string
+  /** Draws the cell instead of its text (a small trend, the text with its matches marked); read, format and sort still
+      use the value, and the formatted value stays for assistive technology. */
   render?: (row: T) => JSX.Element
 }
 
@@ -45,6 +47,14 @@ export function formatValue<T>(field: Field<T>, value: ReturnType<Field<T>['read
   if (value == null) return missingField
   if (field.format) return field.format(value)
   return typeof value === 'number' ? fmtNum(value) : String(value)
+}
+
+/** The hover of a cell: its own hint, else the value, with what the column means when the field says. */
+export function cellTitle<T>(field: Field<T>, row: T, display: string) {
+  const hint = field.hint?.(row)
+  if (hint) return hint
+  if (field.describe === undefined) return display
+  return `${field.title ?? field.label}: ${display}${field.describe ? `\n${field.describe}` : ''}`
 }
 
 // A cell action button shows the cell value, so its accessible name must contain

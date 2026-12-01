@@ -366,6 +366,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
         label: typeof entry.label === 'string' ? entry.label : key.split('.').at(-1)?.replaceAll('_', ' '),
         unit: typeof entry.unit === 'string' ? entry.unit : undefined,
         format: typeof entry.format === 'string' ? entry.format : undefined,
+        description: typeof entry.explanation === 'string' && entry.explanation ? entry.explanation : undefined,
       }
     },
   }
