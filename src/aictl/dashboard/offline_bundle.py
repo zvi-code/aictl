@@ -13,7 +13,12 @@ The answer is gzip NDJSON, one line at a time as the reads end:
     {"bundle": 1, "planned": n}                                 first
     {"url": ..., "status": 200, "body": "<json text>", "planned": n, "done": m}   one per answer
     {"missed": url, "planned": n, "done": m}                    a read that failed or timed out: left out
-    {"end": true, "planned": n, "done": m, "tabs": {tab: read to its end}, "missed": k}   last
+    {"end": true, "planned": n, "done": m, "tabs": {tab: read to its end}, "missed": k, "drawers": 1}   last
+
+Beside the tabs it reads every drawer their rows open (src/offline/detailReads.ts): each tool call's tool and group of
+calls, each skill, file, prompt, failure, memory diff and rewind point, and the Flow context pane's reads, one read per
+distinct drawer. "drawers" in the end line says so: the page then reads only the drawers the bundle neither gave nor
+tried (an older server's bundle has no "drawers", and the page reads them all).
 
 This format is the UI's contract (src/offline/exporter.ts readBundle), not the store's: a "url" is the request the
 window sends (the page normalizes it with answerKey), a "body" the route's JSON text as the route sends it. Lists are
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 import zlib
@@ -40,7 +46,9 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from ..stores.base import StoreError
+from ..tool_targets import PROGRAM, SHELL_TOOLS, SKILL_NAME
 from .projection_utils import MAX_LIST_PAGE
+from .shell_program import first_program
 
 log = logging.getLogger(__name__)
 
@@ -65,6 +73,9 @@ TAB_PARTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "turns": ("turns", ()),
 }
 FLOW_TABS = ("flow", "timeline")
+# The end line's "drawers": the bundle reads every drawer detailReads.ts names (tools, skills, files, the Flow context
+# pane, prompts, failures, diffs, rewind points); the page reads only those the bundle neither gave nor tried.
+DRAWERS = 1
 # Routes the page's project filter never names (src/data/filters.ts UNFILTERED).
 _UNFILTERED = ("/api/board/projects", "/api/board/nodes", "/api/board/action")
 
@@ -128,8 +139,9 @@ def plan(paths: Paths, entry: str, session: str, tabs: list[str]) -> list[Read]:
     flow = lambda values: paths.path("/api/board/agent/flow", {"id": entry, **values})  # noqa: E731
     reads = [Read(paths.projected(paths.path("/api/board/agent/offline", {"id": entry, "part": part})))
              for part in ("thinking", "evidence")]
-    reads.append(Read(paths.projected(flow({"category": "skills", "limit": SKILLS_LIMIT}))))
     drawers = Drawers(paths, entry, session)
+    reads.append(Read(paths.projected(flow({"category": "skills", "limit": SKILLS_LIMIT})), then=drawers.of_flow))
+    reads += drawers.context_roots()
 
     def detail(payload: Any) -> list[Read]:
         return drawers.of_detail(payload)
@@ -227,15 +239,96 @@ def chain(*steps: Callable[[Any], list[Read]]) -> Callable[[Any], list[Read]]:
     return lambda payload: [read for step in steps for read in step(payload)]
 
 
+def _text(value: Any) -> str:
+    """A string field as the page reads it (drawer/shared.ts text): anything else is no value."""
+    return value if isinstance(value, str) else ""
+
+
+def _records(value: Any) -> list[dict]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def command_text(params: Any, target: Any) -> str:
+    """The command line of a shell call, as src/drawer/shellCommand.ts commandText reads it."""
+    if isinstance(params, str) and params:
+        try:
+            parsed = json.loads(params)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            for key in ("command", "cmd", "commandLine", "script"):
+                value = parsed.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value
+                if isinstance(value, list) and all(isinstance(item, str) for item in value):
+                    return " ".join(f"'{item}'" if re.search(r"\s", item) else item for item in value)
+    return target if isinstance(target, str) else ""
+
+
+def tool_key(event: dict) -> str:
+    """The tool a call names (src/drawer/flowSteps.ts toolKey): a stored call in `to`, a telemetry one in `name`."""
+    return _text(event.get("to")) or _text(event.get("name"))
+
+
+def skill_of_call(event: dict) -> str:
+    """The skill a call of the Skill tool started, from its input (flowSteps.ts skillOfCall); "" for any other call."""
+    params = event.get("params")
+    if tool_key(event).lower() != "skill" or not isinstance(params, str) or not params:
+        return ""
+    try:
+        found = json.loads(params)
+    except ValueError:
+        return ""
+    if not isinstance(found, dict):
+        return ""
+    name = found.get("skill") if isinstance(found.get("skill"), str) else \
+        found.get("name") if isinstance(found.get("name"), str) else ""
+    return name.strip()
+
+
+def call_group(event: dict) -> tuple[str, str] | None:
+    """The group of calls a tool call's drawer opens (flowSteps.ts callGroup): the program a shell call ran first (the
+    rule shell_program.first_program shares with the UI's programOf, test/tool_detail_cases.json), or the skill a Skill
+    call started."""
+    name = tool_key(event)
+    if name.lower() in SHELL_TOOLS:
+        ran = first_program(command_text(event.get("params"), event.get("target")))
+        return (PROGRAM, ran[0]) if ran and ran[0] else None
+    skill = skill_of_call(event)
+    return (SKILL_NAME, skill) if skill else None
+
+
+def record_node(entry: str) -> str | None:
+    """The node of a record id ('["node", ...]'), as drawer/shared.ts recordNode reads it."""
+    if not entry.startswith("["):
+        return None
+    try:
+        value = json.loads(entry)
+    except ValueError:
+        return None
+    return value[0] if isinstance(value, list) and value and isinstance(value[0], str) else None
+
+
+# The names the Flow context pane reads from the session detail (src/drawer/flowContextModel.ts).
+_MCP_TOOL = re.compile(r"^mcp__([^_].*?)__(.+)\Z")
+_LISTED_SERVER = re.compile(r"^(.*) \(MCP\)(?:: (\d+) tools)?\Z")
+_SKILL_COUNT = re.compile(r"^Skills: (\d+) skills\Z")
+
+
 class Drawers:
-    """The drawers a step, failure, prompt, memory change or rewind point opens, as src/offline/detailReads.ts names
-    them. Tool, skill, file and Flow context drawers are left to the page: it names them from the answers here and
-    reads only those not given."""
+    """The drawers a step, tool call, skill, failure, prompt, memory change, file, rewind point or the Flow context
+    pane opens, as src/offline/detailReads.ts names them, each under the very request the drawer sends. One read per
+    distinct drawer: ``collect`` reads a URL once."""
 
     def __init__(self, paths: Paths, entry: str, session: str) -> None:
         self.paths = paths
         self.entry = entry
         self.session = session
+        # What the Flow context pane is made of (flowContextModel.ts contextFacts): the session detail it reads
+        # (part=loaded), the MCP usage, and the tools the flow's steps called.
+        self.loaded: dict | None = None
+        self.mcp: dict | None = None
+        self.event_tools: dict[str, int] = {}
 
     def _url(self, route: str, values: dict[str, Any], *, ranged: bool = False) -> Read:
         return Read(self.paths.projected(self.paths.path(route, values, ranged=ranged)), drawer=True)
@@ -248,23 +341,166 @@ class Drawers:
     def _diff(self, first: str, second: str, absent: str | None = None) -> Read:
         return self._url("/api/board/memory/diff", {"first": first, "second": second, "absent": absent})
 
+    def tool(self, name: str, group: tuple[str, str] | None = None) -> list[Read]:
+        """A tool's drawer, or one group of its calls (OtherDetail.tsx toolPath: an empty detail is kept)."""
+        if not name:
+            return []
+        url = self.paths.path("/api/board/tool", {"name": name}, ranged=True)
+        if group:
+            kind, detail = group
+            extra = [("detail", detail)] if kind == "*" else [("kind", kind), ("detail", detail)]
+            url = f"{url}{'&' if '?' in url else '?'}{urlencode(extra)}"
+        return [Read(self.paths.projected(url), drawer=True)]
+
+    def skill(self, name: Any) -> list[Read]:
+        return [self._url("/api/board/skill", {"name": name}, ranged=True)] if isinstance(name, str) and name else []
+
+    def file(self, path: Any, line: int | None = None) -> list[Read]:
+        """A file's drawer (detailReads.ts fileReads of drawer/shared.ts fileDetail): its edits, its versions (whose
+        adjacent pairs' diffs follow) and, on this node, its excerpt."""
+        if not isinstance(path, str) or not path:
+            return []
+        local = self.paths.scope == "local"
+        here = (self.paths.node_id or None) if self.paths.scope == "node" else None
+        node = None if local else record_node(self.entry) or here
+        record = json.dumps([node, path], ensure_ascii=False, separators=(",", ":")) if node else None
+        found = [self._url("/api/board/file", {"path": path, "record": record}, ranged=not record)]
+        versions = self._url("/api/board/memory/versions", {"path": path, "record": record})
+        versions.then = self._versions
+        found.append(versions)
+        if local and line:
+            found.append(self._url("/api/board/excerpt", {"path": path, "line": line}))
+        return found
+
+    def _versions(self, payload: Any) -> list[Read]:
+        rows = _records(payload.get("versions")) if isinstance(payload, dict) else []
+        return [self._diff(_text(before.get("content_hash")), _text(after.get("content_hash")))
+                for before, after in zip(rows, rows[1:])]
+
+    def context_roots(self) -> list[Read]:
+        """The Flow context pane's own reads: what the session loaded, and its MCP servers once the session is known."""
+        loaded = self._url("/api/board/agent", {"id": self.entry, "part": "loaded"})
+        loaded.then = self.of_loaded
+        return [loaded] + self._mcp_read()
+
+    def _mcp_read(self) -> list[Read]:
+        if not self.session:
+            return []
+        read = self._url("/api/session-mcp-usage", {"session_id": self.session}) if self.paths.scope == "local" else \
+            self._url("/api/board/session/records", {"session_id": self.session, "part": "mcp"})
+        read.then = self.of_mcp
+        return [read]
+
+    def of_loaded(self, payload: Any) -> list[Read]:
+        self.loaded = payload if isinstance(payload, dict) else {}
+        return self.of_detail(payload, part="loaded") + self._context()
+
+    def of_mcp(self, payload: Any) -> list[Read]:
+        self.mcp = payload if isinstance(payload, dict) else {}
+        return self._context()
+
+    def _context(self) -> list[Read]:
+        """What the context pane opens (detailReads.ts after contextFacts): each loaded file, each MCP server, each
+        tool with its groups and each skill. Named again as more of the flow comes in; a URL is read once."""
+        detail = self.loaded
+        if detail is None:
+            return []
+        breakdown = (detail.get("context") or {}).get("breakdown") if isinstance(detail.get("context"), dict) else None
+        parts = _records(breakdown.get("parts")) if isinstance(breakdown, dict) else []
+
+        def items(*keys: str) -> list[dict]:
+            return [item for part in parts if _text(part.get("key")) in keys for item in _records(part.get("items"))]
+
+        found: list[Read] = []
+        # Files (flowContextModel.ts filesOf), each opened at its first line.
+        source = detail.get("context_files") if isinstance(detail.get("context_files"), dict) else {}
+        paths = [_text(row.get("path")) for row in _records(source.get("loaded"))]
+        paths += [_text(row.get("path")) for row in _records(source.get("files")) if row.get("loaded") is True]
+        paths += [_text(item.get("path")) for item in items("memory_files", "system_prompt")]
+        for path in dict.fromkeys(path for path in paths if path):
+            found += self.file(path, 1)
+        # Tools (contextFacts tools): the detail's totals with their groups, the listed tools, the tools steps called.
+        servers: dict[str, None] = {}
+        tools: dict[str, str] = {}
+        for row in _records(detail.get("tool_totals")):
+            name = _text(row.get("name"))
+            details = _records(row.get("details")) if isinstance(row.get("details"), list) else None
+            groups = None if details is not None and len(details) == 1 and not details[0].get("kind") else details
+            tools[name] = _text(row.get("mcp_server"))
+            found += self.tool(name)
+            for group in groups or []:
+                found += self.tool(name, (_text(group.get("kind")), _text(group.get("detail"))))
+        for item in items("tools_listed"):
+            name = _text(item.get("name"))
+            if name and not _LISTED_SERVER.match(name):
+                tools.setdefault(name, "")
+                found += self.tool(name)
+        for name in self.event_tools:
+            if name not in tools:
+                match = _MCP_TOOL.match(name)
+                tools[name] = match.group(1) if match else ""
+                found += self.tool(name)
+        # Skills (contextFacts skills).
+        skills = [_text(row.get("name")) for row in _records(detail.get("skills"))]
+        skills += [name for name in (_text(item.get("name")) for item in items("skills")) if not _SKILL_COUNT.match(name)]
+        otel = detail.get("otel") if isinstance(detail.get("otel"), dict) else {}
+        in_context = otel["in_context"].get("skills") if isinstance(otel.get("in_context"), dict) else None
+        skills += [name for name in in_context if isinstance(name, str)] if isinstance(in_context, list) else []
+        for name in skills:
+            found += self.skill(name)
+        # MCP servers (flowContextModel.ts serversOf), each opened with the board's range.
+        mcp = self.mcp or {}
+        listed = (_LISTED_SERVER.match(_text(item.get("name"))) for item in items("tools_listed"))
+        names = [name for name in (mcp.get("configured_servers") or []) if isinstance(name, str)]
+        names += [match.group(1) for match in listed if match]
+        names += [_text(item.get("name")) for item in items("mcp_instructions")]
+        names += [_text(row.get("name")) for row in _records(otel.get("mcp_servers")) if _text(row.get("state"))]
+        names += [server for server in tools.values() if server]
+        names += [_text(row.get("server_name")) for row in _records(mcp.get("servers"))]
+        for name in names:
+            if name and name not in servers:
+                servers[name] = None
+                found.append(self._url("/api/board/mcp/server", {"id": name}, ranged=True))
+        return found
+
     def of_flow(self, payload: Any) -> list[Read]:
-        if isinstance(payload, dict) and not self.session and isinstance(payload.get("session_id"), str):
+        found: list[Read] = []
+        if isinstance(payload, dict) and not self.session and isinstance(payload.get("session_id"), str) \
+                and payload["session_id"]:
             # The window takes the session id from the flow when it was not given (detailReads.ts).
             self.session = payload["session_id"]
-        rows = (payload.get("turns") or []) if isinstance(payload, dict) else []
-        return [read for event in rows if isinstance(event, dict) and event.get("type") == "user_message"
-                for read in self._prompt(event.get("ts"))]
+            found += self._mcp_read()
+        rows = _records(payload.get("turns")) if isinstance(payload, dict) else []
+        added = False
+        for event in rows:
+            kind = event.get("type")
+            if kind == "user_message":
+                found += self._prompt(event.get("ts"))
+            elif kind == "skill_event":
+                found += self.skill(event.get("name"))
+            elif kind == "tool_use":
+                # What a step opens (StepInspector): the call's tool, its group of calls and its skill.
+                name = tool_key(event)
+                found += self.tool(name)
+                group = call_group(event)
+                if group and name:
+                    found += self.tool(name, group)
+                found += self.skill(skill_of_call(event))
+                if name and name not in self.event_tools:
+                    self.event_tools[name] = 1
+                    added = True
+        return found + (self._context() if added else [])
 
     def of_detail(self, payload: Any, *, part: str = "", errors_list: bool = False) -> list[Read]:
         """What an answer of /api/board/agent opens: *part* the part it is, *errors_list* a page of the failures."""
         if not isinstance(payload, dict):
             return []
         found: list[Read] = []
-        for change in payload.get("memory_changes") or []:
+        for change in _records(payload.get("memory_changes")):
             absent = "first" if change.get("before_source") == "absent" else \
                 "second" if change.get("after_source") == "absent" else None
             found.append(self._diff(change.get("before_hash") or "", change.get("after_hash") or "", absent))
+            found += self.file(change.get("path"))
         for point in payload.get("checkpoints") or []:
             if point.get("kind") == "rewind_point" and point.get("message_id"):
                 found.append(Read(self.paths.projected(self.paths.path(
@@ -367,7 +603,7 @@ def collect(answer: Answer, roots: list[Read], *, workers: int = READERS, timeou
                     for following in named:
                         ask(following, read.tab)
         yield {"end": True, "planned": planned, "done": done,
-               "tabs": {tab: tab not in incomplete for tab in sorted(tabs)}, "missed": missed}
+               "tabs": {tab: tab not in incomplete for tab in sorted(tabs)}, "missed": missed, "drawers": DRAWERS}
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -375,12 +611,21 @@ def collect(answer: Answer, roots: list[Read], *, workers: int = READERS, timeou
 def in_process(db: Any, store: Any, is_allowed: Callable[[str], bool] | None = None) -> Answer:
     """Answer a GET of the session window in this process, with the handler its route calls."""
     from .board_routes import BoardRequestError, handle_get
-    from .session_routes import local_flow
+    from .session_routes import local_flow, session_mcp_usage
 
     def answer(url: str) -> tuple[int, bytes]:
         parsed = urlparse(url)
         qs = parse_qs(parsed.query, keep_blank_values=True)
         scoped = "node_id" in qs or any(v in {"node", "fleet"} for v in qs.get("scope", ()))
+        if parsed.path == "/api/session-mcp-usage" and not scoped:
+            # The Flow context pane's MCP servers on this node.
+            session = (qs.get("session_id") or [""])[0]
+            if not session:
+                return 400, b'{"error": "Missing session_id"}'
+            try:
+                return 200, json.dumps(session_mcp_usage(store, session)).encode("utf-8")
+            except StoreError as exc:
+                return 503, json.dumps({"error": str(exc)}).encode()
         if parsed.path == "/api/board/agent/flow" and not scoped:
             try:
                 status, payload = local_flow(db, store, lambda key, default=None: (qs.get(key) or [default])[0])

@@ -39,6 +39,9 @@ function fileReads(ctx: PanelContext, detail: Detail) {
  * and every rewind point's files with their stored content. Each read is the
  * path the drawer itself reads (with the page's project filter), so the copy answers it as saved. Called again on the
  * answers these reads add (the context pane's answers name its files and servers), until nothing new is named.
+ * The server's bundle (offline_bundle.py Drawers) names the same reads under the same keys
+ * (test/offline_drawer_keys.json): when its end line says so, the page reads only those it neither gave nor tried
+ * (exporter.ts drawersLeft).
  */
 export function detailReads(source: DetailSource, answers: Answers): string[] {
   const { ctx, entry } = source

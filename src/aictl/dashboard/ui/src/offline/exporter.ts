@@ -173,8 +173,21 @@ export function wholeReads(at: Pick<ExportTarget, 'ctx' | 'session'>) {
 }
 
 /** What the server's bundle gave: whether each tab it read was read to its end, the reads it left out, the keys of
- * the answers it gave, and whether it reached its end. */
-export interface Bundled { tabs: Record<string, boolean>; missed: number; keys: Set<string>; ended: boolean }
+ * the answers it gave, and whether it reached its end. *drawers*: its end line says it read the drawers too (every
+ * read detailReads names), and *tried* the keys of the reads it left out (a timeout there is a timeout here). */
+export interface Bundled { tabs: Record<string, boolean>; missed: number; keys: Set<string>; ended: boolean
+  drawers: boolean; tried: Set<string> }
+
+const noBundle = (): Bundled => ({ tabs: {}, missed: 0, keys: new Set(), ended: false, drawers: false, tried: new Set() })
+
+/** The drawer reads the page still makes: those detailReads names that are not saved, and, when the bundle read the
+ * drawers, that it did not try either. An older server's bundle has no drawers: the page reads every one not saved. */
+export function drawersLeft(named: readonly string[], saved: (key: string) => boolean, bundled: Bundled | undefined) {
+  return named.filter(url => {
+    const key = answerKey(url)
+    return !saved(key) && !(bundled?.drawers && bundled.tried.has(key))
+  })
+}
 
 /** The bundle of the session window's answers (the server's offline_bundle.py): the session, its tabs read without
  * opening them, and the page's scope, drawer range and project filter, so each answer comes under the request the
@@ -202,16 +215,16 @@ export async function readBundle(url: string, recorder: Recorder, signal: AbortS
   try {
     answer = await base(url, signal)
   } catch {
-    return signal.aborted ? { tabs: {}, missed: 0, keys: new Set(), ended: false } : undefined
+    return signal.aborted ? noBundle() : undefined
   }
   if (!answer.ok || !answer.body) return undefined
-  const got: Bundled = { tabs: {}, missed: 0, keys: new Set(), ended: false }
+  const got = noBundle()
   let first = true
   /** Take one line; false when the answer is not a bundle. */
   const take = (text: string) => {
     if (!text.trim()) return true
     let item: { bundle?: number; url?: string; status?: number; body?: string; planned?: number; done?: number;
-      end?: boolean; tabs?: Record<string, boolean>; missed?: number | string }
+      end?: boolean; tabs?: Record<string, boolean>; missed?: number | string; drawers?: number }
     try { item = JSON.parse(text) } catch { return !first }
     if (first) {
       first = false
@@ -223,6 +236,9 @@ export async function readBundle(url: string, recorder: Recorder, signal: AbortS
       got.tabs = item.tabs ?? {}
       got.missed = typeof item.missed === 'number' ? item.missed : 0
       got.ended = true
+      got.drawers = typeof item.drawers === 'number' && item.drawers >= 1
+    } else if (typeof item.missed === 'string') {
+      got.tried.add(answerKey(item.missed))
     }
     progress(item.planned ?? 0, item.done ?? 0)
     return true
@@ -340,7 +356,9 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
       const detail = { ctx: at.ctx, entry: at.session, session: at.sessionId }
       const asked = new Set<string>()
       for (let round = 0; round < DETAIL_ROUNDS && !signal.aborted; round++) {
-        const fresh = detailReads(detail, recorder.answers).filter(url => !asked.has(url) && !recorder.answers[answerKey(url)])
+        // The server's bundle read the drawers too: what it gave is saved and what it tried is not read again.
+        const fresh = drawersLeft(detailReads(detail, recorder.answers), key => !!recorder.answers[key], bundled)
+          .filter(url => !asked.has(url))
         if (!fresh.length) break
         fresh.forEach(url => asked.add(url))
         await pool.all(fresh)

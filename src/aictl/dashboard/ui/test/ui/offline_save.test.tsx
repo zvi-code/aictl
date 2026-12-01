@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { identity } from '../../src/drawer/DrawerView'
+import { skillPath, toolPath } from '../../src/drawer/OtherDetail'
 
 // jsdom's Blob has no stream(): the answers are packed as they are, the page is written around them.
 vi.mock('../../src/offline/bundle', async original => ({ ...await original<typeof import('../../src/offline/bundle')>(), packAnswers: async () => '' }))
@@ -196,12 +197,14 @@ describe('OFFLINE SAVE · the file', () => {
 
 /** A server with the bundle route: it streams *answers* (url -> body) as the server's NDJSON lines, and answers every
  * other route with {}. */
-function bundleServer(answers: Record<string, unknown>, tabs: Record<string, boolean> = {}) {
+function bundleServer(answers: Record<string, unknown>, tabs: Record<string, boolean> = {},
+  end: { missed?: string[]; drawers?: number } = {}) {
   const asked: string[] = []
   const count = Object.keys(answers).length
   const lines = [{ bundle: 1, planned: count },
     ...Object.entries(answers).map(([url, body], at) => ({ url, status: 200, body: JSON.stringify(body), planned: count, done: at + 1 })),
-    { end: true, planned: count, done: count, tabs, missed: 0 }]
+    ...(end.missed ?? []).map(url => ({ missed: url, planned: count, done: count })),
+    { end: true, planned: count, done: count, tabs, missed: end.missed?.length ?? 0, ...end.drawers ? { drawers: end.drawers } : {} }]
   const fetcher = (async (input: RequestInfo | URL) => {
     const url = String(input)
     asked.push(url)
@@ -264,6 +267,29 @@ describe('OFFLINE SAVE · the server reads the session', () => {
     const walked = await walk(target(), recorder, new AbortController().signal, Date.now())
     expect(walked.bundled).toBe(false)
     expect(host.asked).toContain('/api/board/agent?id=sess-1&part=tools')
+  })
+
+  it('reads no drawer the bundle holds or tried, when its end line says it read the drawers', async () => {
+    const flow = '/api/board/agent/flow?id=sess-1&limit=500'
+    const events = [{ ts: 12, type: 'tool_use', agent_id: '', step_key: 'k-12', to: 'Read', params: '{}' },
+      { ts: 13, type: 'skill_event', agent_id: '', step_key: 'k-13', name: 'deploy', phase: 'invoked' }]
+    const at = target()
+    const toolUrl = toolPath(at.ctx, 'Read')
+    const skillUrl = skillPath(at.ctx, 'deploy')
+    const loaded = '/api/board/agent?id=sess-1&part=loaded'
+    const mcp = '/api/session-mcp-usage?session_id=sess-1'
+    const drawerRoutes = ['/api/board/tool', '/api/board/skill', '/api/session-mcp-usage']
+    const drawerAsked = (asked: string[]) => asked.filter(url => drawerRoutes.some(route => url.startsWith(route)) || url === loaded)
+    // The bundle gave the tool's drawer, the loaded part and the MCP usage, and tried the skill's (it timed out there).
+    const host = bundleServer({ [flow]: { session_id: 'sess-1', turns: events, summary: { offset: 0 } }, [toolUrl]: { name: 'Read' },
+      [loaded]: {}, [mcp]: { servers: [] } }, { tools: true }, { missed: [skillUrl], drawers: 1 })
+    await walk(at, createRecorder(host.fetch), new AbortController().signal, Date.now())
+    expect(drawerAsked(host.asked)).toEqual([])
+    // An older server's bundle (no "drawers" in its end line): the page reads what it did not give.
+    const older = bundleServer({ [flow]: { session_id: 'sess-1', turns: events, summary: { offset: 0 } }, [toolUrl]: { name: 'Read' },
+      [loaded]: {}, [mcp]: { servers: [] } }, { tools: true }, { missed: [skillUrl] })
+    await walk(at, createRecorder(older.fetch), new AbortController().signal, Date.now())
+    expect(drawerAsked(older.asked).map(answerKey)).toEqual([answerKey(skillUrl)])
   })
 
   it('marks a tab the server could not read to its end', async () => {

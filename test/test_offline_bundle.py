@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse
 
 from aictl.dashboard import offline_bundle
 from aictl.dashboard.offline_bundle import MAX_LIST_PAGE, Paths, Read, bundle, collect, in_process, plan, serve
@@ -70,6 +70,11 @@ def test_the_bundle_gives_each_answer_under_the_request_the_session_window_sends
         _url("/api/board/agent/offline", id=ENTRY, part="thinking"): {"blocks": []},
         _url("/api/board/agent/offline", id=ENTRY, part="evidence"): {"rows": []},
         _url(flow, id=ENTRY, category="skills", limit=10000): {"turns": []},
+        # The memory change's file drawer: its edits (with the range) and its versions; the Flow context pane's reads.
+        _url("/api/board/file", path="/m.md", since=10, until=20): {"path": "/m.md"},
+        _url("/api/board/memory/versions", path="/m.md"): {"versions": []},
+        _url(agent, id=ENTRY, part="loaded"): {},
+        _url("/api/session-mcp-usage", session_id="sid-1"): {"servers": []},
     }
     answer = _answers(payloads)
     params = {"id": [ENTRY], "session_id": ["sid-1"], "tabs": ["tools,errors,flow"], "range": ["since=10&until=20"]}
@@ -105,6 +110,60 @@ def test_a_scoped_window_reads_with_its_scope_and_its_project_filter():
     # The tab reads carry the scope but not the project filter, as the window's tab reads do.
     tools = next(read.url for read in reads if "part=tools" in read.url)
     assert "scope=node" in tools and "project=" not in tools
+
+
+DRAWER_KEYS = json.loads((Path(__file__).parent / "offline_drawer_keys.json").read_text())
+DRAWER_RANGE = "since=1700000000&until=1700086400&buckets=48"
+# Parameters that never change an answer (ui/src/offline/urlKey.ts VOLATILE): the page's key leaves them out.
+_VOLATILE = {"viewer", "_", "cb", "nocache"}
+
+
+def _answer_key(url: str) -> tuple:
+    """The page's key of an answer (urlKey.ts answerKey): the path and the parameters sorted by name, in order."""
+    parsed = urlparse(url)
+    pairs = [(k, v) for k, v in parse_qsl(parsed.query, keep_blank_values=True) if k not in _VOLATILE]
+    return (parsed.path, tuple(sorted(pairs, key=lambda pair: pair[0])))
+
+
+def test_the_bundle_reads_each_drawer_once_under_the_key_the_page_reads_it_by():
+    """test/offline_drawer_keys.json is shared with ui/test/ui/offline_drawer_keys.test.ts: both sides name the same
+    tool, skill, file, MCP server and MCP usage reads for the same answers, each once."""
+    answers = {_answer_key(url): body for url, body in DRAWER_KEYS["answers"].items()}
+    asked: list[str] = []
+
+    def answer(url: str):
+        asked.append(url)
+        body = answers.get(_answer_key(url))
+        return (200, json.dumps(body).encode()) if body is not None else (404, b'{"error": "No such route"}')
+
+    params = {"id": [DRAWER_KEYS["entry"]], "session_id": [DRAWER_KEYS["session_id"]], "tabs": ["flow"],
+              "range": [DRAWER_RANGE]}
+    lines = list(bundle(answer, params, step=0.01))
+    assert lines[-1]["end"] and lines[-1]["drawers"] == 1
+    routes = set(DRAWER_KEYS["routes"])
+    drawers = [url for url in asked if urlparse(url).path in routes]
+    # One read per distinct drawer, however many rows open it (Bash's git group is opened by two calls and the totals).
+    assert len(drawers) == len({_answer_key(url) for url in drawers})
+    ranged = parse_qsl(DRAWER_RANGE)
+
+    def expected_url(case: dict) -> str:
+        return f"{case['route']}?{urlencode([tuple(pair) for pair in case['query']] + (ranged if case['ranged'] else []))}"
+
+    expected = {_answer_key(expected_url(case)) for case in DRAWER_KEYS["expected"]}
+    assert {_answer_key(url) for url in drawers} == expected
+
+
+def test_a_drawer_of_a_scoped_window_names_its_file_by_record():
+    """In a node's or the fleet's scope a file drawer reads the file's record (the node and the path), without the
+    range, and no excerpt; the MCP usage is the session's records."""
+    paths = Paths("node", "host-b", "since=1&until=2", "")
+    drawers = offline_bundle.Drawers(paths, ENTRY, "sid")
+    urls = [read.url for read in drawers.file("/w/AGENTS.md", 1)]
+    record = json.dumps(["host-b", "/w/AGENTS.md"], separators=(",", ":"))
+    assert _answer_key(urls[0]) == _answer_key(_url("/api/board/file", path="/w/AGENTS.md", record=record, scope="node",
+                                                    node_id="host-b"))
+    assert not any("/api/board/excerpt" in url for url in urls)
+    assert any(urlparse(read.url).path == "/api/board/session/records" for read in drawers.context_roots())
 
 
 def test_reads_run_in_parallel_up_to_the_bound():

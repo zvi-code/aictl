@@ -78,6 +78,24 @@ def _kill_session_pids(pids: list[int], sig_name: str) -> dict[str, list[int]]:
     return {"signaled": signaled, "failed": failed}
 
 
+def session_mcp_usage(store, session_id: str) -> dict:
+    """GET /api/session-mcp-usage on this node (``_serve_session_mcp_usage``). Raises StoreError when the store cannot
+    be read. The route and the offline bundle (offline_bundle.py) both answer through it."""
+    from ..analysis.mcp_usage import configured_servers
+
+    # The servers the session used: the OTel events that name one, and the stored tool calls of a server's tools (a
+    # tool without OTel events still called its servers).
+    servers = scoped_records(HistoryScope.local(store), session_id, "mcp")["servers"]
+    sess = session_row(configured_reader(store), session_id, local_scope()) or {}
+    project_path = sess.get("project_path", "") or ""
+    return {
+        "session_id": session_id,
+        "servers": servers,
+        "total_calls": sum(int(s.get("call_count", 0)) for s in servers),
+        "configured_servers": configured_servers(project_path),
+    }
+
+
 def local_flow(db, store, get) -> tuple[int, dict]:
     """GET /api/board/agent/flow on this node: *get(key, default)* reads the query. Raises ValueError for a bad query
     and StoreError when the store cannot be read. The route and the offline bundle (offline_bundle.py) both answer
@@ -232,32 +250,16 @@ class SessionRoutes:
         Configured-but-unused servers appear in ``configured_servers``
         only (not in ``servers``).
         """
-        from ..analysis.mcp_usage import configured_servers
-
         session_id = self._qs_get("session_id")
         if not session_id:
             self.send_error(400, "Missing session_id")
             return
-        reader = configured_reader(self.server.store)
         try:
-            # The servers the session used: the OTel events that name one, and the stored tool calls of a
-            # server's tools (a tool without OTel events still called its servers).
-            servers = scoped_records(HistoryScope.local(self.server.store), session_id, "mcp")["servers"]
-            sess = session_row(reader, session_id, local_scope()) or {}
+            usage = session_mcp_usage(self.server.store, session_id)
         except StoreError as exc:
             self.send_error(503, str(exc))
             return
-        project_path = sess.get("project_path", "") or ""
-        configured = configured_servers(project_path)
-        total_calls = sum(int(s.get("call_count", 0)) for s in servers)
-        self._json_response(
-            {
-                "session_id": session_id,
-                "servers": servers,
-                "total_calls": total_calls,
-                "configured_servers": configured,
-            }
-        )
+        self._json_response(usage)
 
     def _serve_api_calls(self) -> None:
         """Return API call data from OTel events.
