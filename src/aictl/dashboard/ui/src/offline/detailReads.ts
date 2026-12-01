@@ -1,4 +1,4 @@
-import type { DetailAgent, DetailCheckpointFiles, FlowEvent } from '../data/contract.gen'
+import type { DetailAgent, DetailCheckpointFiles, DetailMemoryVersions, FlowEvent } from '../data/contract.gen'
 import { withProjects } from '../data/filters'
 import { contextFacts, type McpRead } from '../drawer/flowContextModel'
 import { callGroup, skillOfCall, toolKey } from '../drawer/flowSteps'
@@ -35,7 +35,8 @@ function fileReads(ctx: PanelContext, detail: Detail) {
 /**
  * The reads a session window makes only when the reader opens something in it, for what the saved answers name: the
  * tool, tool group and skill drawers of every step and of the Flow context pane, each MCP server and loaded file there,
- * every memory change's diff and file, and every rewind point's files with their stored content. Each read is the
+ * every memory change's diff and file, each file's consecutive versions' diffs (the version picker's adjacent pairs),
+ * and every rewind point's files with their stored content. Each read is the
  * path the drawer itself reads (with the page's project filter), so the copy answers it as saved. Called again on the
  * answers these reads add (the context pane's answers name its files and servers), until nothing new is named.
  */
@@ -99,6 +100,11 @@ export function detailReads(source: DetailSource, answers: Answers): string[] {
       if (point.kind === 'rewind_point' && point.message_id)
         add(path(ctx, '/api/board/agent/checkpoint/files', { id: entry, message_id: point.message_id }))
     }
+  }
+  // A file's versions: the diff of each two adjacent versions, as the version picker asks it (the pair in list order).
+  for (const { body } of saved(answers, '/api/board/memory/versions')) {
+    const versions = asRows<DetailMemoryVersions['versions'][number]>((body as DetailMemoryVersions).versions)
+    for (let i = 1; i < versions.length; i++) add(memoryDiffPath(ctx, versions[i - 1].content_hash, versions[i].content_hash))
   }
   for (const { body } of saved(answers, '/api/board/agent/checkpoint/files')) {
     for (const row of (body as DetailCheckpointFiles).files ?? []) if (row.blob_hash) add(memoryDiffPath(ctx, row.blob_hash, ''))

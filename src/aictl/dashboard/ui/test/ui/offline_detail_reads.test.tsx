@@ -64,6 +64,27 @@ describe('OFFLINE · the reads a step opens', () => {
     expect(reads).toContain(answerKey('/api/session-mcp-usage?session_id=sess-1'))
   })
 
+  it("names the diff of each two adjacent versions of a file, as the version picker asks it", () => {
+    const { shell } = harness({})
+    const ctx = shell.ctx
+    const version = (ts: number, hash: string) => ({ ts, origin: 'session', session_id: 'sess-1', title: '', agent_id: '',
+      actor: 'agent', operation: 'edit', size_bytes: 10, content_hash: hash, lines_added: 1, lines_removed: 0, state: '', after_source: 'stored' })
+    const versionsUrl = '/api/board/memory/versions?path=%2Fwork%2FAGENTS.md'
+    const answers: Answers = {
+      [answerKey(versionsUrl)]: json({ path: change.path, mechanism: 'instructions', versions: [version(30, 'v3'), version(20, 'v2'), version(10, 'v1')] }),
+    }
+    const reads = keys(detailReads({ ctx, entry: 'sess-1', session: 'sess-1' }, answers))
+    // The picker shows two chosen versions in list order: the first chosen row's content is the first side.
+    const drawer = harness({ '/api/board/memory/diff': () => ({ first: { state: 'stored' }, second: { state: 'stored' }, diff: [] }) })
+    const diff = mount(() => <MemoryDiff ctx={drawer.shell.ctx} label="Diff of the selected versions" first="v3" second="v2" />)
+    expect(drawer.asked.length).toBe(1)
+    expect(reads).toContain(answerKey(drawer.asked[0]))
+    diff.dispose()
+    expect(reads).toContain(answerKey(memoryDiffPath(ctx, 'v2', 'v1')))
+    // Only adjacent pairs: the first and last version are two steps apart.
+    expect(reads).not.toContain(answerKey(memoryDiffPath(ctx, 'v3', 'v1')))
+  })
+
   it('reads the whole session beside the tabs: thinking, evidence and the skill evidence in one read each', () => {
     const { shell } = harness({})
     expect(wholeReads({ ctx: shell.ctx, session: 'sess-1' })).toEqual([
