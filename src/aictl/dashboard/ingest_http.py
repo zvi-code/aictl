@@ -13,7 +13,7 @@ import zlib
 from pathlib import Path
 
 from ..memory_changes import claude_write_key, fill_write
-from ..records import EventRow, FileWriteRow, HookCallRow, SessionRow, ToolInvocationRow
+from ..records import EventRow, FileWriteRow, HookCallRow, SessionRow, ToolInvocationRow, _dedup_key
 from .otel_receiver import (
     _load_otlp_proto,
 )
@@ -241,6 +241,12 @@ _WRITE_TOOL_OPERATIONS = {
     "MultiEdit": "multi_edit",
     "NotebookEdit": "edit",
 }
+# Gemini CLI's tools that write one file (file_path). aictl reads no Gemini session file, so the hook is the
+# only record of these writes.
+_GEMINI_WRITE_OPERATIONS = {"write_file": "write", "replace": "edit"}
+# The Copilot surfaces whose session-state events.jsonl aictl reads (CopilotFacts). Their reader stores each
+# write under copilot-edit|session|call id|path; a hook write is stored under that key, or not at all.
+_COPILOT_EVENTS_TOOLS = frozenset({"copilot-cli", "copilot-desktop"})
 
 
 def _normalise_write_path(raw_path: str, cwd: str) -> str:
@@ -248,6 +254,35 @@ def _normalise_write_path(raw_path: str, cwd: str) -> str:
     if not path.is_absolute() and cwd:
         path = Path(cwd) / path
     return str(path)
+
+
+def _hook_call_id(detail: dict) -> str:
+    """The tool's own id of the call a hook reports: Claude Code's tool_use_id, Copilot's toolCallId (newer
+    runtimes only) in its camelCase or snake_case payload."""
+    return str(detail.get("tool_use_id") or detail.get("tool_call_id") or detail.get("toolCallId") or "")
+
+
+def _write_operation(tool: str, tool_name: str, input_data: dict) -> str:
+    """The operation of a call that writes one file, by the tool that reported it; "" for any other call."""
+    if tool in _COPILOT_EVENTS_TOOLS:
+        from ..ingesters.call_facts import _copilot_write_operation
+
+        return _copilot_write_operation(tool_name, input_data)
+    if tool == "copilot-vscode":
+        # VS Code's readers key a write by its log span, which a hook does not carry: their row is the one kept.
+        return ""
+    if tool == "gemini-cli" and tool_name in _GEMINI_WRITE_OPERATIONS:
+        return _GEMINI_WRITE_OPERATIONS[tool_name]
+    return _WRITE_TOOL_OPERATIONS.get(tool_name, "")
+
+
+def _hook_line_counts(detail: dict) -> dict:
+    """The lines a Copilot write added and removed, from the telemetry of the tool result the hook carries."""
+    result = next((detail[k] for k in ("tool_result", "tool_response", "toolResult") if isinstance(detail.get(k), dict)), {})
+    telemetry = result.get("toolTelemetry") if isinstance(result.get("toolTelemetry"), dict) else {}
+    metrics = telemetry.get("metrics") if isinstance(telemetry.get("metrics"), dict) else {}
+    counts = {"lines_added": metrics.get("linesAdded"), "lines_removed": metrics.get("linesRemoved")}
+    return {k: v for k, v in counts.items() if type(v) is int}
 
 
 def _extract_file_write_row(
@@ -259,38 +294,59 @@ def _extract_file_write_row(
     detail: dict,
     tool_input: object,
 ) -> FileWriteRow | None:
-    operation = _WRITE_TOOL_OPERATIONS.get(tool_name)
+    """The file write a PostToolUse hook reports, or None.
+
+    One write is one row: the hook's row carries the key the tool's own reader gives the same write (Claude Code
+    claude_write_key, Copilot copilot-edit with the call id and the absolute path), so the two merge
+    (SessionFacts.file_writes). A Copilot hook without the call id, and a tool whose reader keys its writes by
+    what a hook does not carry, give no row: the reader's row is kept, never a second one."""
+    input_data = tool_input if isinstance(tool_input, dict) else {}
+    if isinstance(tool_input, str):
+        # Copilot passes the arguments as JSON text in some versions (toolArgs).
+        try:
+            parsed = json.loads(tool_input)
+        except ValueError:
+            parsed = None
+        input_data = parsed if isinstance(parsed, dict) else {}
+    operation = _write_operation(tool, tool_name, input_data)
     if not operation:
         return None
-    input_data = tool_input if isinstance(tool_input, dict) else {}
     raw_path = input_data.get("file_path") or input_data.get("path") or detail.get("file_path") or detail.get("path")
     if not raw_path:
         return None
-    content = input_data.get("content") or input_data.get("new_string") or input_data.get("text") or ""
+    cwd = str(detail.get("cwd", ""))
+    call_id = _hook_call_id(detail)
+    path = _normalise_write_path(str(raw_path), cwd)
+    if tool in _COPILOT_EVENTS_TOOLS:
+        if not call_id:
+            return None
+        dedup_key = _dedup_key("copilot-edit", session_id, call_id, path)
+        content = input_data.get("file_text") or input_data.get("new_str") or ""
+    else:
+        # The transcript reports the same edit under this key (D5: one edit, one row).
+        dedup_key = claude_write_key(call_id, str(raw_path)) if tool == "claude-code" and call_id else ""
+        content = input_data.get("content") or input_data.get("new_string") or input_data.get("text") or ""
     content_hash = ""
     size_bytes = 0
     if isinstance(content, str) and content:
         content_bytes = content.encode("utf-8", errors="replace")
         content_hash = hashlib.sha256(content_bytes).hexdigest()[:16]
         size_bytes = len(content_bytes)
-    cwd = str(detail.get("cwd", ""))
-    tool_use_id = str(detail.get("tool_use_id", ""))
     return fill_write(FileWriteRow(
         ts=ts,
         session_id=session_id,
         tool=tool,
         tool_name=tool_name,
         operation=operation,
-        path=_normalise_write_path(str(raw_path), cwd),
+        path=path,
         project_path=cwd,
         pid=int(detail.get("pid", 0) or 0),
         source_event_kind="hook:PostToolUse",
-        source_event_id=tool_use_id,
+        source_event_id=call_id,
         content_hash=content_hash,
         size_bytes=size_bytes,
-        detail={"tool_use_id": detail.get("tool_use_id", ""), "input_keys": sorted(input_data.keys())},
-        # The transcript reports the same edit under this key (D5: one edit, one row).
-        dedup_key=claude_write_key(tool_use_id, str(raw_path)) if tool == "claude-code" and tool_use_id else "",
+        detail={"tool_use_id": call_id, "input_keys": sorted(input_data.keys()), **_hook_line_counts(detail)},
+        dedup_key=dedup_key,
         # Claude Code names the subagent in the hook input of a subagent's tool call.
         agent_id=str(detail.get("agent_id") or ""),
     ))

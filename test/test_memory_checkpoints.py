@@ -406,6 +406,70 @@ def hash_of(text: str) -> str:
     return text_hash(text)
 
 
+def hook_write(tool: str, tool_name: str, tool_input, **detail):
+    """The file write the receiver reads from one PostToolUse hook payload (dashboard.ingest_http)."""
+    from aictl.dashboard.ingest_http import _extract_file_write_row
+
+    return _extract_file_write_row(ts=iso_ts(778), session_id=COPILOT_SID, tool=tool, tool_name=tool_name,
+                                   detail={"cwd": "/work/cli", **detail}, tool_input=tool_input)
+
+
+def copilot_edit_lines(*, file_edits: bool) -> list[dict]:
+    """One Copilot CLI edit call; 1.0.79 sends no fileEdits, later versions do."""
+    done = {"toolCallId": "e1", "success": True, "interactionId": "i1",
+            "toolTelemetry": {"metrics": {"linesAdded": 3, "linesRemoved": 1}}}
+    if file_edits:
+        done["fileEdits"] = [{"path": "/work/cli/src/a.py", "kind": "edit"}]
+    return [
+        ev("session.start", 900, {"context": {"cwd": "/work/cli"}}),
+        ev("tool.execution_start", 780, {"toolCallId": "e1", "toolName": "edit",
+                                         "arguments": {"path": "/work/cli/src/a.py", "old_str": "a", "new_str": "b"}}),
+        ev("tool.execution_complete", 779, done),
+    ]
+
+
+class TestHookFileWrites:
+    """A PostToolUse hook that reports a file write gives a file_write_events row under the key the tool's own
+    reader gives that write, so the two are one row; where the keys cannot match, the reader's row is the only one."""
+
+    @pytest.mark.parametrize("file_edits", [True, False])
+    @pytest.mark.parametrize("hook_first", [True, False])
+    def test_a_copilot_hook_and_the_events_of_one_edit_are_one_row(self, tmp_path, file_edits, hook_first):
+        facts = Facts()
+        hook = hook_write("copilot-cli", "edit", {"path": "src/a.py", "old_str": "a", "new_str": "b"}, tool_use_id="e1",
+                          tool_result={"resultType": "success", "toolTelemetry": {"metrics": {"linesAdded": 3,
+                                                                                               "linesRemoved": 1}}})
+        write_lines(copilot_events(tmp_path), copilot_edit_lines(file_edits=file_edits))
+        if hook_first:
+            facts.file_writes([hook], transcript=False)
+        ingester(facts, tmp_path).poll()
+        if not hook_first:
+            facts.file_writes([hook], transcript=False)
+        row = one(table(facts, "file_write_events", session_id=COPILOT_SID))
+        assert (row["path"], row["operation"], row["source_event_kind"], row["prompt_id"]) == (
+            "/work/cli/src/a.py", "edit", "transcript", "i1")
+        assert (row["lines_added"], row["lines_removed"], row["content_hash"]) == (3, 1, hook.content_hash)
+
+    def test_a_copilot_hook_alone_is_the_write_with_its_line_counts(self):
+        hook = hook_write("copilot-cli", "create", '{"path": "/work/cli/new.py", "file_text": "x\\n"}',
+                          toolCallId="c9", toolResult={"toolTelemetry": {"metrics": {"linesAdded": 1, "linesRemoved": 0}}})
+        assert (hook.path, hook.operation, hook.source_event_id, hook.lines_added, hook.size_bytes) == (
+            "/work/cli/new.py", "create", "c9", 1, 2)
+
+    def test_a_hook_whose_write_cannot_be_keyed_as_its_reader_keys_it_gives_no_row(self):
+        # Copilot runtimes before toolCallId reached hooks: the events reader's row is the only one.
+        assert hook_write("copilot-cli", "edit", {"path": "/work/cli/a.py"}) is None
+        # VS Code keys its writes by its log span, which no hook carries.
+        assert hook_write("copilot-vscode", "create_file", {"filePath": "/work/a.py"}, tool_use_id="t1") is None
+        # A call that writes no file.
+        assert hook_write("copilot-cli", "view", {"path": "/work/cli/a.py"}, tool_use_id="v1") is None
+
+    def test_gemini_writes_are_kept_from_the_hook_alone(self):
+        write = hook_write("gemini-cli", "write_file", {"file_path": "notes.md", "content": "hi\n"})
+        edit = hook_write("gemini-cli", "replace", {"file_path": "/w/a.py", "old_string": "a", "new_string": "b"})
+        assert (write.path, write.operation, edit.operation) == ("/work/cli/notes.md", "write", "edit")
+
+
 class TestMemoryContent:
     def test_before_from_the_tool_after_from_the_file_still_at_that_version(self, tmp_path):
         put_file(memory_file(), "new line\n", ago=499)
