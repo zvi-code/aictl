@@ -258,7 +258,7 @@ describe('MOD-02 · The view draws, per tool, one grid of its models\' measures'
   it('keeps its own error state', () => {
     const { host, dispose } = mount(() => <ModelReport {...props(context(
       { data: undefined, status: 'error', error: new Error('Kusto view insights.model_report failed') }))} />)
-    expect(host.textContent).toContain('Could not load Model report on your own work: Kusto view insights.model_report failed')
+    expect(host.textContent).toContain('Could not load Model report on your own work: The request failed.')
     expect(host.querySelector('[data-finding]')).toBeNull()
     dispose()
   })

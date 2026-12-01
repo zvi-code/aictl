@@ -216,7 +216,7 @@ describe('INS-11 · Verified before commit', () => {
   it('keeps its own loading and error state', () => {
     const failing = mount(() => <VerifiedCommits {...props(context({ data: undefined, status: 'error',
       error: new Error('Kusto view insights.verified_commits failed') }))} />)
-    expect(failing.host.textContent).toContain('Could not load Verified before commit: Kusto view insights.verified_commits failed')
+    expect(failing.host.textContent).toContain('Could not load Verified before commit: The request failed.')
     failing.dispose()
   })
 })
