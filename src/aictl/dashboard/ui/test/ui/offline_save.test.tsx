@@ -9,8 +9,8 @@ import { identity } from '../../src/drawer/DrawerView'
 // jsdom's Blob has no stream(): the answers are packed as they are, the page is written around them.
 vi.mock('../../src/offline/bundle', async original => ({ ...await original<typeof import('../../src/offline/bundle')>(), packAnswers: async () => '' }))
 import { captureAnswers, capturedAnswers } from '../../src/offline/capture'
-import { askToSave, cancelSave, chooseFile, chooseLayer, copyName, exportJob, saveCopy, saveWhatWasRead, sessionAnswers, testing,
-  walk, writeCopy, type ExportTarget, type FileHandle } from '../../src/offline/exporter'
+import { askToSave, BundleError, cancelSave, chooseFile, chooseLayer, copyName, discardSave, dismissSave, exportJob, readBundle, saveCopy,
+  sessionAnswers, testing, walk, writeCopy, type ExportTarget, type FileHandle } from '../../src/offline/exporter'
 import { estimate, PAGE_BYTES } from '../../src/offline/layers'
 import { createRecorder } from '../../src/offline/recorder'
 import { NOT_SAVED, offlineFetch } from '../../src/offline/shim'
@@ -23,12 +23,14 @@ import { installDom, layoutHeaders } from './dom'
 const tick = (ms = 2) => new Promise(done => setTimeout(done, ms))
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 
-/** A server that answers every route with {}, except the routes *hang* names, which never answer until stopped. */
+/** A server without the bundle route (an older server: 404) that answers every other route with {}, except the routes
+ * *hang* names, which never answer until stopped. */
 function server(hang: (url: string) => boolean = () => false) {
   const asked: string[] = []
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     asked.push(url)
+    if (url.startsWith('/api/board/agent/bundle')) return json({ error: 'No such route' }, 404)
     if (hang(url)) {
       return new Promise<Response>((_, fail) => {
         init?.signal?.addEventListener('abort', () => fail(new DOMException('stopped', 'AbortError')))
@@ -130,15 +132,21 @@ describe('OFFLINE SAVE · a read that does not answer', () => {
   })
 })
 
+/** A page whose save reads hang on the offline parts until stopped; it gives the offline page and records downloads. */
+function hangingPage() {
+  const template = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../offline.html'), 'utf8')
+  const host = server(url => url.includes('/api/board/agent/offline'))
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => String(input) === '/offline.html'
+    ? new Response(template, { status: 200 }) : host.fetch(input, init)) as typeof fetch
+  URL.createObjectURL = vi.fn(() => 'blob:copy')
+  URL.revokeObjectURL = vi.fn()
+  return host
+}
+
 describe('OFFLINE SAVE · stop', () => {
-  it('stops at once and offers to save what was read', async () => {
-    const template = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../offline.html'), 'utf8')
-    const host = server(url => url.includes('/api/board/agent/offline'))
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => String(input) === '/offline.html'
-      ? new Response(template, { status: 200 }) : host.fetch(input, init)) as typeof fetch
+  it('stops at once and writes what was read in one click', async () => {
+    hangingPage()
     const release = captureAnswers()
-    URL.createObjectURL = vi.fn(() => 'blob:copy')
-    URL.revokeObjectURL = vi.fn()
     askToSave(target())
     // Solid 2 applies the dialog's state on flush; in the app the Save click comes in a later event.
     flush()
@@ -146,14 +154,112 @@ describe('OFFLINE SAVE · stop', () => {
     await vi.waitFor(() => expect(exportJob()?.phase).toBe('reading'))
     cancelSave()
     await saving
-    expect(exportJob()?.phase).toBe('stopped')
-    await saveWhatWasRead()
     const job = exportJob()
     expect(job?.phase).toBe('done')
     const done = job as Extract<NonNullable<typeof job>, { phase: 'done' }>
     expect(done.partial).toMatch(/^Stopped/)
     expect(done.where).toMatch(/^Saved as aictl-claude-code-sess-1-\d{8}-\d{4}\.html to your browser's downloads folder$/)
+    expect(done.estimate).toBeGreaterThan(0)
     release()
+  })
+
+  it('writes what was read when the dialog or the window is closed mid-save, and releases the recorder', async () => {
+    hangingPage()
+    askToSave(target())
+    flush()
+    const saving = saveCopy()
+    await vi.waitFor(() => expect(exportJob()?.phase).toBe('reading'))
+    expect(capturedAnswers()).toBeDefined()
+    dismissSave()
+    await saving
+    expect(exportJob()?.phase).toBe('done')
+    expect((exportJob() as { partial?: string }).partial).toMatch(/^Stopped/)
+    // The save captured the answers itself: it releases them on its end.
+    expect(capturedAnswers()).toBeUndefined()
+  })
+
+  it('writes nothing when discarded, and releases the recorder', async () => {
+    hangingPage()
+    askToSave(target())
+    flush()
+    const saving = saveCopy()
+    await vi.waitFor(() => expect(exportJob()?.phase).toBe('reading'))
+    discardSave()
+    await saving
+    expect(exportJob()).toBeUndefined()
+    expect(URL.createObjectURL).not.toHaveBeenCalled()
+    expect(capturedAnswers()).toBeUndefined()
+  })
+
+  it('starts one save when Save is clicked twice while the file picker is open', async () => {
+    const host = hangingPage()
+    let choose: (handle: FileHandle) => void = () => {}
+    const handle: FileHandle = { name: 'mine.html', createWritable: async () => ({ write: async () => {}, close: async () => {} }) }
+    Object.assign(globalThis, { showSaveFilePicker: vi.fn(() => new Promise<FileHandle>(done => { choose = done })) })
+    askToSave(target())
+    flush()
+    const first = saveCopy()
+    const second = saveCopy()
+    choose(handle)
+    await vi.waitFor(() => expect(exportJob()?.phase).toBe('reading'))
+    cancelSave()
+    await Promise.all([first, second])
+    expect((globalThis as { showSaveFilePicker?: ReturnType<typeof vi.fn> }).showSaveFilePicker).toHaveBeenCalledTimes(1)
+    expect(host.asked.filter(url => url.startsWith('/api/board/agent/bundle'))).toHaveLength(1)
+  })
+
+  it('keeps every answer while a save reads, however large, and drops past the budget again after', () => {
+    const recorder = createRecorder(server().fetch, 10)
+    recorder.hold(true)
+    recorder.keep('/api/a', 200, 'application/json', '1234567890')
+    recorder.keep('/api/b', 200, 'application/json', '1234567890')
+    expect(recorder.count()).toBe(2)
+    expect(recorder.dropped()).toEqual([])
+    recorder.hold(false)
+    recorder.keep('/api/c', 200, 'application/json', '1234567890')
+    expect(recorder.count()).toBe(1)
+  })
+})
+
+describe('OFFLINE SAVE · the bundle route', () => {
+  const recorder = () => createRecorder(server().fetch)
+  const stream = (pieces: string[], close = true) => new ReadableStream<Uint8Array>({ start(out) {
+    for (const piece of pieces) out.enqueue(new TextEncoder().encode(piece))
+    if (close) out.close()
+  } })
+
+  it('falls back to the page\'s reads only on a 404', async () => {
+    const missing = async () => json({ error: 'No such route' }, 404)
+    expect(await readBundle('/api/board/agent/bundle?id=s', recorder(), new AbortController().signal, () => {}, missing)).toBeUndefined()
+  })
+
+  it('fails with the status on any other answer that is not a bundle', async () => {
+    const broken = async () => json({ error: 'store down' }, 503)
+    await expect(readBundle('/api/board/agent/bundle?id=s', recorder(), new AbortController().signal, () => {}, broken))
+      .rejects.toThrow(/HTTP 503.*store down/)
+    const html = async () => new Response('<html>', { status: 200 })
+    await expect(readBundle('/api/board/agent/bundle?id=s', recorder(), new AbortController().signal, () => {}, html))
+      .rejects.toBeInstanceOf(BundleError)
+  })
+
+  it('keeps what came when the server goes silent past the idle timeout', async () => {
+    const line = JSON.stringify({ url: '/api/board/agent?id=s&part=header', status: 200, body: '{}', planned: 2, done: 1 })
+    const silent = async () => new Response(stream([`{"bundle": 1, "planned": 2}\n${line}\n`], false), { status: 200 })
+    const kept = recorder()
+    const got = await readBundle('/api/board/agent/bundle?id=s', kept, new AbortController().signal, () => {}, silent, 20)
+    expect(got?.idle).toBe(true)
+    expect(got?.ended).toBe(false)
+    expect(kept.answers[answerKey('/api/board/agent?id=s&part=header')]).toBeDefined()
+  })
+
+  it('joins a line cut over many pieces, and reads the contents left out past the cap', async () => {
+    const end = JSON.stringify({ end: true, planned: 1, done: 1, tabs: { flow: true }, missed: 0, left_out: 7 })
+    const text = `{"bundle": 1, "planned": 1}\n${JSON.stringify({ url: '/api/x', status: 200, body: '"a\\nb"' })}\n${end}\n`
+    const pieces = [...text].map(char => char)
+    const got = await readBundle('/api/board/agent/bundle?id=s', recorder(), new AbortController().signal, () => {},
+      async () => new Response(stream(pieces), { status: 200 }))
+    expect(got).toMatchObject({ ended: true, leftOut: 7, tabs: { flow: true } })
+    expect(got?.keys.has('/api/x')).toBe(true)
   })
 })
 

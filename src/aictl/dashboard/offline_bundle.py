@@ -13,13 +13,19 @@ The answer is gzip NDJSON, one line at a time as the reads end:
     {"bundle": 1, "planned": n}                                 first
     {"url": ..., "status": 200, "body": "<json text>", "planned": n, "done": m}   one per answer (a 404 or 409 too)
     {"missed": url, "planned": n, "done": m}                    a read that failed or timed out: left out
-    {"end": true, "planned": n, "done": m, "tabs": {tab: read to its end}, "missed": k}   last
+    {"end": true, "planned": n, "done": m, "tabs": {tab: read to its end}, "missed": k, "left_out": c}   last
 
-A copy holds one session. Flow is always read, complete; each other layer the reader checked (thinking text, source
-evidence, turns, tool calls, failures, changes, the investigation report, the timeline) adds its own bulk reads. The
-number of reads does not grow with the session: no read per tool, skill, file, failure, prompt or MCP server (the copy
-makes those drawers from the saved rows, src/offline/derive.ts). An older page sends `tabs` instead of `layers`: its
-tabs are read with both whole-session parts.
+A copy holds one session. Flow is always read, complete, with what the session window reads when it opens (its header,
+its tab counts, the node list, the bare id's node in a scope, the memory recalls); each other layer the reader checked
+(thinking text, source evidence, turns, tool calls, failures, changes, the investigation report, the timeline, the
+memory and rewind-point contents) adds its own bulk reads. The number of reads does not grow with the session: no read
+per tool, skill, file, failure, prompt or MCP server (the copy makes those drawers from the saved rows,
+src/offline/derive.ts). The one layer whose reads follow the session, memory and rewind-point contents, is capped at
+CONTENT_READS; `left_out` counts the contents past the cap. An older page sends `tabs` instead of `layers`: its tabs
+are read with both whole-session parts.
+
+The reads the window makes when it opens on Flow, and when each Flow hover or step detail is used, are listed in
+test/offline_window_keys.json; the server's plan and the page's path builders are both tested against it.
 
 This format is the UI's contract (src/offline/exporter.ts readBundle), not the store's: a "url" is the request the
 window sends (the page normalizes it with answerKey), a "body" the route's JSON text as the route sends it. Lists are
@@ -33,15 +39,16 @@ session_bundle.read_ahead; any other reader is read view by view, and the bundle
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
+import queue as queues
 import threading
 import time
 import zlib
 from collections import deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -51,26 +58,32 @@ from .projection_utils import MAX_LIST_PAGE
 log = logging.getLogger(__name__)
 
 BUNDLE_ROUTE = "/api/board/agent/bundle"
-# Reads in flight at once, and how long one read may take (s) before it is left out.
+# Reads in flight at once, and how long one read may take (s) before it is left out. A read past its time is abandoned:
+# its slot is free at once, and its thread ends when the handler returns. When ABANDONED reads still run, the store is
+# taken as stuck and the reads not started are left out.
 READERS = 6
 READ_TIMEOUT = 60.0
+ABANDONED = READERS
+# The most memory diffs and rewind-point file reads one copy makes (the "memory" layer): past it they are left out and
+# counted in the end line's `left_out`.
+CONTENT_READS = 300
 # The window's page sizes (src/drawer/flowPages.ts, src/offline/exporter.ts).
 FLOW_PAGE = 500
 FLOW_CHUNK = 10_000
 SKILLS_LIMIT = 10_000
-# The tabs whose reads are named here, with the detail part each shows and the lists it reads on
-# (src/offline/tabReads.ts PARTS).
+# The layers that are one tab of the window, with the detail part it shows and the lists it reads on
+# (src/offline/layers.ts, src/offline/tabReads.ts PARTS).
 TAB_PARTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "tools": ("tools", ("tool_calls",)),
     "errors": ("errors", ("errors",)),
     "changes": ("changes", ("files", "tests")),
-    "artifacts": ("record", ("artifacts",)),
-    "commits": ("record", ()),
-    "instructions": ("record", ()),
-    "otel": ("otel", ()),
     "turns": ("turns", ()),
 }
 FLOW_TABS = ("flow", "timeline")
+# The layer of the memory diffs and rewind points' files: content reads, one per change or file.
+CONTENT_LAYER = "memory"
+# The node list the page reads when it starts (src/shell/Shell.tsx readNodes): it numbers the nodes.
+NODES_ROUTE = "/api/board/nodes?view=nodes&scope=fleet"
 # The whole session's bulk parts (session_routes offline_details): every model call's thinking, every step's evidence.
 OFFLINE_PARTS = ("thinking", "evidence")
 INVESTIGATION_ROUTE = "/api/board/investigation"
@@ -91,6 +104,14 @@ class Read:
     again: bool = False
     # A content read (a diff, a rewind point's files): it belongs to no tab, and a tab is read to its end without it.
     drawer: bool = False
+    # Every tab depends on it (the window's header): when it fails, no tab is read to its end.
+    shared: bool = False
+    # Its tab is read to its end only when it answers 200: a later window or page of a list, or the flow's head, that
+    # answers a 4xx leaves what follows it unread.
+    needs_ok: bool = False
+    # The tabs that depend on it: its own, those of a read of the same URL that was asked again and not read twice,
+    # and those of the read that named it.
+    tabs: set[str] = field(default_factory=set)
 
 
 def js_number(value: Any) -> str:
@@ -130,22 +151,43 @@ class Paths:
         return f"{url}{'&' if query else '?'}{urlencode(extra)}"
 
 
-def plan(paths: Paths, entry: str, session: str, layers: list[str]) -> list[Read]:
+def bare_id(entry: str) -> str:
+    """The session part of a node and session pair (src/panels/insights/sessionName.ts sessionParts); *entry* else."""
+    if entry.startswith("["):
+        try:
+            parts = json.loads(entry)
+        except ValueError:
+            return entry
+        if isinstance(parts, list) and len(parts) == 2 and all(isinstance(part, str) for part in parts):
+            return parts[1]
+    return entry
+
+
+def plan(paths: Paths, entry: str, session: str, layers: list[str], contents: Contents | None = None) -> list[Read]:
     """The reads of a copy of one session's window, for the *layers* the reader chose (src/offline/layers.ts; Flow is
     always one). Their number is bounded by the layers, not by the session: each tab's detail part, each session list
     read to its end MAX_LIST_PAGE rows a read, the Flow windows FLOW_CHUNK events a read, and the whole session's
     thinking or evidence in one read each. No read per tool, skill, file, failure, prompt or MCP server: the copy makes
-    those drawers from the saved rows (src/offline/derive.ts). Memory diffs and rewind-point files are read: they carry
-    content. Nothing of the board or of another session is read."""
+    those drawers from the saved rows (src/offline/derive.ts). The memory and rewind-point contents are their own layer,
+    capped (CONTENT_READS). Nothing of the board or of another session is read."""
     tabs = [layer for layer in dict.fromkeys(["flow", *layers]) if layer in FLOW_TABS or layer in TAB_PARTS
             or layer in ("investigation", "evidence")]
     agent = lambda values: paths.path("/api/board/agent", {"id": entry, **values})  # noqa: E731
     flow = lambda values: paths.path("/api/board/agent/flow", {"id": entry, **values})  # noqa: E731
-    own = Contents(paths, entry)
+    own: Contents | NoContents = (contents or Contents(paths, entry)) if CONTENT_LAYER in layers else NoContents()
     known = Session(session)
     reads = [Read(paths.projected(paths.path("/api/board/agent/offline", {"id": entry, "part": part})),
                   tab="evidence" if part == "evidence" else None)
              for part in OFFLINE_PARTS if part in layers]
+    # What the window reads when it opens (src/drawer/DrawerView.tsx): its header (every tab shows under it), the
+    # numbers on its tabs, and the node list the page numbers the nodes by. Outside This node a link with a bare id
+    # first finds the session's node.
+    reads += [Read(agent({"part": "header"}), tab="flow", shared=True), Read(agent({"part": "counts"}), tab="flow"),
+              Read(NODES_ROUTE, tab="flow")]
+    if paths.scope != "local":
+        reads.append(Read(paths.path("/api/board/agent/resolve", {"id": bare_id(entry)}), tab="flow"))
+    # Flow's memory view: the instruction files the session recalled (src/drawer/MemoryViews.tsx).
+    reads.append(Read(paths.path("/api/board/agent/recalls", {"id": entry}), tab="flow"))
     # Flow's skill filters read the session's skill evidence: all of it in one read.
     reads.append(Read(paths.projected(flow({"category": "skills", "limit": SKILLS_LIMIT})), tab="flow"))
 
@@ -184,7 +226,7 @@ def plan(paths: Paths, entry: str, session: str, layers: list[str]) -> list[Read
             if after is None:
                 return []
             return [Read(agent({"list": name, "after": after, "limit": MAX_LIST_PAGE}), then=chain(next_page, own.of_detail),
-                         tab=tab)]
+                         tab=tab, needs_ok=True)]
         return next_page
 
     def first_part(part: str, lists: tuple[str, ...], tab: str) -> Read:
@@ -211,7 +253,7 @@ def plan(paths: Paths, entry: str, session: str, layers: list[str]) -> list[Read
                 rows = (payload.get("turns") or []) if isinstance(payload, dict) else []
                 listed[0] += len(rows)
                 return [page(rows[-1].get("ts"))] if rows and listed[0] < whole and rows[-1].get("ts") is not None else []
-            return Read(agent({"part": "turns", "before": before}), then=follow, tab=tab)
+            return Read(agent({"part": "turns", "before": before}), then=follow, tab=tab, needs_ok=True)
 
         return [page(turns[-1].get("ts"))] if turns[-1].get("ts") is not None else []
 
@@ -244,9 +286,9 @@ def plan(paths: Paths, entry: str, session: str, layers: list[str]) -> list[Read
                 # Load all's refresh: the head once more, with the numbers the server gives once it read the session.
                 return [Read(head, tab=tab, again=True)]
             return Read(flow({"offset": start - FLOW_CHUNK, "limit": FLOW_CHUNK, "load": "all" if load_all else None}),
-                        then=follow, tab=tab)
+                        then=follow, tab=tab, needs_ok=True)
 
-        return Read(head, then=from_head, tab=tab)
+        return Read(head, then=from_head, tab=tab, needs_ok=True)
 
     reads += session_reads("flow")
     for tab in tabs:
@@ -257,8 +299,6 @@ def plan(paths: Paths, entry: str, session: str, layers: list[str]) -> list[Read
                 reads += [Read(agent({"part": part}), then=own.of_detail, tab=tab) for part in ("memory", "record", "loaded")]
         elif tab in TAB_PARTS:
             part, lists = TAB_PARTS[tab]
-            if tab == "procs" and paths.scope == "fleet":
-                continue
             reads.append(first_part(part, lists, tab))
             if tab == "turns":
                 reads.append(Read(agent({"part": "memory"}), then=own.of_detail, tab=tab))
@@ -276,17 +316,38 @@ class Session:
         self.id = session
 
 
-class Contents:
-    """The reads that carry content a list row cannot: each memory change's diff, and each rewind point's files and
-    their diffs. Few per session; every other drawer is made in the copy from the saved lists."""
+class NoContents:
+    """A copy without the "memory" layer reads no content: its Flow names that layer where a diff would show."""
 
-    def __init__(self, paths: Paths, entry: str) -> None:
+    @staticmethod
+    def of_detail(_payload: Any) -> list[Read]:
+        return []
+
+
+class Contents:
+    """The "memory" layer: the reads that carry content a list row cannot, each memory change's diff and each rewind
+    point's files and their diffs. They follow the session, so at most *cap* are read; `left_out` counts the rest. Every
+    other drawer is made in the copy from the saved lists."""
+
+    def __init__(self, paths: Paths, entry: str, cap: int = CONTENT_READS) -> None:
         self.paths = paths
         self.entry = entry
+        self.cap = cap
+        self.named: set[str] = set()
+        self.left_out = 0
 
-    def _diff(self, first: str, second: str, absent: str | None = None) -> Read:
+    def _take(self, read: Read) -> list[Read]:
+        if read.url in self.named:
+            return []
+        if len(self.named) >= self.cap:
+            self.left_out += 1
+            return []
+        self.named.add(read.url)
+        return [read]
+
+    def _diff(self, first: str, second: str, absent: str | None = None) -> list[Read]:
         url = self.paths.path("/api/board/memory/diff", {"first": first, "second": second, "absent": absent})
-        return Read(self.paths.projected(url), drawer=True)
+        return self._take(Read(self.paths.projected(url), drawer=True))
 
     def of_detail(self, payload: Any) -> list[Read]:
         if not isinstance(payload, dict):
@@ -295,17 +356,18 @@ class Contents:
         for change in _records(payload.get("memory_changes")):
             absent = "first" if change.get("before_source") == "absent" else \
                 "second" if change.get("after_source") == "absent" else None
-            found.append(self._diff(change.get("before_hash") or "", change.get("after_hash") or "", absent))
+            found += self._diff(change.get("before_hash") or "", change.get("after_hash") or "", absent)
         for point in _records(payload.get("checkpoints")):
             if point.get("kind") == "rewind_point" and point.get("message_id"):
-                found.append(Read(self.paths.projected(self.paths.path(
+                found += self._take(Read(self.paths.projected(self.paths.path(
                     "/api/board/agent/checkpoint/files", {"id": self.entry, "message_id": point["message_id"]})),
                     then=self._checkpoint_files, drawer=True))
         return found
 
     def _checkpoint_files(self, payload: Any) -> list[Read]:
         rows = (payload.get("files") or []) if isinstance(payload, dict) else []
-        return [self._diff(row["blob_hash"], "") for row in rows if isinstance(row, dict) and row.get("blob_hash")]
+        return [read for row in rows if isinstance(row, dict) and row.get("blob_hash")
+                for read in self._diff(row["blob_hash"], "")]
 
 
 def _records(value: Any) -> list[dict]:
@@ -319,102 +381,134 @@ def failed(status: int) -> bool:
 
 
 def collect(answer: Answer, roots: list[Read], *, workers: int = READERS, timeout: float = READ_TIMEOUT,
-            clock: Callable[[], float] = time.monotonic, step: float = 0.25) -> Iterator[dict]:
+            clock: Callable[[], float] = time.monotonic, step: float = 0.25, abandoned: int = ABANDONED,
+            left_out: Callable[[], int] = lambda: 0) -> Iterator[dict]:
     """Read *roots* and every read they name, at most *workers* at once, and yield each answer as it ends. A read that
     raises, fails (see `failed`), or takes longer than *timeout* is left out (yielded as missed), and what it would
-    have named is not read; the others go on. Any other answer (a 404 that says there is no report) is kept as it is,
-    and only a 200 names further reads."""
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="offline-bundle")
-    asked: set[str] = set()
-    queue: deque[Read] = deque()
-    running: dict[Future, Read] = {}
-    started: dict[Future, float] = {}
+    have named is not read; the others go on. A read past its time is abandoned: its slot is free at once (its thread
+    ends when the handler returns), and when *abandoned* reads still run the reads not started are left out. Any other
+    answer (a 404 that says there is no report) is kept as it is, and only a 200 names further reads.
+
+    A tab is read to its end when no read it depends on failed: a read of the same URL asked by another tab counts for
+    both, a read named by another counts for the tabs of the one that named it, a shared read (the header) for every
+    tab, and a read that needs a 200 (a flow window, a list's next page) fails its tabs on any other answer."""
+    asked: dict[str, Read] = {}
+    waiting: deque[Read] = deque()
+    results: queues.Queue[tuple[int, int, bytes]] = queues.Queue()
+    running: dict[int, tuple[Read, float]] = {}
+    stuck: set[int] = set()
+    returned: set[int] = set()
     lock = threading.Lock()
-    planned = done = 0
-    missed = 0
+    ids = itertools.count()
+    planned = done = missed = 0
     incomplete: set[str] = set()
     tabs: set[str] = set()
+    every_tab = False
 
-    def ask(read: Read, tab: str | None) -> None:
+    def ask(read: Read, parent: Read | None) -> None:
         nonlocal planned
         if not read.drawer:
-            read.tab = read.tab or tab
-        if read.tab:
-            tabs.add(read.tab)
-        if read.url in asked and not read.again:
+            read.tab = read.tab or (parent.tab if parent else None)
+            read.tabs |= ({read.tab} if read.tab else set()) | (parent.tabs if parent else set())
+        tabs.update(read.tabs)
+        known = asked.get(read.url)
+        if known is not None and not read.again:
+            # Read once: the tabs that asked for it again depend on that one read.
+            known.tabs |= read.tabs
             return
-        asked.add(read.url)
+        asked[read.url] = read
         planned += 1
-        queue.append(read)
+        waiting.append(read)
 
-    def run(future_box: list[Future], url: str) -> tuple[int, bytes]:
+    def work(rid: int, url: str) -> None:
+        try:
+            status, body = answer(url)
+        except Exception:  # noqa: BLE001 — a failed read is left out, the others go on
+            log.exception("Offline bundle read failed: %s", url)
+            status, body = 0, b""
         with lock:
-            started[future_box[0]] = clock()
-        return answer(url)
+            returned.add(rid)
+            stuck.discard(rid)
+        results.put((rid, status, body))
+
+    def fail(read: Read) -> None:
+        nonlocal every_tab
+        incomplete.update(read.tabs)
+        every_tab = every_tab or read.shared
 
     for read in roots:
         ask(read, None)
-    try:
-        while queue or running:
-            while queue and len(running) < workers:
-                read = queue.popleft()
-                box: list[Future] = []
-                with lock:
-                    future = pool.submit(run, box, read.url)
-                    box.append(future)
-                running[future] = read
-            finished, _ = wait(list(running), timeout=step, return_when=FIRST_COMPLETED)
-            now = clock()
-            for future in list(running):
-                read = running[future]
-                if future not in finished:
-                    with lock:
-                        begun = started.get(future)
-                    if begun is None or now - begun <= timeout:
-                        continue
-                    # Its thread goes on until the handler returns; the copy says the answer was not saved.
-                    future.cancel()
-                    status, body = 0, b""
-                else:
-                    try:
-                        status, body = future.result()
-                    except Exception:  # noqa: BLE001 — a failed read is left out, the others go on
-                        log.exception("Offline bundle read failed: %s", read.url)
-                        status, body = 0, b""
-                del running[future]
-                with lock:
-                    started.pop(future, None)
+    while waiting or running:
+        with lock:
+            hung = len(stuck)
+        while waiting and len(running) < workers and hung < abandoned:
+            read = waiting.popleft()
+            rid = next(ids)
+            running[rid] = (read, clock())
+            threading.Thread(target=work, args=(rid, read.url), name="offline-bundle", daemon=True).start()
+        if hung >= abandoned:
+            # The store answers none of the reads in flight: the reads not started are left out.
+            while waiting:
+                read = waiting.popleft()
                 done += 1
-                if failed(status):
-                    missed += 1
-                    if read.tab:
-                        incomplete.add(read.tab)
-                    yield {"missed": read.url, "planned": planned, "done": done}
-                    continue
-                text = body.decode("utf-8", "replace")
-                yield {"url": read.url, "status": status, "body": text, "planned": planned, "done": done}
-                if read.then and status == 200:
-                    try:
-                        named = read.then(json.loads(text))
-                    except Exception:  # noqa: BLE001 — an answer of an unexpected shape names nothing more
-                        log.exception("Offline bundle could not follow %s", read.url)
-                        named = []
-                    for following in named:
-                        ask(following, read.tab)
-        yield {"end": True, "planned": planned, "done": done,
-               "tabs": {tab: tab not in incomplete for tab in sorted(tabs)}, "missed": missed}
-    finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+                missed += 1
+                fail(read)
+                yield {"missed": read.url, "planned": planned, "done": done}
+            if not running:
+                break
+        ended: list[tuple[Read, int, bytes]] = []
+        try:
+            rid, status, body = results.get(timeout=step)
+            if rid in running:
+                ended.append((running.pop(rid)[0], status, body))
+        except queues.Empty:
+            pass
+        now = clock()
+        for rid, (read, begun) in list(running.items()):
+            if now - begun > timeout:
+                # Abandoned: its slot is free now; the copy says the answer was not saved.
+                del running[rid]
+                with lock:
+                    if rid not in returned:
+                        stuck.add(rid)
+                ended.append((read, 0, b""))
+        for read, status, body in ended:
+            done += 1
+            if failed(status):
+                missed += 1
+                fail(read)
+                yield {"missed": read.url, "planned": planned, "done": done}
+                continue
+            if read.needs_ok and status != 200:
+                fail(read)
+            text = body.decode("utf-8", "replace")
+            yield {"url": read.url, "status": status, "body": text, "planned": planned, "done": done}
+            if read.then and status == 200:
+                try:
+                    named = read.then(json.loads(text))
+                except Exception:  # noqa: BLE001 — an answer of an unexpected shape names nothing more
+                    log.exception("Offline bundle could not follow %s", read.url)
+                    fail(read)
+                    named = []
+                for following in named:
+                    ask(following, read)
+    yield {"end": True, "planned": planned, "done": done,
+           "tabs": {tab: not every_tab and tab not in incomplete for tab in sorted(tabs)}, "missed": missed,
+           "left_out": left_out()}
 
 
-def in_process(db: Any, store: Any, is_allowed: Callable[[str], bool] | None = None) -> Answer:
-    """Answer a GET of the session window in this process, with the handler its route calls."""
+def in_process(db: Any, store: Any, is_allowed: Callable[[str], bool] | None = None,
+               nodes: Callable[[dict[str, list[str]]], tuple[int, bytes]] | None = None) -> Answer:
+    """Answer a GET of the session window in this process, with the handler its route calls. *nodes* answers the node
+    list (a route of the request handler, not of handle_get)."""
     from .board_routes import BoardRequestError, handle_get
     from .session_routes import local_flow, session_mcp_usage
 
     def answer(url: str) -> tuple[int, bytes]:
         parsed = urlparse(url)
         qs = parse_qs(parsed.query, keep_blank_values=True)
+        if parsed.path == "/api/board/nodes":
+            return nodes(qs) if nodes else (404, b'{"error": "Not in the offline bundle"}')
         scoped = "node_id" in qs or any(v in {"node", "fleet"} for v in qs.get("scope", ()))
         if parsed.path == "/api/session-mcp-usage" and not scoped:
             # The Flow context pane's MCP servers on this node.
@@ -456,9 +550,31 @@ def bundle(answer: Answer, params: dict[str, list[str]], **options: Any) -> Iter
     else:
         # An older page names its tabs: they are read with both whole-session parts.
         layers = [tab for tab in one("tabs").split(",") if tab] + list(OFFLINE_PARTS)
-    roots = plan(paths, entry, one("session_id"), layers)
+    contents = Contents(paths, entry)
+    roots = plan(paths, entry, one("session_id"), layers, contents)
     yield {"bundle": 1, "planned": len(roots)}
-    yield from collect(answer, roots, **options)
+    yield from collect(answer, roots, left_out=lambda: contents.left_out, **options)
+
+
+def node_list(handler: Any, params: dict[str, list[str]]) -> tuple[int, bytes]:
+    """The node list as /api/board/nodes gives it (board_routes BoardRoutes._serve_board_nodes), for *handler*'s
+    server."""
+    from .node_views import NodeViewError, agent_inventory, node_view
+    from .projections.history import configured_reader
+    from .runtime_health import _cached_health_data
+
+    try:
+        reader = configured_reader(handler.server.store)
+        body = node_view(
+            handler._db, params, reader=reader, local_health=handler._board_health,
+            shared_health=lambda: _cached_health_data(handler._db, time.time(), reader),
+            local_inventory=lambda: agent_inventory(getattr(handler.server.store, "live_hub", None), time.time()),
+            local_status=handler._node_status,
+            can_update=handler._can_request_update,
+        )
+    except NodeViewError as exc:
+        return exc.status, json.dumps({"error": str(exc)}).encode()
+    return 200, json.dumps(body).encode("utf-8")
 
 
 def chain_lines(first: dict, rest: Iterator[dict]) -> Iterator[dict]:
@@ -469,7 +585,8 @@ def chain_lines(first: dict, rest: Iterator[dict]) -> Iterator[dict]:
 def serve(handler: Any, query: str) -> None:
     """Stream the bundle to *handler*'s client as gzip NDJSON, a line flushed as each read ends."""
     params = parse_qs(query, keep_blank_values=True)
-    lines = bundle(in_process(handler._db, handler.server.store, handler.server.allowed.is_allowed), params)
+    lines = bundle(in_process(handler._db, handler.server.store, handler.server.allowed.is_allowed,
+                              nodes=lambda qs: node_list(handler, qs)), params)
     try:
         first = next(lines)
     except ValueError as exc:

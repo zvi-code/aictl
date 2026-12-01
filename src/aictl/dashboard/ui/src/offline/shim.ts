@@ -13,15 +13,16 @@ const refusal = (status: number, error: string) => reply(status, 'application/js
 /**
  * The fetch of an offline copy: a GET is answered from the saved answers, by its exact key, else by the newest answer
  * saved for the same request without its clock window; a GET not saved gets a 404 that says so (the panel shows its
- * error state, never a spinner); every other method is refused.
+ * error state, never a spinner), naming the layer that would hold it when the copy was saved without it (*layers*,
+ * OfflineMeta.layers); every other method is refused.
  */
-export function offlineFetch(answers: Answers): typeof fetch {
+export function offlineFetch(answers: Answers, layers?: readonly string[]): typeof fetch {
   const loose = new Map<string, SavedAnswer>()
   for (const [key, answer] of Object.entries(answers)) loose.set(looseKey(key), answer)
   // Derived answers are made once per key: a filter chosen again, or a step opened again, reads the same answer.
   const made = new Map<string, SavedAnswer | undefined>()
   const derived = (key: string) => {
-    if (!made.has(key)) made.set(key, derive(key, answers))
+    if (!made.has(key)) made.set(key, derive(key, answers, layers))
     return made.get(key)
   }
   return async (input, init) => {
@@ -46,7 +47,7 @@ export class OfflineEventSource {
 }
 
 /** Make this page answer from the saved copy: fetch reads it, the live stream does not open. */
-export function installOffline(answers: Answers, target: typeof globalThis = globalThis) {
-  target.fetch = offlineFetch(answers)
+export function installOffline(answers: Answers, target: typeof globalThis = globalThis, layers?: readonly string[]) {
+  target.fetch = offlineFetch(answers, layers)
   target.EventSource = OfflineEventSource as unknown as typeof EventSource
 }

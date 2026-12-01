@@ -2,6 +2,7 @@ import type { FlowEvent } from '../data/contract.gen'
 import { eventIdentity } from '../drawer/flowModel'
 import { callGroup, skillOfCall, toolKey } from '../drawer/flowSteps'
 import type { Answers, SavedAnswer } from './bundle'
+import { CONTENT_READS, missingLayerText } from './layers'
 
 /**
  * Answers an offline copy gives without a saved read of their own, from what the copy holds for the whole session:
@@ -14,6 +15,15 @@ import type { Answers, SavedAnswer } from './bundle'
 const BASE = 'http://offline.invalid'
 const json = (value: unknown): SavedAnswer => ({ status: 200, type: 'application/json', body: JSON.stringify(value) })
 type Row = Record<string, unknown>
+/** The layers the copy holds (OfflineMeta.layers); undefined for a copy saved before layers, which holds what it holds. */
+type Layers = readonly string[] | undefined
+/** A view whose data is in a layer the copy was saved without: it names that layer. */
+const missingLayer = (label: string): SavedAnswer => ({ status: 404, type: 'application/json',
+  body: JSON.stringify({ error: missingLayerText(label), offline: true }) })
+const lacks = (layers: Layers, id: string) => !!layers && !layers.includes(id)
+
+/** What a derived drawer says of a figure the session's rows cannot give (it is null, and named in `offline_missing`). */
+export const NOT_IN_COPY = 'Not in this copy: the live drawer reads it from the store.'
 
 // Each saved answer is parsed once: a long session's flow is tens of megabytes.
 const parsedOnce = new WeakMap<SavedAnswer, Row | null>()
@@ -47,9 +57,9 @@ type Block = Row & { call_ts: number; call_agent: string; block_index?: number |
 
 /** /api/board/thinking: the blocks of the model call at `ts` of `agent` (within a millisecond, the nearest call), or
  * the one block of `key`; as thinking.call_thinking and one_block give them. */
-export function deriveThinking(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+export function deriveThinking(params: URLSearchParams, answers: Answers, layers?: Layers): SavedAnswer | undefined {
   const all = bulk(answers, 'thinking')?.blocks as Block[] | undefined
-  if (!all) return
+  if (!all) return lacks(layers, 'thinking') ? missingLayer('Thinking text') : undefined
   const strip = (block: Block) => {
     const kept: Row = { ...block }
     delete kept.call_ts
@@ -79,9 +89,10 @@ const SEARCHED = ['kind', 'name', 'role', 'phase', 'tool_call_id', 'turn_id', 'a
 const str = (value: unknown) => value == null ? '' : String(value)
 
 /** /api/session-evidence: a page of the session's source steps, as sequence.evidence gives it (session_evidence). */
-export function deriveEvidence(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+export function deriveEvidence(params: URLSearchParams, answers: Answers, layers?: Layers): SavedAnswer | undefined {
   const rows = bulk(answers, 'evidence')?.rows as Row[] | undefined
-  if (!rows || params.get('counts') === '1') return
+  if (!rows) return lacks(layers, 'evidence') ? missingLayer('Source evidence') : undefined
+  if (params.get('counts') === '1') return evidenceCounts(params, rows)
   const limit = Math.min(100, Math.max(1, Number(params.get('limit') || 100)))
   const offset = Math.max(0, Number(params.get('offset') || 0))
   const group = ({ model_input: 'usage', skills_mcp: 'inputs' } as Record<string, string>)[params.get('context_group') ?? '']
@@ -108,6 +119,22 @@ export function deriveEvidence(params: URLSearchParams, answers: Answers): Saved
     return rest
   })
   return json({ session_id: params.get('session_id'), rows: page, has_more: matched.length > offset + limit, offset, limit })
+}
+
+/** /api/session-evidence?counts=1: how many source steps the session has, in all and of each kind, from the bulk
+ * rows (session_step_counts). A tool call kind also has its calls: its distinct tool call ids (a call has two steps). */
+function evidenceCounts(params: URLSearchParams, rows: readonly Row[]): SavedAnswer {
+  const kinds = new Map<string, { steps: number; calls: Set<string> }>()
+  for (const row of rows) {
+    const kind = str(row.kind)
+    if (!kinds.has(kind)) kinds.set(kind, { steps: 0, calls: new Set() })
+    const item = kinds.get(kind)!
+    item.steps++
+    if (row.tool_call_id) item.calls.add(str(row.tool_call_id))
+  }
+  const list = [...kinds].map(([kind, item]) => ({ kind, steps: item.steps, ...(item.calls.size ? { calls: item.calls.size } : {}) }))
+  return json({ session_id: params.get('session_id'), rows: [], has_more: false, offset: 0, limit: 0,
+    total: list.reduce((sum, item) => sum + item.steps, 0), kinds: list })
 }
 
 // ── Flow ───────────────────────────────────────────────────────────
@@ -324,10 +351,6 @@ export function olderWindow(url: string) {
 /** The note a drawer made in a copy carries: its rows are this session's. */
 export const SESSION_NOTE = "This session's calls (offline copy)"
 
-/** A drawer whose rows come from a layer the copy was saved without: it names that layer. */
-const missingLayer = (label: string): SavedAnswer => ({ status: 404, type: 'application/json',
-  body: JSON.stringify({ error: `Not included in this copy: save it with the "${label}" layer.`, offline: true }) })
-
 /** The session's whole flow: the saved head of the unfiltered flow (no filter, window or position) and its windows. */
 function sessionFlow(answers: Answers) {
   const head = saved(answers, '/api/board/agent/flow').find(item => Array.isArray(item.body.turns)
@@ -339,7 +362,8 @@ function sessionFlow(answers: Answers) {
 export const quantile = (sorted: readonly number[], q: number) =>
   sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(q * sorted.length) - 1))] : null
 
-const failedCall = (event: Event) => event.success === false || event.is_error === true
+/** A call that failed, as select_events reads it: the flags may come as booleans or as the strings 'true'/'false'. */
+export const failedCall = (event: Event) => [false, 'false'].includes(event.success as never) || [true, 'true'].includes(event.is_error as never)
 const durationOf = (event: Event) => typeof event.duration_ms === 'number' ? event.duration_ms : null
 
 /** The figures of a group of calls (ToolDetailRow): calls, failures, total, p50, p95 and longest duration. */
@@ -391,9 +415,11 @@ export function deriveSkill(params: URLSearchParams, answers: Answers): SavedAns
   const calls = uses.map(event => ({ agent_id: str(event.agent_id), project: str(whole.head.project), title,
     tool: str(whole.head.tool), trigger: event.phase ? str(event.phase) : null, ts: event.ts }))
   const times = uses.map(event => event.ts)
-  return json({ name, agents: new Set(uses.map(event => str(event.agent_id))).size, file_reads: 0,
+  // The skill's file reads and its locations on disk come from the store and the node, not from the session's rows.
+  return json({ name, agents: new Set(uses.map(event => str(event.agent_id))).size, file_reads: null,
     first_ts: times.length ? Math.min(...times) : null, last_ts: times.length ? Math.max(...times) : null,
-    total_uses: uses.length, uses: uses.length, calls, reads: [], locations: [], offline_note: SESSION_NOTE })
+    total_uses: uses.length, uses: uses.length, calls, reads: null, locations: null, offline_note: SESSION_NOTE,
+    offline_missing: ['file_reads', 'reads', 'locations'] })
 }
 
 /** The path a call wrote, from its input or its target. */
@@ -406,7 +432,8 @@ function pathOfCall(event: Event) {
 }
 const WRITES = /edit|write|patch|notebook|create|replace|insert/i
 
-/** /api/board/file: the session's edits of `path`, from the calls that wrote it. The diff is not in the copy. */
+/** /api/board/file: the session's edits of `path`, from the calls that wrote it. The diff and each edit's line counts
+ * are not in the session's rows: they are null, and named in `offline_missing`. */
 export function deriveFile(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
   const whole = sessionFlow(answers)
   const file = params.get('path') ?? (() => { try { return JSON.parse(params.get('record') ?? '[]')[1] as string } catch { return '' } })()
@@ -415,53 +442,163 @@ export function deriveFile(params: URLSearchParams, answers: Answers): SavedAnsw
   const edits = whole.events.filter(event => event.type === 'tool_use' && WRITES.test(toolKey(event)) && pathOfCall(event) === file)
     .map(event => ({ ts: event.ts, agent_id: str(event.agent_id), title, lines_added: null, lines_removed: null }))
     .sort((a, b) => b.ts - a.ts)
-  return json({ path: file, diff_as_of: null, edits, diff: null, offline_note: SESSION_NOTE })
+  return json({ path: file, diff_as_of: null, edits, diff: null, offline_note: SESSION_NOTE,
+    offline_missing: ['diff', 'lines_added', 'lines_removed'] })
 }
 
-/** /api/board/error: the session's failures of `key`, from the saved failure list (the "Failures and loops" layer). */
+/** The text of a failure's first line with numbers removed, as the board groups failures (board_projection
+ * _error_key_text). */
+const errorKeyText = (text: unknown) => {
+  const line = str(text).trim().split(/\r?\n/)[0] ?? ''
+  return line.replace(/\d+/g, '#').slice(0, 80)
+}
+
+/** The board's key of a failed flow event (_tool_error_key, _api_error_key), or undefined when it did not fail. */
+export function failureKey(event: Event) {
+  if (event.type === 'tool_use' && failedCall(event)) {
+    return `tool:${toolKey(event)}:${errorKeyText(event.error_message ?? event.result_summary ?? event.result_preview)}`
+  }
+  if (event.type === 'error' || (event.type === 'api_call' && failedCall(event))) {
+    return `api:${str(event.error_type) || 'error'}:${str(event.http_status ?? event.status ?? '')}`
+  }
+}
+
+/** /api/board/error: the session's failures of `key`, from the saved failure list (the "Failures and loops" layer), else
+ * from the flow's own failed events. */
 export function deriveError(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
   const key = params.get('key') ?? ''
+  const whole = sessionFlow(answers)
+  const title = str(whole?.head.title)
   const reads = saved(answers, '/api/board/agent').filter(item => item.params.get('part') === 'errors' || item.params.get('list') === 'errors')
-  if (!reads.length) return missingLayer('Failures and loops')
-  const title = str(sessionFlow(answers)?.head.title)
-  const seen = new Set<string>()
-  const rows = reads.flatMap(item => (item.body.errors ?? item.body.rows ?? []) as Row[])
-    .filter(row => row.key === key && !seen.has(`${row.ts}\u0000${str(row.detail)}`) && !!seen.add(`${row.ts}\u0000${str(row.detail)}`))
-    .sort((a, b) => Number(b.ts) - Number(a.ts))
-  const items = rows.map(row => ({ ts: Number(row.ts), detail: str(row.detail), agent_id: str(row.agent_id), title }))
+  let items: { ts: number; detail: string; agent_id: string; title: string }[]
+  if (reads.length) {
+    const seen = new Set<string>()
+    items = reads.flatMap(item => (item.body.errors ?? item.body.rows ?? []) as Row[])
+      .filter(row => row.key === key && !seen.has(`${row.ts}\u0000${str(row.detail)}`) && !!seen.add(`${row.ts}\u0000${str(row.detail)}`))
+      .map(row => ({ ts: Number(row.ts), detail: str(row.detail), agent_id: str(row.agent_id), title }))
+  } else if (whole) {
+    items = whole.events.filter(event => failureKey(event) === key).map(event => ({ ts: event.ts,
+      detail: str(event.error_message ?? event.result_summary ?? event.result_preview ?? event.error_type).split('\n')[0],
+      agent_id: str(event.agent_id), title }))
+  } else return missingLayer('Failures and loops')
+  items.sort((a, b) => b.ts - a.ts)
   return json({ key, label: items[0]?.detail || key, total: items.length, offset: 0, truncated: false, items, offline_note: SESSION_NOTE })
 }
 
-/** /api/board/prompt: the prompt at `ts` and what answering it took (its turn's model calls and tool calls). */
+/** The MCP server of a tool call: its recorded server, else the server its name carries (mcp__server__tool). */
+const mcpServerOf = (event: Event) => str(event.mcp_server) || /^mcp__(.+?)__/.exec(toolKey(event))?.[1] || ''
+
+/** /api/board/mcp/server: the session's calls of the MCP server `id`, from the flow's tool calls (mcp_server_detail's
+ * shape). The calls over time and the other sessions are the board's, not in the copy. */
+export function deriveMcpServer(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const whole = sessionFlow(answers)
+  if (!whole) return
+  const id = params.get('id') ?? ''
+  const server = id.replace(/^mcp:/, '')
+  const calls = whole.events.filter(event => event.type === 'tool_use' && mcpServerOf(event) === server)
+  const byTool = new Map<string, Event[]>()
+  for (const event of calls) byTool.set(toolKey(event), [...byTool.get(toolKey(event)) ?? [], event])
+  const figures = callFigures(calls)
+  const group = calls.length ? { kind: 'mcp', label: server, calls: figures.calls, sessions: 1, failures: figures.failed,
+    fail_rate: figures.calls ? figures.failed / figures.calls : null, total_ms: figures.total_ms, p50_ms: figures.p50_ms,
+    p95_ms: figures.p95_ms, output_bytes: null, est_tokens: null, time_share: null,
+    tools: [...byTool].map(([name, events]) => {
+      const each = callFigures(events)
+      return { name, calls: each.calls, sessions: 1, failures: each.failed, total_ms: each.total_ms, p50_ms: each.p50_ms,
+        p95_ms: each.p95_ms, output_bytes: null, est_tokens: null, last_ts: Math.max(...events.map(event => event.ts)) }
+    }).sort((a, b) => b.calls - a.calls) } : null
+  const errors = new Map<string, Row & { count: number; last_ts: number }>()
+  for (const event of calls) {
+    const key = failureKey(event)
+    if (!key) continue
+    const known = errors.get(key) ?? { key, tool: toolKey(event), count: 0, last_ts: event.ts,
+      sample: str(event.error_message ?? event.result_summary ?? event.result_preview).split('\n')[0].slice(0, 200) || null }
+    known.count++
+    known.last_ts = Math.max(known.last_ts, event.ts)
+    errors.set(key, known)
+  }
+  const times = calls.map(event => event.ts)
+  return json({ id, label: server, group, series: [], bucket_s: 0,
+    errors: [...errors.values()].sort((a, b) => b.count - a.count || b.last_ts - a.last_ts),
+    failures_read: figures.failed, failures_total: figures.failed,
+    sessions: calls.length ? [{ session_id: str(whole.head.session_id), node_id: null, title: str(whole.head.title) || str(whole.head.session_id),
+      calls: figures.calls, failures: figures.failed, total_ms: figures.total_ms, output_bytes: null,
+      first_ts: Math.min(...times), last_ts: Math.max(...times), tools: [...byTool.keys()].sort() }] : [],
+    sessions_total: calls.length ? 1 : 0, definitions: [], range: null, query: null, offline_note: SESSION_NOTE })
+}
+
+/** /api/board/memory/versions: the versions of `path` this session made, from its saved memory changes (Flow's memory
+ * part). Versions other sessions made are the store's, not in the copy. */
+export function deriveMemoryVersions(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
+  const file = params.get('path') ?? (() => { try { return JSON.parse(params.get('record') ?? '[]')[1] as string } catch { return '' } })()
+  const parts = saved(answers, '/api/board/agent').filter(item => item.params.get('part') === 'memory')
+  if (!parts.length || !file) return
+  const title = str(sessionFlow(answers)?.head.title)
+  const session = str(sessionFlow(answers)?.head.session_id)
+  const seen = new Set<string>()
+  const changes = parts.flatMap(item => (item.body.memory_changes ?? []) as Row[])
+    .filter(row => row.path === file && !seen.has(`${row.ts}\u0000${str(row.after_hash)}`) && !!seen.add(`${row.ts}\u0000${str(row.after_hash)}`))
+    .sort((a, b) => Number(b.ts) - Number(a.ts))
+  return json({ path: file, mechanism: str(changes[0]?.mechanism), offline_note: SESSION_NOTE,
+    versions: changes.map(row => ({ ts: Number(row.ts), origin: 'session', session_id: session, title, agent_id: str(row.agent_id),
+      actor: str(row.actor), operation: str(row.operation), content_hash: str(row.after_hash),
+      size_bytes: typeof row.after_bytes === 'number' ? row.after_bytes : null, before_hash: str(row.before_hash),
+      before_source: str(row.before_source), after_source: str(row.after_source),
+      lines_added: typeof row.lines_added === 'number' ? row.lines_added : null,
+      lines_removed: typeof row.lines_removed === 'number' ? row.lines_removed : null, state: '' })) })
+}
+
+/** A memory diff or a rewind point's files the copy did not save: without the memory layer it names the layer; with it,
+ * the read was past the cap. */
+function deriveContent(layers: Layers): SavedAnswer | undefined {
+  if (lacks(layers, 'memory')) return missingLayer('Memory and rewind points')
+  if (layers) return { status: 404, type: 'application/json', body: JSON.stringify({ offline: true,
+    error: `Left out of this copy: it reads at most ${CONTENT_READS} memory diffs and rewind-point files.` }) }
+}
+
+/** /api/board/prompt: the prompt at `ts` and what answering it took, as prompts.detail counts it: every event from the
+ * prompt to the main agent's next prompt; its model calls (subagents' too), their token and cost sums (null without a
+ * call), the summed duration of the timed calls as reply_ms (null when none is timed), and its tool calls other than
+ * permission prompts. */
 export function derivePrompt(params: URLSearchParams, answers: Answers): SavedAnswer | undefined {
   const whole = sessionFlow(answers)
   const ts = Number(params.get('ts'))
   if (!whole || !params.has('ts') || !Number.isFinite(ts)) return
   const prompt = whole.events.find(event => event.type === 'user_message' && Math.abs(event.ts - ts) < 1e-3)
   if (!prompt) return missingLayer('Flow')
-  const turn = prompt.turn_index
-  const inTurn = turn == null ? [] : whole.events.filter(event => event.turn_index === turn)
-  const calls = inTurn.filter(event => event.type === 'api_call')
-  const sum = (pick: (event: Event) => number | null | undefined) => {
-    const values = calls.map(pick).filter((value): value is number => typeof value === 'number')
-    return values.length ? values.reduce((total, value) => total + value, 0) : null
-  }
-  const replies = inTurn.filter(event => event.type === 'api_response' && event.ts >= prompt.ts)
+  const main = str(prompt.agent_id)
+  const next = whole.events.find(event => event.type === 'user_message' && event.ts > prompt.ts && str(event.agent_id) === main)
+  const inWindow = whole.events.filter(event => event.ts >= prompt.ts && (!next || event.ts < next.ts))
+  const calls = inWindow.filter(event => event.type === 'api_call')
+  const sum = (pick: (event: Event) => unknown) => calls.reduce((total, event) => {
+    const value = pick(event)
+    return total + (typeof value === 'number' ? value : 0)
+  }, 0)
+  const counted = (value: number) => calls.length ? value : null
+  const timed = calls.map(durationOf).filter((value): value is number => value !== null && value !== 0)
+  const tokens = (event: Event) => (event.tokens ?? {}) as Record<string, unknown>
+  const cost = sum(event => event.cost_usd)
   return json({ text: str(prompt.message ?? prompt.preview), prompt_file: null, project: str(whole.head.project),
-    title: str(whole.head.title), input: sum(event => event.tokens?.input), output: sum(event => event.tokens?.output),
-    cache_read: sum(event => event.tokens?.cache_read), cache_write: sum(event => event.tokens?.cache_creation),
-    cost_usd: sum(event => event.cost_usd), calls: calls.filter(event => !event.parent_agent_id).length,
-    subagent_calls: calls.filter(event => !!event.parent_agent_id).length,
-    reply_ms: replies.length ? Math.round((replies.at(-1)!.ts - prompt.ts) * 1000) : null,
-    tool_calls: inTurn.filter(event => event.type === 'tool_use').length, offline_note: SESSION_NOTE })
+    title: str(whole.head.title), input: counted(sum(event => tokens(event).input)), output: counted(sum(event => tokens(event).output)),
+    cache_read: counted(sum(event => tokens(event).cache_read)), cache_write: counted(sum(event => tokens(event).cache_creation)),
+    cost_usd: cost || null, calls: calls.length,
+    subagent_calls: counted(calls.filter(event => !!event.parent_agent_id || str(event.agent_id) !== main).length),
+    reply_ms: timed.length ? timed.reduce((total, value) => total + value, 0) : null,
+    tool_calls: inWindow.filter(event => event.type === 'tool_use' && !toolKey(event).startsWith('permission:')).length,
+    offline_note: SESSION_NOTE })
 }
 
-/** The derived answer of *url*, when the copy holds what it is made from. */
-export function derive(url: string, answers: Answers): SavedAnswer | undefined {
+/** The derived answer of *url*, when the copy holds what it is made from; else, when a layer the copy was saved
+ * without (*layers*) would hold it, a 404 that names that layer. */
+export function derive(url: string, answers: Answers, layers?: Layers): SavedAnswer | undefined {
   const parsedUrl = new URL(url, BASE)
   switch (parsedUrl.pathname) {
-    case '/api/board/thinking': return deriveThinking(parsedUrl.searchParams, answers)
-    case '/api/session-evidence': return deriveEvidence(parsedUrl.searchParams, answers)
+    case '/api/board/thinking': return deriveThinking(parsedUrl.searchParams, answers, layers)
+    case '/api/session-evidence': return deriveEvidence(parsedUrl.searchParams, answers, layers)
+    case '/api/board/mcp/server': return deriveMcpServer(parsedUrl.searchParams, answers)
+    case '/api/board/memory/versions': return deriveMemoryVersions(parsedUrl.searchParams, answers)
+    case '/api/board/memory/diff':
+    case '/api/board/agent/checkpoint/files': return deriveContent(layers)
     case '/api/board/agent/flow': return deriveFlow(parsedUrl.searchParams, answers)
     case '/api/board/tool': return deriveTool(parsedUrl.searchParams, answers)
     case '/api/board/skill': return deriveSkill(parsedUrl.searchParams, answers)

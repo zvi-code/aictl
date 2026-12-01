@@ -30,6 +30,8 @@ import { kustoLink, saveFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
 import { FlowContextPane } from '../FlowContextPane'
 import { flowStatus } from '../sessionSpan'
+import { notIncluded, tabIncluded } from '../../offline/layers'
+import { offlineCopy } from '../../offline/mode'
 import styles from '../flow.module.css'
 
 /** The Time column's width, in characters, when its rows show their day too: "Dec 1 10:00:41" and a margin. */
@@ -532,7 +534,7 @@ export default function Flow(props: TabProps) {
               diagram={mode() === 'diagram' ? { lanes: lanes() } : undefined} />
           </Show>
           <Show when={picked()}>{step =>
-            <StepInspector step={step()} close={() => select(undefined)} evidence={openSource} openAgent={goToAgent} open={detail => props.shell.open(detail)}
+            <StepInspector step={step()} close={() => select(undefined)} evidence={openSource} evidenceMissing={tabIncluded('evidence', offlineCopy()?.layers) ? undefined : notIncluded('evidence')} openAgent={goToAgent} open={detail => props.shell.open(detail)}
               memory={current => <Show when={memory().byStep.get(current.id)}>{marks => <StepMemory tab={props} marks={marks()} />}</Show>}
               thinking={call => <Show when={read()?.data?.session_id}>{session =>
                 <ThinkingBlocks ctx={props.shell.ctx} session={session()} call={call} />}</Show>} />

@@ -338,6 +338,8 @@ function toolFacts(tool: PlacedEvent): Fact[] {
  */
 export function StepInspector(props: {
   step: Step; close: () => void; evidence?: (event: PlacedEvent) => void; openAgent?: (agent: string) => void
+  /** Why the source evidence cannot open here (an offline copy saved without its layer): the button says so. */
+  evidenceMissing?: string
   /** Opens the detail of a skill or a tool the step names. */
   open?: (detail: { type: 'skill' | 'tool'; name: string; group?: { kind: string; detail: string } }) => void
   /** The thinking text of the step's model call, read when the call is shown. */
@@ -402,7 +404,9 @@ export function StepInspector(props: {
           <Show when={inputOf(tool)}>{value => <CodeView label={`${toolName(tool)} input`} text={value()} wrap />}</Show>
           <Show when={outputOf(tool)}>{value => <CodeView label={`${toolName(tool)} result`} text={value()} wrap />}</Show>
           <Show when={sourced(tool)}>
-            <button class={styles.button} type="button" onClick={() => props.evidence?.(tool)}><Icon glyph="file" small />Open source evidence</button>
+            <button class={styles.button} type="button" disabled={!!props.evidenceMissing} title={props.evidenceMissing}
+              data-evidence-missing={props.evidenceMissing ? 'true' : undefined} onClick={() => props.evidence?.(tool)}><Icon glyph="file" small />Open source evidence</button>
+            <Show when={props.evidenceMissing}>{text => <span class={styles.moreNote}>{text()}</span>}</Show>
           </Show>
         </details>
       }</For>
@@ -422,7 +426,9 @@ export function StepInspector(props: {
     <Show when={step().reply && outputOf(step().reply!)}>{value => <>
       <h4 class={styles.inspectorSection}>Reply</h4><CodeView label="Reply" text={value()} wrap /></>}</Show>
     <Show when={sourced(step().lead)}>
-      <button class={styles.button} type="button" onClick={() => props.evidence?.(step().lead)}><Icon glyph="file" small />Open source evidence</button>
+      <button class={styles.button} type="button" disabled={!!props.evidenceMissing} title={props.evidenceMissing}
+        data-evidence-missing={props.evidenceMissing ? 'true' : undefined} onClick={() => props.evidence?.(step().lead)}><Icon glyph="file" small />Open source evidence</button>
+      <Show when={props.evidenceMissing}>{text => <span class={styles.moreNote}>{text()}</span>}</Show>
     </Show>
   </section>
 }

@@ -10,7 +10,7 @@ import { CodeView } from '../ui/CodeView'
 import { Drawer } from '../ui/Drawer'
 import { Markdown } from '../ui/Markdown'
 import { PanelState } from '../ui/PanelState'
-import { SESSION_NOTE } from '../offline/derive'
+import { NOT_IN_COPY, SESSION_NOTE } from '../offline/derive'
 import { offlineCopy } from '../offline/mode'
 import offlineStyles from '../offline/offline.module.css'
 import { MemoryVersions } from './MemoryViews'
@@ -22,7 +22,10 @@ const Hidden = lazy(() => import('./Hidden'))
 const McpDetail = lazy(() => import('./McpDetail'))
 type Props = { shell: DrawerProps; entry: Detail }
 /** The drawers an offline copy makes from the session's rows (derive.ts). */
-const SESSION_DRAWERS = new Set(['tool', 'skill', 'file', 'error', 'prompt'])
+const SESSION_DRAWERS = new Set(['tool', 'skill', 'file', 'error', 'prompt', 'mcp'])
+/** NOT_IN_COPY when the offline copy's drawer could not make *field* from the session's rows (derive.ts). */
+const notInCopy = (data: object, field: string) =>
+  ((data as { offline_missing?: string[] }).offline_missing ?? []).includes(field) ? NOT_IN_COPY : undefined
 
 function rangeQuery(ctx: PanelContext) {
   const picked = ctx.filters().sel
@@ -63,12 +66,13 @@ export function File(props: Props) {
     </Section></Show>
     <Resource read={read} what="the recorded edits of this file">{data => <>
       <Show when={data().diff || !props.entry.line}>
-        <Section title="Diff"><Show when={data().diff} fallback={<PanelState state="unavailable" message="No diff is stored for this file." />}>{diff =>
+        <Section title="Diff"><Show when={data().diff} fallback={<PanelState state="unavailable" message={notInCopy(data(), 'diff') ?? 'No diff is stored for this file.'} />}>{diff =>
           <CodeView label="Recorded diff" text={diff().map(row => `${row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ' '} ${row.text}`).join('\n')} wrap />
         }</Show></Section>
       </Show>
       <Section title={props.entry.record ? 'Recorded edits' : 'Edits in this time'}>
         <Stats items={[{ label: 'Edits', value: data().edits?.length }]} />
+        <Show when={notInCopy(data(), 'lines_added')}>{text => <p class={styles.muted} data-not-in-copy>Lines added and removed: {text()}</p>}</Show>
         <Rows label={props.entry.record ? 'Recorded edits' : 'Edits in this time'} rows={data().edits} identity={['agent_id', 'ts']}
           columns={[[ 'ts', 'Time', 'time' ], 'title', 'lines_added', 'lines_removed']}
           action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'changes' }) }} />
@@ -194,14 +198,14 @@ export function Skill(props: Props) {
   return <Resource read={read}>{data => <>
     <Section title="Skill usage">
       <Stats items={[{ label: 'Uses in range', value: data().uses }, { label: 'Total uses', value: data().total_uses },
-        { label: 'Agents', value: data().agents }, { label: 'File reads', value: data().file_reads }]} />
+        { label: 'Agents', value: data().agents }, { label: 'File reads', value: data().file_reads, detail: notInCopy(data(), 'file_reads') }]} />
       <Show when={searched(data())}>{text => <p class={styles.muted} data-skill-search>{text()}</p>}</Show>
       <Rows label="Skill calls" rows={data().calls} identity={['agent_id', 'ts']} columns={[[ 'ts', 'Time', 'time' ], 'title', 'project', 'tool', 'trigger']}
         action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'flow', initialSkills: true }) }} />
     </Section>
     <Section title="Skill locations">
       <Show when={note()}>{text => <p class={styles.muted} data-skill-files-note>{text()}</p>}</Show>
-      <Rows label="Skill locations" rows={data().locations} identity={['path', 'scope']}
+      <Rows label="Skill locations" rows={data().locations} identity={['path', 'scope']} empty={notInCopy(data(), 'locations')}
         columns={[['path', 'Path', 'path'], 'scope', 'owner', 'reach', 'git_state']} actionColumn="path"
         action={{ label: row => `Inspect ${row.path}`, run: row => inspect(row.path) }} />
       <Show when={data().locations?.find(row => row.path === location())}>{row => <>

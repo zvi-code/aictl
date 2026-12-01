@@ -24,6 +24,8 @@ export interface OfflineMeta {
   failed: number
   /** The layers the copy holds (layers.ts); unset in a copy saved before layers. */
   layers?: string[]
+  /** Memory diffs and rewind-point files left out past the cap when it was saved. */
+  leftOut?: number
 }
 
 let copy: OfflineMeta | undefined

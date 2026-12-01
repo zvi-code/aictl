@@ -9,7 +9,7 @@ async function open() {
   try {
     const copy = await readOfflineCopy(document)
     if (copy) {
-      installOffline(copy.answers)
+      installOffline(copy.answers, globalThis, copy.meta.layers)
       enterOffline(copy.meta)
       setDefaultNodeScope(copy.meta.defaultScope)
       // A file opened from disk may change only its query (Chromium); a page that may not change it at all still opens.

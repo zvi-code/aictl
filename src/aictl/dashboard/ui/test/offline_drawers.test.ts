@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { Answers } from '../src/offline/bundle'
-import { callFigures, derive, quantile, SESSION_NOTE } from '../src/offline/derive'
-import { estimate, LAYERS, notIncluded, PAGE_BYTES, tabIncluded } from '../src/offline/layers'
+import { callFigures, derive, failedCall, failureKey, quantile, SESSION_NOTE } from '../src/offline/derive'
+import { estimate, LAYERS, layerSize, notIncluded, PAGE_BYTES, tabIncluded } from '../src/offline/layers'
 import { offlineFetch } from '../src/offline/shim'
 
 /**
@@ -18,7 +18,10 @@ const events: Event[] = []
 for (let turn = 0; turn < 3; turn++) {
   const at = T0 + turn * 100
   events.push({ type: 'user_message', ts: at, turn_index: turn, message: `prompt ${turn}`, agent_id: '' })
-  events.push({ type: 'api_call', ts: at + 1, turn_index: turn, agent_id: '', tokens: { input: 100 + turn, output: 10, cache_read: 5, cache_creation: 1 }, cost_usd: 0.5 })
+  events.push({ type: 'api_call', ts: at + 1, turn_index: turn, agent_id: '', tokens: { input: 100 + turn, output: 10, cache_read: 5, cache_creation: 1 }, cost_usd: 0.5,
+    duration_ms: 800 + turn })
+  // A subagent's model call: prompts.detail counts it in the prompt's calls and its subagent calls.
+  events.push({ type: 'api_call', ts: at + 1.5, turn_index: turn, agent_id: `sub-${turn}`, tokens: { input: 1, output: 1 }, duration_ms: 0 })
   for (let n = 0; n < 6; n++) {
     const program = n % 2 ? 'git' : 'pytest'
     events.push({ type: 'tool_use', ts: at + 2 + n, turn_index: turn, agent_id: '', to: 'Bash', params: JSON.stringify({ command: `${program} -x` }),
@@ -80,12 +83,18 @@ describe('OFFLINE · drawers made from the session\'s rows', () => {
     expect(data.uses).toBe(uses)
     expect(data.total_uses).toBe(uses)
     expect(data.last_ts).toBe(Math.max(...tools('Skill').map(event => event.ts), T0 + 50))
+    // The store's figures are not invented: null, and named as not in this copy.
+    expect(data.file_reads).toBeNull()
+    expect(data.locations).toBeNull()
+    expect(data.offline_missing).toEqual(['file_reads', 'reads', 'locations'])
   })
 
   it('answers a file drawer with the session\'s edits of the file', async () => {
     const data = await read(`/api/board/file?path=${encodeURIComponent('/w/a.py')}&${range}`)
     expect(data.edits).toHaveLength(tools('Edit').length)
     expect(data.diff).toBeNull()
+    expect(data.edits[0]).toMatchObject({ lines_added: null, lines_removed: null })
+    expect(data.offline_missing).toEqual(['diff', 'lines_added', 'lines_removed'])
     // A file the session only read has no edit.
     expect((await read(`/api/board/file?path=${encodeURIComponent('/w/0.py')}&${range}`)).edits).toEqual([])
   })
@@ -96,21 +105,76 @@ describe('OFFLINE · drawers made from the session\'s rows', () => {
     expect((await read(`/api/board/error?key=other&${range}`)).total).toBe(1)
   })
 
-  it('answers a prompt drawer with its turn\'s model calls and tool calls', async () => {
+  it('answers a prompt drawer as prompts.detail counts it', async () => {
     const data = await read(`/api/board/prompt?ts=${T0 + 100}&session_id=sess-1`)
     const turn = events.filter(event => event.turn_index === 1)
     expect(data.text).toBe('prompt 1')
-    expect(data.calls).toBe(turn.filter(event => event.type === 'api_call').length)
-    expect(data.input).toBe(101)
+    // Every model call up to the next prompt, the subagent's too; its subagent calls apart.
+    expect(data.calls).toBe(2)
+    expect(data.subagent_calls).toBe(1)
+    expect(data.input).toBe(101 + 1)
     expect(data.tool_calls).toBe(turn.filter(event => event.type === 'tool_use').length)
-    expect(data.reply_ms).toBe(20000)
+    // The summed duration of the timed calls (a call of 0 ms is not timed), not the clock from prompt to reply.
+    expect(data.reply_ms).toBe(801)
+    expect(data.cost_usd).toBe(0.5)
   })
 
-  it('names the layer a drawer needs when the copy was saved without it', async () => {
-    const without: Answers = { [flowHead]: answers[flowHead] }
-    const answer = await offlineFetch(without)(`/api/board/error?key=bash-exit&${range}`)
+  it('answers a failure drawer from the flow\'s own failed calls without the Failures layer', async () => {
+    const flowOnly: Answers = { [flowHead]: answers[flowHead] }
+    const failed = events.filter(event => event.type === 'tool_use' && event.success === false)
+    const key = failureKey(failed[0] as never)!
+    expect(key).toBe('tool:Bash:')
+    const answer = await offlineFetch(flowOnly)(`/api/board/error?key=${encodeURIComponent(key)}&${range}`)
+    expect(answer.status).toBe(200)
+    expect((await answer.json()).total).toBe(failed.length)
+  })
+
+  it('names the layer a drawer needs when the copy holds nothing it is made from', async () => {
+    const answer = await offlineFetch({})(`/api/board/error?key=bash-exit&${range}`)
     expect(answer.status).toBe(404)
     expect((await answer.json()).error).toContain('"Failures and loops"')
+    const thinking = await offlineFetch({}, ['flow'])(`/api/board/thinking?ts=${T0 + 1}&agent=`)
+    expect(thinking.status).toBe(404)
+    expect((await thinking.json()).error).toContain('"Thinking text"')
+    const source = await offlineFetch({}, ['flow'])('/api/session-evidence?session_id=sess-1&step_key=k')
+    expect((await source.json()).error).toContain('"Source evidence"')
+    const diff = await offlineFetch({}, ['flow'])('/api/board/memory/diff?first=a&second=b')
+    expect((await diff.json()).error).toContain('"Memory and rewind points"')
+    // With the layer, a content read not saved was past the cap.
+    expect((await (await offlineFetch({}, ['flow', 'memory'])('/api/board/memory/diff?first=a&second=b')).json()).error).toMatch(/at most \d+/)
+  })
+
+  it('reads a failed call\'s flags as booleans or as strings, as select_events does', () => {
+    expect(failedCall({ type: 'tool_use', ts: 1, success: 'false' } as never)).toBe(true)
+    expect(failedCall({ type: 'tool_use', ts: 1, is_error: 'true' } as never)).toBe(true)
+    expect(failedCall({ type: 'tool_use', ts: 1, success: 'true', is_error: 'false' } as never)).toBe(false)
+  })
+
+  it('counts the source steps from the bulk rows', async () => {
+    const rows = [{ kind: 'tool_call', tool_call_id: 'c1' }, { kind: 'tool_call', tool_call_id: 'c1' }, { kind: 'prompt' }]
+    const counted = await (await offlineFetch({ '/api/board/agent/offline?id=s&part=evidence': ok({ rows }) })(
+      '/api/session-evidence?session_id=s&counts=1')).json()
+    expect(counted.total).toBe(3)
+    expect(counted.kinds).toEqual([{ kind: 'tool_call', steps: 2, calls: 1 }, { kind: 'prompt', steps: 1 }])
+  })
+
+  it('answers an MCP server drawer and a memory file\'s versions from the session\'s rows', async () => {
+    const mcp: Answers = {
+      [flowHead]: ok({ session_id: 'sess-1', title: 'A session', summary: { offset: 0, first_offset: 0, flow_epoch: 'e' }, turns: [
+        { type: 'tool_use', ts: T0, agent_id: '', to: 'mcp__github__get_issue', duration_ms: 30, success: true },
+        { type: 'tool_use', ts: T0 + 1, agent_id: '', to: 'mcp__github__get_issue', duration_ms: 50, success: 'false', result_summary: 'Not found 4' },
+        { type: 'tool_use', ts: T0 + 2, agent_id: '', to: 'Bash', duration_ms: 5 }] }),
+      '/api/board/agent?id=sess-1&part=memory': ok({ memory_changes: [
+        { ts: T0 + 3, path: '/w/AGENTS.md', mechanism: 'instructions', operation: 'edit', agent_id: '', actor: 'agent',
+          before_hash: 'h1', after_hash: 'h2', before_source: 'stored', after_source: 'stored', lines_added: 2, lines_removed: 1 }] }),
+    }
+    const server = await (await offlineFetch(mcp)('/api/board/mcp/server?id=github')).json()
+    expect(server.group).toMatchObject({ calls: 2, failures: 1, sessions: 1 })
+    expect(server.errors).toEqual([expect.objectContaining({ key: 'tool:mcp__github__get_issue:Not found #', count: 1 })])
+    const failure = await (await offlineFetch(mcp)(`/api/board/error?key=${encodeURIComponent(server.errors[0].key)}`)).json()
+    expect(failure.total).toBe(1)
+    const versions = await (await offlineFetch(mcp)('/api/board/memory/versions?path=%2Fw%2FAGENTS.md')).json()
+    expect(versions.versions).toEqual([expect.objectContaining({ content_hash: 'h2', lines_added: 2 })])
   })
 
   it('computes the figures of a group of calls', () => {
@@ -127,6 +191,9 @@ describe('OFFLINE · the layers of a copy', () => {
     const tools = LAYERS.find(layer => layer.id === 'tools')!
     expect(estimate(['tools'], counts) - estimate([], counts)).toBe(tools.bytes(counts))
     expect(tools.bytes(counts)).toBeGreaterThan(tools.bytes({ tools: 10 }))
+    // No layer shows "about 0 B": one that adds no reads says why.
+    for (const layer of LAYERS) expect(layerSize(layer, counts, bytes => `${bytes} B`)).not.toBe('about 0 B')
+    expect(layerSize(LAYERS.find(layer => layer.id === 'memory')!, counts, String)).toMatch(/at most 300 reads/)
   })
 
   it('says a tab not in the copy is not included, naming its layer', () => {

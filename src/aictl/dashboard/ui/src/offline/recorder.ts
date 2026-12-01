@@ -7,18 +7,21 @@ const ok = (status: number) => status >= 200 && status < 300
  * and the copy shows it the same. */
 export const failure = (status: number) => status === 0 || status >= 500 || status === 408 || status === 429
 
-/** The text a recorder keeps at most (UTF-16 units): past it the oldest answers are dropped, and a save reads them
- * again. A 22 k-row session's answers are well under it. */
+/** The text a recorder keeps at most (UTF-16 units) while no copy is being saved: past it the oldest answers are
+ * dropped. A 22 k-row session's answers are well under it. */
 export const RECORD_BUDGET = 160 * 2 ** 20
 
 /**
  * Records the answer of every GET the page reads through fetch while it runs: one answer per key (answerKey), the
  * newest kept, except that a failed answer never replaces one the server gave on purpose. It keeps at most *budget* of
- * text, dropping the oldest answers past it.
+ * text, dropping the oldest answers past it, except while a save holds it (`hold`): then nothing is dropped, and each
+ * answer dropped since the save began is counted (`dropped`), so the save says so.
  */
 export function createRecorder(base: typeof fetch, budget = RECORD_BUDGET) {
   const answers: Answers = {}
   let size = 0
+  let holding = 0
+  const dropped = new Set<string>()
   const failed = new Set<string>()
   /** Keep *body* as the answer of *url*: the newest kept, except that a failed answer never replaces a given one. */
   const keep = (url: string, status: number, type: string, body: string) => {
@@ -30,10 +33,11 @@ export function createRecorder(base: typeof fetch, budget = RECORD_BUDGET) {
       delete answers[key]
       answers[key] = { status, type, body }
       for (const old in answers) {
-        if (size <= budget || old === key) break
+        if (holding || size <= budget || old === key) break
         size -= answers[old].body.length
         delete answers[old]
         failed.delete(old)
+        dropped.add(old)
       }
     }
     if (!failure(status)) failed.delete(key)
@@ -64,6 +68,14 @@ export function createRecorder(base: typeof fetch, budget = RECORD_BUDGET) {
     given: (url: string) => { const saved = answers[answerKey(url)]; return !!saved && !failure(saved.status) },
     /** Keys whose only answer is a failure. */
     failed: () => [...failed],
+    /** Keep every answer while a save reads (*on*), and let the budget drop the oldest again once it ends. Starting a
+     * hold forgets what was dropped before it. */
+    hold(on: boolean) {
+      if (on && !holding) dropped.clear()
+      holding = Math.max(0, holding + (on ? 1 : -1))
+    },
+    /** The keys dropped past the budget since the current hold began (none while it holds) and still not recorded again. */
+    dropped: () => [...dropped].filter(key => !answers[key]),
   }
 }
 export type Recorder = ReturnType<typeof createRecorder>

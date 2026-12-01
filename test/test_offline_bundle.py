@@ -17,7 +17,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 from aictl.dashboard import offline_bundle
-from aictl.dashboard.offline_bundle import MAX_LIST_PAGE, Paths, Read, bundle, collect, in_process, plan, serve
+from aictl.dashboard.offline_bundle import (MAX_LIST_PAGE, NODES_ROUTE, Contents, Paths, Read, bundle, collect, in_process,
+                                           plan, serve)
 
 ENTRY = "sess-1"
 
@@ -72,9 +73,14 @@ def test_the_bundle_gives_each_answer_under_the_request_the_session_window_sends
         # The Flow context pane's reads.
         _url(agent, id=ENTRY, part="loaded"): {},
         _url("/api/session-mcp-usage", session_id="sid-1"): {"servers": []},
+        # What the window reads when it opens.
+        _url(agent, id=ENTRY, part="header"): {"agent": {"id": ENTRY}},
+        _url(agent, id=ENTRY, part="counts"): {"counts": {}},
+        NODES_ROUTE: {"rows": []},
+        _url("/api/board/agent/recalls", id=ENTRY): {"recalls": []},
     }
     answer = _answers(payloads)
-    params = {"id": [ENTRY], "session_id": ["sid-1"], "layers": ["tools,errors,thinking,evidence"],
+    params = {"id": [ENTRY], "session_id": ["sid-1"], "layers": ["tools,errors,thinking,evidence,memory"],
               "range": ["since=10&until=20"]}
     lines = list(bundle(answer, params, step=0.01))
     assert lines[0]["bundle"] == 1
@@ -85,7 +91,7 @@ def test_the_bundle_gives_each_answer_under_the_request_the_session_window_sends
     head = _url(flow, id=ENTRY, limit=500)
     assert sum(_key(line["url"]) == _key(head) for line in lines if "url" in line) == 2
     end = lines[-1]
-    assert end["end"] and end["missed"] == 0
+    assert end["end"] and end["missed"] == 0 and end["left_out"] == 0
     assert end["tabs"] == {"errors": True, "evidence": True, "flow": True, "tools": True}
     assert end["done"] == end["planned"]
     # Each body is the route's own JSON text.
@@ -168,16 +174,19 @@ def test_the_reads_of_a_copy_do_not_grow_with_the_session():
 
 
 def test_the_default_copy_reads_only_the_sessions_flow():
-    """Flow alone (the default): its windows, its memory changes, record and context pane, its skill evidence and MCP
-    servers. Nothing of the board, of another session, or of a layer not chosen."""
+    """Flow alone (the default): what the window reads when it opens (header, tab counts, node list, recalls), its
+    windows, its memory changes, record and context pane, its skill evidence and MCP servers. Nothing of the board, of
+    another session, or of a layer not chosen (no memory diff without the memory layer)."""
     asked = _asked(10, 5, 3, "flow")
     paths = {urlparse(url).path for url in asked}
-    assert paths == {"/api/board/agent/flow", "/api/board/agent", "/api/session-mcp-usage"}
+    assert paths == {"/api/board/agent/flow", "/api/board/agent", "/api/session-mcp-usage", "/api/board/nodes",
+                     "/api/board/agent/recalls"}
     parts = {parse_qs(urlparse(url).query).get("part", [""])[0] for url in asked if urlparse(url).path == "/api/board/agent"}
-    assert parts == {"memory", "record", "loaded"}
+    assert parts == {"memory", "record", "loaded", "header", "counts"}
     assert all(parse_qs(urlparse(url).query).get("id", [ENTRY])[0] == ENTRY for url in asked
                if urlparse(url).path.startswith("/api/board/agent"))
-    assert not any("/api/board/nodes" in url or "/api/history" in url or "view=" in url for url in asked)
+    assert [url for url in asked if urlparse(url).path == "/api/board/nodes"] == [NODES_ROUTE]
+    assert not any("/api/history" in url for url in asked)
 
 
 def test_a_layer_adds_only_its_own_reads():
@@ -285,14 +294,14 @@ class _Handler:
 def test_the_route_streams_gzip_lines_and_a_missing_id_is_refused(monkeypatch):
     monkeypatch.setattr(offline_bundle, "in_process", lambda *_a, **_k: (lambda url: (200, b'{"ok": true}')))
     handler = _Handler(store=None)
-    serve(handler, f"id={ENTRY}&tabs=otel")
+    serve(handler, f"id={ENTRY}&layers=tools")
     assert handler.status == 200 and handler.headers_sent["Content-Encoding"] == "gzip"
     lines = [json.loads(line) for line in gzip.decompress(handler.wfile.getvalue()).decode().splitlines()]
     assert lines[0]["bundle"] == 1 and lines[-1]["end"]
-    assert any("part=otel" in line.get("url", "") for line in lines)
+    assert any("part=tools" in line.get("url", "") for line in lines)
 
     refused = _Handler(store=None)
-    serve(refused, "tabs=otel")
+    serve(refused, "layers=tools")
     assert refused.status == 400 and refused.json == {"error": "Missing id"}
 
 
@@ -313,3 +322,128 @@ def test_the_bundle_module_knows_no_store():
     source = Path(offline_bundle.__file__).read_text().lower()
     code = source.split('"""', 2)[2]  # past the module doc, which names the Kusto reader as one reader of many
     assert "kusto" not in code and "kql" not in code
+
+
+# ── What the window reads when it opens, and what each Flow detail needs (shared with the page's test) ──────────
+
+WINDOW_KEYS = json.loads((Path(__file__).parent / "offline_window_keys.json").read_text())
+
+
+def _pairs_key(route: str, query: list) -> tuple:
+    return _key(f"{route}?{urlencode([tuple(pair) for pair in query])}")
+
+
+def _planned(entry: str, scope: str, layers: str, answers: dict | None = None) -> set[tuple]:
+    """The keys the bundle reads for *layers*, every read answered from the fixture's answers (else an empty 200)."""
+    known = {_key(url): body for url, body in (answers or {}).items()}
+    asked: list[str] = []
+
+    def answer(url: str):
+        asked.append(url)
+        return 200, json.dumps(known.get(_key(url), {})).encode()
+
+    params = {"id": [entry], "session_id": [WINDOW_KEYS["session_id"] if scope == "local" else entry],
+              "layers": [layers], "scope": [scope] if scope != "local" else []}
+    params = {key: value for key, value in params.items() if value}
+    lines = list(bundle(answer, params, step=0.005))
+    assert lines[-1]["end"]
+    return {_key(url) for url in asked}
+
+
+def test_the_bundle_plans_every_read_the_window_makes_when_it_opens():
+    """test/offline_window_keys.json is shared with ui/test/ui/offline_window_keys.test.ts: the page builds these keys
+    with the window's own path builders; here the default copy (Flow) plans each of them, in each scope."""
+    for scope, entry in (("local", WINDOW_KEYS["entry"]), ("fleet", WINDOW_KEYS["fleet_entry"])):
+        planned = _planned(entry, scope, "flow")
+        for read in WINDOW_KEYS["opens"][scope]:
+            assert _pairs_key(read["route"], read["query"]) in planned, (scope, read)
+
+
+def test_the_bundle_plans_what_each_flow_detail_is_answered_from_with_its_layer():
+    for case in WINDOW_KEYS["details"]:
+        planned = _planned(WINDOW_KEYS["entry"], "local", f"flow,{case['layer']}", WINDOW_KEYS["answers"])
+        assert _pairs_key(case["planned"]["route"], case["planned"]["query"]) in planned, case["name"]
+        if case["layer"] != "flow":
+            # Without its layer the copy does not hold it (the copy then names the layer).
+            assert _pairs_key(case["planned"]["route"], case["planned"]["query"]) not in \
+                _planned(WINDOW_KEYS["entry"], "local", "flow", WINDOW_KEYS["answers"]), case["name"]
+
+
+def test_memory_and_rewind_contents_are_their_own_capped_layer():
+    """The content reads follow the session: they are read only with the memory layer, at most the cap, and the end
+    line counts what the cap left out."""
+    changes = [{"before_hash": f"a{n}", "after_hash": f"b{n}", "path": "/m.md"} for n in range(40)]
+    points = [{"kind": "rewind_point", "message_id": f"m{n}"} for n in range(10)]
+
+    def answer(url: str):
+        parsed = urlparse(url)
+        if parsed.path == "/api/board/agent" and "part=memory" in url:
+            return 200, json.dumps({"memory_changes": changes, "checkpoints": points}).encode()
+        if parsed.path == "/api/board/agent/checkpoint/files":
+            return 200, json.dumps({"files": [{"blob_hash": f"{url}-{n}"} for n in range(5)]}).encode()
+        return 200, b"{}"
+
+    paths = Paths("local", "", "", "")
+    contents = Contents(paths, ENTRY, cap=20)
+    roots = plan(paths, ENTRY, "sid", ["memory"], contents)
+    lines = list(collect(answer, roots, step=0.005, left_out=lambda: contents.left_out))
+    reads = [line["url"] for line in lines if "url" in line and
+             urlparse(line["url"]).path in ("/api/board/memory/diff", "/api/board/agent/checkpoint/files")]
+    assert len(reads) == 20
+    assert lines[-1]["left_out"] == 40 + 10 - 20
+    # Without the layer: no content read at all.
+    without = [read.url for read in plan(paths, ENTRY, "sid", ["flow"])]
+    assert not [url for url in without if "/memory/diff" in url or "/checkpoint/files" in url]
+
+
+def test_a_timed_out_read_frees_its_slot_at_once():
+    """One worker, one read that never answers: the next read starts when the first is abandoned, not when it ends."""
+    release = threading.Event()
+
+    def answer(url: str):
+        if "hang" in url:
+            release.wait(5)
+        return 200, b"{}"
+
+    started = time.monotonic()
+    try:
+        lines = list(collect(answer, [Read("/api/board/hang"), Read("/api/board/ok")], workers=1, timeout=0.1, step=0.01))
+    finally:
+        release.set()
+    assert time.monotonic() - started < 2
+    assert [line["url"] for line in lines if "url" in line] == ["/api/board/ok"]
+    assert [line["missed"] for line in lines if "missed" in line and not line.get("end")] == ["/api/board/hang"]
+
+
+def test_reads_that_never_answer_stop_the_bundle_once_every_slot_hangs():
+    release = threading.Event()
+    try:
+        lines = list(collect(lambda url: (release.wait(5), (200, b"{}"))[1], [Read(f"/api/board/x?n={n}") for n in range(6)],
+                             workers=2, timeout=0.05, step=0.01, abandoned=2))
+    finally:
+        release.set()
+    assert lines[-1]["end"] and lines[-1]["missed"] == 6
+
+
+def test_a_failed_shared_flow_read_marks_every_tab_that_depends_on_it():
+    """The flow's head is one read for Flow and Timeline: when it fails both are incomplete. A 4xx on a flow window
+    leaves the windows before it unread: its tabs are incomplete. A failed header marks every tab."""
+    head = "/api/board/agent/flow?id=sess-1&limit=500"
+    roots = [Read(head, tab="flow"), Read(head, tab="timeline"), Read("/api/board/agent?part=tools", tab="tools")]
+    lines = list(collect(lambda url: (503, b"{}") if url == head else (200, b"{}"), roots, step=0.005))
+    assert lines[-1]["tabs"] == {"flow": False, "timeline": False, "tools": True}
+
+    window = Read("/api/board/agent/flow?offset=0", tab="flow", needs_ok=True)
+    lines = list(collect(lambda url: (409, b'{"error": "epoch"}'), [window, Read("/api/x", tab="tools")], step=0.005))
+    assert lines[-1]["tabs"] == {"flow": False, "tools": True} and lines[-1]["missed"] == 0
+
+    header = Read("/api/board/agent?part=header", tab="flow", shared=True)
+    lines = list(collect(lambda url: (500, b"") if "header" in url else (200, b"{}"),
+                         [header, Read("/api/x", tab="tools")], step=0.005))
+    assert lines[-1]["tabs"] == {"flow": False, "tools": False}
+
+
+def test_the_bundle_answers_the_node_list_through_the_handler():
+    answer = in_process(None, None, nodes=lambda qs: (200, json.dumps({"rows": [], "asked": qs}).encode()))
+    status, body = answer(NODES_ROUTE)
+    assert status == 200 and json.loads(body)["asked"] == {"view": ["nodes"], "scope": ["fleet"]}

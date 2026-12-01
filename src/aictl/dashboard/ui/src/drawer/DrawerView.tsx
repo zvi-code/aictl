@@ -19,7 +19,7 @@ import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
 import { listCounts } from './tabCounts'
 import { captureAnswers } from '../offline/capture'
 import { dismissSave } from '../offline/exporter'
-import { notIncluded, tabIncluded } from '../offline/layers'
+import { notIncluded, OTHER_WINDOW, tabIncluded } from '../offline/layers'
 import { offlineCopy } from '../offline/mode'
 import offlineStyles from '../offline/offline.module.css'
 import { SaveOffline, SaveOfflineDialog } from '../offline/SaveOffline'
@@ -185,8 +185,11 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
     id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events', counted: COUNTED.has(id),
     unavailable: () => tabUnavailable(id, ctx.scope()),
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
-    // An offline copy holds the tabs of the layers chosen when it was saved; another tab says which layer it needs.
-    content: () => !tabIncluded(id, offlineCopy()?.layers) ? <p class={offlineStyles.excluded} data-not-included>{notIncluded(id)}</p>
+    // An offline copy holds the tabs of the layers chosen when it was saved; another tab says which layer it needs. It
+    // holds one session's window: a subagent or another session opened from it says why it is not there.
+    content: () => offlineCopy() && offlineCopy()!.session !== props.entry.id
+      ? <p class={offlineStyles.excluded} data-not-included>{OTHER_WINDOW}</p>
+      : !tabIncluded(id, offlineCopy()?.layers) ? <p class={offlineStyles.excluded} data-not-included>{notIncluded(id)}</p>
       : <Loading fallback={pending()}>
       <div class={styles.body}><SessionReading value={reading}>
         <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} counts={counts}
@@ -208,7 +211,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
         tabs: items.filter(([id]) => !tabUnavailable(id, ctx.scope())).map(([id, label]) => ({ id, label })),
         tab: tab(), ctx, sessionId: session(), tool: agent()?.tool || runtime()?.tool || undefined,
         counts: { tools: agent()?.tool_calls ?? counts().tools, errors: counts().errors ?? agent()?.failures, turns: counts().turns,
-          changes: counts().changes, prompts: agent()?.msgs?.user, replies: agent()?.msgs?.assistant },
+          changes: counts().changes, prompts: agent()?.msgs?.user, replies: agent()?.msgs?.assistant, checkpoints: counts().context },
       })} />
       <Tooltip class={styles.iconButton} label={`Copy session ID ${props.entry.id}`} text="Copy session ID"
         onClick={() => ctx.copy(session() ?? props.entry.id)}><Icon glyph="copy" /></Tooltip>
@@ -303,7 +306,7 @@ export default function DrawerView(shell: DrawerProps) {
   const current = () => shell.stack.at(-1)
   // Outside This node a session is named with its node; a bare id is resolved to its node first.
   const bare = () => current()?.type === 'agent' && shell.ctx.scope() !== 'local' && !recordNode((current() as AgentEntry).id)
-  // A copy being saved stops when the session window closes.
+  // A copy being saved stops when the session window closes, and writes what it read (exporter.ts dismissSave).
   onCleanup(dismissSave)
   return <><SaveOfflineDialog /><Show keyed when={identity(current(), shell.ctx.scope(), shell.ctx.nodeId())}>
     {(key: string) => <Show when={key && current()?.type === 'agent'} fallback={<Loading fallback={pending()}>

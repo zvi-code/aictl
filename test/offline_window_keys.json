@@ -1,0 +1,111 @@
+{
+  "description": "Every request the session window makes when it opens on Flow, and when each Flow hover or step detail is used, for one saved session. Shared by test/test_offline_bundle.py (the server's bundle plans the key that answers each, for the layer named) and ui/test/ui/offline_window_keys.test.ts (the window's path builders make exactly the 'window' keys, and an offline copy holding only the planned answers answers each one, or names the layer that would). 'window': route, query pairs, and 'range': 'drawer' when the read carries the drawer's range (rangeQuery), 'window' when it carries the board window (windowQuery). 'planned': the key the bundle saves that answers it (the same read when it is saved as it is; a bulk read when the copy derives it). 'layer': the layer that saves 'planned'. Names and paths are invented.",
+  "entry": "sess-1",
+  "session_id": "sid-1",
+  "fleet_entry": "[\"node-b\",\"sid-1\"]",
+  "opens": {
+    "local": [
+      {"route": "/api/board/agent", "query": [["id", "sess-1"], ["part", "header"]]},
+      {"route": "/api/board/agent", "query": [["id", "sess-1"], ["part", "counts"]]},
+      {"route": "/api/board/nodes", "query": [["view", "nodes"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent/recalls", "query": [["id", "sess-1"]]},
+      {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]},
+      {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["category", "skills"], ["limit", "10000"]]},
+      {"route": "/api/board/agent", "query": [["id", "sess-1"], ["part", "memory"]]},
+      {"route": "/api/board/agent", "query": [["id", "sess-1"], ["part", "record"]]},
+      {"route": "/api/board/agent", "query": [["id", "sess-1"], ["part", "loaded"]]},
+      {"route": "/api/session-mcp-usage", "query": [["session_id", "sid-1"]]}
+    ],
+    "fleet": [
+      {"route": "/api/board/agent", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["part", "header"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["part", "counts"], ["scope", "fleet"]]},
+      {"route": "/api/board/nodes", "query": [["view", "nodes"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent/resolve", "query": [["id", "sid-1"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent/recalls", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent/flow", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["limit", "500"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent/flow", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["category", "skills"], ["limit", "10000"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["part", "memory"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["part", "record"], ["scope", "fleet"]]},
+      {"route": "/api/board/agent", "query": [["id", "[\"node-b\",\"sid-1\"]"], ["part", "loaded"], ["scope", "fleet"]]},
+      {"route": "/api/board/session/records", "query": [["session_id", "[\"node-b\",\"sid-1\"]"], ["part", "mcp"], ["scope", "fleet"]]}
+    ]
+  },
+  "details": [
+    {"name": "a model call's thinking", "layer": "thinking",
+     "window": {"route": "/api/board/thinking", "query": [["session_id", "sid-1"], ["ts", "1700000011"]]},
+     "planned": {"route": "/api/board/agent/offline", "query": [["id", "sess-1"], ["part", "thinking"]]}},
+    {"name": "a step's source", "layer": "evidence",
+     "window": {"route": "/api/session-evidence", "query": [["session_id", "sid-1"], ["step_key", "k-12"], ["offset", "0"], ["limit", "100"]]},
+     "planned": {"route": "/api/board/agent/offline", "query": [["id", "sess-1"], ["part", "evidence"]]}},
+    {"name": "the source steps' counts", "layer": "evidence",
+     "window": {"route": "/api/session-evidence", "query": [["session_id", "sid-1"], ["counts", "1"]]},
+     "planned": {"route": "/api/board/agent/offline", "query": [["id", "sess-1"], ["part", "evidence"]]}},
+    {"name": "a tool", "layer": "flow",
+     "window": {"route": "/api/board/tool", "query": [["name", "Bash"]], "range": "drawer"},
+     "planned": {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]}},
+    {"name": "a skill", "layer": "flow",
+     "window": {"route": "/api/board/skill", "query": [["name", "deploy"]], "range": "drawer"},
+     "planned": {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]}},
+    {"name": "a file", "layer": "flow",
+     "window": {"route": "/api/board/file", "query": [["path", "/work/a.py"]], "range": "drawer"},
+     "planned": {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]}},
+    {"name": "a prompt", "layer": "flow",
+     "window": {"route": "/api/board/prompt", "query": [["ts", "1700000010"], ["session_id", "sid-1"]]},
+     "planned": {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]}},
+    {"name": "an MCP server", "layer": "flow",
+     "window": {"route": "/api/board/mcp/server", "query": [["id", "github"]], "range": "window"},
+     "planned": {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]}},
+    {"name": "a failure", "layer": "flow",
+     "window": {"route": "/api/board/error", "query": [["key", "tool:mcp__github__get_issue:Not found #"]], "range": "drawer"},
+     "planned": {"route": "/api/board/agent/flow", "query": [["id", "sess-1"], ["limit", "500"]]}},
+    {"name": "a memory file's versions", "layer": "flow",
+     "window": {"route": "/api/board/memory/versions", "query": [["path", "/work/AGENTS.md"]]},
+     "planned": {"route": "/api/board/agent", "query": [["id", "sess-1"], ["part", "memory"]]}},
+    {"name": "the memory recalls", "layer": "flow",
+     "window": {"route": "/api/board/agent/recalls", "query": [["id", "sess-1"]]},
+     "planned": {"route": "/api/board/agent/recalls", "query": [["id", "sess-1"]]}},
+    {"name": "a memory change's diff", "layer": "memory",
+     "window": {"route": "/api/board/memory/diff", "query": [["first", "h1"], ["second", "h2"]]},
+     "planned": {"route": "/api/board/memory/diff", "query": [["first", "h1"], ["second", "h2"]]}}
+  ],
+  "answers": {
+    "/api/board/agent/flow?id=sess-1&limit=500": {
+      "session_id": "sid-1", "title": "Invented session", "project": "/work", "tool": "claude-code",
+      "summary": {"offset": 0, "first_offset": 0, "flow_epoch": "e"},
+      "turns": [
+        {"ts": 1700000010, "type": "user_message", "agent_id": "", "step_key": "k-10", "turn_index": 0, "message": "start"},
+        {"ts": 1700000011, "type": "api_call", "agent_id": "", "step_key": "k-11", "turn_index": 0, "duration_ms": 900,
+         "tokens": {"input": 100, "output": 20, "cache_read": 5, "cache_creation": 1}, "cost_usd": 0.01},
+        {"ts": 1700000012, "type": "tool_use", "agent_id": "", "step_key": "k-12", "turn_index": 0, "to": "Bash",
+         "params": "{\"command\": \"git status\"}", "duration_ms": 40},
+        {"ts": 1700000013, "type": "tool_use", "agent_id": "", "step_key": "k-13", "turn_index": 0, "to": "Edit",
+         "params": "{\"file_path\": \"/work/a.py\"}", "duration_ms": 12},
+        {"ts": 1700000014, "type": "tool_use", "agent_id": "", "step_key": "k-14", "turn_index": 0, "to": "mcp__github__get_issue",
+         "params": "{}", "success": "false", "result_summary": "Not found 42", "duration_ms": 300},
+        {"ts": 1700000015, "type": "skill_event", "agent_id": "", "step_key": "k-15", "turn_index": 0, "name": "deploy", "phase": "invoked"}
+      ]
+    },
+    "/api/board/agent/flow?id=sess-1&category=skills&limit=10000": {
+      "turns": [{"ts": 1700000015, "type": "skill_event", "agent_id": "", "name": "deploy", "phase": "invoked"}]
+    },
+    "/api/board/agent?id=sess-1&part=memory": {
+      "memory_changes": [
+        {"ts": 1700000016, "path": "/work/AGENTS.md", "mechanism": "instructions", "operation": "edit", "agent_id": "",
+         "actor": "agent", "before_hash": "h1", "after_hash": "h2", "before_source": "stored", "after_source": "stored",
+         "lines_added": 2, "lines_removed": 1}
+      ]
+    },
+    "/api/board/agent/recalls?id=sess-1": {"recalls": []},
+    "/api/board/agent/offline?id=sess-1&part=thinking": {
+      "blocks": [{"call_ts": 1700000011, "call_agent": "", "ts": 1700000011, "agent_id": "", "thinking_key": "t1", "block_index": 0, "text": "plan"}]
+    },
+    "/api/board/agent/offline?id=sess-1&part=evidence": {
+      "rows": [
+        {"step_key": "k-12", "kind": "tool_call", "name": "Bash", "tool_call_id": "c1", "text": "git status"},
+        {"step_key": "k-12b", "kind": "tool_call", "name": "Bash", "tool_call_id": "c1", "text": "started"},
+        {"step_key": "k-10", "kind": "prompt", "name": "", "text": "start"}
+      ]
+    },
+    "/api/board/memory/diff?first=h1&second=h2": {"diff": "+a\n-b"}
+  }
+}
