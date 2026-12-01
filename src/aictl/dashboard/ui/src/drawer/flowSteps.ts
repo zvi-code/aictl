@@ -3,6 +3,7 @@ import { estTokensFromSize, fmtBytes, fmtMs, fmtN, fmtUsd, toolDisplayName } fro
 import type { Glyph } from '../ui/glyphs'
 import { failedEvent, skillPhase, type PlacedEvent } from './flowModel'
 import { commandText, isShellTool, programLabel, programOf } from './shellCommand'
+import { promptPreview } from './promptText'
 
 /**
  * Steps of a session flow: one model round with the tool calls it issued, or one prompt, subagent task,
@@ -256,10 +257,11 @@ export function firstLine(text: string | null | undefined, limit = PROMPT_LINE) 
   return line.length > limit ? `${line.slice(0, limit - 1)}…` : line
 }
 
-/** "Prompt, 116 chars, text not retained" when the text is gone; otherwise the first line of the text. */
+/** "Prompt, 116 chars, text not retained" when the text is gone; otherwise the first line of its words, without the
+ * markup a harness wraps them in (promptPreview). */
 export function promptLine(event: FlowEvent, noun = 'Prompt') {
   const text = event.redacted ? '' : event.message || event.preview || ''
-  if (text) return firstLine(text)
+  if (text) return firstLine(promptPreview(text))
   const length = event.prompt_length != null && Number(event.prompt_length) > 0 ? `, ${fmtN(Number(event.prompt_length))} chars` : ''
   return `${noun}${length}, text not retained`
 }

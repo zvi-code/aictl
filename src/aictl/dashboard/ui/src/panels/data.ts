@@ -143,7 +143,10 @@ function scopeCheck(path: string, scope: { kind?: string; node_id?: string | nul
   }
 }
 
-export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' | 'detail' | 'need'>, screen: () => Screen) {
+export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' | 'detail' | 'need'>, screen: () => Screen,
+  options: { held?: boolean } = {}) {
+  // A page opened at a session's drawer reads the drawer first: the board's sections wait until it releases them.
+  const [held, setHeld] = createSignal(!!options.held)
   // What every answer is read for: a refresh, another node, project, tool, model or period drops the answers kept
   // for the screens, views and tabs not open now; a read on screen is read again.
   const token = createMemo(() => {
@@ -184,7 +187,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
   })
   const sectionPath = (lane: Lane, id: SectionId) => {
     const filters = ctx.filters()
-    if (screen() !== 'board' || ctx.scope() === 'local' || (lane === 'whole' && !filters.sel)) return
+    if (held() || screen() !== 'board' || ctx.scope() === 'local' || (lane === 'whole' && !filters.sel)) return
     const win = lane === 'shown' && filters.sel ? filters.sel : windowOf(filters.range, ctx.startedAt)
     const query = new URLSearchParams(boardQuery(filters, ctx.tools(), win))
     query.set('scope', ctx.scope())
@@ -352,6 +355,7 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     read,
     need,
     detail,
+    releaseBoard: () => { if (untrack(held)) setHeld(false) },
     board<K extends keyof BoardFields>(field: K, wholeRange = false) {
       return read({ field, wholeRange }).value as BoardFields[K] | undefined
     },

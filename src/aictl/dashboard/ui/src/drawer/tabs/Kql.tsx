@@ -1,10 +1,9 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js'
-import type { DetailAgentFlow, DetailKqlTemplates } from '../../data/contract.gen'
+import type { DetailAgent, DetailAgentFlow, DetailKqlTemplates } from '../../data/contract.gen'
 import { PanelState } from '../../ui/PanelState'
 import { sessionParts } from '../../panels/insights/sessionName'
 import { agentPath, Resource, Section, type TabProps } from '../shared'
 import { kustoLink, lastFlowFilters } from '../kqlLink'
-import { watchedDetail } from '../liveAgent'
 import { TimeField } from '../kqlTime'
 import styles from '../drawer.module.css'
 
@@ -98,14 +97,17 @@ function Complete(props: {
   </div>
 }
 
-function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalog }) {
+/** The session as the KQL tab names it (the detail's `scope` part): its id, node and Kusto link. */
+type SessionScope = NonNullable<DetailAgent['session_scope']>
+
+function Builder(props: { tab: TabProps; scope?: SessionScope; catalog: Catalog }) {
   const ctx = untrack(() => props.tab.shell.ctx)
   const applied = untrack(() => lastFlowFilters(ctx, props.tab.entry.id))
   const [example, choose] = createSignal('steps')
   // The session's own window: the drawer's detail of the session, else its board row.
   const own = () => sessionWindow(props.tab.detail()?.data?.agent ?? props.tab.agent())
   const [input, setInput] = createSignal<Inputs>(untrack(() => ({
-    ...sessionScope(props.flow?.session_id ?? props.tab.session(), props.flow?.node_id, ctx.nodeId(), props.tab.agent()?.node_id),
+    ...sessionScope(props.scope?.session_id ?? props.tab.session(), props.scope?.node_id, ctx.nodeId(), props.tab.agent()?.node_id),
     model: '', tool: '', keyword: '',
     // The applied Flow window, else the session's own.
     since: applied?.since != null ? String(applied.since) : own().since,
@@ -120,13 +122,15 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
   const windowKey = (values: Inputs) => JSON.stringify([values.reporting_node, values.since, values.until])
   const authorized = () => consent() === windowKey(input())
   const read = ctx.detail<DetailKqlTemplates>(createMemo(request))
+  // The session's models and tools, as suggestions, come with its flow: read only when an example asks for one.
+  const flowNames = ctx.detail<DetailAgentFlow>(createMemo(() => selected()?.model || selected()?.tool ? agentPath(props.tab, '/flow') : undefined))
   const generated = () => {
     const value = read()?.data
     return value && 'query' in value ? value.query : undefined
   }
   createEffect(generated, value => { if (value != null) setDraft(value) })
   const choices = createMemo(() => [...new Set([...props.catalog.tables, ...props.catalog.fields, ...props.catalog.operators])])
-  const sessions = createMemo(() => [...new Set([props.flow?.session_id, props.tab.session(),
+  const sessions = createMemo(() => [...new Set([props.scope?.session_id, props.tab.session(),
     ...(ctx.board('agents') ?? []).map(row => row.native_session_id)]
     .filter((value): value is string => !!value).map(value => sessionParts(value).session))])
   const update = (key: keyof Inputs, value: string) => {
@@ -158,7 +162,7 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
     choose(id)
     generate(props.catalog.presets.find(preset => preset.id === id), current, !changed && consent() === windowKey(current))
   }
-  const browserLink = () => read()?.status === 'ready' || !request() ? kustoLink(props.flow?.session_kql_url, draft()) : undefined
+  const browserLink = () => read()?.status === 'ready' || !request() ? kustoLink(props.scope?.session_kql_url, draft()) : undefined
   const copy = async () => {
     try { await navigator.clipboard.writeText(draft()); setNotice('Query copied.') }
     catch { editor.focus(); editor.select(); setNotice('Query selected. Use your device’s Copy command.') }
@@ -173,7 +177,7 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
       applied.category === 'models' ? 'requests' : applied.category === 'agents' ? 'subagents' :
       applied.tool_name || applied.category === 'tools' ? 'tools' : example(), current)
   }
-  createEffect(() => props.flow?.node_id ?? props.tab.agent()?.node_id, (node, previous) => {
+  createEffect(() => props.scope?.node_id ?? props.tab.agent()?.node_id, (node, previous) => {
     if (!previous) {
       const current = input()
       const initial = { ...current, reporting_node: current.reporting_node || node || '' }
@@ -200,8 +204,8 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
               change={value => update('session', value)} /></Show>
             <label class={styles.field}>Reporting node<input value={input().reporting_node} onInput={event => update('reporting_node', event.currentTarget.value)} /></label>
           </Show>
-          <Show when={selected()?.model}><Complete label="Model" value={input().model} suggestions={props.flow?.scope?.models ?? []} change={value => update('model', value)} /></Show>
-          <Show when={selected()?.tool}><Complete label="Tool name" value={input().tool} suggestions={props.flow?.scope?.tools ?? []} change={value => update('tool', value)} /></Show>
+          <Show when={selected()?.model}><Complete label="Model" value={input().model} suggestions={flowNames()?.data?.scope?.models ?? []} change={value => update('model', value)} /></Show>
+          <Show when={selected()?.tool}><Complete label="Tool name" value={input().tool} suggestions={flowNames()?.data?.scope?.tools ?? []} change={value => update('tool', value)} /></Show>
           <Show when={selected()?.keyword}><label class={styles.field}>Words to find<input value={input().keyword} onInput={event => update('keyword', event.currentTarget.value)} /></label></Show>
         </div>
         <div class={styles.bar}>
@@ -226,9 +230,9 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
       <Show when={read()?.status === 'error'}><PanelState state="error" message={String(read()?.error)} onRetry={read.retry} /></Show>
       <Complete label="KQL query" value={draft()} suggestions={choices()} editor change={setDraft} input={node => { editor = node }} />
       <div class={styles.bar}>
-        <Show when={kustoLink(props.flow?.session_kql_url)} fallback={props.flow
+        <Show when={kustoLink(props.scope?.session_kql_url)} fallback={props.scope
           ? <span class={styles.muted} title={KUSTO_MISSING}>Kusto not configured</span>
-          : <span class={styles.muted} title="The Kusto link comes with the session flow, which was not read. Copy the query instead.">No Kusto link: the session flow was not read</span>}>
+          : <span class={styles.muted} title="The Kusto link comes with the session's scope, which could not be read. Copy the query instead.">No Kusto link: the session's scope was not read</span>}>
           <Show when={browserLink()}>{href => <a class={styles.button} href={href()} target="_blank" rel="noopener noreferrer">Open in Kusto</a>}</Show>
         </Show>
         <button type="button" class={styles.button} disabled={!draft().trim()} onClick={() => void copy()}>Copy query</button>
@@ -240,13 +244,15 @@ function Builder(props: { tab: TabProps; flow?: DetailAgentFlow; catalog: Catalo
   </>
 }
 
+/** The tab needs only the session's id, node and Kusto link (the detail's `scope` part, no store read), never the whole
+ * session flow: it opened only after a flow read of 12–41 s on a long session. */
 export default function Kql(props: TabProps) {
   const ctx = untrack(() => props.shell.ctx)
   const meta = ctx.detail<Catalog>(() => route)
-  const flow = watchedDetail(ctx, 'flow', createMemo(() => props.entry.id), createMemo(() => agentPath(props, '/flow')), () => true)
+  const scope = () => props.detail()?.data?.session_scope
   return <Resource read={meta}>{catalog =>
-    <Show when={!flow() || flow()?.status !== 'loading'} fallback={<PanelState state="loading" message="Reading session scope…" />}>
-      <Builder tab={props} catalog={catalog()} flow={flow()?.data} />
+    <Show when={props.detail()?.status !== 'loading' || scope()} fallback={<PanelState state="loading" message="Reading session scope…" />}>
+      <Builder tab={props} catalog={catalog()} scope={scope()} />
     </Show>
   }</Resource>
 }

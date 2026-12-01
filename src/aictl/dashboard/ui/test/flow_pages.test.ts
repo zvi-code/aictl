@@ -111,6 +111,7 @@ describe('FLOW-PAGES · a flow read newest first', () => {
     })
     flush()
     expect(pages.progress()).toBeUndefined()
+    expect(pages.loadedAll()).toBe(false)
     const loading = pages.loadAll()
     flush()
     expect(pages.progress()).toEqual({ loaded: 5 })  // the server is reading: how many there are is not known yet
@@ -122,6 +123,8 @@ describe('FLOW-PAGES · a flow read newest first', () => {
     expect(pages.events()).toHaveLength(all.length)
     expect(pages.progress()).toBeUndefined()
     expect(refreshed).toBe(1)
+    // The head read again after Load all is current: Flow shows no "last available data" mark during it.
+    expect(pages.loadedAll()).toBe(true)
     dispose()
   })
 

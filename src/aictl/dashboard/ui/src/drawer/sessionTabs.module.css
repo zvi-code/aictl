@@ -25,8 +25,10 @@
   margin-inline: var(--space-2);
   background: var(--color-border);
 }
+/* Room for the widest compact count ("1.25 M"): a count arriving, or growing, does not move the tabs after it. */
 .badge {
-  min-inline-size: var(--space-5);
+  box-sizing: border-box;
+  min-inline-size: 6.5ch;
   padding-inline: var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--color-hover);
@@ -36,4 +38,7 @@
   text-align: center;
 }
 .tab[aria-selected="true"] .badge { background: var(--color-surface); color: inherit; }
+.badge[data-reserved] { background: transparent; }
+.tab[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
+.tab[aria-disabled="true"]:hover { color: var(--color-muted); }
 .content { composes: content from "../ui/Tabs.module.css"; padding-inline: 0; }

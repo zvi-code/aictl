@@ -43,7 +43,10 @@ describe('DRW-FL-19 · The session map', () => {
     expect(host.querySelector('[class*="mapMax"]')?.textContent).toBe('max 300')
     expect(all(host, '[data-map-fail]')).toHaveLength(1)
     // The pause between the turns is a break with its length, and the readout says how much was paused.
-    expect(host.querySelector('[class*="mapBreak"]')?.getAttribute('title')).toBe('Paused 16 m 40 s: no step was recorded')
+    // Its hover is on the axis: over the lanes it took the hover of the turn buttons it covered.
+    expect(host.querySelector('[data-axis-break]')?.getAttribute('title')).toBe('Paused 16 m 40 s: no step was recorded')
+    expect(host.querySelector('[data-map-break]')?.hasAttribute('title')).toBe(false)
+    expect(host.querySelector('[data-map-break]')?.getAttribute('aria-hidden')).toBe('true')
     expect(host.querySelector('[data-map-readout]')?.textContent).toContain('paused in 1 pause over 30 s')
     dispose()
   })

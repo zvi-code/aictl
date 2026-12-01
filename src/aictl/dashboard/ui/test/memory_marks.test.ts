@@ -35,7 +35,7 @@ describe('MEM-UI-20 · memory updates on the steps of a flow', () => {
     const second = change({ ts: 221.3, path: '/w/CLAUDE.md', mechanism: 'claude_md', tool_call_id: 'tu-3', turn_index: 2 })
     const placement = memoryMarks(steps, [second, first])
     expect([...placement.byStep.keys()]).toEqual([stepAt(220), stepAt(110)])
-    expect(placement.byStep.get(stepAt(110))).toEqual([{ change: first, byTime: false }])
+    expect(placement.byStep.get(stepAt(110))).toEqual([{ change: first, byTime: false, turn: 1 }])
     expect(placement.byStep.get(stepAt(220))!.map(mark => mark.change.path)).toEqual(['/w/CLAUDE.md'])
     expect(placement.stepOf.get(changeKey(first))).toBe(stepAt(110))
     expect([placement.placed, placement.unplaced]).toEqual([2, 0])
@@ -55,16 +55,16 @@ describe('MEM-UI-20 · memory updates on the steps of a flow', () => {
     // No turn known: by time alone.
     const late = change({ ts: 400, actor: 'outside_session', turn_index: null })
     const placement = memoryMarks(steps, [outside, early, late])
-    expect(placement.byStep.get(stepAt(120))).toEqual([{ change: outside, byTime: true }])
-    expect(placement.byStep.get(stepAt(200))).toEqual([{ change: early, byTime: true }])
-    expect(placement.byStep.get(stepAt(230))).toEqual([{ change: late, byTime: true }])
+    expect(placement.byStep.get(stepAt(120))).toEqual([{ change: outside, byTime: true, turn: 1 }])
+    expect(placement.byStep.get(stepAt(200))).toEqual([{ change: early, byTime: true, turn: 2 }])
+    expect(placement.byStep.get(stepAt(230))).toEqual([{ change: late, byTime: true, turn: 2 }])
     expect(placement.unplaced).toBe(0)
   })
 
   it('keeps a change older than every loaded step unplaced until the flow is read to its start', () => {
     const old = change({ ts: 10, actor: 'outside_session', turn_index: null })
     expect(memoryMarks(steps, [old]).unplaced).toBe(1)
-    expect(memoryMarks(steps, [old], { complete: true }).byStep.get(stepAt(100))).toEqual([{ change: old, byTime: true }])
+    expect(memoryMarks(steps, [old], { complete: true }).byStep.get(stepAt(100))).toEqual([{ change: old, byTime: true, turn: 1 }])
   })
 
   it('places the changes of a flow of thousands of steps, each on its own step', () => {
@@ -88,10 +88,20 @@ describe('MEM-UI-20 · memory updates on the steps of a flow', () => {
       { path: MEMORY, name: 'MEMORY.md', added: 5, removed: 1, count: 2 },
       { path: '/w/AGENTS.md', name: 'AGENTS.md', count: 1 },
     ])
-    expect(changeTitle(change({ before_source: 'absent', before_bytes: null, after_bytes: 2048 }), true).split('\n')).toEqual([
-      MEMORY, 'Claude Code auto memory · edit with Edit', 'By main agent in turn 1', 'Size no file → 2.05 KB · lines +2 −1',
+    // The turn is the one the view shows the change in, never the change's own turn_index (99 here).
+    expect(changeTitle(change({ before_source: 'absent', before_bytes: null, after_bytes: 2048, turn_index: 99 }), true, 33).split('\n')).toEqual([
+      MEMORY, 'Claude Code auto memory · edit with Edit', 'By main agent in turn 33', 'Size no file → 2.05 KB · lines +2 −1',
       'No tool call of this flow made it: shown on the step running at its time, in its turn.',
     ])
+    expect(changeTitle(change({ turn_index: 99 })).split('\n')[2]).toBe('By main agent')
+  })
+
+  // 198caf9d: the ingester numbered a change's turn 99–106 (the tool's turn position) where the drawer counts turn 33.
+  it('marks each change with the turn of its step as the flow numbers it, and never moves it to a far turn of the source\'s numbering', () => {
+    const far = change({ ts: 150, actor: 'outside_session', turn_index: 2 + 97 })
+    const placement = memoryMarks(steps, [far, change({ ts: 221.3, tool_call_id: 'tu-3', turn_index: 106 })])
+    expect(placement.byStep.get(stepAt(120))).toEqual([{ change: far, byTime: true, turn: 1 }])
+    expect(placement.byStep.get(stepAt(220))!.map(mark => mark.turn)).toEqual([2])
   })
 
   it('goes from one memory update to the next and back, around at either end', () => {

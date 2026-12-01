@@ -169,11 +169,11 @@ export interface MapMark { step: string; x: number; names: string[]; count: numb
 /** Marks closer than this share of the axis are drawn as one. */
 const NEAR = 0.008
 
-function cluster(points: { step: string; x: number; name: string; ts: number }[]): MapMark[] {
+function cluster(points: { step: string; x: number; name: string; ts: number }[], near = NEAR): MapMark[] {
   const marks: MapMark[] = []
   for (const point of [...points].sort((a, b) => a.x - b.x)) {
     const last = marks.at(-1)
-    if (last && point.x - last.x <= NEAR) {
+    if (last && point.x - last.x <= near) {
       last.count += 1
       if (point.name && !last.names.includes(point.name)) last.names.push(point.name)
     } else marks.push({ step: point.step, x: point.x, names: point.name ? [point.name] : [], count: 1, ts: point.ts })
@@ -186,10 +186,15 @@ export function skillMarks(steps: readonly Step[], axis: Axis): MapMark[] {
   return cluster(steps.flatMap(step => step.skills.map(use => ({ step: step.id, x: axis.x(use.ts), name: use.name, ts: use.ts }))))
 }
 
-/** Every failed step, where it happened. */
-export function failureMarks(steps: readonly Step[], axis: Axis): MapMark[] {
-  return cluster(steps.filter(step => step.failed).map(step => ({ step: step.id, x: axis.x(step.start), name: '', ts: step.start })))
+/** Every failed step, where it happened. `near`: marks closer than this share of the axis are one mark with their count;
+ * the map passes the width a mark and its count take, so the counts of a long session never run together. */
+export function failureMarks(steps: readonly Step[], axis: Axis, near = NEAR): MapMark[] {
+  return cluster(steps.filter(step => step.failed).map(step => ({ step: step.id, x: axis.x(step.start), name: '', ts: step.start })),
+    Math.max(NEAR, near))
 }
+
+/** The share of the axis a failure mark with a count of up to three digits takes: the icon and the count, in px. */
+export const FAIL_MARK_PX = 36
 
 /**
  * The text beside each mark: its names when they fit before the next mark, else the first name and how many more.
@@ -251,14 +256,15 @@ export function spanBars(steps: readonly Step[], axis: Axis, scopeAgent = ''): M
 }
 
 /** The times written under the axis: the start of each piece that has room for a label, and the end. */
-export function ticksOf(axis: Axis, room = 0.14): { x: number; ts: number; end?: boolean }[] {
+export function ticksOf(axis: Axis, room = 0.14, endRoom = room): { x: number; ts: number; end?: boolean }[] {
   const ticks: { x: number; ts: number; end?: boolean }[] = []
   for (const piece of axis.pieces) {
     if (!ticks.length || piece.x - ticks.at(-1)!.x >= room) ticks.push({ x: piece.x, ts: piece.from })
   }
   const last = axis.pieces.at(-1)
   if (last) {
-    while (ticks.length > 1 && 1 - ticks.at(-1)!.x < room) ticks.pop()
+    // The end label is drawn before the end, a tick's label after its tick: `endRoom` holds both labels.
+    while (ticks.length > 1 && 1 - ticks.at(-1)!.x < endRoom) ticks.pop()
     ticks.push({ x: 1, ts: last.to, end: true })
   }
   return ticks

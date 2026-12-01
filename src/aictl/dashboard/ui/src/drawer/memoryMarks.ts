@@ -28,8 +28,12 @@ export function shortName(value: string) {
 /** The identity of a change, as the Changes tab keys its row: a Flow or Turns marker opens that row. */
 export const changeKey = (row: MemoryChange) => JSON.stringify([row.ts, row.path, row.tool_call_id, row.after_hash, row.agent_id])
 
-/** A change on a step. `byTime`: no tool call of the loaded flow made it, so it sits on the step running at its time, in its turn. */
-export interface MemoryMark { change: MemoryChange; byTime: boolean }
+/**
+ * A change on a step. `byTime`: no tool call of the loaded flow made it, so it sits on the step running at its time, in its
+ * turn. `turn`: the turn of that step as the flow numbers it. The change's own turn_index is the ingester's numbering (the
+ * tool's turn position), which differs from the turns the drawer counts from the session's prompts.
+ */
+export interface MemoryMark { change: MemoryChange; byTime: boolean; turn?: number }
 
 export interface MemoryPlacement {
   /** The changes of each step, by step id, oldest first. */
@@ -42,7 +46,8 @@ export interface MemoryPlacement {
   unplaced: number
 }
 
-const turnOf = (step: Step) => step.lead._turnUnknown ? undefined : step.lead._turnIndex
+/** The turn of a step as the flow numbers it; undefined when the server could not number the turns from the start. */
+export const turnOf = (step: Step) => step.lead._turnUnknown || !step.lead._turnIndex ? undefined : step.lead._turnIndex
 
 /**
  * The memory changes of each loaded step. A change made by a tool call is on the step of that call, found by the call's
@@ -82,6 +87,8 @@ export function memoryMarks(steps: readonly Step[], changes: readonly MemoryChan
   }
   let placed = 0, unplaced = 0
   const put = (step: Step, mark: MemoryMark) => {
+    const turn = turnOf(step)
+    if (turn != null) mark.turn = turn
     const list = byStep.get(step.id)
     if (list) list.push(mark)
     else byStep.set(step.id, [mark])
@@ -98,9 +105,11 @@ export function memoryMarks(steps: readonly Step[], changes: readonly MemoryChan
     const index = at(change.ts)
     let step = index >= 0 ? order[index] : options.complete ? order[0] : undefined
     if (!step) { unplaced++; continue }
+    // A change stamped a moment before its turn's prompt (or after its last step) stays in its own turn. The source
+    // numbers turns its own way: only a turn next to the one at its time can be the same turn counted alike.
     const range = change.turn_index != null ? turns.get(change.turn_index) : undefined
     const turn = turnOf(step)
-    if (range && turn != null && turn !== change.turn_index) step = turn < change.turn_index! ? range.first : range.last
+    if (range && turn != null && Math.abs(turn - change.turn_index!) === 1) step = turn < change.turn_index! ? range.first : range.last
     put(step, { change, byTime: true })
   }
   for (const list of byStep.values()) list.sort((a, b) => a.change.ts - b.change.ts)
@@ -128,13 +137,17 @@ const sizeText = (change: MemoryChange) =>
   `${change.before_source === 'absent' ? 'no file' : change.before_bytes == null ? NOT_REPORTED : fmtBytes(change.before_bytes)} → ${
     change.after_bytes == null ? NOT_REPORTED : fmtBytes(change.after_bytes)}`
 
-/** What a change is, for a hover: its full path, memory, operation, who made it, its size before and after, its lines. */
-export function changeTitle(change: MemoryChange, byTime = false) {
+/**
+ * What a change is, for a hover: its full path, memory, operation, who made it, its size before and after, its lines.
+ * `turn`: the turn the view shows it in (a Turns row's number, a Flow step's turn). The change's own turn_index is never
+ * printed: the ingester numbers it, not as the drawer counts turns.
+ */
+export function changeTitle(change: MemoryChange, byTime = false, turn?: number | null) {
   const lines = linesText(change.lines_added, change.lines_removed)
   return [
     change.path,
     `${mechanismLabel(change.mechanism)} · ${change.operation || NOT_REPORTED}${change.tool_name ? ` with ${change.tool_name}` : ''}`,
-    `By ${actorLabel(change.actor).toLowerCase()}${change.agent_id ? ` (${change.agent_id})` : ''}${change.turn_index != null ? ` in turn ${fmtN(change.turn_index)}` : ''}`,
+    `By ${actorLabel(change.actor).toLowerCase()}${change.agent_id ? ` (${change.agent_id})` : ''}${turn != null ? ` in turn ${fmtN(turn)}` : ''}`,
     `Size ${sizeText(change)}${lines ? ` · lines ${lines}` : ''}`,
     ...byTime ? ['No tool call of this flow made it: shown on the step running at its time, in its turn.'] : [],
   ].join('\n')

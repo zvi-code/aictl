@@ -5,7 +5,11 @@ import { fmtN } from '../design/format'
 import { Icon } from '../ui/Icon'
 import styles from './sessionTabs.module.css'
 
-export type SessionTab = Tab & { groupStart?: boolean; count?: () => number | undefined }
+/** `counted`: the tab shows a count, and its badge keeps its room before the count arrives, so the bar does not wrap
+ * again. `unavailable`: why the tab shows nothing in this scope; it is disabled with this as its hover. */
+export type SessionTab = Tab & {
+  groupStart?: boolean; count?: () => number | undefined; counted?: boolean; unavailable?: () => string | undefined
+}
 
 export function SessionTabs(props: {
   items: readonly SessionTab[]; value: string; onChange: (id: string) => void
@@ -25,15 +29,18 @@ export function SessionTabs(props: {
       <For each={props.items}>{item => {
         const id = `${base}-${item.id}`
         const count = () => item.count?.()
+        const unavailable = () => item.unavailable?.()
         return <>
           <Show when={item.groupStart}><span aria-hidden="true" class={styles.divider} /></Show>
           <button type="button" role="tab" class={styles.tab} id={`${id}-tab`}
             aria-label={item.label} aria-controls={`${id}-panel`} aria-describedby={count() == null ? undefined : `${id}-count`}
             aria-selected={props.value === item.id ? 'true' : 'false'} disabled={item.disabled}
+            // A tab that cannot show anything here stays focusable and keeps its hover, which says why.
+            aria-disabled={unavailable() ? 'true' : undefined} title={unavailable()}
             tabindex={(focus() ?? props.value) === item.id ? 0 : -1}
-            onFocus={() => setFocus(item.id)} onClick={() => props.onChange(item.id)}>
+            onFocus={() => setFocus(item.id)} onClick={() => { if (!unavailable()) props.onChange(item.id) }}>
             <Show when={item.glyph}>{glyph => <Icon glyph={glyph()} small />}</Show>{item.label}
-            <Show when={count() != null}>
+            <Show when={count() != null} fallback={<Show when={item.counted}><span class={styles.badge} data-reserved aria-hidden="true" /></Show>}>
               <span class={styles.badge} title={count()?.toLocaleString()} id={`${id}-count`}>{fmtN(count())}</span>
             </Show>
           </button>

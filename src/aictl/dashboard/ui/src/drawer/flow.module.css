@@ -461,7 +461,14 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 }
 .mapTurn:focus-visible, .mapSkill:focus-visible, .mapSpan:focus-visible, .mapFail:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: calc(var(--focus-size) * -1); }
 .mapBreak {
-  position: absolute; inset-block: 0; box-sizing: border-box; cursor: help;
+  position: absolute; inset-block: 0; z-index: 0; box-sizing: border-box; pointer-events: none;
+  background: repeating-linear-gradient(135deg, var(--color-surface) 0 2px, color-mix(in srgb, var(--color-muted) 55%, var(--color-surface)) 2px 3px);
+}
+/* The marks of the lanes are drawn over a pause, and keep their hover and click. */
+.mapTurn, .mapSkill, .mapSpan, .mapFail { z-index: 1; }
+/* A pause on the axis: its hover says how long it was. */
+.mapAxisBreak {
+  position: absolute; inset-block-start: 0; block-size: 3px; cursor: help;
   background: repeating-linear-gradient(135deg, var(--color-surface) 0 2px, color-mix(in srgb, var(--color-muted) 55%, var(--color-surface)) 2px 3px);
 }
 /* The rows in view below: a line on the axis, not a cover over the lanes. */

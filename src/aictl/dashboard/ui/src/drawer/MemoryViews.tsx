@@ -65,7 +65,7 @@ export function StepMemory(props: { tab: TabProps; marks: readonly MemoryMark[] 
           <Show when={lines}><span>{lines}</span></Show>
           <time>{stamp(row.ts, true)}</time>
         </div>
-        <p class={styles.muted} title={row.path}>{changeTitle(row, mark.byTime).split('\n').slice(1).join(' · ')}</p>
+        <p class={styles.muted} title={row.path}>{changeTitle(row, mark.byTime, mark.turn).split('\n').slice(1).join(' · ')}</p>
         <div class={flow.memoryActions}>
           <button type="button" class={flow.button} aria-expanded={shown() === key ? 'true' : 'false'}
             onClick={() => show(old => old === key ? undefined : key)}>{shown() === key ? 'Hide diff' : 'Show diff'}</button>
@@ -135,6 +135,10 @@ function StoredContent(props: { ctx: PanelContext; label: string; hash: string }
 const pickToggle = <T,>(set: (update: (old: string | undefined) => string | undefined) => void, key: (row: T) => string) =>
   (row: T) => set(old => old === key(row) ? undefined : key(row))
 
+/** Who made a change: "Main agent", "Outside the session", or a subagent with its id ("Subagent a1b2c3d4"). */
+export const whoOf = (row: Pick<MemoryChange, 'actor' | 'agent_id'>) =>
+  row.actor === 'subagent' && row.agent_id ? `${actorLabel(row.actor)} ${row.agent_id.replace(/^agent-/, '').slice(0, 8)}` : actorLabel(row.actor)
+
 /** Changes tab: every memory and instruction file change of the session, newest first, with its diff on demand. */
 export function MemoryChanges(props: { tab: TabProps; boxes: Boxes; rows?: DetailAgent['memory_changes'] }) {
   const ctx = untrack(() => props.tab.shell.ctx)
@@ -142,17 +146,18 @@ export function MemoryChanges(props: { tab: TabProps; boxes: Boxes; rows?: Detai
   const [picked, pick] = createSignal<string | undefined>(untrack(() => props.tab.entry.memoryKey))
   const rows = createMemo(() => props.rows ? [...props.rows].sort((a, b) => b.ts - a.ts) : undefined)
   const toggle = pickToggle(pick, changeKey)
+  // Eight columns, which fit the drawer: Who names the agent when it is not the main agent (an Agent column repeated
+  // "Main agent"); the time opens the step that made the change in Flow, where its turn is numbered as the drawer counts
+  // turns (the store's turn_index is the tool's own numbering).
   const fields: Field<MemoryChange>[] = [
-    { id: 'ts', label: 'Time', read: row => row.ts, format: value => stamp(Number(value), true) },
-    { id: 'path', label: 'File', read: row => shortName(row.path), hint: row => row.path,
+    { id: 'ts', label: 'Time', read: row => row.ts, format: value => stamp(Number(value), true),
+      action: { label: () => 'Open the step that made this change in Flow',
+        run: row => openAgent(props.tab, props.tab.entry.id, 'flow', { memoryKey: changeKey(row) }) } },
+    { id: 'path', label: 'File', read: row => row.path, clip: 'start', hint: row => row.path,
       action: { label: row => `Open ${row.path}`, run: row => props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id)) } },
     { id: 'mechanism', label: 'Memory', read: row => mechanismLabel(row.mechanism), hint: row => row.mechanism || undefined },
     { id: 'operation', label: 'Operation', read: row => row.operation || NOT_REPORTED, hint: row => row.tool_name || undefined },
-    { id: 'actor', label: 'Who', read: row => actorLabel(row.actor) },
-    { id: 'agent', label: 'Agent', read: row => row.agent_id || 'Main agent' },
-    { id: 'turn', label: 'Turn', read: row => turn(row.turn_index), hint: row => row.prompt_id || undefined,
-      action: { label: row => row.tool_call_id ? `Open the step of ${turn(row.turn_index)} in Flow` : undefined,
-        run: row => openAgent(props.tab, props.tab.entry.id, 'flow', { flowRef: { field: 'tool_call_id', id: row.tool_call_id! } }) } },
+    { id: 'actor', label: 'Who', read: row => whoOf(row), hint: row => row.agent_id || undefined },
     { id: 'lines', label: 'Lines', read: row => lines(row.lines_added, row.lines_removed) },
     { id: 'size', label: 'Size', read: row => `${row.before_source === 'absent' ? 'no file' : size(row.before_bytes)} → ${size(row.after_bytes)}`,
       hint: row => `Before: ${row.before_hash || NOT_REPORTED} (${row.before_source || NOT_REPORTED}) · After: ${row.after_hash || NOT_REPORTED} (${row.after_source || NOT_REPORTED})` },

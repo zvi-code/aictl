@@ -10,4 +10,6 @@ export type DrawerProps = {
   back(): void
   close(): void
   changeTab(tab: string): void
+  /** Show this entry in place of the open one, without a history step (a bare session id resolved to its node). */
+  replace?(entry: DrawerEntry): void
 }

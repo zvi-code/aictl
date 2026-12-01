@@ -12,6 +12,17 @@ export function visibleTurns(transcript: DetailAgentTranscript) {
   return 'turns' in transcript ? transcript.turns : []
 }
 
+/**
+ * The number of each card as Turns, Flow and Timeline number turns: prompt turns only, counted from the session's first
+ * prompt; null for the part before the first prompt (a card with no prompt event). The list may hold the newest turns
+ * only: the numbers then count back from the session's prompt total when it is known, as Turns does (numberedTurns).
+ */
+export function transcriptNumbers(turns: readonly Pick<TranscriptTurn, 'prompt_event'>[], prompts?: number | null) {
+  const counted = turns.filter(turn => turn.prompt_event).length
+  let n = Math.max(0, (prompts ?? 0) - counted)
+  return turns.map(turn => turn.prompt_event ? ++n : null)
+}
+
 export function transcriptIdentity(turn: TranscriptTurn) {
   // The full-turn route addresses the turn by this same timestamp.
   return String(turn.ts)

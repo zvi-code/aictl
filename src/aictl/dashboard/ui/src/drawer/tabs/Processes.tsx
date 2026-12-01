@@ -1,10 +1,13 @@
-import { createMemo, untrack } from 'solid-js'
+import { createMemo, Show, untrack } from 'solid-js'
 import type { DetailSessionProcesses, DetailSessionRecords, TopicRuntimeProcess } from '../../data/contract.gen'
 import { fmtBytes, fmtDur, fmtMem } from '../../design/format'
 import type { Row } from '../../panels/types'
 import { Meter } from '../../ui/Meter'
 import { indent, sessionProcesses } from '../hierarchy'
-import { number, records, Resource, Rows, Section, sessionPath, Stats, text, type TabProps } from '../shared'
+import { number, recordNode, records, Resource, Rows, Section, sessionPath, Stats, text, type TabProps } from '../shared'
+import { nodeName, nodeTitle } from '../../data/nodeNames'
+import { NodeLink } from '../NameLink'
+import styles from '../drawer.module.css'
 
 /** Whether a recorded process runs now: known only when the session's current process ids are. */
 export const runningNow = (pid: number, current?: readonly number[]) => current == null ? 'not known' : current.includes(pid) ? 'yes' : 'no'
@@ -62,16 +65,38 @@ export default function Processes(props: TabProps) {
     const start = agent()?.started_at, end = agent()?.last_activity_at ?? agent()?.ended_at
     return start != null && end != null && end > start ? end - start : undefined
   }
-  return <>
+  const measures = () => [
+    { label: 'Memory', value: memory() == null ? undefined : fmtMem(memory()) },
+    { label: 'Peak CPU', value: resources()?.cpu_peak, unit: '%' },
+    { label: 'Tool calls', value: calls(), detail: span() == null ? undefined : `in ${fmtDur(span())} from start to last activity` },
+    ...(['bytes_in', 'bytes_out', 'state_writes'] as const).map((field, index) => ({
+      label: ['Received', 'Sent', 'State written'][index], value: resources()?.[field] == null ? undefined : fmtBytes(resources()?.[field]),
+    })),
+  ]
+  // All nodes holds no process tree, CPU, memory, traffic or subprocess counts of a session: they are read on its node.
+  const fleet = () => ctx.scope() === 'fleet'
+  const node = () => props.agent()?.node_id || recordNode(props.entry.id)
+  return <Show when={!fleet()} fallback={<>
     <Section title="Session resources">
-      <Stats items={[
-        { label: 'Memory', value: memory() == null ? undefined : fmtMem(memory()) },
-        { label: 'Peak CPU', value: resources()?.cpu_peak, unit: '%' },
-        { label: 'Tool calls', value: calls(), detail: span() == null ? undefined : `in ${fmtDur(span())} from start to last activity` },
-        ...(['bytes_in', 'bytes_out', 'state_writes'] as const).map((field, index) => ({
-          label: ['Received', 'Sent', 'State written'][index], value: resources()?.[field] == null ? undefined : fmtBytes(resources()?.[field]),
-        })),
-      ]} />
+      <p class={styles.muted} data-node-only>Recorded on its node only: the process tree, CPU, memory, traffic and subprocesses
+        of a session are read in the node's own scope.<Show when={node()}>{id => <>{' '}
+          <NodeLink node={nodeName(id())} title={`Node ${nodeTitle(id())}`} label="Open them on " /></>}</Show></p>
+      <Stats items={[{ label: 'Tool calls', value: calls(), detail: span() == null ? undefined : `in ${fmtDur(span())} from start to last activity` }]} />
+    </Section>
+    <Section title="Recorded processes">
+      <Resource read={read}>{data => <>
+        <Stats items={[{ label: 'Processes', value: data().total }]} />
+        <Rows label="Recorded processes" rows={recorded(data())} identity={['pid', 'joined_at']}
+          columns={[['pid', 'PID', 'id'], 'tool', ['joined_at', 'First seen by aictl', 'time']]} />
+      </>}</Resource>
+    </Section>
+  </>}>
+    <Section title="Session resources">
+      {/* A tile per measure the source has; the ones it does not have are named in one line, not each a tile whose
+          "Not available from this source" broke over two lines. */}
+      <Stats items={measures().filter(item => item.value != null)} />
+      <Show when={measures().filter(item => item.value == null).map(item => item.label)}>{missing =>
+        <Show when={missing().length}><p class={styles.muted} data-missing-measures>Not available from this source: {missing().join(', ')}</p></Show>}</Show>
       <Meter label="CPU utilization" value={cpu()} max={Math.max(100, cpu() ?? 0)} display={cpu() == null ? undefined : `${cpu()!.toFixed(1)}%`}
         tone={(cpu() ?? 0) > 85 ? 'warning' : 'neutral'} />
     </Section>
@@ -90,5 +115,5 @@ export default function Processes(props: TabProps) {
       <Rows label="Subprocesses" rows={programTotals()} identity={['name']}
         columns={['name', ['count', 'Recorded starts'], ['cpu', 'CPU (%)', 'number'], ['memory', 'Memory (MB)', 'number']]} />
     </Section>
-  </>
+  </Show>
 }

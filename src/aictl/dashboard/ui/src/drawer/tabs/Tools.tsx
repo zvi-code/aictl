@@ -1,6 +1,6 @@
 import { createMemo, Show } from 'solid-js'
 import type { DetailAgent } from '../../data/contract.gen'
-import { fmtBytes, fmtMs, fmtN, fmtPct, fmtTimes, stampSec, toolDisplayName } from '../../design/format'
+import { fmtBytes, fmtMs, fmtN, fmtPct, fmtTimes, mcpServerName, stampSec, toolDisplayName } from '../../design/format'
 import { Bars, type BarRow } from '../../panels/insights/Bars'
 import { Meter } from '../../ui/Meter'
 import { PanelState } from '../../ui/PanelState'
@@ -37,7 +37,8 @@ export default function Tools(props: TabProps) {
     const toolFields = (): Field<ToolRow>[] => [
       { id: 'name', label: 'Name', read: row => row.name, format: value => toolDisplayName(value),
         action: { label: row => `Open tool ${toolDisplayName(row.name)}: its calls, failures and sessions`, run: row => openTool(row.name) } },
-      { id: 'mcp_server', label: 'MCP server', read: row => row.mcp_server ?? 'built-in' },
+      { id: 'mcp_server', label: 'MCP server', read: row => row.mcp_server == null ? 'built-in' : mcpServerName(row.mcp_server), hint: row => row.mcp_server ?? undefined,
+        action: { label: row => row.mcp_server ? `Open MCP server ${mcpServerName(row.mcp_server)}` : undefined, run: row => { if (row.mcp_server) props.shell.open({ type: 'mcp', name: row.mcp_server }) } } },
       { id: 'calls', label: 'Calls', read: row => row.calls, format: count },
       { id: 'failed', label: 'Failed', read: row => row.failed, format: count },
       { id: 'total_ms', label: 'Total time', read: row => row.total_ms, format: ms },
@@ -113,8 +114,10 @@ export default function Tools(props: TabProps) {
         }</Show>
       </Section>
       <Show when={servers()?.length}>
-        <Section title="MCP server totals"><Rows label="MCP server totals" rows={servers()} identity={['server']}
-          columns={['server', 'calls', 'failed', ['total_ms', 'Recorded run time'], ['input', 'Recorded input', 'bytes'],
+        <Section title="MCP server totals"><Rows label="MCP server totals" rows={servers()?.map(row => ({ ...row, name: mcpServerName(row.server) }))}
+          identity={['server']} actionColumn="name" hints={{ name: row => row.server }}
+          action={{ label: row => `Open MCP server ${row.name}`, run: row => props.shell.open({ type: 'mcp', name: row.server }) }}
+          columns={[['name', 'Server'], 'calls', 'failed', ['total_ms', 'Recorded run time'], ['input', 'Recorded input', 'bytes'],
             ['output', 'Recorded output', 'bytes'], ['partial', 'Some times or sizes unavailable']]} /></Section>
       </Show>
       <Section title={shown() == null ? 'Individual calls' : `Individual calls · newest ${fmtN(shown()!.listed)} of ${fmtN(shown()!.calls)} shown`}>

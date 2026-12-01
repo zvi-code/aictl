@@ -1,17 +1,19 @@
-import { createEffect, createMemo, createSignal, For, lazy, Loading, Show, untrack, type Component } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, lazy, Loading, onCleanup, Show, untrack, type Component } from 'solid-js'
 import type { BoardAgentRow, DetailAgent, TopicConfigurationLoaded, TopicRuntimeAgent } from '../data/contract.gen'
-import { isLive, projectName, stamp } from '../design/format'
+import { isLive, stamp } from '../design/format'
 import { statusText } from '../data/runtimeAgents'
-import { nodeTag, nodeTitle } from '../data/nodeNames'
+import { nodeName, nodeTitle } from '../data/nodeNames'
 import type { DrawerEntry, DrawerProps } from '../shell/drawerTypes'
 import { Drawer } from '../ui/Drawer'
 import { Icon, type Glyph } from '../ui/Icon'
 import { Tooltip } from '../ui/Tooltip'
 import { PanelState } from '../ui/PanelState'
 import { agentView, watchedDetail } from './liveAgent'
+import { ModelLink, NodeLink, ProjectLink, ToolLink } from './NameLink'
+import { promptPreview } from './promptText'
 import { SessionTabs } from './SessionTabs'
 import { sessionSpan, spanLabel } from './sessionSpan'
-import { path, NA, sessionEnded, SessionReading, type AgentEntry, type TabProps } from './shared'
+import { path, NA, recordNode, sessionEnded, sessionOfEntry, SessionReading, type AgentEntry, type TabProps } from './shared'
 import styles from './drawer.module.css'
 import { sessionParts, shortSessionId } from '../panels/insights/sessionName'
 import { listCounts } from './tabCounts'
@@ -40,8 +42,9 @@ const items = [
   ['native', 'Native output', lazy(() => import('./tabs/NativeOutput'))],
   ['kql', 'KQL', lazy(() => import('./tabs/Kql'))],
 ] as const satisfies readonly (readonly [string, string, Component<TabProps>])[]
+type TabId = typeof items[number][0]
 
-const glyphs: Record<typeof items[number][0], Glyph> = {
+const glyphs: Record<TabId, Glyph> = {
   flow: 'flow', context: 'context', overview: 'detail', instructions: 'book', transcript: 'prompts', timeline: 'clock',
   turns: 'table', tools: 'tools', errors: 'warn', convergence: 'refresh', changes: 'changes', artifacts: 'file', commits: 'commit',
   events: 'events', team: 'agents', procs: 'resources', integrations: 'sources', evidence: 'check', otel: 'effect',
@@ -52,13 +55,25 @@ const pending = () => <PanelState state="loading" />
 
 /** The part of the agent detail each tab shows (session_details.DETAIL_PARTS): a tab reads its own part when it opens,
  * and waits for no other tab's reads. A tab with routes of its own reads none; the header reads its own part. */
-export const DETAIL_PART: Partial<Record<typeof items[number][0], string>> = {
+export const DETAIL_PART: Partial<Record<TabId, string>> = {
   context: 'context', overview: 'overview', instructions: 'record', turns: 'turns', tools: 'tools', errors: 'errors',
   changes: 'changes', artifacts: 'record', commits: 'record', team: 'team', procs: 'processes', integrations: 'integrations',
-  otel: 'otel',
+  otel: 'otel', kql: 'scope',
 }
 
-function detailCounts(data: DetailAgent): Partial<Record<typeof items[number][0], number>> {
+/** The tabs whose first read is a route of their own: the header waits for its first answer (TabProps.onAnswer). */
+export const OWN_ROUTE: ReadonlySet<TabId> = new Set<TabId>(['flow', 'timeline', 'transcript'])
+
+/** The tabs that show a count: their badge keeps its room from the start, so the bar does not wrap again when it arrives. */
+export const COUNTED: ReadonlySet<TabId> = new Set<TabId>(['context', 'instructions', 'turns', 'tools', 'errors', 'changes', 'artifacts', 'commits'])
+
+/** Why a tab cannot show anything in this scope: it is shown disabled, with this as its hover. */
+export function tabUnavailable(id: TabId, scope: 'local' | 'node' | 'fleet') {
+  return id === 'native' && scope !== 'local'
+    ? 'Native output is the live tail of a session this node runs: it is not recorded, so it is read only in This node scope.' : undefined
+}
+
+function detailCounts(data: DetailAgent): Partial<Record<TabId, number>> {
   const loaded = new Set(data.context_files?.loaded?.map(row => row.path).filter(path => typeof path === 'string' && path))
   // The lists stop at 200 rows: their tabs count the session's totals (tabCounts.ts).
   const lists = listCounts(data)
@@ -82,7 +97,9 @@ export function evidenceSessionId(agent?: BoardAgentRow, runtime?: TopicRuntimeA
 
 function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const ctx = untrack(() => props.shell.ctx)
-  const part = () => DETAIL_PART[(props.entry.tab ?? 'flow') as keyof typeof DETAIL_PART]
+  const tab = () => (props.entry.tab ?? 'flow') as TabId
+  // All nodes holds none of the processes part's fields (process, resources): the Processes tab says they are on the node.
+  const part = () => tab() === 'procs' && ctx.scope() === 'fleet' ? undefined : DETAIL_PART[tab()]
   const endpoint = createMemo(() => part() ? path(ctx, '/api/board/agent', { id: props.entry.id, part: part() }) : undefined)
   // A session that has ended is read once: a tab opened again shows what it showed (Refresh reads again).
   // The status is remembered: while a tab switch moves the detail from one read to the other, the session is
@@ -91,17 +108,23 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const detail = watchedDetail(ctx, 'detail', createMemo(() => props.entry.id),
     createMemo(() => agentView(props.entry.tab) === 'detail' ? endpoint() : undefined),
     createMemo(() => agentView(props.entry.tab) === 'detail' && !!part()), createMemo(() => ended()))
-  // What the reader looks at is read first: the tab's part, then the header, then the numbers on the tabs. Queries
-  // that run at once slow each other on the store; until the header arrives it shows the agent's row on the board.
+  // What the reader looks at is read first: the open tab's read (its part, or its own route's first answer), then the
+  // header, then the numbers on the tabs. Queries that run at once slow each other on the store; until the header
+  // arrives it shows the agent's row on the board.
   const [stage, setStage] = createSignal(0)
+  const [answered, setAnswered] = createSignal(false)
   const settledRead = (read: { status: string } | undefined) => !!read && read.status !== 'loading'
-  createEffect(() => !part() || settledRead(detail()), ready => { if (ready && stage() < 1) setStage(1) })
+  createEffect(() => part() ? settledRead(detail()) : OWN_ROUTE.has(tab()) ? answered() : true,
+    ready => { if (ready && stage() < 1) setStage(1) })
   const header = ctx.detail<DetailAgent>(createMemo(() => stage() >= 1
     ? path(ctx, '/api/board/agent', { id: props.entry.id, part: 'header' }) : undefined), undefined, { settled: () => ended() })
   createEffect(() => settledRead(header()), ready => { if (ready && stage() < 2) setStage(2) })
+  // A page opened at this drawer held the board's sections back: they read once the drawer has its first answers.
+  createEffect(() => stage() >= 2, ready => { if (ready) ctx.releaseBoard?.() })
+  onCleanup(() => ctx.releaseBoard?.())
   const agent = createMemo(() => header()?.data?.agent ?? detail()?.data?.agent ?? ctx.board('agents')?.find(row => row.id === props.entry.id))
   // Until the first answer about the session arrives, the header says it is being read: nothing is known to be missing yet.
-  const reading = () => !agent() && (header() ?? detail())?.status === 'loading'
+  const reading = () => !agent() && ((header() ?? detail())?.status === 'loading' || stage() < 2)
   // The numbers on the tabs, read beside the tab: a part read later gives the same numbers for its own tab.
   const tabCounts = ctx.detail<{ counts: ReturnType<typeof detailCounts> }>(createMemo(() => stage() >= 2
     ? path(ctx, '/api/board/agent', { id: props.entry.id, part: 'counts' }) : undefined), undefined, { settled: () => ended() })
@@ -126,7 +149,9 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
     }
   })
   createEffect(() => agent() ? sessionEnded({ agent, runtime }) : undefined, value => { if (value !== undefined) rememberEnded(value) })
-  const session = () => evidenceSessionId(agent(), runtime())
+  // Outside This node the drawer's id is already the node and session pair the session routes take: those tabs read at
+  // once, without waiting for the session's row.
+  const session = () => (ctx.scope() !== 'local' ? sessionOfEntry(props.entry.id) : undefined) ?? evidenceSessionId(agent(), runtime())
   const loaded = createMemo(() => {
     if (ctx.scope() !== 'local') return
     const id = session() ?? runtime()?.session_id
@@ -140,13 +165,20 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const evidence = () => ctx.stopped(props.entry.id) ? undefined : runtime()?.status_evidence ?? agent()?.status_evidence
   // The span is the session's own first and last recorded activity: the runtime process starts again at every resume.
   const span = createMemo(() => sessionSpan(agent()))
-  const name = () => agent()?.parent_id ? `${agent()?.role || agent()?.title} (subagent)` : agent()?.title || runtime()?.title || untitled(props.entry.id)
+  // The node of the session: its row's, else the node its id names (a fleet row may not carry it).
+  const node = () => agent()?.node_id || recordNode(props.entry.id)
+  // A title made from a channel-driven prompt reads its words, on one line, never the harness markup around them.
+  const titleOf = (value: string | null | undefined) => promptPreview(value).split('\n')[0]
+  const name = () => agent()?.parent_id ? `${agent()?.role || titleOf(agent()?.title)} (subagent)`
+    : titleOf(agent()?.title) || titleOf(runtime()?.title) || untitled(props.entry.id)
   const options = items.map(([id, label, Tab]) => ({
-    id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events',
+    id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events', counted: COUNTED.has(id),
+    unavailable: () => tabUnavailable(id, ctx.scope()),
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
     content: () => <Loading fallback={pending()}>
       <div class={styles.body}><SessionReading value={reading}>
-        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} />
+        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended}
+          onAnswer={() => setAnswered(true)} />
       </SessionReading></div>
     </Loading>,
   }))
@@ -172,10 +204,15 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
           {span().start != null ? stamp(span().start, true) : 'start not recorded'} → {span().end != null ? stamp(span().end, true) : 'end not recorded'} · {spanLabel(span())}
         </span>
       </Show>
-      <Show when={agent()?.tool || runtime()?.tool}>{tool => <span>{ctx.board('tool_labels')?.[tool()] ?? tool()}</span>}</Show>
-      <Show when={agent()?.project || runtime()?.project}>{project => <span title={project()}>{projectName(project())}</span>}</Show>
-      <Show when={agent()?.models?.length}><span>{agent()?.models.join(', ')}</span></Show>
-      <Show when={agent()?.node_id}>{node => <span title={nodeTitle(node())}>Node: {nodeTag(node())}</span>}</Show>
+      <Show when={agent()?.parent_id}>{parent =>
+        <button type="button" class={styles.nameLink} data-parent-session title="Open the session that started this subagent"
+          onClick={() => props.shell.open({ type: 'agent', id: parent(), tab: 'flow' })}>Parent session</button>}</Show>
+      <Show when={agent()?.tool || runtime()?.tool}>{tool =>
+        <span><ToolLink tool={tool()} label={ctx.board('tool_labels')?.[tool()] ?? tool()} /></span>}</Show>
+      <Show when={agent()?.project || runtime()?.project}>{project => <span><ProjectLink project={project()} /></span>}</Show>
+      <Show when={agent()?.models?.length}><span data-models><For each={agent()?.models}>{(model, index) =>
+        <>{index() ? ', ' : ''}<ModelLink model={model} /></>}</For></span></Show>
+      <Show when={node()}>{id => <span><NodeLink node={nodeName(id())} title={`Node ${nodeTitle(id())}`} label="Node: " /></span>}</Show>
     </div>}>
     <Show when={loaded()}>{evidence =>
       <details class={styles.section}>
@@ -189,8 +226,45 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
         <Show when={evidence().unknown.length}><p>Not observed: {evidence().unknown.join(', ')}</p></Show>
       </details>}
     </Show>
-    <SessionTabs items={options} value={options.some(item => item.id === props.entry.tab) ? props.entry.tab : 'flow'}
+    <SessionTabs items={options} value={options.some(item => item.id === props.entry.tab && !item.unavailable()) ? props.entry.tab : 'flow'}
       onChange={props.shell.changeTab} />
+  </Drawer>
+}
+
+type Candidate = { node_id: string; id: string }
+
+/**
+ * A drawer link that names a session by its bare id outside This node (a link copied from This node, an id typed into
+ * the address): the node that holds it opens in its place; when several nodes hold the id, the reader chooses one.
+ * Never a raw "node-qualified identity" error with a Retry that can only fail again.
+ */
+function ResolveSession(props: { shell: DrawerProps; entry: AgentEntry }) {
+  const ctx = untrack(() => props.shell.ctx)
+  const read = ctx.detail<{ id: string; candidates: Candidate[] }>(createMemo(() => path(ctx, '/api/board/agent/resolve', { id: props.entry.id })))
+  const show = (candidate: Candidate) => {
+    const next = { ...props.entry, id: candidate.id }
+    if (props.shell.replace) props.shell.replace(next)
+    else props.shell.open(next, true)
+  }
+  createEffect(() => read()?.data?.candidates, list => { if (list?.length === 1) show(list[0]) })
+  const where = () => ctx.scope() === 'node' ? 'on this node' : 'on any node'
+  return <Drawer id="drawer" open title={`Session ${shortSessionId(props.entry.id)}`} onClose={props.shell.close} onEscape={props.shell.back} resizable>
+    <div class={styles.body} data-resolve-session>
+      <Show when={read()?.data} fallback={<Show when={read()?.status === 'error'} fallback={<PanelState state="loading" message="Finding the node of this session…" />}>
+        <PanelState state="error" message={`Could not find the node of session ${props.entry.id}: ${String(read()?.error ?? '').replace(/^Error: /, '')}`} onRetry={read.retry} />
+      </Show>}>{data => <Show when={data().candidates.length !== 1}>
+        <Show when={data().candidates.length} fallback={<PanelState state="empty"
+          message={`No session or agent ${props.entry.id} is recorded ${where()}. The link names a session without its node, and no node holds it.`} />}>
+          <section class={styles.section}>
+            <h3>Session {props.entry.id} is recorded on {data().candidates.length} nodes</h3>
+            <p class={styles.muted}>The link names the session without its node. Choose the node to open it on:</p>
+            <ul class={styles.stack}><For each={data().candidates}>{candidate =>
+              <li><button type="button" class={styles.button} data-candidate={candidate.node_id} title={`Node ${nodeTitle(candidate.node_id)}`}
+                onClick={() => show(candidate)}>{nodeName(candidate.node_id)}</button></li>}</For></ul>
+          </section>
+        </Show>
+      </Show>}</Show>
+    </div>
   </Drawer>
 }
 
@@ -198,19 +272,24 @@ const identity = (entry: DrawerEntry | undefined, scope: string, node: string | 
   : entry.type === 'agent' ? JSON.stringify([scope, node, entry.type, entry.id])
     : JSON.stringify([scope, node, entry.type, entry.path, entry.name, entry.key, entry.ts, entry.session_id, entry.record, entry.line])
 
-/** The heading of a session with no stored title (or not read yet): its short id and its node, never the raw id pair. */
+/** The heading of a session with no stored title (or not read yet): its short id and its node's name, never the raw id
+ * pair or the node's list number. */
 export function untitled(id: string) {
   const { node } = sessionParts(id)
-  return `Session ${shortSessionId(id)}${node ? ` on node ${nodeTag(node)}` : ''}`
+  return `Session ${shortSessionId(id)}${node ? ` on ${nodeName(node)}` : ''}`
 }
 
 export default function DrawerView(shell: DrawerProps) {
   const current = () => shell.stack.at(-1)
+  // Outside This node a session is named with its node; a bare id is resolved to its node first.
+  const bare = () => current()?.type === 'agent' && shell.ctx.scope() !== 'local' && !recordNode((current() as AgentEntry).id)
   return <Show keyed when={identity(current(), shell.ctx.scope(), shell.ctx.nodeId())}>
     {(key: string) => <Show when={key && current()?.type === 'agent'} fallback={<Loading fallback={pending()}>
       <OtherDetail shell={shell} entry={current() as Exclude<DrawerEntry, AgentEntry>} />
     </Loading>}>
-      <AgentDrawer shell={shell} entry={current() as AgentEntry} />
+      <Show when={!bare()} fallback={<ResolveSession shell={shell} entry={current() as AgentEntry} />}>
+        <AgentDrawer shell={shell} entry={current() as AgentEntry} />
+      </Show>
     </Show>}
   </Show>
 }

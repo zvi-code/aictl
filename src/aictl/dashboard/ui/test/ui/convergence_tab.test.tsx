@@ -38,7 +38,7 @@ describe('DRW-CV-01 · The totals and the lists of Convergence read the same req
       { kind: 'repeat', bin: 1, text: '1 repeated call in request 2' }, { kind: 'retry', bin: 2, text: '1 retry after an error in request 3' }])
   })
 
-  it('shows the tiles, the sections and the strip from one set of numbers, and no legend', () => {
+  it('shows the tiles, the sections and the strip from one set of numbers, and the marked runs with a legend of counts', () => {
     const { host, dispose } = mount(() => <Convergence {...tab} />)
     const text = host.textContent!
     expect(text).toMatch(/Repeated calls\s*2\s*0 runs of 3 or more identical calls/)
@@ -47,7 +47,11 @@ describe('DRW-CV-01 · The totals and the lists of Convergence read the same req
     expect(text).toContain('2 calls repeated an earlier call, none 3 or more times.')
     expect(text).not.toContain('(0 of 0)')
     expect(text).not.toContain('Hover a bar')
-    expect(host.querySelector('[class*="legend"]')).toBeNull()
+    // Each colour of the marked-runs lane in the legend, with how many marks it draws.
+    expect(host.querySelector('[data-marks-legend]')?.textContent).toBe('Repeated calls 2Retries after errors 1Compactions 0')
+    // What is measured, never a verdict.
+    expect(host.querySelector('[data-measured]')?.textContent).toBe('4 requests measured · 0 thresholds crossed')
+    expect(text).not.toMatch(/heuristic\)|not converging/)
     const titles = Array.from(host.querySelectorAll('svg title')).map(item => item.textContent)
     expect(titles).toContain('1 repeated call in request 2')
     expect(titles).toContain('1 retry after an error in request 3')

@@ -170,6 +170,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   }
   const close = () => {
     landOnFlow = false
+    ctx.releaseBoard?.()
     showDrawers([], true)
     drawerReturn?.focus()
   }
@@ -216,7 +217,8 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
       })
     },
   } satisfies Omit<PanelContext, 'board' | 'read' | 'need' | 'metadata' | 'detail'>
-  const ctx: PanelContext = { ...context, ...untrack(() => panelData(context, screen)) }
+  // A page opened at a session's drawer reads the drawer first; the drawer releases the board's sections.
+  const ctx: PanelContext = { ...context, ...untrack(() => panelData(context, screen, { held: readDrawer(location.search)?.type === 'agent' })) }
   const cancel = () => { if (!pending()) setDecision(undefined) }
   const apply = async () => {
     const action = decision()
@@ -473,6 +475,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     <Show when={stack().length}>
       <Loading fallback={<div class={styles.drawerLoading}><PanelState state="loading" message="Loading detail…" /></div>}>
         <Drawer ctx={ctx} stack={stack()} open={open} back={back} close={close}
+          replace={entry => showDrawers([...stack().slice(0, -1), entry], true)}
           changeTab={tab => {
             const last = stack().at(-1)
             if (last?.type !== 'agent') return

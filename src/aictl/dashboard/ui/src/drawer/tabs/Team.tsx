@@ -8,6 +8,9 @@ import { indent, treeOrder } from '../hierarchy'
 import { SummaryTable, type SummaryColumn } from '../SummaryTable'
 import { labelOf, openAgent, Resource, Rows, Section, sessionPath, Stats, type TabProps } from '../shared'
 import { durationOf, modelOf, roleGroups, sessionCost, sumOf, type RoleGroup } from '../teamModel'
+import { ModelLink } from '../NameLink'
+import { modelPatch } from '../../shell/links'
+import { nextAddress } from '../../shell/viewState'
 import styles from '../drawer.module.css'
 import summary from '../summary.module.css'
 
@@ -30,10 +33,13 @@ function RoleTable(props: { groups: RoleGroup[]; session: number | null; selecte
   const place = (seconds: number) => `${scale() > 0 ? seconds / scale() * 100 : 0}%`
   const share = (cost: number | null) => cost != null && props.session ? cost / props.session * 100 : undefined
   const columns: SummaryColumn<RoleGroup>[] = [
-    { id: 'role', label: 'Role', cell: group => group.role },
+    // The role reads as what it is, a control: a click lists the role's subagents below.
+    { id: 'role', label: 'Role', cell: group => <button type="button" class={styles.nameLink} data-role={group.role}
+      aria-pressed={props.selected === group.role ? 'true' : 'false'} title={`List the ${fmtNum(group.agents.length)} subagents of ${group.role}`}
+      onClick={event => { event.stopPropagation(); props.onSelect(group.role) }}>{group.role}</button> },
     { id: 'agents', label: 'Agents', numeric: true, cell: group => fmtNum(group.agents.length) },
     { id: 'model', label: 'Model', title: group => group.models.join(', ') || undefined,
-      cell: group => group.models.length > 1 ? `${group.models.length} models` : group.models[0] },
+      cell: group => group.models.length > 1 ? `${group.models.length} models` : group.models[0] ? <ModelLink model={group.models[0]} /> : undefined },
     { id: 'cost', label: 'Cost, share of session', cell: group => group.cost == null ? undefined : <div class={summary.share}>
       <span class={summary.track}><Show when={share(group.cost)}>{pct =>
         <span class={summary.fill} style={{ 'inline-size': `${Math.min(100, pct())}%` }} />}</Show></span>
@@ -93,6 +99,8 @@ function Subagents(props: { tab: TabProps; subagents: BoardAgentRow[]; agent?: B
       <Show when={fixed().length}><p class={summary.shared}>Every one: <For each={fixed()}>{item => <span>{item.label} <b>{item.value}</b></span>}</For></p></Show>
       <Rows label={`${value().role} subagents`} rows={rows()} identity={['id']} columns={shown()} actionColumn="title"
         action={{ label: row => `Open ${row.title}`, run: row => openAgent(props.tab, row.id, 'overview') }}
+        columnActions={{ model: { label: row => row.model ? `Model ${row.model}: open the board filtered to it in a new browser tab` : '',
+          run: row => { if (row.model) window.open(nextAddress(modelPatch(row.model)), '_blank', 'noopener') } } }}
         hints={Object.fromEntries(tokenColumns.map(key => [key, exact(key)]))} />
     </Section>}</Show>
   </Section>

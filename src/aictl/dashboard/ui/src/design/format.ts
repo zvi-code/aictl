@@ -164,10 +164,19 @@ export const ago = (ts: NumberValue, now = Date.now() / 1000) => {
   return Math.round(s / 86400) + ' d ago';
 };
 export const baseName = (p: unknown) => String(p || '').split(/[\\/]/).pop();
-/** What a tool call is named for people: an MCP tool "mcp__server__tool" reads "server › tool". */
+const SERVER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** An MCP server's name for people. A server known only by an id (a desktop app's connector, named by a UUID that the
+ * store holds no name for) reads "server id 1a59c906", as the board's MCP panel names it (mcp_view._group_label). */
+export const mcpServerName = (server: unknown) => {
+  const name = String(server || '');
+  return SERVER_ID.test(name) ? 'server id ' + name.slice(0, 8) : name || NA;
+};
+/** What a tool call is named for people: an MCP tool "mcp__server__tool" reads "server › tool"; a tool of a server known
+ * only by its UUID puts the tool's own name first: "batch (server id 1a59c906)". */
 export const toolDisplayName = (name: unknown) => {
   const m = /^mcp__([^_].*?)__(.+)$/.exec(String(name || ''));
-  return m ? m[1] + ' › ' + m[2] : String(name || NA);
+  if (!m) return String(name || NA);
+  return SERVER_ID.test(m[1]) ? m[2] + ' (' + mcpServerName(m[1]) + ')' : m[1] + ' › ' + m[2];
 };
 /** An error key such as "tool:Bash:Exit code #" or "api:api_error", for people. */
 export const errorLabel = (key: unknown) => {

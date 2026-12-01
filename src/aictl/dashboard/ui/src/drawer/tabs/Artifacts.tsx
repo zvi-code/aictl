@@ -4,10 +4,10 @@ import { CodeView } from '../../ui/CodeView'
 import { Markdown } from '../../ui/Markdown'
 import type { Row } from '../../panels/types'
 import { PanelState } from '../../ui/PanelState'
-import { existence, folderOf, sessionFolders, viewable, type FolderGroup } from '../artifactModel'
+import { existence, folderOf, sessionFolders, subagentOfFile, viewable, type FolderGroup } from '../artifactModel'
 import { sharedValues, varyingColumns } from '../columnModel'
 import { SummaryTable, type SummaryColumn } from '../SummaryTable'
-import { fileDetail, path, Resource, Rows, Section, Stats, text, type TabProps } from '../shared'
+import { fileDetail, openAgent, path, Resource, Rows, Section, Stats, text, type TabProps } from '../shared'
 import styles from '../drawer.module.css'
 import summary from '../summary.module.css'
 
@@ -104,10 +104,14 @@ export default function Artifacts(props: TabProps) {
       <Rows label="Artifacts" rows={rows()} identity={['path']} columns={shown()} actionColumn="name"
         hints={{ name: row => text(row.path) }}
         empty={filter().trim() || folder() ? 'No listed artifacts match this filter.' : 'No indexed artifacts.'}
-        action={{ label: row => `${viewable(row) ? 'Inspect' : 'Open'} ${text(row.name) ?? text(row.path)}`, run: row => {
+        action={{ label: row => subagentOfFile(text(row.path) ?? '', props.entry.id) ? `Open the subagent session of ${text(row.name) ?? text(row.path)}`
+          : `${viewable(row) ? 'Inspect' : 'Open'} ${text(row.name) ?? text(row.path)}`, run: row => {
           const file = text(row.path)
           if (!file) return
-          if (viewable(row)) select(file)
+          // A subagent's transcript opens that subagent's session, where its steps are read as a flow.
+          const subagent = subagentOfFile(file, props.entry.id)
+          if (subagent) openAgent(props, subagent)
+          else if (viewable(row)) select(file)
           else open(file)
         } }} />
       <Show keyed when={selected()}>{file => <Section title={file}>

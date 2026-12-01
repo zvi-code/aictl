@@ -111,4 +111,29 @@ describe('MEM-UI-23 · memory updates marked on the turns', () => {
     expect(opened.at(-1)).toMatchObject({ type: 'agent', id: 'sess-1', tab: 'flow', memoryKey: changeKey(outside) })
     dispose()
   })
+
+  // 198caf9d: chips on turns 33–36 said "in turn 99–106", the ingester's own numbering of the change's turn.
+  it('names in each chip\'s hover the turn of the row it is on, never the change\'s own turn number', () => {
+    const turns = [{ ts: 300, text: 'second', tools: 1, model: null, input: 1, output: 1, cache_read: 0, cache_write: 0, cost_usd: null,
+      subagent_calls: null, reply_ms: null }, { ts: 100, text: 'first', tools: 2, model: null, input: 1, output: 1, cache_read: 0,
+      cache_write: 0, cost_usd: null, subagent_calls: null, reply_ms: null }]
+    const changes = [change({ turn_index: 99 }), change({ ts: 310, turn_index: 106, tool_call_id: 'tu-9' })]
+    const { tab } = harness({ '/api/board/agent': query => query.get('part') === 'memory' ? { memory_changes: changes } : undefined },
+      { tab: 'turns', detail: { turns } as Partial<DetailAgent> })
+    const { host, dispose } = mount(() => <Turns {...tab} />)
+    const hovers = Array.from(host.querySelectorAll<HTMLElement>('li[data-turn]')).flatMap(row =>
+      Array.from(row.querySelectorAll<HTMLButtonElement>('[data-turn-memory] [data-memory]')).map(chip =>
+        [row.dataset.turn, /in turn (\d+)/.exec(chip.title)?.[1]]))
+    expect(hovers).toEqual([['2', '2'], ['1', '1']])
+    dispose()
+  })
+
+  it('names in a Flow step\'s hover the turn of that step as the flow numbers it', () => {
+    const far = memoryMarks(steps, [change({ turn_index: 99, tool_call_id: 'tu-1' })])
+    const { host, dispose } = mount(() => <StepList rows={rowsOf(steps)} select={() => {}} hover={createHover()} compact
+      onStart={() => {}} onRange={() => {}} empty="" initial={() => 0} toggleSpan={() => {}} memory={far.byStep} />)
+    expect(host.querySelector('[data-memory]')!.getAttribute('title')).toContain('By main agent in turn 1')
+    expect(host.querySelector('[data-memory]')!.getAttribute('title')).not.toContain('turn 99')
+    dispose()
+  })
 })

@@ -31,7 +31,7 @@ describe('KQL-TAB · the KQL tab queries the session it was opened for, in every
   it('in All nodes scope asks for the stored session on its node, from the session start, without count tiles', () => {
     const { tab, asked } = harness(routes(null), {
       scope: 'fleet', session: pair, tab: 'kql', agent: { node_id: 'node-b', started_at: null },
-      detail: { agent: { started_at: 1795428930, ended_at: 1795432530 } as never },
+      detail: { agent: { started_at: 1795428930, ended_at: 1795432530 } as never, session_scope: { session_id: pair, node_id: 'node-a', session_kql_url: null } },
     })
     const { host, dispose } = mount(() => <Kql {...tab} />)
     const query = asked.map(value => new URLSearchParams(value.split('?')[1] ?? '')).find(params => params.get('preset'))
@@ -52,10 +52,13 @@ describe('KQL-TAB · the KQL tab queries the session it was opened for, in every
   })
 
   it('links to Kusto when the store names a cluster', () => {
-    const { tab } = harness(routes('https://c.kusto.windows.net/aictl'), { session: 'sess-1', tab: 'kql', agent: { node_id: 'node-a' } })
+    const { tab, asked } = harness(routes('https://c.kusto.windows.net/aictl'), { session: 'sess-1', tab: 'kql', agent: { node_id: 'node-a' },
+      detail: { session_scope: { session_id: 'sess-1', node_id: 'node-a', session_kql_url: 'https://c.kusto.windows.net/aictl' } } })
     const { host, dispose } = mount(() => <Kql {...tab} />)
     expect(host.textContent).not.toContain('Kusto not configured')
     expect(host.querySelector('a')?.getAttribute('href')).toContain('https://c.kusto.windows.net/aictl?')
+    // The tab needs the session's scope part only, never the whole flow (12–41 s on a long session).
+    expect(asked.filter(path => path.startsWith('/api/board/agent/flow'))).toEqual([])
     dispose()
   })
 })

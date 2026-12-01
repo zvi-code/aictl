@@ -42,6 +42,9 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
   /** A requested window was dropped: it came from another read of the flow than the newest one. */
   const [dropped, setDropped] = createSignal(false)
   const [progress, setProgress] = createSignal<LoadProgress>()
+  /** The key of the flow a Load all read to its start: the newest window read again after it is shown with every
+   * older event loaded, so it is current, not "the last available data". */
+  const [whole, setWhole] = createSignal<string>()
   const [latest, setLatest] = createSignal<{ key: string; epoch: string; summary: FlowSummary }>()
   let last: { key: string; epoch: string; start: number; events: readonly FlowEvent[] } | undefined
   let running: Promise<void> | undefined
@@ -156,14 +159,15 @@ export function flowPages(head: Accessor<DetailAgentFlow | undefined>, key: Acce
     setProgress({ loaded: matched() - oldest() })
     return loadOlder(-Infinity, true).then(() => {
       setProgress(undefined)
-      if (key() === current && !problem() && !dropped() && !more()) refresh?.()
+      if (key() === current && !problem() && !dropped() && !more()) { setWhole(current); refresh?.() }
     })
   }
+  const loadedAll = () => whole() === key() && !dropped() && complete()
 
   /** Forget a dropped window, so older events can be asked for again. */
   const retry = () => { setDropped(false); setProblem('') }
 
-  return { events, oldest, first, more, complete, unloaded, matched, summary, loading, progress, problem, dropped, retry,
+  return { events, oldest, first, more, complete, loadedAll, unloaded, matched, summary, loading, progress, problem, dropped, retry,
     loadOlder: (target?: number) => loadOlder(target), loadAll }
 }
 

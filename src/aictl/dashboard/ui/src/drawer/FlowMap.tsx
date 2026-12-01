@@ -6,7 +6,7 @@ import { laneText } from './diagramModel'
 import { stepKindLabels } from './FlowParts'
 import { clockTime } from './flowModel'
 import {
-  axisOf, binsOf, contextPath, contextPoints, failureMarks, labelMarks, placeSteps, skillMarks, skillsUsed, spanBars, stepAt, ticksOf, turnsOf,
+  axisOf, binsOf, contextPath, contextPoints, FAIL_MARK_PX, failureMarks, labelMarks, placeSteps, skillMarks, skillsUsed, spanBars, stepAt, ticksOf, turnsOf,
   workTotals, type WorkTotal,
 } from './mapModel'
 import { stepTitle, waitLabel, type Step } from './flowSteps'
@@ -19,6 +19,15 @@ const USES_SHOWN = 4
 const CHAR_PX = 6.4
 /** How many tools of the Other kind the key names before "+n more"; its hover names all. */
 const OTHER_NAMED = 3
+/**
+ * The share of the axis between two ticks (`room`: a label and two characters of space, at least 14 %), and between the
+ * last tick and the end (`end`: the end's label is drawn before the end, so both labels fit).
+ */
+export function tickRoom(labelChars: number, widthPx: number) {
+  const label = (labelChars + 2) * CHAR_PX / Math.max(1, widthPx)
+  const room = Math.max(0.14, label)
+  return { room, end: Math.max(room, 2 * label) }
+}
 
 /**
  * The session map: the loaded steps on one time axis. Lanes, top to bottom: the turns with their prompts, the skills
@@ -40,18 +49,22 @@ export function FlowMap(props: {
   const [width, setWidth] = createSignal(760)
   const capacity = () => width() / CHAR_PX
   const skills = createMemo(() => labelMarks(skillMarks(props.steps, axis()), capacity()))
-  const failures = createMemo(() => failureMarks(props.steps, axis()))
+  const failures = createMemo(() => failureMarks(props.steps, axis(), FAIL_MARK_PX / width()))
   const spans = createMemo(() => spanBars(props.steps, axis(), props.scopeAgent))
   const context = createMemo(() => contextPoints(props.steps, axis(), props.scopeAgent))
   const contextMax = createMemo(() => Math.max(0, ...context().map(point => point.value)))
   const placed = createMemo(() => placeSteps(props.steps, axis()))
   const used = createMemo(() => skillsUsed(props.steps))
-  const ticks = createMemo(() => ticksOf(axis()))
   const oneDay = () => {
     const first = axis().pieces[0], last = axis().pieces.at(-1)
     return !first || !last || new Date(first.from * 1000).toDateString() === new Date(last.to * 1000).toDateString()
   }
   const time = (ts: number) => oneDay() ? clockTime(ts) : stampSec(ts)
+  // A tick keeps the room of its own label from the next: "Nov 1 15:41:22" at the end never runs into the tick before it.
+  const ticks = createMemo(() => {
+    const { room, end } = tickRoom(time(axis().pieces[0]?.from ?? 0).length, width())
+    return ticksOf(axis(), room, end)
+  })
 
   let plot!: HTMLDivElement
   let observer: ResizeObserver | undefined
@@ -180,9 +193,10 @@ export function FlowMap(props: {
             }</For>
           </div>
         </Show>
+        {/* A pause is drawn under the lanes' marks and takes no pointer: the turn, skill and failure marks keep their hover
+            and click. Its own hover is on the axis below. */}
         <For each={axis().breaks}>{pause =>
-          <span class={styles.mapBreak} style={{ 'inset-inline-start': pct(pause.x), 'inline-size': pct(pause.w) }}
-            title={`Paused ${waitLabel(pause.seconds)}: no step was recorded`} />
+          <span class={styles.mapBreak} data-map-break aria-hidden="true" style={{ 'inset-inline-start': pct(pause.x), 'inline-size': pct(pause.w) }} />
         }</For>
         <Show when={chosen()}>{item => <span class={styles.mapChosen} aria-hidden="true" style={{ 'inset-inline-start': pct(item().x0) }} />}</Show>
         <Show when={hot() != null}><span class={styles.mapCursor} aria-hidden="true" style={{ 'inset-inline-start': pct(hot()!) }} /></Show>
@@ -191,6 +205,10 @@ export function FlowMap(props: {
       <div class={styles.mapAxis} aria-hidden="true">
         <Show when={shade()}>{range =>
           <span class={styles.mapShade} title="The rows in view below" style={{ 'inset-inline-start': pct(range().x), 'inline-size': `max(3px, ${pct(range().w)})` }} />}</Show>
+        <For each={axis().breaks}>{pause =>
+          <span class={styles.mapAxisBreak} data-axis-break style={{ 'inset-inline-start': pct(pause.x), 'inline-size': `max(4px, ${pct(pause.w)})` }}
+            title={`Paused ${waitLabel(pause.seconds)}: no step was recorded`} />
+        }</For>
         <For each={ticks()}>{tick => <time data-end={tick.end ? 'true' : undefined} style={{ 'inset-inline-start': tick.end ? undefined : pct(tick.x) }}>{time(tick.ts)}</time>}</For>
       </div>
     </div>

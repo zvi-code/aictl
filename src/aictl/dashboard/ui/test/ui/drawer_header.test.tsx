@@ -5,7 +5,13 @@ import type { PanelContext } from '../../src/panels/types'
 import type { DrawerProps } from '../../src/shell/drawerTypes'
 import { installDom, mount } from './dom'
 
-vi.mock('../../src/drawer/tabs/Flow', () => ({ default: () => <p>flow body</p> }))
+// Flow reads routes of its own; it says when its first answer arrived (onAnswer), and the drawer reads its header after.
+const flowState = vi.hoisted(() => ({ answers: true }))
+vi.mock('../../src/drawer/tabs/Flow', () => ({ default: (props: { onAnswer?: () => void }) => {
+  // eslint-disable-next-line solid/reactivity -- a stub tab: it answers once, as a real tab does from an effect
+  if (flowState.answers) queueMicrotask(() => props.onAnswer?.())
+  return <p>flow body</p>
+} }))
 vi.mock('../../src/drawer/tabs/Overview', () => ({ default: () => <p>overview body</p> }))
 const { default: DrawerView } = await import('../../src/drawer/DrawerView')
 
@@ -54,7 +60,7 @@ function harness(tab: string, observations = 0, answered = true, status = 'idle'
   return { asked, shell, settled, acquired, setTab }
 }
 
-beforeEach(() => { installDom() })
+beforeEach(() => { installDom(); flowState.answers = true })
 
 describe('DRW-HDR-03 · The header does not depend on the tab', () => {
   it('reads the agent detail for a deep link to Flow and fills the header and the tab counts on first render', async () => {
@@ -88,6 +94,27 @@ describe('DRW-HDR-03 · The header does not depend on the tab', () => {
     expect(answered.asked).toEqual([`/api/board/agent?id=${ID}&part=turns`, `/api/board/agent?id=${ID}&part=header`,
       `/api/board/agent?id=${ID}&part=counts`])
     second.dispose()
+  })
+
+  // Opened at Flow, the header and the counts were read beside Flow's own read, against the order the owner chose.
+  it('reads nothing of its own until Flow\'s first answer arrives, then the header and the tab numbers', async () => {
+    flowState.answers = false
+    const waiting = harness('flow')
+    const first = mount(() => <DrawerView {...waiting.shell} />)
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    expect(waiting.asked).toEqual([])
+    expect(first.host.querySelector('aside')!.textContent).toContain('Reading the session…')
+    first.dispose()
+  })
+
+  it('keeps the room of every count badge before the counts arrive, so the tab bar does not wrap again', async () => {
+    const { shell } = harness('flow', 0, false)
+    const { host, dispose } = mount(() => <DrawerView {...shell} />)
+    await new Promise(resolve => setTimeout(resolve, 0)); flush()
+    const reserved = Array.from(host.querySelectorAll('[role=tab]')).filter(tab => tab.querySelector('[data-reserved]'))
+      .map(tab => tab.getAttribute('aria-label'))
+    expect(reserved).toEqual(['Context', 'Instructions', 'Turns', 'Tool calls', 'Failures and loops', 'Changes', 'Artifacts', 'Commits'])
+    dispose()
   })
 
   it('shows the session span from its own first and last activity, with the total, and no process exit time', async () => {

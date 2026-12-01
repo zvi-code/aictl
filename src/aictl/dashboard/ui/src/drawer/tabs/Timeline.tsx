@@ -1,6 +1,9 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { FlowEvent } from '../../data/contract.gen'
-import { fmtDur, fmtMs, fmtN, stamp } from '../../design/format'
+import { fmtDur, fmtMs, fmtN, stamp, toolDisplayName } from '../../design/format'
+import { Icon } from '../../ui/Icon'
+import { BoardLink } from '../NameLink'
+import { modelPatch } from '../../shell/links'
 import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
@@ -9,7 +12,7 @@ import { DroppedNotice, loadProgressText, OlderButtons } from '../FlowParts'
 import { FLOW_PAGE, flowPages } from '../flowPages'
 import { watchedDetail } from '../liveAgent'
 import { sessionSpan, spanLabel } from '../sessionSpan'
-import { agentPath, openAgent, Resource, Section, Stats, type TabProps } from '../shared'
+import { agentPath, useFirstAnswer, openAgent, Resource, Section, Stats, type TabProps } from '../shared'
 import { chipGroups, chipKey, measureOf, rowLabel, scales, slotsOf, tokensFor, type Measure, type TokenMode } from '../timelineModel'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
@@ -24,6 +27,7 @@ export default function Timeline(props: TabProps) {
   const pages = flowPages(createMemo(() => read()?.data), createMemo(() => agentPath(props, '/flow')),
     (offset, limit, all) => untrack(() => agentPath(props, '/flow', { offset, limit, load: all ? 'all' : undefined })),
     () => read.retry())
+  useFirstAnswer(props, () => read())
   const [mode, setMode] = createSignal<TokenMode>('all')
   const [hidden, setHidden] = createSignal<ReadonlySet<string>>(new Set())
   const toggle = (id: string) => setHidden(previous => {
@@ -66,11 +70,23 @@ export default function Timeline(props: TabProps) {
       <For each={groups()} keyed={group => group.group}>{group =>
         <div class={styles.timeGroup} role="group" aria-label={`Show or hide ${group().group.toLowerCase()}`} data-group={group().group}>
           <strong>{`${group().group} · ${fmtN(group().events)}`}</strong>
-          <For each={group().entities} keyed={entity => entity.key}>{entity =>
-            <button type="button" class={styles.button} aria-pressed={hidden().has(entity().key) ? 'false' : 'true'}
-              title={`${fmtN(entity().count)} ${entity().count === 1 ? 'event' : 'events'} of ${entity().name}`}
-              onClick={() => toggle(entity().key)}>{`${entity().name} ${fmtN(entity().count)}`}</button>
-          }</For>
+          <For each={group().entities} keyed={entity => entity.key}>{entity => {
+            // A tool reads by its display name ("server › tool"), its id on hover; a tool or a model also opens what it names.
+            const tool = () => group().group === 'Tools'
+            const name = () => tool() ? toolDisplayName(entity().name) : entity().name
+            return <span class={styles.timeChip}>
+              <button type="button" class={styles.button} aria-pressed={hidden().has(entity().key) ? 'false' : 'true'}
+                title={`${fmtN(entity().count)} ${entity().count === 1 ? 'event' : 'events'} of ${entity().name}\nClick: show or hide them`}
+                onClick={() => toggle(entity().key)}>{`${name()} ${fmtN(entity().count)}`}</button>
+              <Show when={tool()}>
+                <button type="button" class={styles.iconButton} data-open-tool aria-label={`Open tool ${name()}`}
+                  title={`Open tool ${name()}: its calls, failures and sessions`}
+                  onClick={() => props.shell.open({ type: 'tool', name: entity().name })}><Icon glyph="detail" small /></button>
+              </Show>
+              <Show when={group().group === 'Models'}><BoardLink patch={modelPatch(entity().name)} class={styles.iconButton} data="model"
+                title={`Model ${entity().name}: opens the board filtered to it in a new browser tab`}><Icon glyph="detail" small /></BoardLink></Show>
+            </span>
+          }}</For>
         </div>
       }</For>
       <Show when={rows().length} fallback={<PanelState state="empty" message="No event matches these filters." />}>

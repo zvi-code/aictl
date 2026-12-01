@@ -54,11 +54,17 @@ describe('DRW-TM-02 · Filter chips by kind', () => {
   it('groups the chips as Agents, Models, Tools and Events, each with its count', () => {
     expect(chipGroups(events).map(group => [group.group, group.events, group.entities.map(entity => `${entity.name} ${entity.count}`)])).toEqual([
       ['Agents', 1, ['Explore 1']], ['Models', 1, ['gpt-6 1']], ['Tools', 3, ['bash 2', 'view 1']], ['Events', 1, ['Prompt 1']]])
-    const { tab } = harness({ '/api/board/agent/flow': () => ({ turns: events, summary: { duration_s: 5, omitted_events: 0 } }) }, { tab: 'timeline' })
+    const { tab, opened } = harness({ '/api/board/agent/flow': () => ({ turns: events, summary: { duration_s: 5, omitted_events: 0 } }) }, { tab: 'timeline' })
     const { host, dispose } = mount(() => <Timeline {...tab} />)
     const groups = Array.from(host.querySelectorAll('[data-group]'))
     expect(groups.map(group => group.querySelector('strong')?.textContent)).toEqual(['Agents · 1', 'Models · 1', 'Tools · 3', 'Events · 1'])
-    expect(Array.from(groups[2].querySelectorAll('button')).map(button => button.textContent)).toEqual(['bash 2', 'view 1'])
+    expect(Array.from(groups[2].querySelectorAll('button[aria-pressed]')).map(button => button.textContent)).toEqual(['bash 2', 'view 1'])
+    // Each tool also opens its detail; a model opens the board filtered to it.
+    const open = groups[2].querySelector<HTMLButtonElement>('[data-open-tool]')!
+    expect(open.getAttribute('aria-label')).toBe('Open tool bash')
+    open.click()
+    expect(opened.at(-1)).toEqual({ type: 'tool', name: 'bash' })
+    expect(groups[1].querySelector('a[data-name-link="model"]')?.getAttribute('href')).toContain('model=gpt-6')
     dispose()
   })
 

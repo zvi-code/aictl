@@ -59,15 +59,22 @@ beforeEach(() => { installDom(); layoutHeaders() })
 describe('MEM-UI-10 · memory and instruction changes in the Changes tab', () => {
   it('lists the changes newest first, with the file short name, its full path on hover and an empty actor as not known', () => {
     const { tab } = harness({})
-    const rows = [change({ ts: 1000 }), change({ ts: 2000, actor: '', agent_id: 'sub9', lines_added: null, lines_removed: null })]
+    const rows = [change({ ts: 1000 }), change({ ts: 2000, actor: '', agent_id: 'sub9', lines_added: null, lines_removed: null }),
+      change({ ts: 500, actor: 'subagent', agent_id: 'agent-a1b2c3d4e5' })]
     const { host, dispose } = mount(() => { const boxes = createBoxes('t1'); return <MemoryChanges tab={tab} boxes={boxes} rows={rows} /> })
-    const [newest, oldest] = bodyRows(host)
-    expect(cellTexts(newest).slice(1, 9)).toEqual(['MEMORY.md', 'Claude Code auto memory', 'edit', 'not known', 'sub9', 'Turn 1',
-      'not reported', '9 B → 20 B'])
+    const [newest, oldest, subagent] = bodyRows(host)
+    // The path is clipped from its start, so the file name shows; the whole path is the hover.
+    expect(cellTexts(newest).slice(1, 7)).toEqual([MEMORY, 'Claude Code auto memory', 'edit', 'not known', 'not reported', '9 B → 20 B'])
     expect(cellTexts(oldest)[4]).toBe('Main agent')
+    expect(cellTexts(subagent)[4]).toBe('Subagent a1b2c3d4')
+    // In the drawer's width: no Agent column repeating Who, no Turn column of the store's own numbering.
+    const columns = Array.from(host.querySelectorAll('th[data-col]')).map(th => th.getAttribute('data-col'))
+    expect(columns).not.toContain('agent')
+    expect(columns).not.toContain('turn')
+    expect(columns.length).toBeLessThanOrEqual(8)
     expect(newest.querySelector('td[data-col="path"]')?.getAttribute('title')).toBe(MEMORY)
     expect(host.textContent).not.toContain('user')
-    expect(host.querySelector('h3')?.textContent).toBe('Memory and instructions · 2')
+    expect(host.querySelector('h3')?.textContent).toBe('Memory and instructions · 3')
     expect(host.querySelectorAll('[data-box-control]').length).toBe(4)
     dispose()
   })
@@ -108,11 +115,11 @@ describe('MEM-UI-10 · memory and instruction changes in the Changes tab', () =>
     dispose()
   })
 
-  it('opens the step of the turn in Flow', () => {
+  it('opens the step that made the change in Flow from its time', () => {
     const { tab, opened } = harness({})
     const { host, dispose } = mount(() => { const boxes = createBoxes('t4'); return <MemoryChanges tab={tab} boxes={boxes} rows={[change({})]} /> })
-    host.querySelector<HTMLButtonElement>('td[data-col="turn"] button')!.click()
-    expect(opened).toEqual([{ type: 'agent', id: 'sess-1', tab: 'flow', flowRef: { field: 'tool_call_id', id: 'tu-1' } }])
+    host.querySelector<HTMLButtonElement>('td[data-col="ts"] button')!.click()
+    expect(opened).toEqual([{ type: 'agent', id: 'sess-1', tab: 'flow', memoryKey: changeKey(change({})) }])
     dispose()
   })
 })

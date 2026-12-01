@@ -5,7 +5,15 @@ form.bar { align-items: flex-end; }
 .section h3 { margin: 0; font-size: var(--text-md); }
 /* The heading of a section in a Box leaves room for the box controls in its corner. */
 .section h3.boxHead { padding-inline-end: calc(var(--control-size-sm) * 4 + var(--space-3)); }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12ch), 1fr)); gap: var(--space-3); }
+/* A tile is wide enough for a compact value in the large value size ("3.01 M", "$1,234"); a longer value or note wraps
+   inside its tile, never over the next one. */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16ch), 1fr)); gap: var(--space-3); }
+.stats > * { min-inline-size: 0; overflow-wrap: anywhere; }
+/* A name drawn in a tab or the header, as a link to what it names. */
+.nameLink { color: inherit; text-decoration: underline dotted; text-underline-offset: .2em; overflow-wrap: anywhere; }
+.nameLink:hover { color: var(--color-accent); text-decoration-style: solid; }
+.nameLink:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: var(--space-1); }
+button.nameLink { margin: 0; padding: 0; border: 0; background: none; font: inherit; text-align: start; cursor: pointer; }
 .button { composes: outline small focus from "../ui/control.module.css"; }
 .iconButton { composes: iconButton focus from "../ui/control.module.css"; }
 .danger { composes: button focus from "../ui/control.module.css"; color: var(--color-danger); }
@@ -82,6 +90,8 @@ form.bar { align-items: flex-end; }
 .timeSwatch[data-unit="ms"] { background: var(--color-chart-3); }
 .timeGroup { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-inline-size: 0; }
 .timeGroup > strong { font-size: var(--text-sm); margin-inline-end: var(--space-2); }
+/* A chip of the filter, with the button that opens the tool or model it names. */
+.timeChip { display: inline-flex; align-items: center; gap: 1px; }
 .timeValue, .timeValue span { display: block; block-size: 100%; border-radius: inherit; background: var(--color-chart-1); }
 .timeValue span { background: var(--color-chart-2); }
 .agentLane { display: grid; grid-template-columns: minmax(12ch, 1fr) 3fr; align-items: center; gap: var(--space-3); }

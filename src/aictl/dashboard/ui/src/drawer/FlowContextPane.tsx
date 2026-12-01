@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { DetailAgent, FlowEvent } from '../data/contract.gen'
-import { fmtN, fmtNum, stamp, toolDisplayName } from '../design/format'
+import { fmtN, fmtNum, mcpServerName, stamp, toolDisplayName } from '../design/format'
 import type { Detail } from '../panels/types'
 import type { DrawerProps } from '../shell/drawerTypes'
 import { clearDrawer, drawerPatch, nextAddress } from '../shell/viewState'
@@ -84,7 +84,8 @@ export function FlowContextPane(props: FlowContextPaneProps) {
   // The MCP read starts the first time the pane is open, and then stays, so a toggle reads nothing again.
   const [wanted, want] = createSignal(untrack(open))
   const toggle = () => { const next = !open(); setOpen(next); keepOpen(next); if (next) want(true) }
-  const detail = ctx.detail<DetailAgent>(createMemo(() => props.ready ? path(ctx, '/api/board/agent', { id: props.agentId, part: 'loaded' }) : undefined))
+  // What the session loaded is read the first time the pane is open, as its MCP servers are: a closed pane reads nothing.
+  const detail = ctx.detail<DetailAgent>(createMemo(() => props.ready && wanted() ? path(ctx, '/api/board/agent', { id: props.agentId, part: 'loaded' }) : undefined))
   const mcp = ctx.detail<McpRead>(createMemo(() => {
     const session_id = props.session
     if (!props.ready || !wanted() || !session_id) return undefined
@@ -129,7 +130,7 @@ export function FlowContextPane(props: FlowContextPaneProps) {
             empty="No MCP server is recorded for this session." row={server => <>
               <Name href={detailHref({ type: 'mcp', name: server.name })} title={`MCP server ${server.name}: ${server.state}`
                 + `${server.tools != null ? `, ${plural(server.tools, 'tool')}` : ''}${server.failed ? `, ${plural(server.failed, 'failed call')}` : ''}`}>
-                {server.name}</Name>
+                {mcpServerName(server.name)}</Name>
               <span class={styles.meta}>{server.state}{server.tools != null ? ` · ${plural(server.tools, 'tool')}` : ''}</span>
               <span class={styles.value} data-tone={server.failed ? 'danger' : undefined}
                 title={`${plural(server.calls ?? 0, 'call')} in this session${server.failed ? `, ${fmtN(server.failed)} failed` : ''}`}>

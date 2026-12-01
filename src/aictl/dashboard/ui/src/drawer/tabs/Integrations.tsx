@@ -1,6 +1,7 @@
 import { createMemo, For, Show, untrack } from 'solid-js'
 import type { DetailAgent, DetailApiCalls, DetailSessionMcpUsage, DetailSessionRecords } from '../../data/contract.gen'
-import { fmtMs, fmtN, fmtNum, fmtShare, fmtUsd } from '../../design/format'
+import { fmtMs, fmtN, fmtNum, fmtShare, fmtUsd, mcpServerName } from '../../design/format'
+import { modelPatch } from '../../shell/links'
 import { clearDrawer, nextAddress } from '../../shell/viewState'
 import { Meter } from '../../ui/Meter'
 import { PanelState } from '../../ui/PanelState'
@@ -85,14 +86,17 @@ export default function Integrations(props: TabProps) {
   const used = () => toolsUsed(props.detail()?.data?.tool_totals)
   return <>
     <Section title="MCP servers used">
-      <Resource read={mcp}>{data => {
+      {/* `part`: a section that may hold one sentence keeps no empty line for the mark of a read again. */}
+      <Resource read={mcp} part>{data => {
         const configured = () => 'configured_servers' in data() ? (data() as DetailSessionMcpUsage).configured_servers : undefined
         return <>
           <Show when={data().servers.length} fallback={<Show when={used()} fallback={<PanelState state="empty" message="No MCP tool calls recorded for this session." />}>
             {facts => <p class={styles.muted} title={facts().hint}>{facts().text}</p>}</Show>}>
             <Stats items={[{ label: 'MCP calls', value: data().total_calls }, { label: 'Servers used', value: data().servers.length }]} />
-            <Rows label="MCP servers" rows={data().servers} identity={['server_name']} columns={['server_name', 'call_count',
-              'err_count', ['total_duration_ms', 'Total duration', 'ms'], ['last_ts', 'Last activity', 'time']]} />
+            <Rows label="MCP servers" rows={data().servers.map(row => ({ ...row, name: mcpServerName(row.server_name) }))}
+              identity={['server_name']} actionColumn="name" hints={{ name: row => row.server_name }}
+              action={{ label: row => `Open MCP server ${row.name}`, run: row => props.shell.open({ type: 'mcp', name: row.server_name }) }}
+              columns={[['name', 'Server'], 'call_count', 'err_count', ['total_duration_ms', 'Total duration', 'ms'], ['last_ts', 'Last activity', 'time']]} />
           </Show>
           <Show when={configured()}>{names =>
             <Stats items={[{ label: 'Configured in project files', value: names().length ? names().join(', ') : 'none found' }]} />}
@@ -115,7 +119,9 @@ export default function Integrations(props: TabProps) {
             <ModelList rows={models()} total={models().reduce((sum, row) => sum + row.msgs, 0)} />
           </Show>
           <h4 class={own.subhead}>Model calls · {listedCalls(data().calls.length, data().summary?.total_calls)}</h4>
-          <Rows label="Model calls" rows={data().calls} identity={['session_id', 'ts', 'model']} columns={[
+          <Rows label="Model calls" rows={data().calls} identity={['session_id', 'ts', 'model']}
+            columnActions={{ model: { label: row => row.model ? `Model ${row.model}: open the board filtered to it in a new browser tab` : '',
+              run: row => { if (row.model) window.open(nextAddress(modelPatch(row.model)), '_blank', 'noopener') } } }} columns={[
             ['ts', 'Time', 'time'], 'model', 'input_tokens', 'output_tokens', ['duration_ms', 'Duration', 'ms'], 'status']} />
         </Show>
       }}</Resource>

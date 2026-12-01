@@ -27,7 +27,7 @@ function held() {
   return { response, release }
 }
 
-function fleet(respond: (url: URL) => Response | Promise<Response>) {
+function fleet(respond: (url: URL) => Response | Promise<Response>, options: { held?: boolean } = {}) {
   const asked: URL[] = []
   vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async path => {
     const url = new URL(String(path), location.origin)
@@ -45,7 +45,7 @@ function fleet(respond: (url: URL) => Response | Promise<Response>) {
       revision, navigate() {}, jump() {}, select() {}, openAgent() {}, openDetail() {},
       stopped: () => false, stopAgent() {}, runCommand() {}, copy() {}, refresh: () => setRevision(n => n + 1),
     }
-    return { ctx: { ...base, ...panelData(base, screen) } as PanelContext, dispose }
+    return { ctx: { ...base, ...panelData(base, screen, options) } as PanelContext, dispose }
   })
   const sections = () => asked.map(url => url.searchParams.get('section'))
   return { ...root, asked, sections, setRange: (value: string) => { setRange(value); flush() },
@@ -149,6 +149,21 @@ describe('BOARD-SECTIONS-03 · a section no panel on screen needs is not asked f
       board.setRange('7d')
       await Promise.resolve()
       expect(board.sections()).toEqual(['loops'])
+    } finally { board.dispose() }
+  })
+
+  // A drawer link (`?agent=`) also loaded every board section behind it: 6+ reads of 12–41 s competing with the drawer.
+  it('holds every section read of a page opened at a drawer until the drawer releases them', async () => {
+    const board = fleet(url => answer(url, { loops: [] }), { held: true })
+    try {
+      const gone = onScreen(board.ctx, [{ field: 'loops' }])
+      flush()
+      await Promise.resolve()
+      expect(board.asked).toEqual([])
+      board.ctx.releaseBoard!()
+      flush()
+      await vi.waitFor(() => expect(board.sections()).toEqual(['loops']))
+      gone()
     } finally { board.dispose() }
   })
 

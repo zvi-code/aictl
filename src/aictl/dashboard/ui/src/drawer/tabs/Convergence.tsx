@@ -1,11 +1,11 @@
 import { createMemo, For, Show, untrack } from 'solid-js'
-import { fmtN } from '../../design/format'
+import { fmtN, toolDisplayName } from '../../design/format'
 import { Definitions, QueryDetails } from '../../panels/overview/b/Patterns'
 import { binsOf, requestRange, scaled, type SessionConvergence, type StripCell } from '../../panels/overview/b/patternsModel'
 import { PanelState } from '../../ui/PanelState'
 import { singleMarks, repeatFigures } from '../convergenceModel'
 import { TOKENS_WITH_CACHE } from '../figures'
-import { Resource, Rows, Section, sessionPath, Stats, type TabProps } from '../shared'
+import { fileDetail, Resource, Rows, Section, sessionPath, Stats, type TabProps } from '../shared'
 import styles from '../../panels/overview/b/patterns.module.css'
 
 const lanes: readonly { key: keyof StripCell; label: string; css: string }[] = [
@@ -14,6 +14,14 @@ const lanes: readonly { key: keyof StripCell; label: string; css: string }[] = [
   { key: 'errors', label: 'Failed calls', css: styles.errors },
   { key: 'accepted', label: 'File changes', css: styles.changes },
 ]
+
+/** The measured lead of the tab: the requests measured and how many of the defined thresholds their figures crossed
+ * (each listed below with its figures). The server's one-line verdict is not shown: the tab describes, it does not conclude. */
+export function thresholds(data: Pick<SessionConvergence, 'signals' | 'requests'>) {
+  const crossed = data.signals.length
+  return `${fmtN(data.requests)} requests measured · ${fmtN(crossed)} ${crossed === 1 ? 'threshold' : 'thresholds'} crossed${
+    crossed ? ':' : ''}`
+}
 
 function cellText(cell: StripCell) {
   return `${requestRange(cell.first, cell.last)}: ${fmtN(cell.tokens)} tokens, ${cell.calls} tool calls, ${cell.errors} failed, ` +
@@ -37,6 +45,11 @@ function Strip(props: { data: SessionConvergence }) {
       text: `Context compacted at request ${rn}` })
     return out
   })
+  // The legend of the marked runs: each colour's meaning and how many marks of it the lane draws.
+  const legend = createMemo(() => [
+    { css: styles.repeatMark, label: 'Repeated calls' }, { css: styles.retryMark, label: 'Retries after errors' },
+    { css: styles.compactMark, label: 'Compactions' },
+  ].map(item => ({ ...item, count: marks().filter(mark => mark.css === item.css).length })))
   return <div class={styles.strip} role="group" aria-label="Per-request strip">
     <For each={lanes}>{lane => {
       const heights = createMemo(() => scaled(cells(), lane.key))
@@ -56,6 +69,9 @@ function Strip(props: { data: SessionConvergence }) {
           <rect class={mark.css} x={bin} width={1} y={mark.y} height={3}><title>{mark.text}</title></rect>}</For>}</For>
       </svg>
     </div>
+    <p class={styles.legend} aria-label="Marked runs legend" data-marks-legend>
+      <For each={legend()}>{item => <span><i class={`${styles.swatch} ${item.css}`} />{item.label} {fmtN(item.count)}</span>}</For>
+    </p>
   </div>
 }
 
@@ -67,7 +83,8 @@ export default function Convergence(props: TabProps) {
     const figures = () => repeatFigures(data())
     return <>
     <Section title="Convergence">
-      <p class={styles.verdict} role="status">{data().verdict}</p>
+      {/* What is measured, never a verdict: how many of the thresholds the session crossed, then each one's figures. */}
+      <p class={styles.verdict} role="status" data-measured>{thresholds(data())}</p>
       <Show when={data().signals.length}>
         <ul class={styles.signals}><For each={data().signals}>{signal =>
           <li><span title={data().definitions[signal.id]}>{signal.label}</span>: {signal.evidence}</li>}</For></ul>
@@ -90,6 +107,8 @@ export default function Convergence(props: TabProps) {
     </Section>
     <Section title={`Runs of identical calls · ${listed(data().clusters.length, data().clusters_total)}`}>
       <Rows label="Repeated identical calls" rows={data().clusters} identity={['label', 'first']} empty={figures().noRepeatRun}
+        actionColumn="label" action={{ label: row => row.tool ? `Open tool ${toolDisplayName(row.tool)}: its calls, failures and sessions` : '',
+          run: row => { if (row.tool) props.shell.open({ type: 'tool', name: row.tool }) } }}
         columns={['label', 'calls', 'failed', ['first', 'First request', 'number'], ['last', 'Last request', 'number']]} />
     </Section>
     <Section title={`Retry runs · ${listed(data().retry_runs.length, data().retry_runs_total)}`}>
@@ -98,6 +117,8 @@ export default function Convergence(props: TabProps) {
     </Section>
     <Section title="Most edited files">
       <Rows label="Most edited files" rows={data().files} identity={['file']} empty="No edits recorded."
+        actionColumn="file" action={{ label: row => row.file ? `Open ${row.file}` : '',
+          run: row => { if (row.file) props.shell.open(fileDetail(ctx, row.file, props.entry.id)) } }}
         columns={[['file', 'File', 'path'], 'edits', 'failed', ['first', 'First request', 'number'], ['last', 'Last request', 'number']]} />
     </Section>
     <Definitions items={data().definitions} title="How each signal is defined (heuristics)" />

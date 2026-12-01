@@ -22,7 +22,7 @@ import { DIAGRAM_CAPTION } from '../FlowDiagram'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
-import { agentPath, labelOf, openAgent, Resource, type Reference, type TabProps } from '../shared'
+import { agentPath, useFirstAnswer, labelOf, openAgent, Resource, type Reference, type TabProps } from '../shared'
 import { changeKey, memoryMarks, nextChange, type MemoryChange } from '../memoryMarks'
 import { StepMemory } from '../MemoryViews'
 import { kustoLink, saveFlowFilters } from '../kqlLink'
@@ -81,6 +81,7 @@ export default function Flow(props: TabProps) {
   const filtered = createMemo(() => Object.values(applied() ?? {}).some(Boolean))
   const read = watchedDetail(untrack(() => props.shell.ctx), 'flow', createMemo(() => props.entry.id),
     createMemo(() => agentPath(props, '/flow', { limit: FLOW_PAGE, ...applied() })), createMemo(() => !filtered()), untrack(() => props.ended))
+  useFirstAnswer(props, () => read())
   const pages = flowPages(createMemo(() => read()?.data), createMemo(() => agentPath(props, '/flow', applied())),
     (offset, limit, all) => untrack(() => agentPath(props, '/flow', { ...applied(), offset, limit, load: all ? 'all' : undefined })),
     () => read.retry())
@@ -430,7 +431,7 @@ export default function Flow(props: TabProps) {
       </form>
       </Box>
 
-      <Resource read={read}>{() => <>
+      <Resource read={read} current={pages.loadedAll}>{() => <>
         <Show when={steps().length}>
           <Box boxes={boxes} id="map" label="Session map" class={styles.cornerBox} controls={['fold', 'hide']} corner>
             <FlowMap steps={steps()} scopeAgent={scopeAgent()} visible={visible()} selected={selected()} partial={pages.more()} memory={memory().placed}

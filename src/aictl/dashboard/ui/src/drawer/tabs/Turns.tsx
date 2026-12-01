@@ -9,6 +9,8 @@ import { tokenTotals, TOKEN_PARTS, wallTimes } from '../turnTimeModel'
 import { agentPath, openAgent, Resource, Section, type TabProps } from '../shared'
 import { changeKey, changeTitle, linesText, memoryFiles, turnMemory, type MemoryChange } from '../memoryMarks'
 import { Icon } from '../../ui/Icon'
+import { ModelLink } from '../NameLink'
+import { promptPreview } from '../promptText'
 import css from '../steer.module.css'
 
 /** The turns shown before "Show all": the newest ones. */
@@ -20,14 +22,14 @@ const PART_COLOUR = ['var(--color-series-1)', 'var(--color-series-2)', 'var(--co
 const MEMORY_COLOUR = 'var(--color-memory)'
 
 /** The files a turn updated, each a chip with its lines added and removed that opens the step that made it in Flow. */
-function TurnMemory(props: { tab: TabProps; changes: readonly MemoryChange[] }) {
+function TurnMemory(props: { tab: TabProps; changes: readonly MemoryChange[]; turn: number }) {
   const files = createMemo(() => memoryFiles(props.changes).map(file => ({ ...file,
     changes: props.changes.filter(change => change.path === file.path) })))
   return <span class={css.memory} data-turn-memory>
     <For each={files()}>{file => {
       const lines = linesText(file.added, file.removed)
       return <button type="button" class={css.memoryChip} data-memory
-        title={`${file.count === 1 ? 'Memory update' : `${file.count} memory updates`}\n\n${file.changes.map(change => changeTitle(change, !change.tool_call_id)).join('\n\n')}\n\nClick: open the step that made it in Flow`}
+        title={`${file.count === 1 ? 'Memory update' : `${file.count} memory updates`}\n\n${file.changes.map(change => changeTitle(change, !change.tool_call_id, props.turn)).join('\n\n')}\n\nClick: open the step that made it in Flow`}
         onClick={() => openAgent(props.tab, props.tab.entry.id, 'flow', { memoryKey: changeKey(file.changes[0]) })}>
         <Icon glyph="book" small /><span class={css.memoryName}>{file.name}</span>
         <Show when={lines}><span class={css.value}>{lines}</span></Show>
@@ -119,8 +121,8 @@ export default function Turns(props: TabProps) {
                 <button type="button" class={css.name} title={`Open turn ${row.n} in Flow, at its prompt`}
                   onClick={() => openAgent(props, props.entry.id, 'flow', { promptAt: row.ts })}>Turn {row.n}</button>
                 <span class={css.count}>{stampSec(row.ts)}</span>
-                <Show when={row.model}>{model => <span class={css.chip}>{model()}</span>}</Show>
-                <Show when={memory().byTurn.get(row.ts)}>{changes => <TurnMemory tab={props} changes={changes()} />}</Show>
+                <Show when={row.model}>{model => <ModelLink class={css.chip} model={model()} />}</Show>
+                <Show when={memory().byTurn.get(row.ts)}>{changes => <TurnMemory tab={props} changes={changes()} turn={row.n} />}</Show>
                 <span class={css.turnFigures}>
                   <Show when={row.wall_ms != null}><span class={css.value} title={`From this prompt to ${row === rows()[0]
                     ? (props.agent()?.ended_at != null ? 'the end of the session' : 'its last activity') : 'the next prompt'}`}>{fmtMs(row.wall_ms!)}</span></Show>
@@ -128,7 +130,7 @@ export default function Turns(props: TabProps) {
                 </span>
               </div>
               <button type="button" class={css.prompt} aria-expanded={opened() === row.ts ? 'true' : 'false'} title="Show the whole prompt"
-                onClick={() => setOpen(opened() === row.ts ? undefined : row.ts)}>{row.text || 'Prompt text not retained.'}</button>
+                onClick={() => setOpen(opened() === row.ts ? undefined : row.ts)}>{promptPreview(row.text) || 'Prompt text not retained.'}</button>
               <div class={css.turnBar}>
                 <span>
                   <span class={css.stack} role="img" style={{ 'inline-size': `${Math.max(.5, total() / largest() * 100)}%` }}

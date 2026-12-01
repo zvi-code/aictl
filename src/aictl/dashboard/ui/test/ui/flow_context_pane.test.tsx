@@ -169,14 +169,15 @@ describe('FCP-03 · the pane keeps the flow in place', () => {
     second.dispose()
   })
 
-  it('reads nothing before the flow has answered, and the MCP usage only once the pane is open', () => {
+  it('reads nothing before the flow has answered, and what the session loaded only once the pane is open', () => {
     localStorage.setItem(FLOW_CONTEXT_PREF, 'closed')
     const { host, asked, setReady, dispose } = stubParent({ ready: false })
     expect(asked).toEqual([])
     // Before the detail is read, the loaded steps give the counts.
     expect(names(host, 'tools')).toEqual(['Bash'])
+    // A closed pane reads nothing: its part competed with Flow's own reads for every session opened.
     setReady(true); flush()
-    expect(asked).toEqual(['/api/board/agent?id=sess-1&part=loaded'])
+    expect(asked).toEqual([])
     toggle(host).click(); flush()
     expect(asked).toEqual(['/api/board/agent?id=sess-1&part=loaded', '/api/session-mcp-usage?session_id=sess-1'])
     dispose()

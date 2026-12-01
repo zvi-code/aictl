@@ -122,6 +122,9 @@ export interface PanelContext {
   runCommand(command: Command): void
   copy(text: string): void
   refresh(): void
+  /** A page opened at a session's drawer (`?agent=`) holds the board's section reads until the drawer's first answers
+   * arrive, so the 6+ section reads do not compete with them; the drawer (or closing it) releases them. */
+  releaseBoard?(): void
 }
 
 export type PanelProps = { def: PanelDef; ctx: PanelContext; params: Readonly<Record<string, unknown>> }

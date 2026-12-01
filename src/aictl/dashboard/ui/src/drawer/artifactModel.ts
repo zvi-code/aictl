@@ -4,6 +4,25 @@ type Artifact = Readonly<Record<string, unknown>>
 
 export const TOP_FOLDER = 'Top level'
 
+/**
+ * The drawer id of the subagent whose transcript a session file is (`…/subagents/agent-<id>.jsonl`): its address in the
+ * session, `<session>/<id>`, with the node of the session's id outside This node. Such a file opens that subagent's
+ * session, not a generic file view.
+ */
+export function subagentOfFile(path: string, sessionId: string): string | undefined {
+  const match = /[\\/]subagents[\\/](?:[^\\/]+[\\/])*agent-([^\\/]+?)\.jsonl$/.exec(path)
+  if (!match) return undefined
+  let node: string | undefined, session = sessionId
+  if (sessionId.startsWith('[')) {
+    try {
+      const parts: unknown = JSON.parse(sessionId)
+      if (Array.isArray(parts) && parts.length === 2 && typeof parts[0] === 'string' && typeof parts[1] === 'string') [node, session] = parts
+    } catch { /* an id of this node */ }
+  }
+  const address = `${session.split('/')[0]}/${match[1]}`
+  return node ? JSON.stringify([node, address]) : address
+}
+
 const num = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 
 /** What the index says of a file's presence: it is not checked unless a source read the disk. */

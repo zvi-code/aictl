@@ -7,6 +7,7 @@ import { bytes, Composition, ContextCurve, PromptParts, Ranked, when } from '../
 import { partLabel } from '../contextModel'
 import { fileDetail, number, openAgent, records, Resource, Section, text, type TabProps } from '../shared'
 import { EvidenceBrowser } from './Evidence'
+import { ToolName } from '../NameLink'
 import css from '../steer.module.css'
 
 const groups = [{ id: 'measurements', label: 'Measurements' }, { id: 'model_input', label: 'Model input' },
@@ -118,7 +119,7 @@ export default function Context(props: TabProps) {
             <div class={css.group} data-additions><div class={css.groupHead}><h4>Largest additions the tool measured</h4>
               <span class={css.note}>Tokens one step added to the context.</span></div>
               <Ranked rows={additions()} colour="var(--color-series-3)"
-                label={(row: Addition) => row.tool ? <><span class={css.chip}>{row.tool}</span>{targetLabel(row.tool, row.target)}</> : <span>{row.kind}</span>}
+                label={(row: Addition) => row.tool ? <><ToolName class={css.chip} name={row.tool} open={props.shell.open} />{targetLabel(row.tool, row.target)}</> : <span>{row.kind}</span>}
                 value={row => row.tokens} text={row => `+${fmtNum(row.tokens)}`} sub={row => when(row.ts)}
                 title={row => `${row.kind}${row.tool ? ` of ${row.tool}` : ''}${row.target ? `: ${row.target}` : ''}`} /></div>
           </Show>
@@ -126,7 +127,7 @@ export default function Context(props: TabProps) {
             <div class={css.group} data-results><div class={css.groupHead}><h4>Largest tool results, by what they read</h4>
               <span class={css.note}>Bytes returned into the context; a target read again is one row.</span></div>
               <Ranked rows={results()} colour="var(--color-series-3)"
-                label={(row: Result) => <><span class={css.chip}>{row.tool}</span>{targetLabel(row.tool, row.target)}</>}
+                label={(row: Result) => <><ToolName class={css.chip} name={row.tool} open={props.shell.open} />{targetLabel(row.tool, row.target)}</>}
                 value={row => row.bytes} text={row => bytes(row.bytes)}
                 sub={row => `${row.reads === 1 ? when(row.last) : `${plural(row.reads, 'read')}, largest ${bytes(row.largest)}`}${row.failed ? `, ${fmtN(row.failed)} failed` : ''}`}
                 title={row => `${row.tool} ${row.target}`} /></div>

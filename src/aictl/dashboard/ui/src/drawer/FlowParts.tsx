@@ -12,6 +12,7 @@ import {
   type FlowRow, type Metric, type Step, type StepKind,
 } from './flowSteps'
 import { changeTitle, linesText, memoryFiles, type MemoryMark } from './memoryMarks'
+import { promptPreview } from './promptText'
 import { clip } from './shared'
 import { VirtualList } from './VirtualList'
 import styles from './flow.module.css'
@@ -90,7 +91,7 @@ export function TurnScrubber(props: {
           data-visible={shown(mark()) ? 'true' : 'false'} data-errors={mark().errors ? 'true' : 'false'}
           {...props.hover.bind(() => <>
             <div class={styles.hoverHead}><strong>{turnName(mark())}</strong><time>{clockTime(mark().ts)}</time></div>
-            <Show when={mark().prompt}><p class={styles.hoverTitle}>{mark().prompt}</p></Show>
+            <Show when={mark().prompt}><p class={styles.hoverTitle}>{promptPreview(mark().prompt)}</p></Show>
             <span class={styles.hoverHint}>{label(mark()).split(' · ').slice(1).join(' · ')}</span>
             <span class={styles.hoverHint}>Select to show this turn</span>
           </>)}
@@ -139,7 +140,7 @@ export function memoryAria(marks: readonly MemoryMark[] | undefined) {
 
 /** Every change of a step on hover: its full path, memory, operation, who made it, its size before and after. */
 export const memoryTitle = (marks: readonly MemoryMark[]) =>
-  `${updates(marks.length)}\n\n${marks.map(mark => changeTitle(mark.change, mark.byTime)).join('\n\n')}\n\nSelect the step for the diff`
+  `${updates(marks.length)}\n\n${marks.map(mark => changeTitle(mark.change, mark.byTime, mark.turn)).join('\n\n')}\n\nSelect the step for the diff`
 
 /**
  * The mark of a step that updated a memory or instruction file: its file name and the lines added and removed, in the
@@ -231,7 +232,7 @@ export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] 
     }</For>
     <Show when={step().tools.length > TOOL_LINES}><span class={styles.hoverHint}>{TOOL_LINES} of {step().tools.length} tool calls shown</span></Show>
     <Show when={props.memory?.length}>
-      <For each={props.memory}>{mark => <span class={styles.hoverMemory} data-memory>{changeTitle(mark.change, mark.byTime)}</span>}</For>
+      <For each={props.memory}>{mark => <span class={styles.hoverMemory} data-memory>{changeTitle(mark.change, mark.byTime, mark.turn)}</span>}</For>
     </Show>
     <span class={styles.hoverHint}>Select to inspect</span>
   </>

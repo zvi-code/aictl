@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../src/data/contract.gen'
 import { WORK_ORDER } from '../src/drawer/chartModel'
+import { tickRoom } from '../src/drawer/FlowMap'
 import { LANE_ORDER } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
 import { GAP_S, stepsOf } from '../src/drawer/flowSteps'
@@ -125,6 +126,29 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
     expect(stepAt(placed, axis.x(2180))?.id).toBe('step:5')
     expect(stepAt(placed, 0)?.id).toBe('step:1')
     expect(ticksOf(axis).map(tick => [tick.ts, !!tick.end])).toEqual([[1000, false], [2100, false], [2200, true]])
+  })
+
+  // "Nov 1…15:41:22": the end label, drawn before the end, ran into the last tick's label, drawn after its tick.
+  it('keeps the room of both labels between the last tick and the end, and of one label between ticks', () => {
+    const axis = axisOf(session())
+    const { room, end } = tickRoom(14, 300)
+    expect(room).toBeCloseTo(16 * 6.4 / 300)
+    expect(end).toBeCloseTo(2 * 16 * 6.4 / 300)
+    const ticks = ticksOf(axis, room, end)
+    for (let index = 1; index < ticks.length - 1; index++) expect(ticks[index].x - ticks[index - 1].x).toBeGreaterThanOrEqual(room)
+    if (ticks.length > 1) expect(1 - ticks.at(-2)!.x).toBeGreaterThanOrEqual(end)
+    expect(tickRoom(8, 2000)).toEqual({ room: 0.14, end: 0.14 })
+  })
+
+  // A long session's Failed lane drew counts that ran together: marks closer than a mark and its count are one mark.
+  it('joins failure marks closer than the width of a mark with its count', () => {
+    const failed = (n: number) => event('tool_use', 1000 + n, { step: n + 1, to: 'Bash', is_error: true })
+    const list = steps(Array.from({ length: 40 }, (_, n) => failed(n)))
+    const axis = axisOf(list)
+    const fine = failureMarks(list, axis), coarse = failureMarks(list, axis, 36 / 300)
+    expect(coarse.length).toBeLessThan(fine.length)
+    expect(coarse.reduce((total, mark) => total + mark.count, 0)).toBe(40)
+    for (let index = 1; index < coarse.length; index++) expect(coarse[index].x - coarse[index - 1].x).toBeGreaterThan(36 / 300)
   })
 
   it('counts requests and calls by kind of work for the key, also when no duration is reported', () => {

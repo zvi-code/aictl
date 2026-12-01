@@ -1,7 +1,7 @@
-import { createContext, For, Show, useContext, type Accessor } from 'solid-js'
+import { createContext, createEffect, For, Show, useContext, type Accessor } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { BoardAgentRow, DetailAgent, TopicRuntimeAgent } from '../data/contract.gen'
-import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, stampSec } from '../design/format'
+import { fmtBytes, fmtMs, fmtN, fmtNum, fmtUsd, stamp, stampSec } from '../design/format'
 import { States } from '../panels/kinds/States'
 import type { Detail, DetailResource, PanelContext, Read, Row } from '../panels/types'
 import type { DrawerEntry, DrawerProps } from '../shell/drawerTypes'
@@ -42,6 +42,26 @@ export type TabProps = {
   session: Accessor<string | undefined>
   /** The session's recorded status is ended, failed or stopped: a read of it is settled (see DetailOptions). */
   ended?: Accessor<boolean>
+  /** A tab with a route of its own (Flow, Timeline, Transcript) says its first answer arrived: the drawer reads its
+   * header and the tab counts after it, so they do not slow the read the reader looks at. */
+  onAnswer?: () => void
+}
+
+/** Tell the drawer when a tab's own read first settles (answered or failed). */
+export function useFirstAnswer(props: Pick<TabProps, 'onAnswer'>, read: Accessor<{ status: string } | undefined>) {
+  createEffect(() => { const state = read()?.status; return !!state && state !== 'loading' }, settled => { if (settled) props.onAnswer?.() })
+}
+
+/** The session of a node-qualified drawer id, `["node","session"]` (a subagent's `["node","session/agent"]` gives its
+ * session): what the session routes take, known at once from the id, before the session's row is read. */
+export function sessionOfEntry(id: string): string | undefined {
+  if (!id.startsWith('[')) return undefined
+  try {
+    const value: unknown = JSON.parse(id)
+    if (!Array.isArray(value) || value.length !== 2 || typeof value[0] !== 'string' || typeof value[1] !== 'string' || !value[1]) return undefined
+    const session = value[1].split('/')[0]
+    return session ? JSON.stringify([value[0], session]) : undefined
+  } catch { return undefined }
 }
 
 /** The node of a node-qualified record, `["node","id"]`; undefined for an id of this node's own. */
@@ -110,6 +130,9 @@ export function NoSession(props: { message: string }) {
  * a section that may show nothing, keeps no line free for the mark of an answer being read again. */
 export function Resource<T>(props: {
   read: DetailResource<T>; children: (data: Accessor<T>) => JSX.Element; unavailable?: string; what?: string; part?: boolean
+  /** The answer shown is current while it is read again (Flow after Load all reads its newest window again with every
+   * older event loaded): the "last available data" mark would not be true, so it is shown only when a read failed. */
+  current?: () => boolean
 }) {
   const state = () => props.read()
   const reading = useSessionReading()
@@ -117,7 +140,7 @@ export function Resource<T>(props: {
   // An answer kept from an earlier visit shows at once, marked in a line kept free for the mark, while it is read again.
   const result = (): Read => {
     const value = state()
-    if (value?.data != null) return value.status === 'stale' || value.status === 'refreshing'
+    if (value?.data != null) return value.status === 'stale' || (value.status === 'refreshing' && !props.current?.())
       ? { state: 'stale', value: value.data, message: value.status === 'stale' && value.error ? reason() : undefined }
       : { state: 'ready', value: value.data }
     if (value?.status === 'error') return { state: 'error', message: `Could not load ${props.what ?? 'this'}: ${reason()}` }
@@ -133,9 +156,14 @@ export function Section(props: { title: string; children: JSX.Element }) {
 }
 
 export type Measure = { label: string; value?: string | number | null; unit?: string; detail?: string }
+/** A count of a tile in the compact form (fmtN, "3.01 M"), so a large count fits its tile next to the others; the exact
+ * count is the hover. A small count reads exact. */
+export const statValue = (value: Measure['value']) => typeof value === 'number' && Math.abs(value) >= 10000 ? fmtN(value) : value
+export const statTitle = (item: Measure) => typeof item.value === 'number' && Math.abs(item.value) >= 10000
+  ? `${item.label}: ${fmtNum(item.value)}${item.unit ? ` ${item.unit}` : ''}` : undefined
 export function Stats(props: { items: readonly Measure[] }) {
   return <div class={styles.stats}><For each={props.items} keyed={item => item.label}>{item =>
-    <Stat label={item().label} value={item().value} unit={item().unit} detail={item().detail} />
+    <Stat label={item().label} value={statValue(item().value)} unit={item().unit} detail={item().detail} title={statTitle(item())} />
   }</For></div>
 }
 

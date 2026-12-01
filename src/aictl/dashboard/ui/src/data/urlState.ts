@@ -98,6 +98,12 @@ export function redirectOf(search: string) {
   if (boardNodeScope(search) === 'node' && params.get('session_id') && !params.get('agent')) {
     return agentLinkOf(search, params.get('session_id')!);
   }
+  // A drawer link with a bare session id in one node's scope names that node's session: qualify it with the node.
+  // In All nodes scope the drawer asks which node holds it (DrawerView's resolver).
+  const agent = params.get('agent'), node = params.get('node_id')?.trim().toLowerCase();
+  if (boardNodeScope(search) === 'node' && agent && node && !agent.startsWith('[')) {
+    return mergeSearch(search, { agent: JSON.stringify([node, agent]) });
+  }
   const tab = params.get('tab');
   if (!tab || tab === 'hidden') return null;
   const sid = params.get('session');
