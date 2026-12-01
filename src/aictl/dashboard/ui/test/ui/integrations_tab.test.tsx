@@ -28,6 +28,18 @@ describe('INT-UI · Integrations tab', () => {
     dispose()
   })
 
+  // f2cf44a6: "Input tokens" read about 2 a call: it is the input past the cache, and says so.
+  it('names the input column of the model calls for the uncached input it holds', () => {
+    const { tab } = harness(routes({ calls: [{ session_id: 's', ts: 1, model: 'm1', input_tokens: 2, output_tokens: 1, duration_ms: 5, status: 'ok' }],
+      summary: summary() }, mcp()), { agent: { tool: 'copilot-cli' } })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    const table = Array.from(host.querySelectorAll('table')).find(node => node.getAttribute('aria-label') === 'Model calls' || node.textContent?.includes('m1'))!
+    const heads = Array.from(table.querySelectorAll('thead th')).map(th => th.textContent?.replace(/\s*↕$/, '').trim())
+    expect(heads).toContain('Uncached input tokens')
+    expect(heads).not.toContain('Input tokens')
+    dispose()
+  })
+
   it('says no model calls were recorded instead of a row of zeros', () => {
     const { tab } = harness(routes({ calls: [], summary: summary({ total_calls: 0, by_model: {}, source: null }) }, mcp()), { agent: { tool: 'copilot-cli' } })
     const { host, dispose } = mount(() => <Integrations {...tab} />)

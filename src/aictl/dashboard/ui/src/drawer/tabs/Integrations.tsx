@@ -136,7 +136,8 @@ export default function Integrations(props: TabProps) {
           <Rows label="Model calls" rows={callPages.rows()} identity={['session_id', 'ts', 'model']}
             columnActions={{ model: { label: row => row.model ? `Model ${row.model}: open the board filtered to it in a new browser tab` : '',
               run: row => { if (row.model) window.open(nextAddress(modelPatch(row.model)), '_blank', 'noopener') } } }} columns={[
-            ['ts', 'Time', 'time'], 'model', 'input_tokens', 'output_tokens', ['duration_ms', 'Duration', 'ms'], 'status']} />
+            // A call's input_tokens is its input past the cache (about 2 a call with a warm cache), not its whole input.
+            ['ts', 'Time', 'time'], 'model', ['input_tokens', 'Uncached input tokens'], 'output_tokens', ['duration_ms', 'Duration', 'ms'], 'status']} />
           <MoreRows pages={callPages} noun="model calls" total={data().summary?.total_calls} />
         </Show>
       }}</Resource>
