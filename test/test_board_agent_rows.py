@@ -232,6 +232,28 @@ def test_the_same_agent_id_in_two_sessions_stays_under_its_own_session():
     assert main["id"] == SID and main["subagent_count"] == 1
 
 
+def test_a_subagent_with_no_spawning_call_takes_its_role_from_its_own_record():
+    # The Workflow tool starts subagents with no Agent/Task call: only the agent's own record (Claude Code's
+    # meta.json agentType, stored as its task) names the role. The Team tab grouped 653 of 722 under no role.
+    subs = [_sub("w1", NOW - 600, task="workflow-subagent"), _sub("w2", NOW - 500, task="code-reviewer"),
+            _sub("p1", NOW - 400, task=BRIEF[:200]), _sub("s1", NOW - 300, task=BRIEF[:200], parent_tool_use_id="toolu_1")]
+    board = _board(subs, spawns=[_spawn("toolu_1", NOW - 301, "Item 1", BRIEF, agent_type="Explore")])
+    keys = board._ordered_agent_keys()
+    names = board._format_titles(keys, {})
+    for name in ("by_key", "first_ts", "last_ts", "agent_models", "agent_model_tokens"):
+        setattr(board, name, {})
+    board.by_root, board.estimated, board.fallback_tools, board.fallback_user = {}, set(), {}, {}
+    board.tools_with_calls = board.tools_with_confirms = board.tools_with_prompts = set()
+    board.pending_rows, board.live_by_sid, board.history = {}, {}, SimpleNamespace(qualified=False)
+    board.conn, board.last_activity = None, {}
+    rows = {aid: board._agent_row(SID, f"{SID}/{aid}", names[(SID, f"{SID}/{aid}")], []) for aid in ("w1", "w2", "p1", "s1")}
+    assert {aid: (row["role"], row["agent_type"]) for aid, row in rows.items()} == {
+        "w1": ("workflow-subagent", "workflow-subagent"), "w2": ("code-reviewer", "code-reviewer"),
+        "p1": (None, None),  # a stored prompt is never a role
+        "s1": ("Explore", "Explore"),  # the spawning call's agent type wins
+    }
+
+
 def test_a_node_qualified_subagent_address_is_qualified_once():
     from aictl.dashboard.history_scope import identity, identity_parts
     from aictl.dashboard.projection_utils import _short

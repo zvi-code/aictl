@@ -1580,7 +1580,7 @@ class _Board:
             "short": _short(agent),
             "title": title,
             "parent_id": None if root else sid,
-            "role": "Main agent" if root else (spawn.get("agent_type") or None),
+            "role": "Main agent" if root else subagents.subagent_role(sub, spawn),
             "status": status,
             "tool": tool,
             "project": self.session_project.get(sid, ""),
@@ -1691,7 +1691,7 @@ class _Board:
         alias = spawn.get("spawn_model") or None
         resolved = sub.get("resolved_model") or sub.get("model") or _largest_key(self.agent_model_tokens.get(agent)) or None
         fields.update(
-            agent_type=spawn.get("agent_type") or None,
+            agent_type=subagents.subagent_role(sub, spawn),
             model_alias=alias,
             resolved_model=resolved,
             description=spawn.get("description") or sub.get("description") or None,
