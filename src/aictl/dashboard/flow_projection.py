@@ -584,6 +584,10 @@ def _flow_summary(events: list[dict], source: str, cumulative: int, largest: int
         "resumes": count["session_resumed"],
         "hooks": count["hook"],
         "errors": count["error"] + sum(1 for e in api if e.get("is_error")) + sum(1 for e in events if e["type"] == "tool_use" and e.get("success") is False),
+        # The parts of ``errors`` the drawer's other figures name: failed tool calls (the header's Failures) and
+        # failed model requests.
+        "failed_tool_calls": sum(1 for e in events if e["type"] == "tool_use" and e.get("success") is False),
+        "failed_requests": sum(1 for e in api if e.get("is_error")),
         "cumulative_tokens": cumulative,
         "largest_turn_tokens": largest,
         "ttft_ms": _median(ttfts),
@@ -1124,13 +1128,16 @@ def agent_flow(
     keep = max(1, min(int(limit or FLOW_DEFAULT_EVENTS), MAX_FLOW_EVENTS))
     start = max(0, len(matches) - keep) if offset is None else max(0, min(int(offset) + base, len(matches)))
     shown = matches[start:start + keep]
+    # A subagent's own steps start at its start: once that is loaded, the older segments of the session hold none
+    # of its steps, so nothing older is offered.
+    older = bool(meta.get("older")) and not (flow_scope.get("kind") == "agent" and summary.get("step_numbers"))
     summary["offset"] = start - base
     summary["first_offset"] = -base
     summary["matched_events"] = len(matches) - base
     summary["shown_events"] = len(shown)
     summary["omitted_events"] = start
-    summary["older_events"] = bool(meta.get("older"))
-    summary["complete"] = not meta.get("older")
+    summary["older_events"] = older
+    summary["complete"] = not older
     summary["flow_epoch"] = meta.get("epoch", "")
     if at is not None:
         summary["at_offset"] = _position_at(matches, at) - base if matches else None

@@ -544,9 +544,14 @@ def test_conversation_is_measured_from_call_deltas_and_compaction_starts_a_segme
     assert b["fixed"] == 1000 and conv["tokens"] == 4600 and conv["estimated"] is False
     items = {i["name"]: i["tokens"] for i in conv["items"]}
     # 10->20: the reply of call 1 (200). 20->30: Read 4000 of weight 4000+0+30. 30->40 shrank: 0. 40->50: prompt 490 + reply 10.
-    assert items["Replies and tool calls"] == round(200 + 4000 * 30 / 4030 + 500 * 10 / 500)
-    assert items["Tool results: Read"] == round(4000 * 4000 / 4030)
-    assert items["User prompts"] == round(500 * 490 / 500)
+    # The steps grew 4,700 tokens but the conversation is 4,600 (30->40 shrank by 100): the items are scaled to it, so
+    # a part of the last request never holds more than the request ("Replies and tool calls ≈535,837" of 512,748).
+    scale = 4600 / 4700
+    assert conv["scaled"] == round(scale, 4)
+    assert items["Replies and tool calls"] == round((200 + 4000 * 30 / 4030 + 500 * 10 / 500) * scale)
+    assert items["Tool results: Read"] == round(4000 * 4000 / 4030 * scale)
+    assert items["User prompts"] == round(500 * 490 / 500 * scale)
+    assert sum(items.values()) <= conv["tokens"] + len(items)
     assert conv["estimated"] is False  # the part is measured
     assert all(i["basis"] == "call delta" and i["estimated"] is True for i in conv["items"])  # its split is by size
     assert b["heaviest"][0] == {"ts": 30.0, "tokens": 4000, "kind": "Tool results", "name": "Read"}

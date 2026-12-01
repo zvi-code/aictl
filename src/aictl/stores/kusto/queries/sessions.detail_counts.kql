@@ -1,0 +1,52 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, requested_agent:string = '', row_limit:long
+);
+// The whole-session counts of one agent's detail (session_details.detail_counts), which its lists of at most 200
+// rows cannot give. One row:
+// - turns: the agent's turns as prompts.turns makes them: its prompts, else (an agent without a stored prompt) its
+//   model calls, each record in its current version.
+// - tool_failures: its failed tool calls as tools.totals counts them (no permission rows).
+// - request_errors: its failed model requests as requests.errors lists them.
+// - changed_files, lines_added, lines_removed: the files the session wrote and the lines it added and removed, as
+//   files.changes sums them per file (no change the tool saw made outside the session); a line count is null when
+//   no write reported it. The writes are the session's, with no agent of their own: a subagent's detail counts them too.
+let requests_rows = requests_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where all_nodes or node_id == requested_node;
+let session_prompts_rows = session_prompts_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where all_nodes or node_id == requested_node;
+let tool_invocations_rows = tool_invocations_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where all_nodes or node_id == requested_node;
+let file_write_events_rows = file_write_events_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where all_nodes or node_id == requested_node;
+let counted_turns = union (session_prompts_rows | extend fact_table='session_prompts'), (requests_rows | extend fact_table='requests')
+    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
+    | summarize arg_max(_v, agent_id, _deleted=column_ifexists('_deleted', false)) by fact_table, ['project'], node_id, fact_key
+    | where not(coalesce(_deleted, false))
+    | summarize prompts=countif(fact_table == 'session_prompts' and agent_id == requested_agent),
+                calls=countif(fact_table == 'requests' and (isempty(requested_agent) or agent_id == requested_agent));
+let counted_failures = tool_invocations_rows
+    | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
+    | summarize tool_failures=countif(tolong(is_error) != 0);
+let counted_errors = requests_rows
+    | where (isempty(requested_agent) or agent_id == requested_agent)
+    | summarize request_errors=countif(tolong(is_error) == 1);
+let counted_files = file_write_events_rows
+    | where column_ifexists('actor', '') != 'outside_session'
+    | extend added=tolong(parse_json(detail).lines_added), removed=tolong(parse_json(detail).lines_removed)
+    | summarize changed_files=count_distinct(strcat(node_id, '|', path)), added=sum(added), removed=sum(removed),
+                added_n=countif(isnotnull(added)), removed_n=countif(isnotnull(removed));
+counted_turns | extend _one=1
+| join kind=inner (counted_failures | extend _one=1) on _one
+| join kind=inner (counted_errors | extend _one=1) on _one
+| join kind=inner (counted_files | extend _one=1) on _one
+| project turns=iff(prompts > 0, prompts, calls), tool_failures, request_errors, changed_files,
+          lines_added=iff(added_n == 0, long(null), added), lines_removed=iff(removed_n == 0, long(null), removed)
+| take row_limit

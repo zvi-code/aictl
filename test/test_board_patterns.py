@@ -236,24 +236,32 @@ def test_clusters_split_where_a_call_was_not_repeated_within_the_window():
     assert convergence.clusters([]) == []
 
 
-def _turn(rn, **values):
-    return {"row_type": "turn", "rn": rn, "ts": float(rn), "tokens": 100, "output_tokens": 10, "calls": 1, "errors": 0,
-            "repeats": 0, "retries": 0, "edits": 0, "accepted": 0, "commits": 0, "new_files": 0} | values
+def _summary(requests, **values):
+    """The view's summary row of a session of *requests* requests, one call and 100 tokens each, nothing changed."""
+    return {"row_type": "summary", "requests": requests, "tokens": 100 * requests, "repeats": 0, "retries": 0, "edits": 0,
+            "accepted": 0, "commits": 0, "tail_dry": requests, "longest_dry": requests, "dry_start": 1, "dry_end": requests,
+            "tokens_late": 100 * (requests - requests // 2), "out_early": 10.0, "out_late": 10.0, "files_new": 0,
+            "files_new_late": 0, "rn": 1} | values
+
+
+def _bins(requests, size=1, **values):
+    return [{"row_type": "bin", "rn": index, "tokens": 100 * size, "output_tokens": 10 * size, "calls": size, "errors": 0,
+             "edits": 0, "accepted": 0, "repeats": 0, "retries": 0} | values for index in range(-(-requests // size))]
 
 
 def test_session_drawer_marks_runs_and_states_its_evidence():
-    turns = [_turn(rn, accepted=1, edits=1, new_files=1) if rn in (1, 2) else _turn(rn) for rn in range(1, 31)]
-    for rn in range(22, 28):
-        turns[rn - 1] |= {"retries": 1, "errors": 1}
-    rows = turns + [
+    rows = [_summary(30, edits=2, accepted=2, files_new=2, retries=6, tail_dry=28, longest_dry=28, dry_start=3, dry_end=30),
+            *_bins(30), {"row_type": "retry_run", "first_rn": 22, "last_rn": 27, "retries": 6},
+            {"row_type": "retry_run", "first_rn": 29, "last_rn": 29, "retries": 1},
         {"row_type": "repeat", "sig": 1, "n": 14, "reps": 13, "failed": 6, "first_rn": 1, "last_rn": 31,
          "tool_name": "Bash", "label": "Bash npm test", "rns": [1, *range(22, 32), 29, 30, 31]},
         {"row_type": "file", "file": "a.py", "n": 2, "failed": 0, "first_rn": 1, "last_rn": 2},
-        {"row_type": "compaction", "ts": 10.5}, {"row_type": "compaction", "ts": 20.0},
+        {"row_type": "compaction", "ts": 10.5, "rn": 11}, {"row_type": "compaction", "ts": 20.0, "rn": 20},
     ]
     reader, history = _history({"sessions.convergence_turns": rows})
     status, body = convergence.session_convergence("sess", 100.0, history=history)
     assert status == 200 and body["requests"] == 30 and reader.calls[0][1]["requested_session"] == "sess"
+    assert reader.calls[0][1]["strip_bins"] == convergence.STRIP_BINS
     assert body["compactions"] == [11, 20]
     assert body["clusters"][0] == {"label": "Bash npm test", "tool": "Bash", "calls": 13, "first": 22, "last": 31,
                                          "failed": 6}
@@ -267,9 +275,23 @@ def test_session_drawer_marks_runs_and_states_its_evidence():
 
 
 def test_strip_folds_long_sessions_into_bins():
-    cells = convergence.strip([_turn(rn) for rn in range(1, 1001)], bins=100)
+    cells = convergence.strip_of_bins(_bins(1000, size=10), 10, 1000)
     assert len(cells) == 100 and cells[0]["first"] == 1 and cells[0]["last"] == 10 and cells[-1]["last"] == 1000
     assert all(cell["calls"] == 10 for cell in cells)
+
+
+def test_a_session_of_more_requests_than_the_row_limit_is_counted_whole():
+    """The view sums the requests: 36,000 requests answer in a summary and 120 bins, so no figure is cut at the rows
+    read (the drawer said "Cut at 20,000 rows" and counted the first 20,000 requests only)."""
+    requests = 36_000
+    rows = [_summary(requests, rn=300), *_bins(requests, size=300),
+            {"row_type": "compaction", "ts": 1.0, "rn": requests + 1}]
+    reader, history = _history({"sessions.convergence_turns": rows})
+    status, body = convergence.session_convergence("sess", 100.0, history=history)
+    assert status == 200 and body["requests"] == requests and body["truncated"] is False
+    assert len(body["strip"]) == 120 and body["strip"][-1]["last"] == requests
+    assert sum(cell["calls"] for cell in body["strip"]) == requests
+    assert body["compactions"] == [requests] and body["summary"]["tail_dry"] == requests
 
 
 def test_board_routes_serve_the_new_panels_with_the_board_filters(monkeypatch):
@@ -306,11 +328,11 @@ def test_session_drawer_convergence_loads_in_the_all_nodes_scope():
     from aictl.dashboard.history_scope import Scope
     from aictl.dashboard.scoped_history import route
 
-    rows = [_turn(rn, node_id="host-a", agent_id="main", accepted=1) for rn in range(1, 6)] + [
+    rows = [_summary(5, node_id="host-a", accepted=5, tail_dry=0, longest_dry=0), *_bins(5, node_id="host-a")] + [
         {"row_type": "repeat", "node_id": "host-a", "sig": 1, "n": 4, "reps": 3, "failed": 0, "first_rn": 1, "last_rn": 4,
          "tool_name": "Bash", "label": "Bash ls", "rns": [1, 2, 3, 4]},
         {"row_type": "file", "node_id": "host-a", "file": "a.py", "n": 5, "failed": 0, "first_rn": 1, "last_rn": 5},
-        {"row_type": "compaction", "node_id": "host-a", "ts": 3.0},
+        {"row_type": "compaction", "node_id": "host-a", "ts": 3.0, "rn": 3},
     ]
     reader = DeclaredColumnsReader({"sessions.convergence_turns": rows})
     sid = '["host-a","sess"]'
@@ -344,7 +366,7 @@ def test_every_view_that_names_a_session_or_agent_returns_its_node():
 
 def test_convergence_turns_projects_node_id_in_every_row_type():
     projections = re.findall(r"project row_type='(\w+)', ([^\n]+)", _query("sessions.convergence_turns"))
-    assert {kind for kind, _ in projections} == {"turn", "repeat", "file", "compaction"}
+    assert {kind for kind, _ in projections} == {"summary", "bin", "retry_run", "repeat", "file", "compaction"}
     assert all(columns.startswith("node_id,") for _, columns in projections), projections
 
 

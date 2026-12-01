@@ -1,10 +1,13 @@
 declare query_parameters(
-    all_nodes:bool = true, requested_node:string = '', since:real, until:real, requested_session:string, row_limit:long
+    all_nodes:bool = true, requested_node:string = '', since:real, until:real, requested_session:string,
+    strip_bins:long = 120, row_limit:long
 );
 // The convergence evidence of one session, for the session drawer. The tool calls are placed and repeats are
-// found exactly as in sessions.convergence.kql. Rows: one 'turn' per request (rn numbers the requests of the
-// session from 1, in time order, across its agents), the 20 'repeat' signatures with the most repeats,
-// the 10 'file' rows edited most often, and one 'compaction' row per recorded compaction. Every row carries
+// found exactly as in sessions.convergence.kql; rn numbers the requests of the session from 1, in time order,
+// across its agents. The figures are summed here, so the answer is a few hundred rows however long the session:
+// one 'summary' row (rn: the requests in each bin), at most strip_bins 'bin' rows (rn: the bin's index), one
+// 'retry_run' row per run of retries, the 20 'repeat' signatures with the most repeats, the 10 'file' rows edited
+// most often, and one 'compaction' row per recorded compaction (rn: the request at or after it). Every row carries
 // node_id: a node-qualified read (HistoryScope.identify) names the session and agent by it.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
@@ -93,13 +96,54 @@ let context_versions = context_events_secs
     | extend deleted=column_ifexists('_deleted', false)
     | summarize arg_max(_v, ts, kind, deleted, before_tokens, after_tokens) by ['project'], node_id, fact_key
     | where not(coalesce(deleted, false)) and kind == 'compaction' and ts between (since .. until);
-union
-    (RQ
+// Each request with what its calls did; the session's figures are summed from them here, so a session of any
+// number of requests answers in a few hundred rows.
+let Turns = materialize(RQ
     | lookup kind=leftouter PerRequest on node_id, session_id, rn
     | lookup kind=leftouter NewFiles on node_id, session_id, rn
-    | project row_type='turn', node_id, rn, ts, agent_id, model, tokens, output_tokens, cost_usd,
-              calls=coalesce(calls, 0), errors=coalesce(errors, 0), repeats=coalesce(repeats, 0), retries=coalesce(retries, 0),
-              edits=coalesce(edits, 0), accepted=coalesce(accepted, 0), commits=coalesce(commits, 0), new_files=coalesce(new_files, 0)),
+    | project node_id, rn, ts, tokens, output_tokens, calls=coalesce(calls, 0), errors=coalesce(errors, 0),
+              repeats=coalesce(repeats, 0), retries=coalesce(retries, 0), edits=coalesce(edits, 0),
+              accepted=coalesce(accepted, 0), commits=coalesce(commits, 0), new_files=coalesce(new_files, 0),
+              changed=coalesce(accepted, 0) > 0 or coalesce(commits, 0) > 0);
+let n = toscalar(Turns | count);
+let half = n / 2;
+let size = max_of(1, tolong(ceiling(todouble(n) / strip_bins)));
+// The longest run of requests without an accepted edit or a commit: the gaps between the requests that changed
+// something, the session's start and its end; on a tie the earliest.
+let Dry = union (Turns | where changed | project rn), (print rn=long(0)), (print rn=n + 1)
+    | order by rn asc
+    | extend dry_start=prev(rn) + 1, dry_end=rn - 1
+    | where isnotnull(dry_start) and dry_end >= dry_start
+    | extend longest_dry=dry_end - dry_start + 1
+    | order by longest_dry desc, dry_start asc
+    | take 1
+    | project longest_dry, dry_start, dry_end;
+union
+    // One row of the session's figures (convergence.summary_of reads them as the board's row).
+    (Turns
+    | summarize requests=count(), tokens=sum(tokens), repeats=sum(repeats), retries=sum(retries), edits=sum(edits),
+                accepted=sum(accepted), commits=sum(commits), last_change=maxif(rn, changed),
+                tokens_late=sumif(tokens, rn > half),
+                out_early=iff(countif(rn <= half) == 0, real(null), todouble(sumif(output_tokens, rn <= half)) / countif(rn <= half)),
+                out_late=iff(countif(rn > half) == 0, real(null), todouble(sumif(output_tokens, rn > half)) / countif(rn > half)),
+                files_new=sum(new_files), files_new_late=sumif(new_files, rn > half) by node_id
+    | extend _one=1
+    | join kind=leftouter (Dry | extend _one=1) on _one
+    | project row_type='summary', node_id, requests, tokens, repeats, retries, edits, accepted, commits,
+              tail_dry=requests - coalesce(last_change, 0), longest_dry=coalesce(longest_dry, 0), dry_start, dry_end,
+              tokens_late, out_early, out_late, files_new, files_new_late, rn=size),
+    // The strip: the requests folded into at most strip_bins ranges of size requests each (rn is the range's index).
+    (Turns
+    | summarize tokens=sum(tokens), output_tokens=sum(output_tokens), calls=sum(calls), errors=sum(errors),
+                edits=sum(edits), accepted=sum(accepted), repeats=sum(repeats), retries=sum(retries)
+        by node_id, rn=(rn - 1) / size
+    | project row_type='bin', node_id, rn, tokens, output_tokens, calls, errors, edits, accepted, repeats, retries),
+    // Runs of requests with a retry, hits at most 2 requests apart joined (convergence._runs).
+    (Turns | where retries > 0
+    | order by rn asc
+    | extend run=row_cumsum(iff(rn - prev(rn, 1, long(-100)) > 2, 1, 0))
+    | summarize first_rn=min(rn), last_rn=max(rn), retries=sum(retries) by node_id, run
+    | project row_type='retry_run', node_id, first_rn, last_rn, retries),
     (TC | where has_text
     | summarize n=count(), reps=countif(again), failed=countif(failed), first_rn=min(rn), last_rn=max(rn),
                 tool_name=take_any(tool_name), label=take_any(label), rns=make_list(rn, 1000) by node_id, sig
@@ -110,5 +154,10 @@ union
     | summarize n=count(), failed=countif(failed), first_rn=min(rn), last_rn=max(rn) by node_id, file
     | top 10 by n desc
     | project row_type='file', node_id, file, n, failed, first_rn, last_rn),
-    (context_versions | project row_type='compaction', node_id, ts, before_tokens, after_tokens)
+    // A compaction is placed at the first request at or after it: rn counts the requests before it.
+    (context_versions
+    | extend _one=1
+    | join kind=leftouter (RQ | project request_ts=ts, _one=1) on _one
+    | summarize rn=countif(request_ts < ts) + 1 by node_id, ts, before_tokens, after_tokens
+    | project row_type='compaction', node_id, ts, rn, before_tokens, after_tokens)
 | take row_limit

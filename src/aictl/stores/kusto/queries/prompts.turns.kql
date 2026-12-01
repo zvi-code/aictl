@@ -1,6 +1,8 @@
 declare query_parameters(
-    all_nodes:bool = true, requested_node:string = '', requested_session:string, requested_agent:string = '', row_limit:long
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, requested_agent:string = '',
+    before_ts:real = real(null), row_limit:long
 );
+// The turns of one agent, newest first; before_ts (a turn's start) gives the page of the turns before it.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let requests_secs = requests_current
     | where session_id == requested_session
@@ -59,6 +61,7 @@ turn_facts
             timed=countif(call and duration_ms != 0), reply_ms=sumif(duration_ms, call),
             subagent_calls=countif(call and isnotempty(agent_id) and isempty(requested_agent)),
             has_prompts=take_any(has_prompts) by turn
+| where isnull(before_ts) or ts < before_ts
 | join kind=leftouter models on turn
 | order by turn desc
 | take row_limit

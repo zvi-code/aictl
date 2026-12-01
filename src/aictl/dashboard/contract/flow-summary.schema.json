@@ -20,6 +20,8 @@
     "total_tool_uses": {"type": "integer"},
     "compactions": {"type": "integer"},
     "errors": {"type": "integer"},
+    "failed_tool_calls": {"type": "integer", "description": "Failed tool calls of the events read: the part of errors the header's Failures counts."},
+    "failed_requests": {"type": "integer", "description": "Failed model requests of the events read: a part of errors."},
     "subagents": {"type": "integer"},
     "event_count": {"type": "integer"},
     "cumulative_tokens": {"type": "integer"},

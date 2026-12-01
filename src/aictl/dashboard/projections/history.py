@@ -216,17 +216,51 @@ def typed_rows(rows: list[dict]) -> dict[str, list[tuple]]:
     return grouped
 
 
-def scoped_records(history: HistoryScope, sid: str, part: str) -> dict:
+EVENT_PAGE_ROWS = 500
+
+
+def _event_sequence(detail: Any) -> str | None:
+    """The tool's own sequence number of an event (``event.sequence`` in its detail), as text."""
+    try:
+        parsed = json.loads(detail) if isinstance(detail, str) else detail
+    except ValueError:
+        return None
+    value = parsed.get("event.sequence") if isinstance(parsed, dict) else None
+    return None if value is None or value == "" else str(value)
+
+
+def session_event_page(history: HistoryScope, sid: str, *, until: float | None = None, kind: str = "") -> dict:
+    """One page of a session's events, newest first, with the count of every event of each kind (not of the page).
+
+    ``until`` (the time of the oldest event of the page before) gives the next older page; it holds the events at
+    that time again, which the reader drops by their key. ``kind`` keeps one kind. ``seq`` is the store's key of an
+    event, a 64-bit number that JavaScript cannot hold, so it is text; ``sequence`` is the tool's own number."""
+    from .. import projection_utils
+
+    reader = history.require_reader()
+    params = {**node_scope(history.node), "requested_session": sid, "raw_session": True}
+    kinds = complete_rows(reader.read("events.kinds", {**params, "limit": 1000}))
+    page = {**params, **({"until": until} if until is not None else {}), **({"requested_kinds": [kind]} if kind else {})}
+    result = reader.read("events.page", {**page, "limit": EVENT_PAGE_ROWS})
+    rows = [
+        _fields(r, ("ts", "kind", "tool")) | {
+            "seq": None if r.get("seq") is None else str(r["seq"]),
+            "sequence": _event_sequence(r["detail"]),
+            "detail": projection_utils.mask_secrets(r["detail"]),
+        }
+        for r in result.rows
+    ]
+    return {"total": sum(int(r["count"]) for r in kinds), "kinds": [{"kind": r["kind"], "count": int(r["count"])} for r in kinds],
+            "rows": rows, "more": bool(result.truncated), "page_rows": EVENT_PAGE_ROWS}
+
+
+def scoped_records(history: HistoryScope, sid: str, part: str, *, until: float | None = None, kind: str = "") -> dict:
     from .. import projection_utils
 
     reader = history.require_reader()
     scope = node_scope(history.node)
     if part == "events":
-        params = {**scope, "requested_session": sid, "raw_session": True}
-        total, = complete_rows(reader.read("events.count", {**params, "limit": 1}))
-        rows = reader.read("events.page", {**params, "limit": 500}).rows
-        columns = ("ts", "kind", "tool", "seq")
-        return {"total": total["count"], "rows": [_fields(r, columns) | {"detail": projection_utils.mask_secrets(r["detail"])} for r in rows]}
+        return session_event_page(history, sid, until=until, kind=kind)
     if part == "processes":
         body = session_processes(sid, reader.read("sessions.processes", {**scope, "requested_session": sid, "limit": 20_000}))
         return {"total": body["total"], "processes": body["processes"]}

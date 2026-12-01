@@ -212,3 +212,29 @@ def test_the_models_of_a_flow_list_one_id_for_both_spellings_and_a_search_finds_
     for term in ("claude-opus-5-5", "claude-opus-5.5", "CLAUDE-OPUS-5.5"):
         assert [e["ts"] for e in select_events(events, q=term)[0]] == [1.0, 2.0]
     assert [e["ts"] for e in select_events(events, q="gpt-5.5")[0]] == [3.0]
+
+
+def test_a_subagent_flow_with_its_start_loaded_offers_nothing_older(monkeypatch):
+    """Older segments of the session hold none of a subagent's steps once its start is loaded: its flow is complete.
+    It said "Loaded 20 of 20 steps" and still offered Load older and Load all (the session's older segments)."""
+    session_flow = flow_projection._session_flow
+
+    def with_older(*args, meta=None, **kwargs):
+        found = session_flow(*args, meta=meta, **kwargs)
+        meta["older"] = True
+        return found
+
+    monkeypatch.setattr(flow_projection, "_session_flow", with_older)
+    sub = flow(SUB)["summary"]
+    assert sub["step_numbers"] and sub["older_events"] is False and sub["complete"] is True
+    whole = flow(SUB, whole=True)["summary"]
+    assert whole["older_events"] is True and whole["complete"] is False
+
+
+def test_the_flow_summary_splits_its_failures_as_the_other_figures_count_them():
+    """Flow counted 394 failures, the Failures tab 377: the summary names its parts, failed tool calls (the header's
+    Failures) and failed model requests."""
+    failed = {"row_type": "call", "values": [T + 300, "", "claude-opus-5-5", 1, 1, 0, 0, 0.0, 10.0, 0.0, "", 1, "overloaded", 529]}
+    summary = flow(SID, rows=[*ROWS, failed])["summary"]
+    assert (summary["failed_tool_calls"], summary["failed_requests"]) == (1, 1)
+    assert summary["errors"] == summary["failed_tool_calls"] + summary["failed_requests"]

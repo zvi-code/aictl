@@ -195,7 +195,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
             part = one("part")
             if part not in {"events", "processes", "mcp", "calls"}:
                 raise ScopeError("Unknown session record type")
-            records = scoped_records(HistoryScope(reader, node), raw, part)
+            records = scoped_records(HistoryScope(reader, node), raw, part, until=number("until"), kind=one("kind"))
             if part == "calls":
                 for call in records["calls"]:
                     call["session_id"] = identity(node, raw)
@@ -291,7 +291,8 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 session = history.split(resolved[0])[1]
                 snapshot = node_views.runtime_snapshot(reader, node, session, now, resolved[0]) if status_part else None
                 return result(*session_details.agent_detail(reported, aid, snapshot, now=now, history=history,
-                                                            resolved=resolved, part=part))
+                                                            resolved=resolved, turns_before=number("before"),
+                                                            part=part))
             if endpoint == "agent/flow":
                 failed = one("failed")
                 if failed not in {"", "0", "1"}:

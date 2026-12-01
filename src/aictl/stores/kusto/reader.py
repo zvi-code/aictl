@@ -102,6 +102,7 @@ _VIEWS = {
     ),
     "events.page": (_EVENT, "ts tool kind detail session_id pid seq"),
     "events.count": (_EVENT, "count"),
+    "events.kinds": (_EVENT, "kind count"),
     "events.lm_usage": (f"{_SCOPE} requested_session raw_session", "ts tool kind detail session_id pid seq"),
     "requests.models": (
         f"{_SCOPE} requested_session requested_agent since until",
@@ -196,7 +197,7 @@ _VIEWS = {
         "reply_ms cost_usd calls subagent_calls tool_calls",
     ),
     "prompts.turns": (
-        "all_nodes requested_node requested_session requested_agent",
+        "all_nodes requested_node requested_session requested_agent before_ts",
         "ts text tools model input_tokens output_tokens cache_read_tokens cache_creation_tokens cost_usd subagent_calls reply_ms",
     ),
     "tools.detail": (
@@ -246,6 +247,10 @@ _VIEWS = {
         "node_id path ts origin mechanism version state blob_hash size_bytes lines lines_added lines_removed",
     ),
     "sessions.commit_counts": ("all_nodes requested_node session_keys", "node_id session_id count"),
+    "sessions.detail_counts": (
+        "all_nodes requested_node requested_session requested_agent",
+        "turns tool_failures request_errors changed_files lines_added lines_removed",
+    ),
     "skills.agents": ("all_nodes requested_node requested_session requested_agent", "name uses agents started_by first_ts last_ts"),
     "skills.detail": (
         f"{_TIME} requested_skill requested_tools restrict_tools query_mode session_keys after_row",
@@ -443,9 +448,10 @@ _VIEWS = {
         "files_new_late compactions tail_dry rank_hint",
     ),
     "sessions.convergence_turns": (
-        f"{_TIME} requested_session",
-        "row_type node_id rn ts agent_id model tokens output_tokens cost_usd calls errors repeats retries edits accepted commits "
-        "new_files sig n reps failed first_rn last_rn tool_name label rns file before_tokens after_tokens",
+        f"{_TIME} requested_session strip_bins",
+        "row_type node_id requests tokens repeats retries edits accepted commits tail_dry longest_dry dry_start dry_end "
+        "tokens_late out_early out_late files_new files_new_late rn output_tokens calls errors first_rn last_rn sig n reps "
+        "failed tool_name label rns file ts before_tokens after_tokens",
     ),
     "sessions.search": (
         f"{_TIME} restrict_tools requested_tools search_text moving_sessions page_offset page_size live_sessions "
@@ -487,6 +493,7 @@ _PARAMETER_TYPES = {
     "prompt_ts": float,
     "call_ts": float,
     "open_end": float,
+    "before_ts": float,
     "node_limit": int,
     "session_limit": int,
     "grid": int,
@@ -496,6 +503,7 @@ _PARAMETER_TYPES = {
     "edit_limit": int,
     "page_size": int,
     "page_rows": int,
+    "strip_bins": int,
     "chunk_rows": int,
     "requested_pid": int,
     "requested_kinds": list,
@@ -689,6 +697,7 @@ _SESSION_VIEWS = (
     "board.agent_states", "board.agents", "files.changes", "memory.changes", "prompts.agent_title", "prompts.series",
     "prompts.titles", "prompts.turns",
     "requests.cells", "requests.ended", "requests.errors", "requests.models", "sequence.context", "sequence.otel",
+    "sessions.detail_counts",
     "skills.agents", "tools.activity", "tools.activity_rows", "tools.agent_totals", "tools.confirm_counts",
     "tools.detail", "tools.totals", "usage.sessions",
 )

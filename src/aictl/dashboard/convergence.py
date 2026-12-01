@@ -18,7 +18,8 @@ from .projections.history import HistoryScope
 
 SESSION_LIMIT = 1000  # sessions read per board refresh, ranked by the view's rough order first
 SHOWN = 100
-TURN_LIMIT = 20_000
+# The rows of one session's evidence: the view sums its requests, so a session of any length is a few hundred rows.
+ROW_LIMIT = 20_000
 STRIP_BINS = 120
 REPEAT_WINDOW = 20  # as RepeatWindow in the views: a repeat ran within this many requests of the same call
 
@@ -218,72 +219,37 @@ def clusters(rns: list[int], window: int = REPEAT_WINDOW) -> list[tuple[int, int
     return found
 
 
-def _runs(turns: list[dict], test, gap: int = 2) -> list[tuple[int, int]]:
-    """Request ranges where *test* holds, joining hits at most *gap* requests apart."""
-    runs: list[tuple[int, int]] = []
-    for turn in turns:
-        if not test(turn):
-            continue
-        if runs and turn["rn"] - runs[-1][1] <= gap:
-            runs[-1] = (runs[-1][0], turn["rn"])
-        else:
-            runs.append((turn["rn"], turn["rn"]))
-    return runs
-
-
-def session_summary(turns: list[dict], repeats: list[dict], files: list[dict], compactions: int) -> dict:
-    """A board row for one session, computed from its turn rows, so ``signals`` reads both the same way."""
-    turns = sorted(turns, key=lambda t: t["rn"])
-    n = len(turns)
-    changed = [t for t in turns if _n(t.get("accepted")) or _n(t.get("commits"))]
-    longest, start, end, run_start = 0, None, None, None
-    for t in turns:
-        if _n(t.get("accepted")) or _n(t.get("commits")):
-            run_start = None
-            continue
-        run_start = t["rn"] if run_start is None else run_start
-        if t["rn"] - run_start + 1 > longest:
-            longest, start, end = t["rn"] - run_start + 1, run_start, t["rn"]
+def summary_of(head: dict, repeats: list[dict], files: list[dict], compactions: int) -> dict:
+    """A board row for one session from the view's summary row, with the keys ``signals`` reads."""
     top = max(repeats, key=lambda r: (_n(r.get("reps")), _n(r.get("n"))), default={})
     churn = max(files, key=lambda f: _n(f.get("n")), default={})
-    half = n // 2
-    late = [t for t in turns if t["rn"] > half]
-    early = [t for t in turns if t["rn"] <= half]
-    new = sum(_n(t.get("new_files")) for t in turns)
-    return {
-        "requests": n, "tokens": sum(_n(t.get("tokens")) for t in turns),
-        "repeats": sum(_n(t.get("repeats")) for t in turns), "retries": sum(_n(t.get("retries")) for t in turns),
-        "failed_retries": None, "edits": sum(_n(t.get("edits")) for t in turns),
-        "accepted": sum(_n(t.get("accepted")) for t in turns), "commits": sum(_n(t.get("commits")) for t in turns),
-        "top_rep": top.get("reps"), "top_rep_calls": top.get("n"), "top_rep_first": top.get("first_rn"),
-        "top_rep_last": top.get("last_rn"), "top_rep_label": top.get("label"),
-        "top_file": churn.get("file"), "top_file_edits": churn.get("n"),
-        "longest_dry": longest, "dry_start": start, "dry_end": end,
-        "tail_dry": n - (changed[-1]["rn"] if changed else 0),
-        "tokens_late": sum(_n(t.get("tokens")) for t in late),
-        "out_early": sum(_n(t.get("output_tokens")) for t in early) / len(early) if early else None,
-        "out_late": sum(_n(t.get("output_tokens")) for t in late) / len(late) if late else None,
-        "files_new": new, "files_new_late": sum(_n(t.get("new_files")) for t in late), "compactions": compactions,
+    out = {key: head.get(key) for key in (
+        "requests", "tokens", "repeats", "retries", "edits", "accepted", "commits", "longest_dry", "dry_start", "dry_end",
+        "tail_dry", "tokens_late", "out_early", "out_late", "files_new", "files_new_late")}
+    for key in ("requests", "tokens", "repeats", "retries", "edits", "accepted", "commits", "longest_dry", "tail_dry",
+                "tokens_late", "files_new", "files_new_late"):
+        out[key] = int(_n(out[key]))
+    if not out["longest_dry"]:
+        out["dry_start"] = out["dry_end"] = None
+    return out | {
+        "failed_retries": None, "top_rep": top.get("reps"), "top_rep_calls": top.get("n"),
+        "top_rep_first": top.get("first_rn"), "top_rep_last": top.get("last_rn"), "top_rep_label": top.get("label"),
+        "top_file": churn.get("file"), "top_file_edits": churn.get("n"), "compactions": compactions,
     }
 
 
-def strip(turns: list[dict], bins: int = STRIP_BINS) -> list[dict]:
-    """The per-request figures folded into at most *bins* equal ranges of requests."""
-    turns = sorted(turns, key=lambda t: t["rn"])
-    if not turns:
-        return []
-    n = turns[-1]["rn"]
-    size = max(1, -(-n // bins))
+def strip_of_bins(bins: list[dict], size: int, requests: int) -> list[dict]:
+    """The strip from the view's bins: bin *i* holds requests ``i * size + 1`` to ``(i + 1) * size`` (at most the
+    last request)."""
+    by_index = {int(_n(b.get("rn"))): b for b in bins}
     out: list[dict] = []
-    for t in turns:
-        index = (t["rn"] - 1) // size
-        while len(out) <= index:
-            first = len(out) * size + 1
-            out.append({"first": first, "last": min(n, first + size - 1), "tokens": 0, "output_tokens": 0, "calls": 0,
-                        "errors": 0, "edits": 0, "accepted": 0, "repeats": 0, "retries": 0})
-        cell = out[index]
+    for index in range(max(by_index, default=-1) + 1):
+        first = index * size + 1
+        cell = {"first": first, "last": min(requests, first + size - 1), "tokens": 0, "output_tokens": 0, "calls": 0,
+                "errors": 0, "edits": 0, "accepted": 0, "repeats": 0, "retries": 0}
         for key in ("tokens", "output_tokens", "calls", "errors", "edits", "accepted", "repeats", "retries"):
-            cell[key] += int(_n(t.get(key)))
+            cell[key] = int(_n((by_index.get(index) or {}).get(key)))
+        out.append(cell)
     return out
 
 
@@ -292,12 +258,18 @@ def session_convergence(sid: str, now: float | None = None, *, history: HistoryS
     """The Convergence tab of the session drawer: a per-request strip, marked runs and a one-line verdict."""
     now = time.time() if now is None else now
     params = {"since": since if since is not None else 0.0, "until": until if until is not None else now + 60.0}
-    rows = history.read("sessions.convergence_turns", sid=sid, limit=TURN_LIMIT, page=True, **params)
-    turns = sorted((r for r in rows if r.get("row_type") == "turn"), key=lambda r: r["rn"])
+    # The view sums every request of the session (a 36,000-request session is a few hundred rows): no figure is of
+    # the first rows only.
+    rows = history.read("sessions.convergence_turns", sid=sid, limit=ROW_LIMIT, page=True, strip_bins=STRIP_BINS,
+                        **params)
+    head = next((r for r in rows if r.get("row_type") == "summary"), {})
+    requests = int(_n(head.get("requests")))
     repeats = [r for r in rows if r.get("row_type") == "repeat"]
     files = sorted((r for r in rows if r.get("row_type") == "file"), key=lambda r: -_n(r.get("n")))
-    compaction_ts = sorted(r["ts"] for r in rows if r.get("row_type") == "compaction" and r.get("ts") is not None)
-    compaction_rn = [next((t["rn"] for t in turns if t["ts"] >= ts), turns[-1]["rn"] if turns else 0) for ts in compaction_ts]
+    compactions = sorted((r for r in rows if r.get("row_type") == "compaction" and r.get("ts") is not None),
+                         key=lambda r: r["ts"])
+    # The first request at or after each compaction; after the last request, the last one.
+    compaction_rn = [min(int(_n(r.get("rn"))), requests) for r in compactions]
     marked = []
     for row in repeats:
         for calls, first, last in clusters(row.get("rns") or []):
@@ -305,22 +277,22 @@ def session_convergence(sid: str, now: float | None = None, *, history: HistoryS
                 marked.append({"label": _one_line(row.get("label"), 120), "tool": row.get("tool_name"), "calls": calls,
                                "first": first, "last": last, "failed": row.get("failed")})
     marked.sort(key=lambda c: (-c["calls"], c["first"]))
-    retry_runs = []
-    for first, last in _runs(turns, lambda t: _n(t.get("retries")) > 0):
-        count = sum(int(_n(t.get("retries"))) for t in turns if first <= t["rn"] <= last)
-        if count >= 2:
-            retry_runs.append({"first": first, "last": last, "retries": count})
-    summary = session_summary(turns, repeats, files, len(compaction_ts))
+    retry_runs = [{"first": int(r["first_rn"]), "last": int(r["last_rn"]), "retries": int(_n(r.get("retries")))}
+                  for r in sorted((r for r in rows if r.get("row_type") == "retry_run"), key=lambda r: r["first_rn"])
+                  if _n(r.get("retries")) >= 2]
+    summary = summary_of(head, repeats, files, len(compactions))
     if marked:  # the densest run of the top call, not its first and last use anywhere in the session
         top = marked[0]
         summary |= {"top_rep_calls": top["calls"], "top_rep_first": top["first"], "top_rep_last": top["last"],
                     "top_rep_label": top["label"], "top_rep": max(summary.get("top_rep") or 0, top["calls"] - 1)}
     found = signals(summary)
     store = query_block(history, "sessions.convergence_turns",
-                        {**params, **_node(history), "requested_session": history.split(sid)[1], "limit": TURN_LIMIT})
+                        {**params, **_node(history), "requested_session": history.split(sid)[1], "strip_bins": STRIP_BINS,
+                         "limit": ROW_LIMIT})
     return 200, {
-        "session_id": sid, "requests": len(turns), "truncated": len(rows) >= TURN_LIMIT,
-        "strip": strip(turns), "clusters": marked[:10], "clusters_total": len(marked), "retry_runs": retry_runs[:10],
+        "session_id": sid, "requests": requests, "truncated": len(rows) >= ROW_LIMIT,
+        "strip": strip_of_bins([r for r in rows if r.get("row_type") == "bin"], int(_n(head.get("rn"))) or 1, requests),
+        "clusters": marked[:10], "clusters_total": len(marked), "retry_runs": retry_runs[:10],
         "retry_runs_total": len(retry_runs), "files": [
             {"file": f.get("file"), "edits": f.get("n"), "failed": f.get("failed"), "first": f.get("first_rn"),
              "last": f.get("last_rn")} for f in files],

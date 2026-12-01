@@ -418,6 +418,7 @@ UNPRUNED: dict[tuple[str, str], tuple[str, str]] = {
     ("context.growth", "system_snapshots"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("context.telemetry", "tool_stats"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("events.count", "events"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
+    ("events.kinds", "events"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("events.page", "events"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("files.artifacts", "session_artifacts"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("files.artifacts", "session_folders"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),

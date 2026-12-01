@@ -1975,6 +1975,8 @@ EXPECTED_DETAIL_READ_AHEAD: dict[str, int] = {
     "memory.changes": 1, "prompts.series": 1, "prompts.titles": 1, "prompts.turns": 1, "requests.cells": 1,
     "requests.errors": 1, "requests.models": 1, "sequence.context": 1, "sequence.otel": 1,
     "sessions.commit_counts": 1, "sessions.commits": 1, "sessions.config": 1, "sessions.lookup": 1,
+    # The whole-session counts of the lists that stop at 200 rows.
+    "sessions.detail_counts": 1,
     "skills.agents": 1, "tools.activity": 1,
     # The session's call stream, which its loops come from (_Board._load_own_loops): not its test runs, failures and
     # confirmation counts, which only the board's sections show.
@@ -2036,10 +2038,10 @@ class TestDetailParts:
 
         monkeypatch.setattr(session_details, "read_ahead", ahead)
         assert agent_detail(db, "done", None, NOW, part="turns")[0] == 200
-        assert given == ["prompts.turns"]
+        assert given == ["prompts.turns", "sessions.detail_counts"]
         given.clear()
         assert agent_detail(db, "done", None, NOW, part="changes")[0] == 200
-        assert sorted(given) == ["files.changes", "memory.changes", "tools.detail"]
+        assert sorted(given) == ["files.changes", "memory.changes", "sessions.detail_counts", "tools.detail"]
         given.clear()
         assert agent_detail(db, "done", None, NOW, part="memory")[0] == 200
         assert given == ["memory.changes"]
@@ -2049,7 +2051,15 @@ class TestDetailParts:
         status, counts = agent_detail(db, "done", None, NOW, part="counts")
         assert status == 200 and set(counts) == {"counts"}
         assert counts["counts"] == session_details.detail_counts(whole)
-        assert counts["counts"]["turns"] == len(whole["turns"])
+        assert counts["counts"]["turns"] == len(whole["turns"]) == whole["totals"]["turns"]
+        assert counts["counts"]["errors"] == whole["totals"]["tool_failures"] + whole["totals"]["request_errors"]
+
+    def test_the_turns_part_reads_the_page_before_a_turn(self, db):
+        whole = agent_detail(db, "done", None, NOW, part="turns")[1]["turns"]
+        assert len(whole) >= 2
+        newest = whole[0]["ts"]
+        status, older = agent_detail(db, "done", None, NOW, part="turns", turns_before=newest)
+        assert status == 200 and older["turns"] == whole[1:]
 
     def test_an_unknown_part_is_refused(self, db):
         assert agent_detail(db, "done", None, NOW, part="everything") == (400, {"error": "Unknown detail part: everything"})
@@ -2076,7 +2086,8 @@ class TestDetailParts:
             assert {view: n for view, n in reads.items() if n} == {
                 "agents.resolve": 1, "sessions.first_activity": 1, "session.bundle": 1}, part
             board = sorted(read for read in given if read[0] not in ("tools.detail", "tools.totals", "requests.errors",
-                                                                     "sequence.otel", "events.lm_usage"))
+                                                                     "sequence.otel", "events.lm_usage",
+                                                                     "sessions.detail_counts"))
             assert board == [
                 ("board.agent_states", None), ("board.sessions", None), ("prompts.agent_title", None),
                 ("prompts.series", None), ("requests.cells", None), ("tools.activity", None),

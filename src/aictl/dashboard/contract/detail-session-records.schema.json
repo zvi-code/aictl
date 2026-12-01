@@ -9,6 +9,17 @@
         "node_id": {"type": "string"},
         "node_scope": {"$ref": "node-scope.schema.json"},
         "total": {"type": "integer"},
+        "kinds": {
+          "description": "Every event of the session per kind, not only the page.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"kind": {"type": "string"}, "count": {"type": "integer"}},
+            "required": ["kind", "count"]
+          }
+        },
+        "more": {"type": "boolean", "description": "Older events of the filter remain: the next page is read with until, the time of the oldest row."},
+        "page_rows": {"type": "integer"},
         "rows": {
           "type": "array",
           "items": {
@@ -17,7 +28,8 @@
               "ts": {"type": "number"},
               "kind": {"type": "string"},
               "tool": {"type": "string"},
-              "seq": {"type": ["integer", "null"]},
+              "seq": {"type": ["string", "null"], "description": "The store's key of the event, a 64-bit number, as text."},
+              "sequence": {"type": ["string", "null"], "description": "The tool's own sequence number of the event (event.sequence)."},
               "detail": {"type": ["string", "null"]}
             },
             "required": ["ts", "kind", "tool", "seq", "detail"]

@@ -190,7 +190,36 @@ def artifact_counts(sessions: dict[str, tuple[list[str], str]], *, history: Hist
 
 def session_artifacts(sids: list[str], project: str, *, history: HistoryScope) -> tuple[list[dict], int, int]:
     """(artifacts newest first and capped, count of all, bytes of the existing ones)."""
-    entries, stored, total, bytes_total = _artifact_entries(sids, project, history=history)
+    return _listed_artifacts(*_artifact_entries(sids, project, history=history))
+
+
+def artifact_folders(entries: dict[str, dict], stored: dict[str, int], total: int, bytes_total: int) -> list[dict]:
+    """Every artifact by folder, largest first: count, recorded size, first and last change. Not only the listed
+    ones: the Artifacts tab's folder table is the whole session's. The files the folder index counts but does not
+    hold (past its cap) are one row of folder None, with the folder's bytes they leave."""
+    folders: dict[str, dict] = {}
+    for path, entry in entries.items():
+        group = folders.setdefault(entry["folder"] or "", {"folder": entry["folder"] or "", "count": 0, "bytes": None,
+                                                            "first": None, "last": None})
+        group["count"] += 1
+        if path in stored:
+            group["bytes"] = (group["bytes"] or 0) + stored[path]
+        for ts in (entry["first_ts"], entry["_mtime"], entry["last_ts"]):
+            if ts is not None:
+                group["first"] = ts if group["first"] is None else min(group["first"], ts)
+                group["last"] = ts if group["last"] is None else max(group["last"], ts)
+    out = list(folders.values())
+    unindexed = total - len(entries)
+    if unindexed > 0:
+        indexed_bytes = sum(size for path, size in stored.items() if entries[path]["kind"] == "session-folder")
+        out.append({"folder": None, "count": unindexed, "bytes": max(0, bytes_total - indexed_bytes) or None,
+                    "first": None, "last": None})
+    out.sort(key=lambda g: (-(g["bytes"] if g["bytes"] is not None else -1), -g["count"], g["folder"] or ""))
+    return out
+
+
+def _listed_artifacts(entries: dict[str, dict], stored: dict[str, int], total: int,
+                      bytes_total: int) -> tuple[list[dict], int, int]:
     ordered = sorted(entries.items(), key=lambda kv: (-max(kv[1]["_mtime"] or 0.0, kv[1]["last_ts"] or 0.0), kv[0]))
     listed = ordered[:MAX_DETAIL_ROWS]
     out = []
@@ -416,13 +445,15 @@ def _artifact_sids(sid: str, session: dict) -> list[str]:
 def record_section(db: Any, session: dict, sid: str, project: str, *, history: HistoryScope) -> dict:
     """The artifacts and commits fields of the agent detail."""
     sids = _artifact_sids(sid, session)
-    artifacts, total, size = session_artifacts(sids, project, history=history)
+    found = _artifact_entries(sids, project, history=history)
+    artifacts, total, size = _listed_artifacts(*found)
     commits, note = session_commits(db, session, sid, history=history)
-    return {"artifacts": artifacts, "artifacts_total": total, "artifacts_bytes": size, "commits": commits, "prs_note": note}
+    return {"artifacts": artifacts, "artifacts_total": total, "artifacts_bytes": size,
+            "artifacts_folders": artifact_folders(*found), "commits": commits, "prs_note": note}
 
 
 def empty_record() -> dict:
-    return {"artifacts": [], "artifacts_total": 0, "artifacts_bytes": 0, "commits": [], "prs_note": ""}
+    return {"artifacts": [], "artifacts_total": 0, "artifacts_bytes": 0, "artifacts_folders": [], "commits": [], "prs_note": ""}
 
 
 # ─── Viewing ──────────────────────────────────────────────────────

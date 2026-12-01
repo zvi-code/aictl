@@ -108,6 +108,34 @@
       }
     },
     "artifacts_total": {"type": "integer"},
+    "artifacts_folders": {
+      "description": "Every artifact of the session by folder, not only the listed ones: count, recorded size and change times. The folder '' holds the artifacts at the top of the session folder; null names the files the folder index counts but does not list.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "folder": {"type": ["string", "null"]},
+          "count": {"type": "integer"},
+          "bytes": {"type": ["integer", "null"]},
+          "first": {"type": ["number", "null"]},
+          "last": {"type": ["number", "null"]}
+        },
+        "required": ["folder", "count", "bytes", "first", "last"]
+      }
+    },
+    "totals": {
+      "description": "Whole-session counts of the capped lists (sessions.detail_counts); null when not read. The file figures are null for a subagent.",
+      "type": ["object", "null"],
+      "properties": {
+        "turns": {"type": ["integer", "null"]},
+        "tool_failures": {"type": ["integer", "null"]},
+        "request_errors": {"type": ["integer", "null"]},
+        "changed_files": {"type": ["integer", "null"]},
+        "lines_added": {"type": ["integer", "null"]},
+        "lines_removed": {"type": ["integer", "null"]}
+      },
+      "required": ["turns", "tool_failures", "request_errors", "changed_files", "lines_added", "lines_removed"]
+    },
     "artifacts_bytes": {"type": "integer"},
     "prs_note": {"type": ["string", "null"]},
     "artifacts": {

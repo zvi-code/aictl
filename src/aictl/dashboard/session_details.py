@@ -124,24 +124,25 @@ def _session_board(db: Any, conn: Any, sid: str, snapshot: Any, now: float,
 DETAIL_FIELDS = frozenset({
     "agent", "subagents", "process", "loop", "by_model", "skills", "context", "turns", "tool_totals", "tool_calls",
     "files", "tests", "errors", "git", "runs", "resources", "otel", "sources", "record", "memory_changes",
-    "checkpoints", "config_timeline",
+    "checkpoints", "config_timeline", "totals",
 })
 DETAIL_PARTS: dict[str, frozenset[str]] = {
     "header": frozenset({"agent", "loop"}),
     # The numbers on the tabs, as detail_counts gives them: the drawer reads them beside the tab it opens.
-    "counts": frozenset({"checkpoints", "record", "turns", "errors", "files", "memory_changes"}),
+    "counts": frozenset({"checkpoints", "record", "turns", "errors", "files", "memory_changes", "totals"}),
     "overview": frozenset({"agent", "by_model", "context", "errors", "loop", "otel", "process", "runs", "skills",
                            "sources", "subagents", "turns"}),
-    "turns": frozenset({"turns"}),
+    "turns": frozenset({"turns", "totals"}),
     # A session's subagent rows, read when its row in the agents list opens.
     "subagents": frozenset({"agent", "subagents"}),
     "tools": frozenset({"agent", "tool_calls", "tool_totals"}),
     "context": frozenset({"checkpoints", "context", "otel", "tool_calls"}),
-    "errors": frozenset({"agent", "errors", "loop", "tool_totals"}),
-    "changes": frozenset({"files", "memory_changes", "tests"}),
+    "errors": frozenset({"agent", "errors", "loop", "tool_totals", "totals"}),
+    "changes": frozenset({"files", "memory_changes", "tests", "totals"}),
     # The memory and instruction file changes alone: Flow and Turns mark the step and turn that made each.
     "memory": frozenset({"memory_changes"}),
-    "record": frozenset({"record", "files", "git"}),
+    # And the context: Instructions shows what each file took of the last request (the same read as the record's).
+    "record": frozenset({"record", "files", "git", "context"}),
     "otel": frozenset({"otel", "sources"}),
     # Flow's side pane of what the session loaded: instruction files, tools, skills, models and MCP servers.
     "loaded": frozenset({"agent", "by_model", "context", "otel", "record", "skills", "tool_totals"}),
@@ -186,6 +187,7 @@ def _reads_ahead(history: HistoryScope, sid: str, bare: str, root: bool, request
         (("errors",), "tools.detail", history.params(limit=MAX_DETAIL_ROWS, query_mode="errors", **detail)),
         (("by_model",), "requests.models", history.params(**detail)),
         (("turns",), "prompts.turns", history.params(limit=MAX_DETAIL_ROWS, **detail)),
+        (("totals",), "sessions.detail_counts", history.params(limit=1, **detail)),
         (("context", "record"), "sequence.context", history.params(sid=sid, requested_agent=requested_agent)),
         (("tool_totals", "otel", "sources"), "tools.totals", history.params(**detail)),
         (("errors",), "requests.errors", history.params(limit=MAX_DETAIL_ROWS, **detail)),
@@ -245,10 +247,12 @@ def session_numbers(db: Any, sid: str, now: float | None = None, *, history: His
 
 def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None = None,
                  *, history: HistoryScope | None = None, resolved: tuple[str, str] | None = None,
-                 part: str | None = None) -> tuple[int, dict]:
+                 part: str | None = None, turns_before: float | None = None) -> tuple[int, dict]:
     """*resolved*: what ``_resolve_agent(history, agent_id)`` returned, when the caller already read it.
 
-    *part*: a name of DETAIL_PARTS; the detail then holds only that part's fields and makes only their reads."""
+    *part*: a name of DETAIL_PARTS; the detail then holds only that part's fields and makes only their reads.
+    *turns_before*: the start of a turn; ``turns`` is then the page of at most MAX_DETAIL_ROWS turns before it
+    (the Turns tab reads a long session's older turns page by page)."""
     if part is not None and part not in DETAIL_PARTS:
         return 400, {"error": f"Unknown detail part: {part}"}
     need = DETAIL_FIELDS if part is None else DETAIL_PARTS[part]
@@ -281,7 +285,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         (lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, **detail_scope))
         if wants("tool_calls") else list,
         (lambda: _agent_models(history, sid, requested_agent, root, now)) if wants("by_model") else list,
-        (lambda: _agent_turns(history, sid, requested_agent)) if wants("turns") else list,
+        (lambda: _agent_turns(history, sid, requested_agent, before=turns_before)) if wants("turns") else list,
         (lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope))
         if wants("tests") else list,
         (lambda: typed_rows(history.read("sequence.context", sid=sid, requested_agent=requested_agent)))
@@ -302,6 +306,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         if wants("memory_changes") else list,
         (lambda: history.read("checkpoints.session", sid=sid)) if wants("checkpoints") else list,
         (lambda: history.read("sessions.config", sid=sid)) if wants("config_timeline") else list,
+        (lambda: history.read("sessions.detail_counts", limit=1, page=True, **detail_scope)) if wants("totals") else list,
     ]) as reads:
         board, titles, activity = None, {}, {}
         if uses_board:
@@ -316,8 +321,8 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
                 lambda: board._activity_for(keys),
                 lambda: board._titles(keys, requested_agent=requested_agent if own_row else None)])
         (otel_facts, page, by_model, turns, test_rows, context_facts, error_rows, tool_totals, write_summary,
-         lm_by_extension, api_error_rows, session, skills, memory_rows, checkpoint_rows, config_rows) = (
-            reads.result(i) for i in range(16))
+         lm_by_extension, api_error_rows, session, skills, memory_rows, checkpoint_rows, config_rows, total_rows) = (
+            reads.result(i) for i in range(17))
     # Without the board, a part that needs the session's project for its record reads it from the session row.
     row = (board._agent_row(sid, agent, titles.get((sid, agent), _short(agent)), activity.get((sid, agent), [0] * SPARK_POINTS))
            if board is not None else {"id": agent, "project": None})
@@ -449,20 +454,39 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
                                               lm_by_extension=lm_by_extension),
         "otel": lambda: otel,
         "sources": lambda: _agent_sources(conn, sid, otel, facts=otel_facts) if root else None,
+        "totals": lambda: _detail_totals(total_rows, root),
     }
     out = {name: make() for name, make in makers.items() if name in need}
     out = {**out, **record} if "record" in need else out
     return 200, {"counts": detail_counts(out)} if part == "counts" else out
 
 
+def _detail_totals(rows: list[dict], root: bool) -> dict | None:
+    """The whole-session counts of the detail's capped lists (sessions.detail_counts); None when not read.
+
+    The file figures are the session's: a subagent's detail lists no files, so it has none."""
+    if not rows:
+        return None
+    row = rows[0]
+    out = {name: row.get(name) for name in ("turns", "tool_failures", "request_errors")}
+    files = {name: row.get(name) for name in ("changed_files", "lines_added", "lines_removed")}
+    return out | (files if root else dict.fromkeys(files))
+
+
 def detail_counts(detail: dict) -> dict[str, int]:
     """The number each tab of the drawer shows, of the fields the detail holds (DrawerView's detailCounts).
 
-    A count whose fields the detail does not hold is left out; Failures leaves out the loop, which the header has."""
+    The lists stop at MAX_DETAIL_ROWS rows: a count comes from the whole-session ``totals`` when the detail holds
+    them, else from the list. Failures counts the failed tool calls and the failed model requests it lists, and
+    leaves out the loop, which the header has. A count whose fields the detail does not hold is left out."""
+    totals = detail.get("totals") or {}
+    failures = (None if totals.get("tool_failures") is None or totals.get("request_errors") is None
+                else totals["tool_failures"] + totals["request_errors"])
     counts: dict[str, int | None] = {
         "context": len(detail["checkpoints"]) if "checkpoints" in detail else None,
-        "turns": len(detail["turns"]) if "turns" in detail else None,
-        "errors": len(detail["errors"]) if "errors" in detail else None,
+        "turns": totals["turns"] if totals.get("turns") is not None
+        else len(detail["turns"]) if "turns" in detail else None,
+        "errors": failures if failures is not None else len(detail["errors"]) if "errors" in detail else None,
         "artifacts": detail.get("artifacts_total"),
         "commits": len(detail["commits"]) if detail.get("commits") is not None else None,
     }
@@ -470,7 +494,13 @@ def detail_counts(detail: dict) -> dict[str, int]:
               if isinstance(row.get("path"), str) and row.get("path")}
     counts["instructions"] = len(loaded) or None
     if "files" in detail and "memory_changes" in detail:
-        counts["changes"] = len({row["path"] for row in detail["files"]} | {row["path"] for row in detail["memory_changes"]})
+        listed = {row["path"] for row in detail["files"]}
+        memory = {row["path"] for row in detail["memory_changes"]}
+        changed = totals.get("changed_files")
+        # A memory file the session edited is in both lists: it counts once. Past the listed files, a memory file
+        # not among them counts as one more (it may be among the files not listed).
+        counts["changes"] = (len(listed | memory) if changed is None or changed <= len(listed)
+                             else changed + len(memory - listed))
     return {name: n for name, n in counts.items() if n is not None}
 
 _MEMORY_CHANGE_FIELDS = (
@@ -1227,20 +1257,30 @@ def _call_steps(conn: Any, sid: str, agent: str, root: bool, calls: list[tuple[f
 
 
 def _conversation_part(fixed: int, last: int, steps: list[dict]) -> tuple[dict, bool]:
-    """The measured conversation: last call minus the first of the segment, with its items by call delta."""
+    """The measured conversation: last call minus the first of the segment, with its items by call delta.
+
+    The items add up the growth of every step, but the context also shrinks between steps (a tool result cleared, a
+    turn's thinking dropped): items that add up to more than the conversation are scaled down to it, so a part of
+    the last request never holds more than the request (``scaled`` says by how much)."""
     tokens = last - fixed
     clamped = tokens < 0
     totals: dict[tuple[str, str], float] = defaultdict(float)
     for step in steps:
         for key, value in step["shares"].items():
             totals[key] += value
+    grown = sum(totals.values())
+    scale = max(0, tokens) / grown if grown > max(0, tokens) else 1.0
     items = [
         # The step totals are measured; their share among the items is by size, so the items are estimates.
-        {"name": f"{kind}: {name}" if name else kind, "path": None, "tokens": round(v), "estimated": True, "basis": "call delta"}
+        {"name": f"{kind}: {name}" if name else kind, "path": None, "tokens": round(v * scale), "estimated": True,
+         "basis": "call delta"}
         for (kind, name), v in totals.items()
-        if round(v) > 0
+        if round(v * scale) > 0
     ]
-    return _part("conversation", "Conversation", max(0, tokens), False, items), clamped
+    part = _part("conversation", "Conversation", max(0, tokens), False, items)
+    if scale < 1.0:
+        part["scaled"] = round(scale, 4)
+    return part, clamped
 
 
 def _heaviest(steps: list[dict]) -> list[dict]:
@@ -1415,8 +1455,9 @@ def _tool_totals(rows: Iterable[dict]) -> list[dict]:
     return out
 
 
-def _agent_turns(history: HistoryScope, sid: str, requested_agent: str) -> list[dict]:
-    """One row per prompt, or per model call for a session with no stored prompt."""
+def _agent_turns(history: HistoryScope, sid: str, requested_agent: str, *, before: float | None = None) -> list[dict]:
+    """One row per prompt, or per model call for a session with no stored prompt: the newest MAX_DETAIL_ROWS, or
+    those before the turn that started at *before*."""
     return [
         {
             "ts": row["ts"], "text": mask_secrets(row["text"]), "tools": row["tools"],
@@ -1425,7 +1466,8 @@ def _agent_turns(history: HistoryScope, sid: str, requested_agent: str) -> list[
             "cache_read": row["cache_read_tokens"], "cache_write": row["cache_creation_tokens"],
             "cost_usd": _usd(row["cost_usd"]), "subagent_calls": row["subagent_calls"], "reply_ms": row["reply_ms"] or None,
         }
-        for row in history.read("prompts.turns", sid=sid, requested_agent=requested_agent, limit=MAX_DETAIL_ROWS, page=True)
+        for row in history.read("prompts.turns", sid=sid, requested_agent=requested_agent, limit=MAX_DETAIL_ROWS, page=True,
+                                **({"before_ts": before} if before is not None else {}))
     ]
 
 
