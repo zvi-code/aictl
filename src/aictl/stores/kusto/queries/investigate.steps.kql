@@ -38,7 +38,7 @@ let write_rows = file_write_events_current
 let model_rows = requests_current
     | where session_id == requested_session
     | invoke current_rows()
-    | where all_nodes or node_id == requested_node
+    | where (all_nodes or node_id == requested_node) and model != '<synthetic>'
     | summarize requests=count(), cost_usd=sumif(cost_usd, cost_usd > 0) by agent_id, model
     | extend row_type='model', row_key=strcat('d:', agent_id, ':', model),
              d=bag_pack('agent_id', agent_id, 'model', model, 'requests', requests, 'cost_usd', cost_usd);

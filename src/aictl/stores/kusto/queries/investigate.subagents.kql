@@ -30,12 +30,13 @@ let request_rows = requests_current
     | where session_id == requested_session
     | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
-    | summarize requests=count(), request_errors=countif(coalesce(is_error, false)),
+    // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a request.
+    | summarize requests=countif(model != '<synthetic>'), request_errors=countif(coalesce(is_error, false)),
                 input_tokens=sum(coalesce(input_tokens, long(0))), output_tokens=sum(coalesce(output_tokens, long(0))),
                 cache_read_tokens=sum(coalesce(cache_read_tokens, long(0))),
                 cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))),
                 priced=countif(cost_usd > 0), cost_usd=sumif(cost_usd, cost_usd > 0),
-                model_ms=sumif(duration_ms, duration_ms > 0), models=make_set_if(model, isnotempty(model), 8),
+                model_ms=sumif(duration_ms, duration_ms > 0), models=make_set_if(model, isnotempty(model) and model != '<synthetic>', 8),
                 first_request=min(ts), last_request=max(ts) by agent_id;
 let tool_invocations_rows = materialize(tool_invocations_current
     | where session_id == requested_session

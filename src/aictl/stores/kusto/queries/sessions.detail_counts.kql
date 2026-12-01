@@ -28,10 +28,12 @@ let file_write_events_rows = file_write_events_current
     | where all_nodes or node_id == requested_node;
 let counted_turns = union (session_prompts_rows | extend fact_table='session_prompts'), (requests_rows | extend fact_table='requests')
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, agent_id, _deleted=column_ifexists('_deleted', false)) by fact_table, ['project'], node_id, fact_key
+    | summarize arg_max(_v, agent_id, model, _deleted=column_ifexists('_deleted', false))
+        by fact_table, ['project'], node_id, fact_key
     | where not(coalesce(_deleted, false))
     | summarize prompts=countif(fact_table == 'session_prompts' and agent_id == requested_agent),
-                calls=countif(fact_table == 'requests' and (isempty(requested_agent) or agent_id == requested_agent));
+                // A <synthetic> row is Claude Code's placeholder reply: no model was called.
+                calls=countif(fact_table == 'requests' and model != '<synthetic>' and (isempty(requested_agent) or agent_id == requested_agent));
 let counted_failures = tool_invocations_rows
     | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
     | summarize tool_failures=countif(tolong(is_error) != 0);

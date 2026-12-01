@@ -80,7 +80,8 @@ let req = materialize(requests_secs
     | join kind=leftsemi fact_keys on node_id,session_id
     | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
     | where not(column_ifexists('_deleted',false))
-    | summarize calls=count(), i=sum(coalesce(input_tokens,long(0))), o=sum(coalesce(output_tokens,long(0))),
+    // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a call.
+    | summarize calls=countif(model != '<synthetic>'), i=sum(coalesce(input_tokens,long(0))), o=sum(coalesce(output_tokens,long(0))),
         cr=sum(coalesce(cache_read_tokens,long(0))), cw=sum(coalesce(cache_creation_tokens,long(0))),
         stored_cost=sum(cost_usd), errors=countif(is_error != 0), last_ts=max(ts)
         by node_id,session_id,agent_id,model,cost_known=isnotnull(cost_usd)

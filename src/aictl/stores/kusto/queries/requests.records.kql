@@ -11,7 +11,8 @@ let calls = materialize(
 );
 // The calls themselves, a page at a time, are requests.calls.
 union
-    (calls | summarize calls=count(), errors=countif(is_error != 0) by model | extend row_type='model'),
+    // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a call.
+    (calls | summarize calls=countif(model != '<synthetic>'), errors=countif(is_error != 0) by model | extend row_type='model'),
     (calls | where duration_ms > 0 and is_error == 0
         | summarize times=make_list(duration_ms, 1000000), timed=count() | extend row_type='latency')
 | order by row_type asc, model asc

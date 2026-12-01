@@ -13,7 +13,8 @@ requests_current
 // A call stored with no cost has none that can be known (its source lacks what a price needs): it is
 // a cell of its own, so its tokens are never priced at read time like a stored zero is.
 | extend cost_known=isnotnull(cost_usd)
-| summarize arg_max(ts, tool, project_path), calls=count(),
+// A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a call.
+| summarize arg_max(ts, tool, project_path), calls=countif(model != '<synthetic>'),
             input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
             cache_read_tokens=sum(cache_read_tokens), cache_creation_tokens=sum(cache_creation_tokens),
             errors=countif(is_error != 0), first_ts=min(ts), last_ts=max(ts), last_error=maxif(ts, is_error != 0),
