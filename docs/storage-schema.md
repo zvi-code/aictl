@@ -402,6 +402,7 @@ type on both sides, and that every link column of a table is listed here or belo
 | `tool_invocations` | `session_id`, `prompt_id` | `session_turns.session_id`, `session_turns.prompt_id` | N:1 |
 | `tool_invocations` | `request_key` | `requests.dedup_key` | N:1 |
 | `tool_invocations_text` | `dedup_key` | `tool_invocations.dedup_key` | 1:1 |
+| `tool_invocations_text` | `session_id` | `sessions.session_id` | N:1 |
 | `session_steps` | `session_id` | `sessions.session_id` | N:1 |
 | `session_steps` | `session_id`, `agent_id` | `agents.session_id`, `agents.agent_id` | N:1 |
 | `session_steps` | `session_id`, `parent_agent_id` | `agents.session_id`, `agents.agent_id` | N:1 |

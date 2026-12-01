@@ -92,7 +92,8 @@ def test_the_bundle_gives_each_answer_under_the_request_the_session_window_sends
 
 def _key(url: str) -> tuple:
     parsed = urlparse(url)
-    return (parsed.path, tuple(sorted(parse_qs(parsed.query, keep_blank_values=True).items())))
+    query = parse_qs(parsed.query, keep_blank_values=True)
+    return (parsed.path, tuple(sorted((k, tuple(v)) for k, v in query.items())))
 
 
 def test_a_scoped_window_reads_with_its_scope_and_its_project_filter():
@@ -142,7 +143,8 @@ def test_a_failed_or_slow_read_is_left_out_and_the_bundle_still_ends():
         lines = list(collect(answer, roots, workers=2, timeout=0.2, step=0.02))
     finally:
         release.set()
-    assert {line["missed"] for line in lines if "missed" in line} == {"/api/board/fail?n=1", "/api/board/slow?n=1"}
+    missed = {line["missed"] for line in lines if "missed" in line and not line.get("end")}
+    assert missed == {"/api/board/fail?n=1", "/api/board/slow?n=1"}
     assert [line["url"] for line in lines if "url" in line] == ["/api/board/ok?n=1"]
     end = lines[-1]
     assert end["end"] and end["missed"] == 2
