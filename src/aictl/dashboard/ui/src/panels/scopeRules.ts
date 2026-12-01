@@ -7,7 +7,6 @@ import type { NodeScope, PanelDef, Source } from './types'
 /** Panels with a recorded source but whose component reads only this node's own endpoints. */
 export const LOCAL_ONLY: Readonly<Record<string, string>> = {
   findings: 'reads the local settings audit, hooks and OTel status',
-  settings: 'reads the local settings audit and effective models',
 }
 
 /** Panels with only live-topic sources whose component reads a recorded view of each node. */

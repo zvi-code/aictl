@@ -51,7 +51,7 @@ describe('BRD-SCOPE-01 · A panel with nothing to say in the scope keeps its pla
     local.dispose()
 
     const fleet = screen('fleet')
-    for (const id of ['alerts', 'findings', 'settings']) {
+    for (const id of ['alerts', 'findings']) {
       const note = fleet.host.querySelector(`#p-${id} [data-scope-note]`)!
       expect(note.textContent).toContain('Shown on This node only')
       expect(fleet.host.querySelector(`#p-${id} [data-view]`)).toBeNull()
@@ -79,7 +79,8 @@ describe('BRD-SCOPE-02 · Every board panel has a decided scope (guard)', () => 
   it('hides exactly the panels that read only this node in fleet and node scope', () => {
     // A new panel that reads only this node's stream joins this list on purpose, not by accident.
     const hidden = (scope: NodeScope) => board.filter(panel => !shownInScope(panel, scope)).map(panel => panel.id).sort()
-    expect(hidden('fleet')).toEqual(['alerts', 'findings', 'settings'])
+    // Values in force reads what each node published of its tools' settings (settings.published) outside This node.
+    expect(hidden('fleet')).toEqual(['alerts', 'findings'])
     expect(hidden('node')).toEqual(hidden('fleet'))
     expect(hidden('local')).toEqual([])
   })
@@ -94,10 +95,11 @@ describe('BRD-SCOPE-02 · Every board panel has a decided scope (guard)', () => 
     }
   })
 
-  it('leaves no board section empty in fleet scope except Settings in effect', () => {
+  it('leaves no board section empty in fleet scope', () => {
+    // Settings in effect was empty outside This node until every node published its settings.
     const empty = sections.board.filter(section =>
       !section.bands.flat().some(panel => byId.has(panel.id) && shownInScope(byId.get(panel.id)!, 'fleet'))).map(section => section.id)
-    expect(empty).toEqual(['effect'])
+    expect(empty).toEqual([])
   })
 })
 

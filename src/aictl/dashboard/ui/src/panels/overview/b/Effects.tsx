@@ -1,3 +1,4 @@
+import FleetSettings from '../../../settings/FleetSettings'
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js'
 import type { BoardCoverage, DetailContextAudit, DetailEffectiveModels, DetailHooksStatus, DetailOtelStatus } from '../../../data/contract.gen'
 import { createResourceCache } from '../../../data/resource'
@@ -131,7 +132,16 @@ export function Findings(props: PanelProps) {
   </div>
 }
 
+/**
+ * Values in force. This node reads its own settings audit and effective models; another scope shows what each node
+ * last published of its tools' settings (settings_publication.py), every row naming its node.
+ */
 export function Settings(props: PanelProps) {
+  const { ctx } = untrack(() => props)
+  return <Show when={ctx.scope() === 'local'} fallback={<FleetSettings ctx={ctx} />}><LocalSettings {...props} /></Show>
+}
+
+function LocalSettings(props: PanelProps) {
   const { ctx, def } = untrack(() => props)
   const scan = useSources(ctx)
   const tools = createMemo(() => [...new Set([...(ctx.board('options')?.tools ?? []).map(tool => tool.id),
