@@ -35,8 +35,15 @@ export function countPoints(bins: readonly { x: number; count: number }[], step:
     { x: bins.at(-1)!.x + step, values: [null] }]
 }
 
-export default function DailySummary(props: { label: string; rows?: readonly KeyedRow[]; path: string; range?: Buckets }) {
+/** *counts*: a count per bucket of *range* read for the whole range (a board series), drawn as it is, where the
+ * listed *rows* may be only the first page of what the range holds. */
+export default function DailySummary(props: { label: string; rows?: readonly KeyedRow[]; path: string; range?: Buckets
+  counts?: readonly (number | null)[] }) {
   const histogram = createMemo(() => {
+    if (props.range?.bucket_starts.length && props.counts) {
+      const bins = props.range.bucket_starts.map((x, i) => ({ x, count: props.counts![i] ?? 0 }))
+      return { bins, total: bins.reduce((sum, bin) => sum + bin.count, 0) }
+    }
     if (props.range?.bucket_starts.length) return rangeBins(props.rows ?? [], props.path, props.range)
     const counts = new Map<number, number>()
     let latest = -Infinity

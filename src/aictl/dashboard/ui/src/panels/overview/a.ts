@@ -125,7 +125,7 @@ export const overviewA: readonly PanelDef[] = [
     chart: { x: bucketAxis, description: 'List price per time bucket. This is not a bill.', time: true, stack: true, select: true, namedControls: true },
   },
   {
-    id: 'messages', title: 'Messages', kind: 'chart', defaultSize: 'large', requiredCapabilities: [],
+    id: 'messages', title: 'Model requests and messages', kind: 'chart', defaultSize: 'large', requiredCapabilities: [],
     sources: [{ field: 'series', path: 'messages', wholeRange: true }, { field: 'series', path: 'split', wholeRange: true }, { field: 'kpis' }, { field: 'scope' },
       { field: 'tool_labels' }],
     columns: messageColumns,
@@ -151,7 +151,8 @@ export const overviewA: readonly PanelDef[] = [
   },
   {
     id: 'promptsL', title: 'Prompts', kind: 'list', defaultSize: 'medium', requiredCapabilities: [],
-    sources: [{ field: 'prompts' }, { field: 'capture_mode' }, { field: 'prompts_total' }], rowIdentity: ['id', 'session_id', 'agent_id'],
+    sources: [{ field: 'prompts' }, { field: 'capture_mode' }, { field: 'prompts_total' },
+      { field: 'series', path: 'messages', wholeRange: true }, { field: 'range', wholeRange: true }], rowIdentity: ['id', 'session_id', 'agent_id'],
     columns: [field('text', 'Prompt'), stamp('ts', 'Time'), field('project', 'Project'), tokens('tokens', 'Tokens'),
       field('prompt_file', 'Prompt file')],
     actions: [{ kind: 'detail', field: 'session_id', type: 'prompt' }], empty: 'No prompts match these filters.',

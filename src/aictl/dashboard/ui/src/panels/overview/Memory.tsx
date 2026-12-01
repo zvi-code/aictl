@@ -44,8 +44,11 @@ export default function Memory(props: PanelProps) {
     return [...samples].map(([label, points]) => ({ label, values: axis().map(ts => points.get(ts) ?? null) }))
   })
   return <>
+    {/* Three figures count three things: they differ by design, so each says what it counts. */}
     <p class={css.note}>{ctx.scope() === 'local' ? 'Estimated file tokens. Growth uses its own time range.' :
-      'Recorded file metadata. One line per reporting node; missing samples are gaps.'}</p>
+      'Recorded file metadata. One line per reporting node; missing samples are gaps.'}{' '}
+      The list holds the memory and instruction files of every tool; the growth line is the memory files each
+      node counted at each sample; the context window map's memory category is one tool's memory files.</p>
     <SeriesView panel={props} label="Agent memory growth" description="Estimated tokens in memory files over time." time namedControls
       columns={() => series().map(({ label }, i) => field(String(i), label, 'memory.growth_chart'))}
       source={() => growth().value?.length ? { ...growth(), value: Object.fromEntries(series().map(({ values }, i) => [i, values])) } : growth()}

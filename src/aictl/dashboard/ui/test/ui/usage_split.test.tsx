@@ -52,7 +52,7 @@ describe('The split of the usage panels', () => {
   it('lists Model, Vendor, Project, Tool in that order, Model chosen, on all four panels', () => {
     expect(usageSplits.map(([, label]) => label)).toEqual(['Model', 'Vendor', 'Project', 'Tool'])
     const panels = [[tokenOptions, 'tokens', ['Kind']], [cacheOptions, 'cacheRate', []], [costOptions, 'cost', []],
-      [messagesOptions, 'messages', ['Role']]] as const
+      [messagesOptions, 'messages', ['Messages by role']]] as const
     for (const [options, id, extra] of panels) {
       const view = open(options as never, id)
       expect(view.choices().map(button => button.textContent), id).toEqual(['Model', 'Vendor', 'Project', 'Tool', ...extra])

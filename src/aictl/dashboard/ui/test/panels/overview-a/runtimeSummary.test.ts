@@ -93,6 +93,20 @@ describe('Overview and Agents panel agree', () => {
   })
 })
 
+describe('Subagents are counted from the session rows', () => {
+  it('says the subagents of the listed sessions when their rows are not listed, as the Overview tile does', () => {
+    // A fleet list said "0 subagents (0 running)" while the Overview said 4 running: the list holds session rows only.
+    const rows: TreeAgent[] = [
+      { id: 'a', kind: 'main', subagent_count: 3, subagents_running: 1 },
+      { id: 'b', kind: 'main', subagent_count: 2, subagents_running: 0 },
+    ]
+    const counts = agentsCounts(rows)
+    expect([counts.subs, counts.running]).toEqual([5, 1])
+    expect(agentsHeader(counts, 0)).toContain('5 subagents (1 running)')
+    expect(runningDetail(undefined, { subagents_running: 1 })).toMatch(/^1 subagent running/)
+  })
+})
+
 describe('A node report over a recorded row', () => {
   // The fields a node or fleet board takes from a node's runtime report (agentRows.tsx).
   const fleetFields = ['node_id', 'tool', 'status', 'native_activity', 'running', 'cpu_percent', 'mem_mb', 'started_at', 'status_evidence']

@@ -9,7 +9,7 @@ const inventory = [
   ['BRD-02', 'agents', 'attention', 'Needs you now'], ['BRD-03', 'agents', 'agentsT', 'Agents and subagents'],
   ['BRD-04', 'agents', 'byModel', 'Usage by model'],
   ['BRD-05', 'agents', 'byRole', 'Main agents and subagents'], ['BRD-06', 'sessions', 'sessionsT', 'Find a session'],
-  ['BRD-08', 'usage', 'cacheRate', 'Cache hit rate'], ['BRD-09', 'usage', 'cost', 'Cost'], ['BRD-10', 'usage', 'messages', 'Messages'],
+  ['BRD-08', 'usage', 'cacheRate', 'Cache hit rate'], ['BRD-09', 'usage', 'cost', 'Cost'], ['BRD-10', 'usage', 'messages', 'Model requests and messages'],
   ['BRD-11', 'usage', 'projects', 'Projects'], ['BRD-12', 'prompts', 'promptsL', 'Prompts'],
   ['BRD-14', 'prompts', 'skills', 'Skills used'],
   ['BRD-15', 'prompts', 'workflows', 'Workflows and prompt files'], ['BRD-16', 'context', 'budget', 'Context window budget'],
@@ -400,7 +400,7 @@ test('BRD-06: debounce, page, retry and follow the Tool filter', async ({ page, 
 for (const [id, panelId, title, legend, summary] of [
   ['BRD-08', 'cacheRate', 'Cache hit rate', 'Cached share of input', 'Extra cache-write cost is not deducted'],
   ['BRD-09', 'cost', 'Cost', null, 'Unpriced tokens'],
-  ['BRD-10', 'messages', 'Messages', 'Assistant', 'Tokens per message'],
+  ['BRD-10', 'messages', 'Model requests and messages', 'Assistant', 'Tokens per model request'],
 ]) {
   test(`${id}: switch chart and table, read values and select a bucket`, async ({ page, snapshotReplay, capture }) => {
     await replayBrush(page, snapshotReplay);

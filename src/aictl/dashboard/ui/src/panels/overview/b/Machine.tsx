@@ -82,6 +82,7 @@ export function ResourceHistory(props: PanelProps) {
   return <div class={styles.stack}>
     <p class={styles.note}>{ctx.scope() === 'local' ? '' : `Each line is one tool, summed over ${ctx.scope() === 'fleet' ? 'every node' : 'the selected node'}. `}
       History follows the Tool filter and time range, not project, model or status.
+      {cpu ? '' : ' A line holds the processes aictl files under its tool; Processes counts the processes bound to each running session, which can include the app it runs in.'}
       {cpu && seriesIds().length && measured() ? ' CPU a node could not measure is left out, not drawn as 0.' : ''}</p>
     <Metrics ctx={ctx} columns={[{ ...def.columns[0], label: `${metricLabel()} across tools${ctx.scope() === 'fleet' ? ' and nodes' : ''}` }]}
       value={{ [def.columns[0].path]: total() }} />
@@ -188,7 +189,8 @@ function FleetProcesses(props: PanelProps) {
       { label: 'Running sessions', value: rows().length },
       ...(reporting() ? [{ label: 'Nodes reporting now', value: `${reporting()! - model().silent.length} of ${reporting()}` }] : []),
       ...(held('cpu_percent', cpuField) ? [{ label: 'CPU held by these sessions', value: held('cpu_percent', cpuField) }] : []),
-      ...(held('mem_mb', ramField) ? [{ label: 'Memory held by these sessions', value: held('mem_mb', ramField) }] : []),
+      // The processes bound to a session can include the app it runs in: more than the RAM panel's processes of each tool.
+      ...(held('mem_mb', ramField) ? [{ label: 'Memory of the processes bound to these sessions', value: held('mem_mb', ramField) }] : []),
     ]} /></Show>
     <Show when={cpu()?.length || memory()?.length}>
       <Comparisons>

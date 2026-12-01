@@ -147,8 +147,14 @@ export function agentsCounts(rows: readonly TreeAgent[]) {
   const subs = all.filter(row => row.parent_id && row.kind !== 'main')
   // A live session with no line in the selected time is listed, but is not a session of that time.
   const liveOnly = all.filter(row => !subs.includes(row) && typeof row.no_history === 'string' && !!row.no_history).length
+  // A session row counts its subagents (subagent_count, subagents_running) whether or not their rows are listed:
+  // a fleet list holds session rows only and its subagents load when a row opens. The Overview's running
+  // subagents come from the same stored rows (kpis.subagents_running).
+  const roots = all.filter(row => !subs.includes(row))
+  const counted = roots.some(row => typeof row.subagent_count === 'number')
   return { sessions: all.length - subs.length, recorded: all.length - subs.length - liveOnly, liveOnly,
-    subs: subs.length, running: subs.filter(row => isActive(row.status)).length }
+    subs: counted ? roots.reduce((sum, row) => sum + (row.subagent_count ?? 0), 0) : subs.length,
+    running: counted ? roots.reduce((sum, row) => sum + (row.subagents_running ?? 0), 0) : subs.filter(row => isActive(row.status)).length }
 }
 
 /** The Agents panel's header line before its notes: each count says what it counts and over which time.

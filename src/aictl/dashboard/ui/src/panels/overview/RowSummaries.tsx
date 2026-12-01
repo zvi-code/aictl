@@ -44,6 +44,10 @@ export const attentionOptions = ({ ctx, def }: PanelProps): VisualRowOptions => 
   },
 })
 
+/** The prompts per bucket of the board's prompts series, or undefined when the series is not a list of counts. */
+export const promptCounts = (value: unknown) =>
+  Array.isArray(value) && value.every(item => item === null || typeof item === 'number') ? value as (number | null)[] : undefined
+
 export const promptSummary = ({ ctx }: PanelProps): Summary => rows => <>
   <FieldStats label="Prompt summary" ctx={ctx} columns={[
     { path: 'retained', label: 'Listed prompts', datapoint: 'board.prompt.total' },
@@ -51,8 +55,9 @@ export const promptSummary = ({ ctx }: PanelProps): Summary => rows => <>
     // Each prompt's figure is the tokens of the turn it started (all its model calls), not the prompt's own size.
     tokens('tokens', "Tokens of the listed prompts' turns"),
   ]} value={{ retained: rows()?.length, total: measured(ctx.read({ field: 'prompts_total' }).value), tokens: sum(rows(), 'tokens') }} />
-  <DailySummary label="Listed prompts in the selected time" rows={rows()} path="ts"
-    range={ctx.board('range') ?? undefined} />
+  {/* Every prompt of the range, from the board's prompts series: the list holds only its first page. */}
+  <DailySummary label="Prompts in the selected time" rows={rows()} path="ts" range={ctx.board('range', true) ?? undefined}
+    counts={promptCounts(ctx.read({ field: 'series', path: 'messages.user', wholeRange: true }).value)} />
 </>
 
 export const workflowSummary: Summary = rows => {
