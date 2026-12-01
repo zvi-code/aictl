@@ -136,13 +136,14 @@ describe('FLOW-PAGES · a flow read newest first', () => {
     wholeReads.length = 0
     const { pages, dispose } = createRoot(dispose => {
       const [head] = createSignal<DetailAgentFlow | undefined>(window(5, 5))
-      let made!: ReturnType<typeof flowPages>
-      ReadAll({ value: true, get children() {
-        made = flowPages(createMemo(() => head()), () => 'k',
+      const made: { pages?: ReturnType<typeof flowPages> } = {}
+      // A Solid 2 provider returns its children as a lazy memo: reading it runs them under the provider's context.
+      ;(ReadAll({ value: true, get children() {
+        made.pages = flowPages(createMemo(() => head()), () => 'k',
           (offset, limit, whole) => `/flow?offset=${offset}&limit=${limit}${whole ? '&load=all' : ''}`)
         return null
-      } })
-      return { pages: made, dispose }
+      } }) as unknown as () => unknown)()
+      return { pages: made.pages!, dispose }
     })
     flush()
     await vi.waitFor(() => { flush(); expect(pages.more()).toBe(false) })

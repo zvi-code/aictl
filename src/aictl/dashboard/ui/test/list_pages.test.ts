@@ -27,12 +27,13 @@ async function pages(everything = false) {
   const { ReadAll } = await import('../src/offline/mode')
   return createRoot(dispose => {
     const [detail, setDetail] = createSignal({ rows: files.slice(0, 200), next: '199' as string | null })
-    let list!: ReturnType<typeof listPages<(typeof files)[number]>>
-    // The off-screen reader of a copy being saved sets ReadAll around the tab it renders.
-    const make = () => { list = listPages(props, 'files', createMemo(() => detail().rows), createMemo(() => detail().next)); return null }
-    if (everything) ReadAll({ value: true, get children() { return make() } })
+    const made: { list?: ReturnType<typeof listPages<(typeof files)[number]>> } = {}
+    // The off-screen reader of a copy being saved sets ReadAll around the tab it renders. A Solid 2 provider returns
+    // its children as a lazy memo: reading it runs them under the provider's context.
+    const make = () => { made.list = listPages(props, 'files', createMemo(() => detail().rows), createMemo(() => detail().next)); return null }
+    if (everything) (ReadAll({ value: true, get children() { return make() } }) as unknown as () => unknown)()
     else make()
-    return { list, setDetail, dispose }
+    return { list: made.list!, setDetail, dispose }
   })
 }
 

@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { identity } from '../../src/drawer/DrawerView'
 
@@ -130,7 +133,7 @@ describe('OFFLINE SAVE · a read that does not answer', () => {
 
 describe('OFFLINE SAVE · stop', () => {
   it('stops at once and offers to save what was read', async () => {
-    const template = readFileSync(new URL('../../offline.html', import.meta.url), 'utf8')
+    const template = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../offline.html'), 'utf8')
     const host = server(url => url.includes('/api/board/agent/offline'))
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => String(input) === '/offline.html'
       ? new Response(template, { status: 200 }) : host.fetch(input, init)) as typeof fetch
@@ -158,6 +161,7 @@ describe('OFFLINE SAVE · the file', () => {
     const at = new Date(2026, 11, 1, 9, 5).getTime()
     expect(copyName('["node-a","f2cf44a6-8ea0-4999-bb13-1dd7ccb7c44d"]', at, 'claude-code')).toBe('aictl-claude-code-f2cf44a6-20261201-0905.html')
     askToSave(target())
+    flush()
     expect(exportJob()).toMatchObject({ phase: 'confirm', picker: false })
     expect((exportJob() as { file: string }).file).toMatch(/^aictl-claude-code-sess-1-\d{8}-\d{4}\.html$/)
   })
