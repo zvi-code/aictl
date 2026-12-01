@@ -1,5 +1,5 @@
 import type { FlowEvent, FlowSummary } from '../data/contract.gen'
-import { fmtMs, fmtN } from '../design/format'
+import { dayLabel, fmtMs, fmtN, stampSec } from '../design/format'
 
 const tokens = (event: FlowEvent) => (event.tokens?.input ?? 0) + (event.tokens?.output ?? 0)
 /** `_turnUnknown`: the server could not number the turns from the session's start; `_turnIndex` only groups them. */
@@ -23,11 +23,25 @@ export function durationOf(event: FlowEvent) {
   return event.end_ts != null && event.end_ts > event.ts ? (event.end_ts - event.ts) * 1000 : undefined
 }
 const pad = (value: number) => String(value).padStart(2, '0')
-/** Local wall-clock time with seconds, for events that are seconds apart. */
+/** Local wall-clock time with seconds, for events that are seconds apart. Alone it does not say which day: a row
+ * shows it only under a header that names the day (oneDayOf); hovers and labels use fullTime. */
 export function clockTime(ts: number) {
   const date = new Date(ts * 1000)
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
 }
+/** The day and local time with seconds, "Dec 1 10:00:41": what a hover, a title or a screen reader says of a time. */
+export const fullTime = (ts: number) => stampSec(ts)
+/** The day all *times* fall on ("Dec 1"), or undefined when they fall on more than one day (or there are none). */
+export function oneDayOf(times: Iterable<number>): string | undefined {
+  let first: number | undefined, key: string | undefined
+  for (const ts of times) {
+    const date = new Date(ts * 1000).toDateString()
+    if (first === undefined) { first = ts; key = date } else if (date !== key) return undefined
+  }
+  return first === undefined ? undefined : dayLabel(first)
+}
+/** A row's time: the clock alone when every row is on one *day* (its header names the day), else with its day. */
+export const rowTime = (ts: number, day: string | undefined) => day ? clockTime(ts) : fullTime(ts)
 
 export function mergeSplitPrompts(events: readonly FlowEvent[]) {
   const merged: FlowEvent[] = []

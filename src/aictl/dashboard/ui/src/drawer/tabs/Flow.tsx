@@ -8,7 +8,7 @@ import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
 import { json } from '../../panels/data'
-import { flowBounds, flowModel, loadedLine, loadedSteps, skillPhase, type PlacedEvent } from '../flowModel'
+import { flowBounds, flowModel, loadedLine, loadedSteps, oneDayOf, skillPhase, type PlacedEvent } from '../flowModel'
 import { createHover, DroppedNotice, HoverCard, loadProgressText, OlderButtons, StepInspector, StepList, TurnScrubber } from '../FlowParts'
 import { ThinkingBlocks } from '../ThinkingBlocks'
 import { FLOW_PAGE, flowPages, readDownTo } from '../flowPages'
@@ -30,6 +30,9 @@ import { watchedDetail } from '../liveAgent'
 import { FlowContextPane } from '../FlowContextPane'
 import { flowStatus } from '../sessionSpan'
 import styles from '../flow.module.css'
+
+/** The Time column's width, in characters, when its rows show their day too: "Dec 1 10:00:41" and a margin. */
+const TIME_WITH_DAY = 15
 
 const categories = ['prompts', 'messages', 'models', 'tools', 'skills', 'agents', 'context', 'hooks', 'lifecycle']
 const SourceSteps = lazy(() => import('./Evidence'))
@@ -129,6 +132,10 @@ export default function Flow(props: TabProps) {
   const turns = createMemo(() => turnFacts(steps(), scopeAgent()))
   const growth = createMemo(() => contextGrowth(steps()))
   const collapsing = () => runs() === 'collapsed'
+  // The day every loaded step falls on: a time alone does not say which day, so the Time headers name it, and steps of
+  // more than one day show their day on each row (rowTime) in a wider Time column.
+  const day = createMemo(() => oneDayOf(steps().map(step => step.ts)))
+  const chartWidths = createMemo(() => day() ? widths() : { ...widths(), time: Math.max(widths().time ?? 0, TIME_WITH_DAY) })
   const chartRows = createMemo<readonly ChartRow[]>(() => collapsing() && mode() === 'chart' ? collapseRuns(rows(), expandedRuns()) : rows())
   const shownRows = (): readonly ChartRow[] => mode() === 'timeline' ? rows() : chartRows()
   const lanes = createMemo(() => lanesOf(steps(), scopeAgent()))
@@ -502,11 +509,11 @@ export default function Flow(props: TabProps) {
         <FlowContextPane shell={props.shell} agentId={props.entry.id} session={props.session()} events={model().events} ready={read()?.data != null}>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
           <Show when={mode() !== 'timeline' && rows().length} fallback={
-            <StepList rows={rows()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
+            <StepList rows={rows()} day={day()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
               initial={opening} toggleSpan={toggleSpan} memory={memory().byStep}
               onStart={older} onRange={range} empty={filtered() ? 'No events match these filters.' : 'No events reported for this flow.'} />
           }>
-            <FlowChart rows={chartRows()} columns={arranged().shown} widths={widths()} tracks={tracks()} scales={scales()} repeats={repeats()}
+            <FlowChart rows={chartRows()} columns={arranged().shown} widths={chartWidths()} day={day()} tracks={tracks()} scales={scales()} repeats={repeats()}
               scopeAgent={scopeAgent()} turns={turns()} growth={growth()} memory={memory().byStep} selected={selected()} select={select} hover={hover} reveal={reveal()} onStart={older} onRange={range}
               initial={opening} toggleSpan={toggleSpan} toggleRun={toggleRun} close={() => select(undefined)}
               moveColumn={placeColumn} hideColumn={id => showColumn(id, false)} resize={resize}

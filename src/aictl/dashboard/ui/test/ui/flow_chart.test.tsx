@@ -7,7 +7,7 @@ import type { FlowEvent } from '../../src/data/contract.gen'
 import { contextGrowth, repeatsOf, ROW_PX, scalesOf, tracksOf, turnFacts } from '../../src/drawer/chartModel'
 import { chartColumns, FlowChart } from '../../src/drawer/FlowChart'
 import { createHover } from '../../src/drawer/FlowParts'
-import { flowModel } from '../../src/drawer/flowModel'
+import { clockTime, flowModel, fullTime, oneDayOf } from '../../src/drawer/flowModel'
 import { LANE_PREFS_KEY, lanesOf, MODEL_WEIGHT } from '../../src/drawer/diagramModel'
 import { diagramChars, diagramWidth } from '../../src/drawer/FlowDiagram'
 import { rowsOf, stepsOf } from '../../src/drawer/flowSteps'
@@ -29,7 +29,7 @@ const events = [
   event('api_call', 130, { step: 4, request_n: 8770, model: 'claude-opus-5-5', duration_ms: 4000, tokens, finish_reason: 'end_turn' }),
 ]
 
-function render(options: { selected?: string; events?: FlowEvent[]; turns?: boolean; diagram?: boolean } = {}) {
+function render(options: { selected?: string; events?: FlowEvent[]; turns?: boolean; diagram?: boolean; day?: string } = {}) {
   const steps = stepsOf(flowModel(options.events ?? events).events)
   const rows = rowsOf(steps)
   const scales = scalesOf(steps)
@@ -41,7 +41,7 @@ function render(options: { selected?: string; events?: FlowEvent[]; turns?: bool
   const view = mount(() => <FlowChart rows={rows} columns={columns} widths={resolveWidths(columns, { widths: {} })} tracks={tracks} scales={scales}
     repeats={repeatsOf(steps)} scopeAgent="" turns={options.turns ? turnFacts(steps) : undefined} growth={contextGrowth(steps)} selected={selected()} select={id => { picked.push(id); select(id) }} hover={createHover()}
     onStart={() => {}} onRange={() => {}} initial={() => 0} toggleSpan={() => {}} toggleRun={() => {}} close={() => { closed++ }}
-    moveColumn={() => {}} hideColumn={() => {}} resize={() => {}} diagram={options.diagram ? { lanes: lanesOf(steps) } : undefined} />)
+    moveColumn={() => {}} hideColumn={() => {}} resize={() => {}} diagram={options.diagram ? { lanes: lanesOf(steps) } : undefined} day={options.day} />)
   return { ...view, picked, closed: () => closed, steps }
 }
 
@@ -386,6 +386,37 @@ describe('DRW-FL-23 · Lanes the reader resizes and hides', () => {
     const { host, dispose } = render({ diagram: true, events: [event('api_call', 1, { step: 1, model: 'm', duration_ms: 1000, finish_reason: 'stop' })] })
     expect(Array.from(host.querySelectorAll<HTMLElement>('[data-lane-head]')).map(head => head.dataset.laneHead)).toEqual(['model'])
     expect(host.querySelector<HTMLButtonElement>('[data-lane-hide=model]')!.disabled).toBe(true)
+    dispose()
+  })
+})
+
+describe('DRW-FL-24 · Every time in Flow says its day', () => {
+  // The Flow tab showed "10:00:41" on rows, the axis and every hover of a six-day session: no time said which day.
+  const DAY = 86_400
+  it('names the day once in the Time header when every step is on one day, and on each row when they span days', () => {
+    const day = oneDayOf(events.map(item => item.ts))!
+    expect(day).toMatch(/^[A-Z][a-z]{2} \d{1,2}$/)
+    for (const diagram of [false, true]) {
+      const one = render({ diagram, day })
+      expect(one.host.textContent).toContain(`Time · ${day}`)
+      const time = one.host.querySelector('[data-step-row] time')!
+      expect(time.textContent).toBe(clockTime(Number(events[0].ts)))
+      expect(time.getAttribute('title') ?? '').toContain(day)
+      one.dispose()
+    }
+    const spread = events.map((item, index) => index > 2 ? { ...item, ts: Number(item.ts) + 2 * DAY } : item)
+    expect(oneDayOf(spread.map(item => Number(item.ts)))).toBeUndefined()
+    const many = render({ diagram: true, events: spread, day: undefined })
+    const times = Array.from(many.host.querySelectorAll('[data-step-row] time')).map(time => time.textContent)
+    expect(times.at(-1)).toBe(fullTime(Number(spread.at(-1)!.ts)))
+    expect(many.host.querySelector('[data-diagram-head]')?.getAttribute('data-days')).toBe('many')
+    many.dispose()
+  })
+
+  it('names the day in the accessible name of a step, never the clock alone', () => {
+    const { host, dispose } = render({ day: oneDayOf(events.map(item => item.ts)) })
+    const label = host.querySelector('[data-step-row]')!.getAttribute('aria-label') ?? ''
+    expect(label).toContain(fullTime(Number(events[0].ts)))
     dispose()
   })
 })

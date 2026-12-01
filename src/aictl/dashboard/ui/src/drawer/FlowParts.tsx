@@ -5,7 +5,7 @@ import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, toolDetailLabel } from '../design
 import { CodeView } from '../ui/CodeView'
 import { Icon, type Glyph } from '../ui/Icon'
 import { moveFocus } from '../ui/keyboard'
-import { clockTime, durationOf, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
+import { clockTime, durationOf, fullTime, rowTime, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
 import type { LoadProgress } from './flowPages'
 import {
   approvalOf, callGroup, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolTarget, turnName, waitLabel,
@@ -90,7 +90,7 @@ export function TurnScrubber(props: {
           data-loaded={mark().offset + mark().events > props.loadedFrom ? 'true' : 'false'}
           data-visible={shown(mark()) ? 'true' : 'false'} data-errors={mark().errors ? 'true' : 'false'}
           {...props.hover.bind(() => <>
-            <div class={styles.hoverHead}><strong>{turnName(mark())}</strong><time>{clockTime(mark().ts)}</time></div>
+            <div class={styles.hoverHead}><strong>{turnName(mark())}</strong><time>{fullTime(mark().ts)}</time></div>
             <Show when={mark().prompt}><p class={styles.hoverTitle}>{promptPreview(mark().prompt)}</p></Show>
             <span class={styles.hoverHint}>{label(mark()).split(' · ').slice(1).join(' · ')}</span>
             <span class={styles.hoverHint}>Select to show this turn</span>
@@ -222,7 +222,7 @@ export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] 
   return <>
     <div class={styles.hoverHead} data-kind={stepColor(step())}>
       <span class={styles.kindLabel}><Icon glyph={stepGlyph(step())} small />Step {stepLabel(step())}{step().call?.request_n != null ? ` · request #${step().call!.request_n}` : ''} · {stepKindLabels[step().kind]}</span>
-      <time>{clockTime(step().start)}{step().end > step().start ? `–${clockTime(step().end)}` : ''}</time>
+      <time>{fullTime(step().start)}{step().end > step().start ? `–${new Date(step().end * 1000).toDateString() === new Date(step().start * 1000).toDateString() ? clockTime(step().end) : fullTime(step().end)}` : ''}</time>
     </div>
     <p class={styles.hoverTitle}>{stepTitle(step())}</p>
     <Show when={step().model || step().agent}><span class={styles.hoverHint}>{[step().model && `Model ${step().model}`, step().agent && `subagent ${step().agent}`].filter(Boolean).join(' · ')}</span></Show>
@@ -245,6 +245,8 @@ export function StepList(props: {
   initial: (rows: readonly FlowRow[]) => number | undefined; toggleSpan: (agent: string) => void
   /** The memory updates of each step, by step id (memoryMarks). */
   memory?: ReadonlyMap<string, readonly MemoryMark[]>
+  /** The day every step falls on: rows show the clock alone; undefined when they span days, and rows show their day. */
+  day?: string
 }) {
   return <Show when={props.rows.length} fallback={<div class={styles.list}><p class={styles.empty}>{props.empty}</p></div>}>
     <VirtualList label="Flow steps" class={styles.list} rows={props.rows} identity={row => row.id} estimate={props.compact ? 40 : 76} end
@@ -256,9 +258,9 @@ export function StepList(props: {
         const memory = () => props.memory?.get(step().id)
         return <button type="button" class={styles.step} data-kind={stepColor(step())} data-density={props.compact ? 'compact' : 'comfortable'}
           data-span={item().span?.place} data-step-row aria-pressed={props.selected === step().id ? 'true' : 'false'} onKeyDown={stepKeys}
-          aria-label={`Step ${step().n ?? ''} at ${clockTime(step().ts)}: ${stepKindLabels[step().kind]}${item().span ? `, subagent ${item().span!.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
+          aria-label={`Step ${step().n ?? ''} at ${fullTime(step().ts)}: ${stepKindLabels[step().kind]}${item().span ? `, subagent ${item().span!.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
           {...props.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.select(step().id)}>
-          <span class={styles.stepGutter}><strong>{stepLabel(step())}</strong><time>{clockTime(step().ts)}</time></span>
+          <span class={styles.stepGutter}><strong>{stepLabel(step())}</strong><time title={fullTime(step().ts)}>{rowTime(step().ts, props.day)}</time></span>
           <span class={styles.chip} title={stepKindLabels[step().kind]}><Icon glyph={stepGlyph(step())} small label={stepKindLabels[step().kind]} /></span>
           <span class={styles.stepMain}>
             <span class={styles.stepTitle}>
@@ -364,7 +366,7 @@ export function StepInspector(props: {
       ['Turn', step().lead._turnIndex ? String(step().lead._turnIndex) : undefined],
       ['Outcome', step().kind === 'agent_end' ? (step().lead.outcome || (step().lead.completed ? 'completed' : 'not reported')) : undefined,
         'How the subagent ended, from its transcript. The store keeps no failure reason.'],
-      ['Started by', step().kind === 'agent' && step().lead.spawned_by_ts != null ? `tool call at ${clockTime(step().lead.spawned_by_ts!)}` : undefined],
+      ['Started by', step().kind === 'agent' && step().lead.spawned_by_ts != null ? `tool call at ${fullTime(step().lead.spawned_by_ts!)}` : undefined],
     ]} />
     {props.memory?.(step())}
     <Show when={step().call}>{request => <>

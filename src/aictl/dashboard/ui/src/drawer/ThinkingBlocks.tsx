@@ -2,7 +2,7 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailThinking, FlowEvent } from '../data/contract.gen'
 import type { PanelContext } from '../panels/types'
 import { CodeView } from '../ui/CodeView'
-import { clockTime } from './flowModel'
+import { fullTime } from './flowModel'
 import { path, Resource } from './shared'
 import { blockNote, blockTitle, missingNote, reportsThinking, thinkingQuery } from './thinkingModel'
 import styles from './flow.module.css'
@@ -22,7 +22,7 @@ export function ThinkingBlocks(props: { ctx: PanelContext; session: string; call
     fallback={<p class={styles.notice} role="status">{missingNote(props.call)}</p>}>
     <For each={data().blocks}>{(block, index) =>
       <details class={styles.toolDetail} open={data().blocks.length <= 3}>
-        <summary><strong>{blockTitle(block, index(), data().blocks.length)}</strong> <time>{clockTime(block.ts)}</time></summary>
+        <summary><strong>{blockTitle(block, index(), data().blocks.length)}</strong> <time>{fullTime(block.ts)}</time></summary>
         <Show when={block.text} fallback={<p class={styles.notice}>{blockNote(block)}</p>}>
           <CodeView label={`Thinking block ${index() + 1}`} text={block.text} wrap copy />
         </Show>

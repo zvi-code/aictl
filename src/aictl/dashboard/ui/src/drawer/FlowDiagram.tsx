@@ -91,7 +91,9 @@ function LaneHead(props: { lane: LaneId; weight: number; lanes: Lanes; controls?
 }
 
 /** The head of the diagram: each lane by name, with what a box in it is, and how long the step took at the end of a row. */
-export function DiagramHead(props: { lanes: Lanes; scales: Scales; controls?: LaneControls }) {
+/** *day*: the day every loaded step falls on, named in the Time header; undefined when the steps span days, and each row
+ * then shows its day in a wider Time column. */
+export function DiagramHead(props: { lanes: Lanes; scales: Scales; controls?: LaneControls; day?: string }) {
   const menu = () => {
     const controls = props.controls
     if (!controls) return []
@@ -101,9 +103,10 @@ export function DiagramHead(props: { lanes: Lanes; scales: Scales; controls?: La
       ...controls.resized ? [{ id: '#widths', label: 'Reset lane widths', onSelect: () => controls.reset() }] : [],
     ]
   }
-  return <div class={styles.dHead} data-diagram-head style={{ 'min-inline-size': diagramWidth(props.lanes) }}>
-    <span class={styles.dHeadCell} title="When the step was recorded. Time goes down the page.">
-      <strong>Time</strong>
+  return <div class={styles.dHead} data-diagram-head data-days={props.day ? undefined : 'many'} style={{ 'min-inline-size': diagramWidth(props.lanes) }}>
+    <span class={styles.dHeadCell} title={props.day ? `When the step was recorded, on ${props.day}. Time goes down the page.`
+      : 'When the step was recorded: the loaded steps span more than one day, so each row names its day. Time goes down the page.'}>
+      <strong>{props.day ? `Time · ${props.day}` : 'Time'}</strong>
       <Show when={menu().length}>
         <span class={styles.laneMenu} data-lane-menu>
           <Menu label={props.controls!.hidden.length ? `${props.controls!.hidden.length} hidden` : 'Lanes'} items={menu()} />

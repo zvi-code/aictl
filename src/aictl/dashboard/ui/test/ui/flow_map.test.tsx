@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
 import { FlowMap } from '../../src/drawer/FlowMap'
-import { flowModel } from '../../src/drawer/flowModel'
+import { flowModel, fullTime } from '../../src/drawer/flowModel'
 import { stepsOf } from '../../src/drawer/flowSteps'
 import { installDom, mount } from './dom'
 
@@ -107,6 +107,21 @@ describe('DRW-FL-19 · The session map', () => {
     const { host, dispose } = render(events.filter(item => item.type !== 'skill_event' && item.to !== 'skill'))
     expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).not.toContain('Skills')
     expect(host.querySelector('[data-skills-used]')).toBeNull()
+    dispose()
+  })
+})
+
+describe('DRW-FL-24 · The session map names the day of its times', () => {
+  it('writes the day on the first and last ticks of the axis and on every hover of a turn, a skill and a failure', () => {
+    const { host, dispose } = render()
+    const ticks = Array.from(host.querySelectorAll<HTMLElement>('time[style], time[data-end]'))
+    expect(ticks.length).toBeGreaterThan(1)
+    const day = fullTime(1000).split(' ').slice(0, 2).join(' ')
+    expect(ticks[0].textContent).toContain(day)
+    expect(ticks.at(-1)!.textContent!.split(' ').length).toBe(3)
+    for (const tick of ticks) expect(tick.getAttribute('title') ?? '').toMatch(/^[A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2}$/)
+    expect(host.querySelector('[data-map-turn]')?.getAttribute('title')).toContain(fullTime(1000))
+    expect(host.querySelector('[data-map-fail]')?.getAttribute('title') ?? '').toMatch(/at [A-Z][a-z]{2} \d{1,2} /)
     dispose()
   })
 })

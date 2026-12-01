@@ -59,12 +59,21 @@ export function FlowMap(props: {
     const first = axis().pieces[0], last = axis().pieces.at(-1)
     return !first || !last || new Date(first.from * 1000).toDateString() === new Date(last.to * 1000).toDateString()
   }
-  const time = (ts: number) => oneDay() ? clockTime(ts) : stampSec(ts)
+  // A hover, a title or a label names the day of its time: a clock time alone does not say which day.
+  const time = (ts: number) => stampSec(ts)
   // A tick keeps the room of its own label from the next: "Nov 1 15:41:22" at the end never runs into the tick before it.
   const ticks = createMemo(() => {
-    const { room, end } = tickRoom(time(axis().pieces[0]?.from ?? 0).length, width())
+    const { room, end } = tickRoom(stampSec(axis().pieces[0]?.from ?? 0).length, width())
     return ticksOf(axis(), room, end)
   })
+  // On the axis the first and last ticks and each tick on a new day name the day; the others, on the same day as
+  // the tick before, show the clock.
+  const tickLabel = (index: number) => {
+    const all = ticks(), ts = all[index].ts
+    const before = all[index - 1]
+    return index === 0 || all[index].end || !oneDay() && new Date(before.ts * 1000).toDateString() !== new Date(ts * 1000).toDateString()
+      ? stampSec(ts) : clockTime(ts)
+  }
 
   let plot!: HTMLDivElement
   let observer: ResizeObserver | undefined
@@ -209,7 +218,7 @@ export function FlowMap(props: {
           <span class={styles.mapAxisBreak} data-axis-break style={{ 'inset-inline-start': pct(pause.x), 'inline-size': `max(4px, ${pct(pause.w)})` }}
             title={`Paused ${waitLabel(pause.seconds)}: no step was recorded`} />
         }</For>
-        <For each={ticks()}>{tick => <time data-end={tick.end ? 'true' : undefined} style={{ 'inset-inline-start': tick.end ? undefined : pct(tick.x) }}>{time(tick.ts)}</time>}</For>
+        <For each={ticks()}>{(tick, index) => <time data-end={tick.end ? 'true' : undefined} title={stampSec(tick.ts)} style={{ 'inset-inline-start': tick.end ? undefined : pct(tick.x) }}>{tickLabel(index())}</time>}</For>
       </div>
     </div>
     <p class={styles.mapReadout} data-map-readout data-hot={under() ? 'true' : undefined}>{readout()}</p>

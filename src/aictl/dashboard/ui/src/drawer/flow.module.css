@@ -495,6 +495,8 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 
 /* The Flow diagram: a lane per actor, time going down, an arrow from the one that acted to what it called. */
 .dHead, .dRow { display: grid; grid-template-columns: 8ch minmax(0, 1fr) 15ch; box-sizing: border-box; }
+/* Steps of more than one day: each row names its day, "Dec 1 10:00:41". */
+.dHead[data-days="many"], .dRow[data-days="many"] { grid-template-columns: 15ch minmax(0, 1fr) 15ch; }
 .dHead {
   position: sticky; inset-block-start: 0; z-index: 3; align-items: stretch; min-block-size: 44px;
   border-block-end: var(--border-size) solid var(--color-border); background: var(--color-raised);
