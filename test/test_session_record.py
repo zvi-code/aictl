@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from kusto_replay import NOW
 
-from aictl.dashboard import board_projection, session_record
+from aictl.dashboard import board_projection, session_details, session_record
 from aictl.dashboard.board_routes import handle_get
 from aictl.dashboard.session_details import agent_detail
 from aictl.dashboard.session_record import PullRequestFinder, is_recorded_artifact, is_text_file, search_sessions
@@ -277,6 +277,18 @@ class TestAgentDetailArtifacts:
         db.insert("session_commits", session_id=SID, sha="c" * 40, subject="x", ts=NOW - 500)
         detail = agent_detail(db, SID, None, NOW)[1]
         assert detail["commits"][0]["prs"] == [] and detail["prs_note"] == "gh not installed"
+
+    def test_every_commit_is_listed_and_counted_past_the_pull_request_lookups(self, db, tmp_path, monkeypatch):
+        """The Commits tab said 200 of a session that made 289 commits: the list was cut where only the lookup of
+        pull requests needs a bound."""
+        _seed_detail(db, tmp_path)
+        monkeypatch.setattr(session_record, "MAX_DETAIL_ROWS", 2)
+        for i in range(3):
+            db.insert("session_commits", session_id=SID, sha=f"{i}" * 40, subject=f"c{i}", ts=NOW - 500 - i)
+        detail = agent_detail(db, SID, None, NOW)[1]
+        assert [c["subject"] for c in detail["commits"]] == ["c0", "c1", "c2"]
+        assert session_details.detail_counts(detail)["commits"] == 3
+        assert "newest 2 of the 3 commits" in detail["prs_note"]
 
 
 def _fake_gh(prs_by_sha: dict, remote: str = "origin\thttps://github.com/o/r.git (fetch)\n", calls: list | None = None):

@@ -432,12 +432,16 @@ def session_commits(db: Any, session: dict, sid: str, *, history: HistoryScope |
                     log.warning("Could not save Git attribution for %s", stored_sid, exc_info=True)
             _attributed[stored_sid] = time.monotonic()
     commits.sort(key=lambda c: -float(c.get("ts") or 0.0))
-    commits = commits[:MAX_DETAIL_ROWS]
-    shas = [str(c.get("sha") or "") for c in commits if c.get("sha")]
+    # Every commit is listed: the Commits tab counted a list cut at 200 ("Commits 200" of 289). Only the lookup of
+    # pull requests, a call to the forge per commit, stops at the newest MAX_DETAIL_ROWS.
+    shas = [str(c.get("sha") or "") for c in commits[:MAX_DETAIL_ROWS] if c.get("sha")]
     if queryable_only:
         prs, note = {}, "Pull request links are not stored in queryable history"
     else:
         prs, note = PR_FINDER.lookup(project, shas)
+        if len(commits) > MAX_DETAIL_ROWS:
+            note = " ".join(part for part in (note, f"Pull requests are looked up for the newest {MAX_DETAIL_ROWS:,} "
+                                                     f"of the {len(commits):,} commits.") if part)
     out = []
     for c in commits:
         sha = str(c.get("sha") or "")
