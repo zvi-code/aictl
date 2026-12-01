@@ -2091,6 +2091,59 @@ class TestDetailParts:
         assert counts["counts"]["turns"] == len(whole["turns"]) == whole["totals"]["turns"]
         assert counts["counts"]["errors"] == whole["totals"]["tool_failures"] + whole["totals"]["request_errors"]
 
+    def test_the_counts_part_reads_no_list_only_to_count_it(self, db, monkeypatch):
+        """The turns and failures are counted by sessions.detail_counts: on a session of 36,000 calls the counts
+        part read three 200-row lists (turns, failed calls, failed requests) only to count them."""
+        given: list[tuple[str, dict]] = []
+        read_ahead = session_details.read_ahead
+
+        def ahead(history, parts):
+            given.extend(parts)
+            return read_ahead(history, parts)
+
+        monkeypatch.setattr(session_details, "read_ahead", ahead)
+        assert agent_detail(db, "done", None, NOW, part="counts")[0] == 200
+        views = [view for view, _params in given]
+        assert "prompts.turns" not in views and "requests.errors" not in views
+        assert not [p for view, p in given if view == "tools.detail" and p.get("query_mode") == "errors"]
+        assert "sessions.detail_counts" in views
+
+    def test_the_parts_of_one_open_read_the_first_activity_once(self, db, monkeypatch):
+        """Each part that shows the board needs the session's first activity: one open read it six times."""
+        reads: list[dict] = []
+        reader = session_details.HistoryScope.local(db).reader
+        original = type(reader).read
+
+        def counting(self, view, params):
+            if view == "sessions.first_activity":
+                reads.append(dict(params))
+            return original(self, view, params)
+
+        monkeypatch.setattr(type(reader), "read", counting)
+        monkeypatch.setattr(session_details, "_first_reads", {})
+        for part in ("header", "overview", "errors", "processes"):
+            assert agent_detail(db, "done", None, NOW, part=part)[0] == 200
+        assert len(reads) == 1, reads
+
+    def test_a_first_activity_is_read_again_past_one_open(self, db, monkeypatch):
+        reads: list[str] = []
+        reader = session_details.HistoryScope.local(db).reader
+        original = type(reader).read
+
+        def counting(self, view, params):
+            if view == "sessions.first_activity":
+                reads.append(view)
+            return original(self, view, params)
+
+        clock = [1000.0]
+        monkeypatch.setattr(type(reader), "read", counting)
+        monkeypatch.setattr(session_details, "_first_reads", {})
+        monkeypatch.setattr(session_details.time, "monotonic", lambda: clock[0])
+        agent_detail(db, "done", None, NOW, part="header")
+        clock[0] += session_details.VISIT_S + 1
+        agent_detail(db, "done", None, NOW, part="header")
+        assert len(reads) == 2
+
     def test_the_turns_part_reads_the_page_before_a_turn(self, db):
         whole = agent_detail(db, "done", None, NOW, part="turns")[1]["turns"]
         assert len(whole) >= 2

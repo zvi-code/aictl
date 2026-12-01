@@ -6,9 +6,11 @@ import bisect
 import hashlib
 import json
 import re
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Iterable
+from concurrent.futures import Future
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -93,9 +95,47 @@ def live_pids_of(store: Any, snapshot: Any, agent_id: str, now: float | None = N
     return sorted((board.live_by_sid.get(only_session) or {}).get("pids", ()))
 
 
+# One open of the drawer asks for its header, its counts and the tab it shows in requests of their own, side by side,
+# and each part that shows the session's board needs the session's first activity: measured on a long session in All
+# nodes scope, sessions.first_activity was read six times per open. The parts of one open share one read: a read
+# started for a session on the same reader serves the requests that ask within VISIT_S seconds of its start (those
+# that ask while it runs wait for it). A failed read is not kept. Past VISIT_S the next open reads it again, so a
+# first activity that moved earlier (rows of an older hour that arrived late) shows on the next open.
+VISIT_S = 15.0
+_first_reads: dict[tuple, tuple[float, Any, Future]] = {}
+_first_lock = threading.Lock()
+
+
+def _first_activity(history: HistoryScope, sid: str) -> float | None:
+    """The session's first activity (sessions.first_activity), read once for the parts of one drawer open."""
+    key = (id(history.reader), history.node, history.qualified, sid)
+    with _first_lock:
+        at = time.monotonic()
+        for old in [k for k, (started, _r, _f) in _first_reads.items() if at - started > VISIT_S]:
+            del _first_reads[old]
+        hit = _first_reads.get(key)
+        # The entry holds its reader: its id names no other reader while the entry lives.
+        owner = hit is None or hit[1] is not history.reader
+        if owner:
+            future: Future = Future()
+            _first_reads[key] = (at, history.reader, future)
+        else:
+            future = hit[2]
+    if owner:
+        try:
+            future.set_result(history.read("sessions.first_activity", sid=sid, limit=1)[0]["first_ts"])
+        except BaseException as exc:
+            with _first_lock:
+                if _first_reads.get(key, (0, None, None))[2] is future:
+                    del _first_reads[key]
+            future.set_exception(exc)
+            raise
+    return future.result()
+
+
 def _session_filters(history: HistoryScope, sid: str, now: float) -> Any:
-    """The window of one session's board: its whole life, from its first activity."""
-    first = history.read("sessions.first_activity", sid=sid, limit=1)[0]["first_ts"]
+    """The window of one session's board: its whole life, from its first activity (read once per open)."""
+    first = _first_activity(history, sid)
     filters = _detail_filters(now)
     if first and first < filters.until:
         filters = replace(filters, since=first)
@@ -158,8 +198,10 @@ DETAIL_FIELDS = frozenset({
 })
 DETAIL_PARTS: dict[str, frozenset[str]] = {
     "header": frozenset({"agent", "loop"}),
-    # The numbers on the tabs, as detail_counts gives them: the drawer reads them beside the tab it opens.
-    "counts": frozenset({"checkpoints", "record", "turns", "errors", "files", "memory_changes", "totals"}),
+    # The numbers on the tabs, as detail_counts gives them: the drawer reads them beside the tab it opens. The turns
+    # and failures are counted by the whole-session totals (sessions.detail_counts), never by reading their lists:
+    # three 200-row lists were read only to be counted. The changed files are listed, to count a memory file once.
+    "counts": frozenset({"checkpoints", "record", "files", "memory_changes", "totals"}),
     # And the whole-session totals: the turns and failures it lists stop at 200 rows, and its Outputs card counts files.
     # Its Outputs card counts the artifacts and commits as their tabs do, without the record's lists.
     "overview": frozenset({"agent", "artifacts_count", "by_model", "context", "errors", "git", "loop", "otel", "process",

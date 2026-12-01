@@ -248,7 +248,8 @@ def _no_reused_answers():
     """Reused answers (dashboard/reused_answers.py) live in the process: one test's answer, read from its own rows,
     must not stand in for the next test's question."""
     yield
-    for name, attr in (("aictl.dashboard.insights", "ANSWERS"), ("aictl.dashboard.scoped_history", "_FINDER")):
+    for name, attr in (("aictl.dashboard.insights", "ANSWERS"), ("aictl.dashboard.scoped_history", "_FINDER"),
+                       ("aictl.dashboard.session_details", "_first_reads")):
         module = sys.modules.get(name)
         if module is not None:
             getattr(module, attr).clear()

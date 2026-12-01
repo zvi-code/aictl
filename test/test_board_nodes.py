@@ -514,8 +514,9 @@ def test_a_fleet_part_reads_what_it_needs_before_its_detail_side_by_side(history
         reads = {row["view"]: row["queries"] - before.get(row["view"], 0) for row in reader.view_timings()}
         # (The fixture's session also reads what only some sessions read: the store's facts, its ended turns. The
         # reader keeps a node's report a few seconds: the second open reads none.)
-        assert {view: reads.get(view) for view in ("agents.resolve", "sessions.first_activity", "session.bundle")} == \
-            dict.fromkeys(("agents.resolve", "sessions.first_activity", "session.bundle"), 1)
+        # The parts of one open share the session's first activity: the subagent's open, of the same session, reads none.
+        assert {view: reads.get(view, 0) for view in ("agents.resolve", "sessions.first_activity", "session.bundle")} == \
+            {"agents.resolve": 1, "sessions.first_activity": int(agent == history.sid), "session.bundle": 1}
         assert reads.get("nodes.reports", 0) == (agent == history.sid)
         assert gathered[0] == 3 and windows == [identity("host-b", history.sid)]
     # A bare subagent id names no session: its session's window is read after the resolution, as before.
