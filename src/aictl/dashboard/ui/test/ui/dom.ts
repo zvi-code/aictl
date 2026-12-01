@@ -2,6 +2,7 @@
 import { flush } from 'solid-js'
 import { render } from '@solidjs/web'
 import type { JSX } from '@solidjs/web'
+import { resetSeriesColours } from '../../src/ui/seriesColours'
 
 class NoResize { observe() {} unobserve() {} disconnect() {} }
 
@@ -18,6 +19,8 @@ export class MemoryStorage {
 export function installDom() {
   // Node's own localStorage global (empty without --localstorage-file) hides jsdom's.
   Object.defineProperty(globalThis, 'localStorage', { value: new MemoryStorage(), configurable: true, writable: true })
+  // The series colours read the store once: a new, empty store starts with no colour given.
+  resetSeriesColours()
   Object.assign(globalThis, { ResizeObserver: globalThis.ResizeObserver ?? NoResize })
   if (!globalThis.PointerEvent) {
     globalThis.PointerEvent = class extends MouseEvent {

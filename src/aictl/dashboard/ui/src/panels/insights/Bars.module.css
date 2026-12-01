@@ -39,15 +39,18 @@
   .rows { grid-template-columns: minmax(0, 1fr) auto; }
   .lane { grid-column: 1 / -1; grid-row: 2; }
 }
-/* Repositories (repoSplit.ts): six colours in rank order, apart from each other in both themes, grey for every other
-   repository. A thin line of the surface parts two neighbouring repositories. */
+/* Repositories (repoSplit.ts): the 8 series hues, one per ranked repository (the colour follows the repository, not its
+   rank), apart from each other in both themes; the neutral "other" colour for every other repository. A thin line of
+   the surface parts two neighbouring repositories. */
 .repoPart + .repoPart { box-shadow: inset var(--border-size) 0 0 var(--color-surface); }
-.r0 { background: color-mix(in srgb, var(--color-chart-1) 70%, var(--color-surface)); }
-.r1 { background: color-mix(in srgb, var(--color-chart-2) 70%, var(--color-surface)); }
-.r2 { background: color-mix(in srgb, var(--color-chart-3) 70%, var(--color-surface)); }
-.r3 { background: color-mix(in srgb, var(--color-chart-4) 70%, var(--color-surface)); }
-.r4 { background: color-mix(in srgb, var(--color-chart-5) 70%, var(--color-surface)); }
-.r5 { background: color-mix(in srgb, var(--color-chart-8) 70%, var(--color-surface)); }
-.rOther { background: var(--color-border); }
+.r0 { background: color-mix(in srgb, var(--color-series-1) 70%, var(--color-surface)); }
+.r1 { background: color-mix(in srgb, var(--color-series-2) 70%, var(--color-surface)); }
+.r2 { background: color-mix(in srgb, var(--color-series-3) 70%, var(--color-surface)); }
+.r3 { background: color-mix(in srgb, var(--color-series-4) 70%, var(--color-surface)); }
+.r4 { background: color-mix(in srgb, var(--color-series-5) 70%, var(--color-surface)); }
+.r5 { background: color-mix(in srgb, var(--color-series-6) 70%, var(--color-surface)); }
+.r6 { background: color-mix(in srgb, var(--color-series-7) 70%, var(--color-surface)); }
+.r7 { background: color-mix(in srgb, var(--color-series-8) 70%, var(--color-surface)); }
+.rOther { background: var(--color-series-other); }
 /* A part drawn lighter than its colour: the surface laid over it, so its text stays at full contrast. */
 .light { background-image: linear-gradient(color-mix(in srgb, var(--color-surface) 55%, transparent), color-mix(in srgb, var(--color-surface) 55%, transparent)); }

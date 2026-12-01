@@ -4,9 +4,12 @@
 // scale from 0 to its largest value. The hover of every bar is built here, from the figures behind it.
 import { fmtNum, fmtShare, fmtUsd } from '../../design/format'
 import { gridLength, type GridCell, type GridColumn, type GridPart, type GridRow } from './charts/BarGrid'
-import { OTHER, repoColour, repoColourVar, type RepoRef, type RepoSegment } from './repoSplit'
 import {
-  agentTime, repoName, repoOutputChart, repoPerCommitChart, repoSpendChart, repoStartChart, rowRepoNote, SHOWN, type Repo, type RepoBody,
+  OTHER, otherLabel, repoColour, repoColourVar, repoHover, repoName as repoLabel, repoRank, type RepoLegendItem, type RepoRef, type RepoSegment,
+} from './repoSplit'
+import {
+  agentTime, binDay, binSpan, binUnit, binWidth, repoName, repoOutputChart, repoPerCommitChart, repoSpendChart, repoStartChart, rowRepoNote,
+  SHOWN, WEEK, type ColumnChart, type ColumnPart, type Repo, type RepoBin, type RepoBody,
 } from './workModel'
 
 type Num = number | null
@@ -123,4 +126,70 @@ export function repoGridFoot(body: RepoBody): GridRow {
       'per-commit': text(usd(s.cost_per_commit)),
     },
   }
+}
+
+type Cell = { cost: number; commits: number }
+const addCell = (a: Cell | undefined, b: Cell): Cell => ({ cost: (a?.cost ?? 0) + b.cost, commits: (a?.commits ?? 0) + b.commits })
+
+/**
+ * Spend per week of the whole period, each column stacked by repository: each ranked repository (repo_order) in its
+ * colour, in rank order from the axis up, then every other repository summed as one "Other repositories (N)" part in
+ * the neutral colour: the rest of the first 15 (their own bins) and every repository past them (other_bins). Each
+ * column is the spend of every repository in its week. The legend carries each part's spend and commits in the period.
+ * Without repo_order the columns are plain and there is no legend.
+ */
+export function repoPeriodChart(body: RepoBody): { chart: ColumnChart; legend: RepoLegendItem[] } {
+  const order = body.repo_order
+  const width = binWidth(body.range, WEEK, 8)
+  const ranked = order?.length ? body.repos.filter(repo => repoColour(order, repo.repo) !== OTHER)
+    .sort((a, b) => (repoRank(order, a.repo) ?? 0) - (repoRank(order, b.repo) ?? 0)) : []
+  const own = new Set(ranked.map(repo => repo.repo))
+  const folded = body.repos.length - ranked.length
+  const otherName = otherLabel(folded)
+  // Per week, per part (a ranked root; '' every other repository): spend and commits.
+  const weeks = new Map<number, Map<string, Cell>>()
+  const add = (key: string, bin: RepoBin) => {
+    const parts = weeks.get(bin.start) ?? new Map<string, Cell>()
+    parts.set(key, addCell(parts.get(key), { cost: bin.cost_usd, commits: bin.commits }))
+    weeks.set(bin.start, parts)
+  }
+  for (const repo of body.repos) for (const bin of repo.bins) add(own.has(repo.repo) ? repo.repo : '', bin)
+  for (const bin of body.other_bins ?? []) add('', bin)
+  const keys = [...ranked.map(repo => repo.repo), '']
+  const nameOf = (key: string) => key ? repoLabel(order, key) : otherName
+  const columns = [...weeks].sort(([a], [b]) => a - b).map(([start, parts]) => {
+    const all = [...parts.values()].reduce<Cell>((sum, cell) => addCell(sum, cell), { cost: 0, commits: 0 })
+    const span = binSpan(start, width)
+    const split = keys.flatMap((key): ColumnPart[] => {
+      const cell = parts.get(key)
+      if (!cell || cell.cost <= 0) return []
+      return [{ key: `repo:${key}`, value: cell.cost, repo: key ? repoColour(order, key) : OTHER,
+        hover: repoHover({ bar: span, repo: key, name: nameOf(key), value: `${fmtUsd(cell.cost)} at list price`,
+          share: all.cost ? cell.cost / all.cost : null, measure: 'spend' }) + ` ${plural(cell.commits, 'commit')}.` }]
+    })
+    return {
+      key: String(start), label: binDay(start), value: all.cost, text: fmtUsd(all.cost), under: plural(all.commits, 'commit'),
+      hover: `${span}, every repository: ${fmtUsd(all.cost)} at list price, ${plural(all.commits, 'commit')}.`,
+      parts: ranked.length ? split : undefined,
+    }
+  })
+  const top = Math.max(0, ...columns.map(column => column.value))
+  const chart: ColumnChart = { id: 'repo-weeks', title: `Spend per ${binUnit(width)}, every repository (US dollars; commits under each column)`,
+    axis: `Linear scale from 0 to ${fmtUsd(top)}.`, top, columns }
+  if (!ranked.length) return { chart, legend: [] }
+  const period = (key: string) => [...weeks.values()].reduce<Cell>((sum, parts) => addCell(sum, parts.get(key) ?? { cost: 0, commits: 0 }),
+    { cost: 0, commits: 0 })
+  const figures = (cell: Cell) => `\n${fmtUsd(cell.cost)} at list price · ${plural(cell.commits, 'commit')} in the period`
+  const legend: RepoLegendItem[] = ranked.map(repo => {
+    const cell = period(repo.repo)
+    return { key: repo.repo, label: repoLabel(order, repo.repo), colour: repoColour(order, repo.repo), value: fmtUsd(cell.cost),
+      title: `${repo.repo}: rank ${repoRank(order, repo.repo)} by list-price cost of its requests in the period${figures(cell)}` }
+  })
+  const rest = period('')
+  if (folded || rest.cost > 0) {
+    legend.push({ key: '', label: otherName, colour: OTHER, value: fmtUsd(rest.cost),
+      title: `${plural(folded, 'repository or folder', 'repositories or folders')} outside the ${ranked.length} with the highest ` +
+        `list-price cost, summed${figures(rest)}` })
+  }
+  return { chart, legend }
 }

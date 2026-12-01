@@ -7,9 +7,9 @@ import ModelReport from '../../src/panels/insights/ModelReport'
 import {
   modelGridRows, MODELS_LINE, modelsSplit, scatterHover, type ModelBody, type ModelFigures, type ModelRow,
 } from '../../src/panels/insights/modelReportModel'
-import type { RepoSegment } from '../../src/panels/insights/repoSplit'
+import { OTHER, repoColour, type RepoSegment } from '../../src/panels/insights/repoSplit'
 import Repositories from '../../src/panels/insights/Repositories'
-import { PLAIN_FILL, repoColumns, repoGridFoot, repoGridRows, REPOS_LINE } from '../../src/panels/insights/reposModel'
+import { PLAIN_FILL, repoColumns, repoGridFoot, repoGridRows, repoPeriodChart, REPOS_LINE } from '../../src/panels/insights/reposModel'
 import type { Repo, RepoBody } from '../../src/panels/insights/workModel'
 import type { DetailState, PanelContext } from '../../src/panels/types'
 import { createBoxes } from '../../src/ui/Box'
@@ -94,11 +94,11 @@ describe('Work by repository · one grid, a row per repository in its colour of 
     const { host, dispose } = mount(() => <Repositories {...props(context(ready(repoBody)))} />)
     const grid = host.querySelector('[data-grid="repos"]')!
     const mark = (row: string) => (grid.querySelector(`[data-row="${row}"] [data-mark]`) as HTMLElement).style.background
-    expect(mark('alpha')).toContain('var(--color-chart-1)')
-    expect(mark('beta')).toContain('var(--color-chart-2)')
-    expect(mark('gamma')).toBe('var(--color-border)')
+    expect(mark('alpha')).toContain('var(--color-series-1)')
+    expect(mark('beta')).toContain('var(--color-series-2)')
+    expect(mark('gamma')).toBe('var(--color-series-other)')
     const fill = (row: string, col: string) => (grid.querySelector(`[data-row="${row}"] [data-col="${col}"] [data-part]`) as HTMLElement).style.background
-    expect(fill('beta', 'commits')).toContain('var(--color-chart-2)')
+    expect(fill('beta', 'commits')).toContain('var(--color-series-2)')
     expect(grid.querySelector('[data-row="gamma"]')!.hasAttribute('data-faded')).toBe(true)
     expect(grid.querySelector('[data-row="gamma"] [data-tag]')!.textContent).toBe('too few requests')
     // The sessions bar: solid by a person, striped by a script, grey not known.
@@ -147,6 +147,58 @@ describe('Work by repository · one grid, a row per repository in its colour of 
     expect(host.querySelectorAll('[data-grid="repos"] [role="row"][data-row]:not([data-row="all"])').length).toBe(15)
     expect(host.querySelector('[data-more-repos]')?.textContent).toBe('2 more in the data table.')
     dispose()
+  })
+
+  it('draws the spend per week of every repository: the ranked ones in their colours, the rest as one "Other" part', () => {
+    const W = 7 * 86400
+    const bin = (start: number, cost_usd: number, commits: number) => ({ start, cost_usd, commits, sessions: 1 })
+    // alpha and beta are ranked; gamma is not (its bins are sent: one of the first 15); delta's bins are in other_bins.
+    const weeks = {
+      ...repoBody,
+      repos: [{ ...alpha, bins: [bin(SINCE, 200, 3), bin(SINCE + W, 100, 1)] }, { ...beta, bins: [bin(SINCE, 50, 10), bin(SINCE + W, 100, 20)] },
+        { ...gamma, bins: [bin(SINCE, 30, 0)] }, repo({ repo: '/w/delta', name: 'delta', cost_usd: 30 })],
+      other_bins: [bin(SINCE, 20, 2), bin(SINCE + W, 10, 1)],
+    } as RepoBody
+    const { chart, legend } = repoPeriodChart(weeks)
+    // Each column is the spend of every repository in its week, and its parts add up to it.
+    expect(chart.columns.map(column => [column.text, column.under])).toEqual([['$300', '15 commits'], ['$210', '22 commits']])
+    for (const column of chart.columns) expect(column.parts!.reduce((sum, part) => sum + part.value, 0)).toBe(column.value)
+    expect(chart.columns[0].parts!.map(part => [part.key, part.value, part.repo])).toEqual([
+      ['repo:/w/alpha', 200, repoColour(weeks.repo_order, '/w/alpha')], ['repo:/w/beta', 50, repoColour(weeks.repo_order, '/w/beta')],
+      ['repo:', 50, OTHER]])
+    expect(chart.columns[0].parts![2].hover).toBe('Nov 14 to Nov 20 — Other repositories (2) (every repository outside the 8 with the ' +
+      'highest cost, summed): $50.00 at list price · 17% of this bar. 2 commits.')
+    expect(chart.columns[1].parts![0].hover).toBe('Nov 21 to Nov 27 — alpha (/w/alpha): $100 at list price · 48% of this bar. 1 commit.')
+    // The legend carries each part's figures over the period, the folded rest last with how many it holds.
+    expect(legend.map(item => [item.label, item.value, item.colour])).toEqual([
+      ['alpha', '$300', repoColour(weeks.repo_order, '/w/alpha')], ['beta', '$150', repoColour(weeks.repo_order, '/w/beta')],
+      ['Other repositories (2)', '$60.00', OTHER]])
+    expect(legend[2].title).toBe('2 repositories or folders outside the 2 with the highest list-price cost, summed\n' +
+      '$60.00 at list price · 3 commits in the period')
+    expect(legend[0].title).toBe('/w/alpha: rank 1 by list-price cost of its requests in the period\n$300 at list price · 4 commits in the period')
+
+    const navigated: Record<string, unknown>[] = []
+    const { host, dispose } = mount(() => <Repositories {...props(context(ready(weeks), navigated))} />)
+    const drawn = host.querySelector('[data-repo-weeks]')!
+    const rects = [...drawn.querySelectorAll('[data-chart="repo-weeks"] [data-column] rect')] as SVGRectElement[]
+    expect(rects.map(rect => rect.getAttribute('data-repo'))).toEqual(['0', '1', '-1', '0', '1', '-1'])
+    expect(rects[2].style.fill).toBe('var(--color-series-other)')
+    expect(rects[0].style.fill).toContain('var(--color-series-1)')
+    const items = [...drawn.querySelectorAll('[data-repo-legend] li')]
+    expect(items.map(item => item.textContent)).toEqual(['alpha$300', 'beta$150', 'Other repositories (2)$60.00'])
+    // A repository's name narrows the page to it; the folded rest is many repositories and stays text.
+    ;(items[1].querySelector('button[data-open]') as HTMLButtonElement).click()
+    expect(navigated).toEqual([{ repo: ['/w/beta'], project: null, sel: null }])
+    expect(items[2].querySelector('button')).toBeNull()
+    dispose()
+  })
+
+  it('draws the spend per week plain, with no legend, when the answer ranks no repository', () => {
+    const plain = { ...repoBody, repo_order: undefined, repo_others: undefined,
+      repos: [{ ...alpha, bins: [{ start: SINCE, cost_usd: 200, commits: 3, sessions: 1 }] }], other_bins: [{ start: SINCE, cost_usd: 20, commits: 0, sessions: 1 }] }
+    const { chart, legend } = repoPeriodChart(plain as RepoBody)
+    expect(chart.columns.map(column => [column.value, column.parts])).toEqual([[220, undefined]])
+    expect(legend).toEqual([])
   })
 })
 
@@ -224,7 +276,7 @@ describe('Model report · a grid per tool, one switch between token kinds and re
     for (const col of ['requests', 'cost', 'rate', 'tokens']) expect(segmentsOf(host, 'model-large', col)).toEqual(['repo:/w/alpha', 'repo:'])
     const parts = [...host.querySelectorAll('[data-row="model-large"] [data-col="cost"] [data-part]')] as HTMLElement[]
     expect(parts.map(part => part.getAttribute('data-repo'))).toEqual(['0', '-1'])
-    expect(parts[0].style.background).toContain('var(--color-chart-1)')
+    expect(parts[0].style.background).toContain('var(--color-series-1)')
     expect(parts.map(part => part.style.flexGrow)).toEqual(['75', '25'])
     pick(host, 'Token kind').click()
     flush()

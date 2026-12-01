@@ -71,13 +71,14 @@
   --color-chart-2: #bc5123;
   --color-chart-3: #16835d;
   --color-chart-4: #9c6900;
-  /* 5-8 with 1-4: one colour per ranked repository on the Insights cards (purple, cyan, magenta, brown). */
+  /* 5-8 (purple, cyan, magenta, brown): with 1-4 the tones of the Insights cards (panels/insights/tones.ts). */
   --color-chart-5: #7b4fc4;
   --color-chart-6: #0b7b8f;
   --color-chart-7: #b33f80;
   --color-chart-8: #86563a;
   /* The series of a time chart (ui/Chart): eight hues that stay apart next to each other, also for
-     red-green and blue-yellow colour blindness, on this surface. A named model or project keeps its slot. */
+     red-green and blue-yellow colour blindness, on this surface. A named model, project or repository keeps its
+     slot (ui/seriesColours.ts); the 8 ranked repositories of the Insights cards take one each. */
   --color-series-1: #2a78d6;
   --color-series-2: #eb6834;
   --color-series-3: #1baf7a;

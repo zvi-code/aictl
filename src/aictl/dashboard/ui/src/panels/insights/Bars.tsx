@@ -22,7 +22,7 @@ export type BarRow = { key: string; label: string; title?: string; sub?: string;
   /** What the row's name opens when clicked (a detail, a session, a filter of the page). */
   open?: Open }
 
-/** A repository's colour (repoSplit.repoColour): 0-5 the repository colours, OTHER grey. */
+/** A repository's colour (repoSplit.repoColour): 0-7 the repository colours, OTHER the neutral "other" colour. */
 export const repoClass = (colour: number) => colour === OTHER ? styles.rOther : styles[`r${colour}`]
 /** A segment narrower than this share of the lane shows its value on hover only. */
 export const LABELLED = 0.12

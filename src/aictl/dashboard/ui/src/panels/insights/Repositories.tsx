@@ -4,7 +4,8 @@ import { InsightCard, numberField, textField, type CardProps } from './InsightCa
 import { plural, share, toolLabel } from './insightsModel'
 import { BarGrid } from './charts/BarGrid'
 import { Name, opens, type Opens } from './charts/Open'
-import { repoColumns, repoFill, repoGridFoot, repoGridRows, repoRowColour, REPOS_LINE } from './reposModel'
+import { repoColumns, repoFill, repoGridFoot, repoGridRows, repoPeriodChart, repoRowColour, REPOS_LINE } from './reposModel'
+import { RepoLegend } from './RepoLegend'
 import { Bars, Columns } from './WorkCharts'
 import { sessionBranch, sessionHover, sessionName } from './sessionName'
 import {
@@ -71,6 +72,7 @@ function Visual(props: { body: RepoBody; open: Opens }) {
     const open = props.open, repos = props.body.repos
     return repoGridRows(props.body).map((row, i) => ({ ...row, open: open.repo(repos[i]?.repo ?? '') }))
   }
+  const period = () => repoPeriodChart(props.body)
   return <div class={mine.visual}>
     <BarGrid name="repos" label="Work by repository: spend, sessions, agent working time, commits, changed files, spend per commit"
       head="Repository or folder" columns={repoColumns(props.body)} rows={rows()} foot={repoGridFoot(props.body)} />
@@ -78,6 +80,12 @@ function Visual(props: { body: RepoBody; open: Opens }) {
       <p class={styles.note} data-more-repos>{fmtNum(props.body.repos.length - SHOWN)} more in the data table.</p>
     </Show>
     <Show when={smallText(props.body.summary.small)}>{text => <p class={styles.note} data-small-list>{text()}</p>}</Show>
+    <Show when={period().chart.columns.length}>
+      <div data-repo-weeks>
+        <RepoLegend items={period().legend} />
+        <Columns chart={period().chart} wide />
+      </div>
+    </Show>
     <h3 class={styles.subhead}>Each repository: figures, models, spend per week, sessions</h3>
     <ol class={own.rows} aria-label="Repositories and folders by spend">
       <For each={props.body.repos.slice(0, SHOWN)}>{repo => <li><details class={own.row} data-repo={repo.name} data-small={repo.small ? '' : undefined}>
@@ -113,8 +121,10 @@ const NOTE = 'A session counts when it made a model request or a tool call in th
   'by its commits. Bins are weeks, or whole weeks so the period has at most 8 (all history: a year). Too little data: a ' +
   'repository with fewer than 50 model requests is listed and drawn grey; spend per commit needs 3 commits, per file 5 ' +
   'files. The grid shows the first 15 repositories by spend; each column has its own linear scale from 0 to its largest ' +
-  'value among them. A row is drawn in the colour its repository has on every Insights view (the 8 repositories with the ' +
-  'highest list-price cost, in rank order); any other row is grey. In the sessions bar, solid is started by a person, ' +
+  'value among them. A row is drawn in the colour its repository has on every Insights view (each of the 8 repositories ' +
+  'with the highest list-price cost has one of its own, which it keeps across periods); any other row is grey. The spend ' +
+  'per week stacks those 8 in their colours and every other repository summed as "Other repositories" (how many in ' +
+  'brackets), so each column is the spend of every repository in that week. In the sessions bar, solid is started by a person, ' +
   'striped by a script, grey not known. The page\'s project, tool and model filters apply (a model: the ' +
   'sessions that used it, all their figures).'
 

@@ -9,7 +9,7 @@ import { NEXT, NEXT_LABELS, NEXT_TONE } from '../../src/panels/insights/afterFai
 import { FIXED_TONE } from '../../src/panels/insights/costModel'
 import { OUTCOME_LABELS, OUTCOME_TONES, OUTCOMES } from '../../src/panels/insights/flowsModel'
 import { FIXED_KINDS, FIXED_LABELS } from '../../src/panels/insights/insightsModel'
-import { REPO_TOKENS } from '../../src/panels/insights/repoSplit'
+import { OTHER, REPO_COLOURS, REPO_TOKENS, repoColourVar } from '../../src/panels/insights/repoSplit'
 import { TONE_DISTANCE, TONES, toneFill, type Tone } from '../../src/panels/insights/tones'
 import { SEGMENTS } from '../../src/panels/insights/verifiedModel'
 import { FILE_KINDS } from '../../src/panels/insights/workModel'
@@ -133,7 +133,8 @@ describe('INS-TONE · one tone per meaning, apart within every view', () => {
   })
 
   it('keeps the repository colours apart from each other and from grey, in both themes', () => {
-    const fills = [...REPO_TOKENS.map(token => `color-mix(in srgb, var(${token}) 70%, var(--color-surface))`), 'var(--color-border)']
+    const fills = [...REPO_TOKENS.map(token => `color-mix(in srgb, var(${token}) 70%, var(--color-surface))`), repoColourVar(OTHER)]
+    expect(REPO_TOKENS.length).toBe(REPO_COLOURS)
     for (const [theme, values] of THEMES) {
       for (let i = 0; i < fills.length; i++) for (let j = i + 1; j < fills.length; j++) {
         expect(distance(fills[i], fills[j], values), `${theme}: ${fills[i]} / ${fills[j]}`).toBeGreaterThanOrEqual(TONE_DISTANCE)
@@ -142,5 +143,6 @@ describe('INS-TONE · one tone per meaning, apart within every view', () => {
     // The stylesheet's repository classes draw the same tokens in the same order.
     const css = readFileSync(join(INSIGHTS, 'Bars.module.css'), 'utf8')
     expect(REPO_TOKENS.map((_, i) => new RegExp(`\\.r${i}\\b[^}]*var\\(${REPO_TOKENS[i]}\\)`).test(css))).toEqual(REPO_TOKENS.map(() => true))
+    expect(css).toMatch(new RegExp(`\\.rOther\\s*\\{[^}]*${repoColourVar(OTHER).replace(/[()]/g, '\\$&')}`))
   })
 })

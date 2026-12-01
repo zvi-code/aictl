@@ -38,7 +38,7 @@ export const modelToolLegend = (body: DurationBody): LegendItem[] => [
   { label: 'Model requests', tone: 'model', value: fmtHours(sumOf(body, 'model_ms')), hover: 'Model request time, every repository, summed' },
   { label: 'Tool calls', tone: 'tools', value: fmtHours(sumOf(body, 'tool_ms')), hover: 'Tool-call time, every repository, summed' }]
 
-/** The colour of a repository's own row: its rank colour, or grey when it has none (or the answer carries no split). */
+/** The colour of a repository's own row: its colour, or grey when it has none (or the answer carries no split). */
 const ownColour = (repo: DurationRepo, body: DurationBody) => repo.repos?.length ? repoColour(body.repo_order, repo.repos[0].repo) : -1
 
 /**

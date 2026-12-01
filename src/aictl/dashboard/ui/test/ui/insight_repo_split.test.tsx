@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import ContextCarry from '../../src/panels/insights/ContextCarry'
 import TimeSplit from '../../src/panels/insights/TimeSplit'
 import type { CarryBody, TimeBody } from '../../src/panels/insights/insightsModel'
 import {
-  hasOther, notSplitNote, OTHER, OTHER_REPOS, repoColour, repoColourVar, repoHover, repoLegend, repoName, repoParts,
+  hasOther, notSplitNote, OTHER, OTHER_REPOS, REPO_COLOURS, repoColour, repoColourVar, repoHover, repoLegend, repoName, repoParts,
   type RepoRef, type RepoSegment,
 } from '../../src/panels/insights/repoSplit'
+import { resetSeriesColours } from '../../src/ui/seriesColours'
 import type { DetailState, PanelContext } from '../../src/panels/types'
 import { createBoxes } from '../../src/ui/Box'
 import { installDom, layoutHeaders, mount } from './dom'
@@ -74,16 +77,45 @@ const props = (ctx: PanelContext) => ({ ctx, boxes: createBoxes('test-repo-split
 beforeEach(() => { installDom(); layoutHeaders(); history.replaceState(null, '', '/?screen=insights&range=all') })
 
 describe('INS-RS · Bars split by repository, one colour per repository for the screen', () => {
-  it('gives a repository its position in repo_order as its colour, and every other repository grey', () => {
+  it('gives each ranked repository a colour of its own, and every other repository the neutral "other" colour', () => {
     expect(order.map(item => repoColour(order, item.repo))).toEqual([0, 1])
     expect(repoColour(order, '/elsewhere')).toBe(OTHER)
     expect(repoColour(order, '')).toBe(OTHER)
     expect(repoColour(undefined, '/src/app')).toBe(OTHER)
-    // A seventh repository has no colour of its own.
-    const nine = Array.from({ length: 9 }, (_, i) => ({ repo: `/r${i}`, name: `r${i}` }))
-    expect(repoColour(nine, '/r6')).toBe(OTHER)
-    expect([repoColourVar(0), repoColourVar(5), repoColourVar(OTHER)]).toEqual(['var(--color-chart-1)', 'var(--color-chart-8)', 'var(--color-border)'])
+    expect([repoColourVar(0), repoColourVar(7), repoColourVar(OTHER)]).toEqual(['var(--color-series-1)', 'var(--color-series-8)', 'var(--color-series-other)'])
     expect([repoName(order, '/src/docs'), repoName(order, '/x/y/'), repoName(order, '')]).toEqual(['docs', 'y', OTHER_REPOS])
+  })
+
+  it('tells all 8 ranked repositories apart, as many as the server ranks; a ninth is folded into "Other"', () => {
+    // The server ranks REPO_COLOURS repositories (insights.py); the screen must have a colour for each of them.
+    const server = readFileSync(join(__dirname, '../../../insights.py'), 'utf8')
+    expect(Number(/^REPO_COLOURS = (\d+)$/m.exec(server)?.[1])).toBe(REPO_COLOURS)
+    expect(REPO_COLOURS).toBe(8)
+    const nine = Array.from({ length: 9 }, (_, i) => ({ repo: `/r${i}`, name: `r${i}`, cost_usd: 90 - i }))
+    const colours = nine.map(item => repoColour(nine, item.repo))
+    expect(colours.slice(0, 8).sort()).toEqual([0, 1, 2, 3, 4, 5, 6, 7])
+    expect(colours[8]).toBe(OTHER)
+    // The legend: 8 repositories in 8 colours, each in the colour its segments are drawn in, then the folded rest.
+    const legend = repoLegend({ repo_order: nine.slice(0, 8), repo_others: { repos: 1, cost_usd: 82, requests: 1, sessions: 1 } })
+    expect(legend.map(item => item.label)).toEqual([...nine.slice(0, 8).map(item => item.name), OTHER_REPOS])
+    expect(legend.map(item => item.colour)).toEqual([...colours.slice(0, 8), OTHER])
+    expect(new Set(legend.map(item => item.colour)).size).toBe(9)
+    expect(legend.slice(0, 8).map(item => item.value)).toEqual(['$90.00', '$89.00', '$88.00', '$87.00', '$86.00', '$85.00', '$84.00', '$83.00'])
+  })
+
+  it('keeps a repository\'s colour across loads and when its rank changes, on every card alike', () => {
+    const first = Array.from({ length: 8 }, (_, i) => ({ repo: `/w/r${i}`, name: `r${i}` }))
+    const before = new Map(first.map(item => [item.repo, repoColour(first, item.repo)]))
+    // The next load (a new page, the same browser): the ranks turned around and one repository is new.
+    resetSeriesColours()
+    const next = [{ repo: '/w/new', name: 'new' }, ...first.slice(1).reverse()]
+    for (const item of next.slice(1)) expect(repoColour(next, item.repo), item.repo).toBe(before.get(item.repo))
+    // The new one takes the colour no shown repository holds: the one /w/r0 had.
+    expect(repoColour(next, '/w/new')).toBe(before.get('/w/r0'))
+    // Another card's answer carries its own copy of the same ranking: the same colours.
+    const copy = next.map(item => ({ ...item }))
+    expect(copy.map(item => repoColour(copy, item.repo))).toEqual(next.map(item => repoColour(next, item.repo)))
+    expect(repoLegend({ repo_order: copy }).map(item => item.colour)).toEqual(next.map(item => repoColour(next, item.repo)))
   })
 
   it('lists the legend in rank order with "Other repositories" last, only when there is another one', () => {

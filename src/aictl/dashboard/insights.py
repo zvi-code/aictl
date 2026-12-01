@@ -93,8 +93,8 @@ let failure_streaks = (ordered:(run:long, failed:bool, tool:string, node_id:stri
 
 # ── Repositories: one order and one colour each for the whole screen, and the split of a card's bars ──
 # insights.repo_rank ranks the repositories of the period by the list-price cost of their requests. Every card answer
-# carries the first REPO_COLOURS of them as repo_order (the colour of a repository is its position) and the rest
-# summed as repo_others. A card's view splits its bars by the same ranking (the <repository rank> block it carries) in
+# carries the first REPO_COLOURS of them as repo_order (the screen gives each one a colour of its own: REPO_COLOURS in
+# ui/src/panels/insights/repoSplit.ts must not be smaller, a UI test compares them) and the rest summed as repo_others. A card's view splits its bars by the same ranking (the <repository rank> block it carries) in
 # rows of row_type 'repo_split' with the columns tool, split_key (the bar within the card: a tool name, a program,
 # ...; '' when the bar is the tool itself), repo (a ranked root; '' is every other repository, summed) and the bar's
 # measures under the names the bar's own row uses. Its shape calls attach_repos() on each bar. To split one more card:

@@ -5,7 +5,7 @@
 import { dayLabel, fmtHours, fmtLines, fmtMs, fmtNum, fmtShare, fmtUsd } from '../../design/format'
 import type { BarRow as SplitRow } from './Bars'
 import type { Base, Hero } from './insightsModel'
-import { notSplitNote, OTHER, repoColour, repoName as repoLabel, repoParts, type RepoRef, type RepoSegment } from './repoSplit'
+import { notSplitNote, OTHER, repoColour, repoName as repoLabel, repoParts, repoRank, type RepoRef, type RepoSegment } from './repoSplit'
 import type { Open } from './charts/Open'
 import type { LegendItem, Tone } from './tones'
 
@@ -30,6 +30,8 @@ export type RepoBrief = Pick<Repo, 'repo' | 'name' | 'kind' | 'sessions' | 'cost
   | 'cost_per_commit' | 'cost_per_file' | 'idle_sessions'>
 export type RepoBody = Base<'repos'> & {
   repos: Repo[]
+  /** The bins of every repository past the first 15 by spend (whose own bins are not sent), summed. */
+  other_bins?: RepoBin[]
   summary: {
     repos: number; sessions: number; cost_usd: Num; commits: number; files: number; scripted: number; person: number
     idle_sessions: number; agent_ms: Num; unpriced: number; top: RepoBrief | null; dearest_per_commit: RepoBrief | null
@@ -91,7 +93,7 @@ export function tops(rows: BarRow[], shared = false): number[] {
 const linear = (end: string) => `Linear scale from 0 to ${end}.`
 
 const DAY = 86400
-const WEEK = 7 * DAY
+export const WEEK = 7 * DAY
 /** The width of a time bin as the server cuts it: `unit` or whole multiples, so the period has at most `most` bins. */
 export function binWidth(range: { since: number; until: number }, unit: number, most: number): number {
   const length = range.since > 0 ? range.until - range.since : 365 * DAY
@@ -104,7 +106,8 @@ export function binUnit(seconds: number): string {
 }
 /** A bin's first day, as a UTC day (bins are cut on UTC days). */
 export const binDay = (ts: number) => dayLabel(ts + new Date(ts * 1000).getTimezoneOffset() * 60)
-const binSpan = (start: number, width: number) => width === DAY ? binDay(start) : `${binDay(start)} to ${binDay(start + width - DAY)}`
+/** A bin's days: "Nov 14" or "Nov 14 to Nov 20". */
+export const binSpan = (start: number, width: number) => width === DAY ? binDay(start) : `${binDay(start)} to ${binDay(start + width - DAY)}`
 
 // ─── Work by repository ───────────────────────────────────────────────────────────────────────────────────────
 export const SHOWN = 15
@@ -245,9 +248,9 @@ export const rowRepo = (row: Split, order: Order) => row.repos?.length ? repoCol
 /** What a repository row's hover adds: the colour it is drawn in on every card. */
 export function rowRepoNote(row: Split, order: Order): string {
   if (!row.repos?.length) return ''
-  const repo = row.repos[0].repo, colour = repoColour(order, repo)
-  return colour === OTHER ? ' Marked grey: not among the 8 repositories with the highest list-price cost.'
-    : ` Marked in the colour of ${repoLabel(order, repo)} on every card: rank ${colour + 1} by list-price cost.`
+  const repo = row.repos[0].repo, rank = repoRank(order, repo)
+  return rank == null ? ' Marked grey: not among the 8 repositories with the highest list-price cost.'
+    : ` Marked in the colour of ${repoLabel(order, repo)} on every card: rank ${rank} by list-price cost.`
 }
 /** Marks each row of a chart whose rows are repositories with the repository's colour. */
 export function markRepos<R extends BarRow | RangeRow>(rows: R[], items: readonly Split[], order: Order): R[] {
