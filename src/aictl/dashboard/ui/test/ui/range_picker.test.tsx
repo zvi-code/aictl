@@ -56,14 +56,23 @@ describe('The period picker', () => {
     expect(INSIGHT_RANGES.find(range => range.id === '90d')?.label).toBe('90 d')
   })
 
-  it('reads 90 d as 30 buckets of 3 days ending at the next 3-day boundary', () => {
-    const now = 1_780_000_000
+  it('reads 90 d as 30 buckets of 3 days ending at the next whole hour', () => {
+    // Dec 1 2026 02:00 UTC: the 3-day rounding ended this window on Dec 3 02:00, two days in the future.
+    const now = Date.UTC(2026, 11, 1, 2, 0, 0) / 1000 + 1
     const win = windowOf(parseFilters('?range=90d').range, now)
     expect(win.buckets).toBe(30)
+    expect(win.until).toBe(Date.UTC(2026, 11, 1, 3, 0, 0) / 1000)
     expect(win.until - win.since).toBe(90 * 86_400)
-    expect(win.until % (3 * 86_400)).toBe(0)
-    expect(win.until).toBeGreaterThanOrEqual(now)
-    expect(win.until - now).toBeLessThan(3 * 86_400)
+  })
+
+  it('ends no preset window more than an hour after now, nor before now', () => {
+    for (const now of [1_780_000_000, 1_780_000_001, 1_795_521_000, Date.UTC(2026, 11, 1, 2, 0, 0) / 1000 + 1]) {
+      for (const { id } of PERIODS) {
+        const win = windowOf({ id }, now)
+        expect(win.until, `${id} at ${now}`).toBeGreaterThanOrEqual(now)
+        expect(win.until - now, `${id} at ${now}`).toBeLessThanOrEqual(3600)
+      }
+    }
   })
 })
 

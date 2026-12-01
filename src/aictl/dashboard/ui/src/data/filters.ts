@@ -96,16 +96,21 @@ export function filtersToParams(f: Filters) {
   };
 }
 
-/** The time window for the API. A preset ends now, rounded so repeat calls can match. All history ends at the next
- * hour; its start (`since` 0 here) is resolved by the server, which the window's `all` asks for. */
+const HOUR_S = 3600;
+
+/** The time window for the API. A preset ends now, rounded up to its bucket or to the next whole hour, whichever is
+ * sooner, so repeat calls can match and the window never ends more than an hour after now (a 90 d window rounded to
+ * its 3-day bucket ended two days in the future); it starts the range's length before that. All history ends at the
+ * next hour; its start (`since` 0 here) is resolved by the server, which the window's `all` asks for. */
 export function windowOf(range: Range, nowS = Date.now() / 1000): TimeWindow {
-  if (range.id === ALL_HISTORY.id) return { since: 0, until: Math.ceil(nowS / 3600) * 3600, all: true };
+  if (range.id === ALL_HISTORY.id) return { since: 0, until: Math.ceil(nowS / HOUR_S) * HOUR_S, all: true };
   if (range.id === 'custom' && range.since != null && range.until != null) {
     const buckets = 24;
     return { since: Math.floor(range.since), until: Math.floor(range.until), buckets };
   }
   const r = RANGE_BY_ID[range.id] || RANGE_BY_ID[DEFAULT_RANGE];
-  const until = Math.ceil(nowS / r.bucket_s) * r.bucket_s;
+  const step = Math.min(r.bucket_s, HOUR_S);
+  const until = Math.ceil(nowS / step) * step;
   return { since: until - r.buckets * r.bucket_s, until, buckets: r.buckets };
 }
 
