@@ -387,7 +387,7 @@ _VIEWS = {
         f"{_TIME} restrict_tools requested_tools requested_models step",
         "row_type repo projects nodes sessions scripted person cost_usd priced requests unpriced agent_s timed_sessions calls "
         "failed test_runs writes files lines_added lines_removed lines_unknown commits commit_sessions idle_sessions repository "
-        "model node_id session_id tool started_at bin_start first_ts last_ts computed_at",
+        "models node_id session_id tool started_at bin_start first_ts last_ts computed_at",
     ),
     "insights.durations": (
         f"{_TIME} restrict_tools requested_tools requested_models",

@@ -162,21 +162,32 @@ let per_session = materialize(chosen
 let repo_files = writes
     | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
     | summarize files=dcount(strcat(node_id, '|', path)) by repo;
+let repo_models = reqs
+    | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
+    | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by repo, model;
+let repo_rows = materialize(per_session
+    | summarize projects=dcount(path), nodes=dcount(node_id), sessions=count(), scripted=countif(known and scripted),
+                person=countif(known and not(scripted)), cost_usd=sum(cost_usd), priced=sum(priced), requests=sum(requests),
+                unpriced=sum(unpriced), agent_s=sum(agent_s), timed_sessions=countif(turns > 0), calls=sum(calls), failed=sum(failed),
+                test_runs=sum(tests), writes=sum(writes), lines_added=sum(lines_added), lines_removed=sum(lines_removed),
+                lines_unknown=sum(lines_unknown), commits=sum(commits), commit_sessions=countif(commits > 0),
+                idle_sessions=countif(writes == 0 and commits == 0), repository=max(toint(repository)) by repo
+    | lookup kind=leftouter repo_files on repo
+    // Each repository's models in its own row (requests and spend per model), so the rows do not grow with them.
+    | lookup kind=leftouter (repo_models
+        | summarize models=make_list(bag_pack('model', model, 'requests', requests, 'cost_usd', cost_usd)) by repo) on repo
+    | sort by cost_usd desc, sessions desc, repo asc
+    | extend rank=row_number());
+// The rows grow with the repositories only by one each: the costliest Ranked repositories (the card details as many)
+// get their bins and top sessions; the bins of every other repository are summed in rows of row_type 'other_bin'.
+let Ranked = 15;
+let ranked = repo_rows | where rank <= Ranked | project repo;
 union
+    (repo_rows
+        | extend row_type='repo', files=coalesce(files, 0)
+        | project-away rank),
     (per_session
-        | summarize projects=dcount(path), nodes=dcount(node_id), sessions=count(), scripted=countif(known and scripted),
-                    person=countif(known and not(scripted)), cost_usd=sum(cost_usd), priced=sum(priced), requests=sum(requests),
-                    unpriced=sum(unpriced), agent_s=sum(agent_s), timed_sessions=countif(turns > 0), calls=sum(calls), failed=sum(failed),
-                    test_runs=sum(tests), writes=sum(writes), lines_added=sum(lines_added), lines_removed=sum(lines_removed),
-                    lines_unknown=sum(lines_unknown), commits=sum(commits), commit_sessions=countif(commits > 0),
-                    idle_sessions=countif(writes == 0 and commits == 0), repository=max(toint(repository)) by repo
-        | lookup kind=leftouter repo_files on repo
-        | extend row_type='repo', files=coalesce(files, 0)),
-    (reqs
-        | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
-        | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by repo, model
-        | extend row_type='model'),
-    (per_session
+        | where repo in (ranked)
         | sort by repo asc, cost_usd desc, session_id asc
         | extend rank=row_number(1, prev(repo) != repo)
         | where rank <= 3
@@ -186,9 +197,9 @@ union
         (reqs | project node_id, session_id, ts, cost_usd=iff(cost_usd > 0, cost_usd, 0.0), commits=0),
         (calls | where commit | project node_id, session_id, ts, cost_usd=0.0, commits=1)
         | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
+        | extend row_type=iff(repo in (ranked), 'bin', 'other_bin'), repo=iff(repo in (ranked), repo, '')
         | extend bin_start=max_of(since, 0.0) + floor((ts - max_of(since, 0.0)) / step, 1) * step
-        | summarize cost_usd=sum(cost_usd), commits=sum(commits), sessions=dcount(strcat(node_id, '/', session_id)) by repo, bin_start
-        | extend row_type='bin'),
+        | summarize cost_usd=sum(cost_usd), commits=sum(commits), sessions=dcount(strcat(node_id, '/', session_id)) by row_type, repo, bin_start),
     (union (reqs | project ts), (calls | project ts)
         | summarize first_ts=min(ts), last_ts=max(ts)
         | extend row_type='meta', computed_at=todouble(datetime_diff('millisecond', now(), datetime(1970-01-01))) / 1000)

@@ -147,6 +147,38 @@ def test_repositories_group_folders_and_count_what_each_produced(kusto_store):
     assert summary["small"] == ["scratch"] and summary["folders"] == 1 and summary["sessions"] == 6
 
 
+def test_all_history_with_many_repositories_stays_under_the_row_limit(kusto_store):
+    # 60 repositories, each with 5 models, 9 bins of all history and 3 sessions: one row per repository, model, bin
+    # and top session came to 1080 rows, past ROW_LIMIT, and the card failed with "no advancing continuation".
+    week = 7 * 86400.0
+    repos = 60
+    for r in range(repos):
+        path = f"/work/r{r:02d}"
+        for s in range(3):
+            _session(kusto_store, f"r{r}s{s}", path, branch="main")
+        for j in range(15):
+            kusto_store.insert("requests", dedup_key=f"r{r}q{j}", session_id=f"r{r}s{j % 3}", tool="copilot-cli",
+                               model=f"m{j % 5}", project_path=path, project=path, ts=1000.0 + j * 4 * week, input_tokens=10,
+                               cost_usd=(r + 1) / 15)
+    filters = Filters(since=0.0, until=60 * week)
+    history = HistoryScope(kusto_store.history_store.reader, None)
+    params = {"since": 0.0, "until": 60 * week, "step": insights_work.step_for(filters)}
+    rows = history.read("insights.repositories", limit=insights.ROW_LIMIT, page=True, **params)
+    ranked = insights_work.RANKED
+    assert f"let Ranked = {ranked};" in (QUERIES / "insights.repositories.kql").read_text()
+    # One row per repository, and the bins and top sessions of the ranked ones and the bins of the others summed.
+    assert len(rows) <= repos + ranked * (9 + 3) + 9 + 1 < insights.ROW_LIMIT
+    body = _card(kusto_store, "repos", filters)
+    assert len(body["repos"]) == repos and body["summary"]["sessions"] == repos * 3
+    first, last = body["repos"][0], body["repos"][-1]
+    assert first["repo"] == "/work/r59" and len(first["bins"]) == 9 and len(first["top_sessions"]) == 3
+    # Every repository keeps its models; an unranked one has no bins or sessions of its own: they are summed.
+    assert [len(repo["models"]) for repo in body["repos"]] == [5] * repos
+    assert last["repo"] == "/work/r00" and last["bins"] == [] and last["top_sessions"] == []
+    unranked = sum(repo["cost_usd"] for repo in body["repos"][ranked:])
+    assert round(sum(bin_["cost_usd"] for bin_ in body["other_bins"]), 6) == round(unranked, 6)
+
+
 def test_a_repository_with_too_little_data_never_leads_the_finding(kusto_store):
     _session(kusto_store, "big", SCRATCH)
     _requests(kusto_store, "big", SCRATCH, 10, 50.0)

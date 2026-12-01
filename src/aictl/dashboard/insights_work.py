@@ -92,12 +92,16 @@ def filter_params(filters: Filters) -> dict:
     return params
 
 
+# The costliest repositories whose bins and top sessions insights.repositories gives (its `let Ranked`): as many as
+# the card opens in detail (SHOWN in ui/src/panels/insights/workModel.ts).
+RANKED = 15
+
+
 def repositories(rows: list[dict]) -> dict:
-    """One row per repository (or folder): spend at list price and its share, and what its sessions produced."""
-    models: dict[str, list[dict]] = {}
-    for row in _of(rows, "model"):
-        models.setdefault(str(row.get("repo")), []).append({"model": row.get("model") or None, "requests": _int(row.get("requests")),
-                                                            "cost_usd": _num(row.get("cost_usd"))})
+    """One row per repository (or folder): spend at list price and its share, and what its sessions produced.
+
+    Each repository row carries its models; the bins and top sessions come for the RANKED costliest repositories only,
+    and the bins of every other one summed (other_bins), so the view's rows grow by one per repository."""
     sessions: dict[str, list[dict]] = {}
     for row in _of(rows, "session"):
         sessions.setdefault(str(row.get("repo")), []).append({
@@ -135,7 +139,9 @@ def repositories(rows: list[dict]) -> dict:
             "cost_per_commit": _ratio(cost, commits) if commits >= MIN_COMMITS else None,
             "cost_per_file": _ratio(cost, files) if files >= MIN_FILES else None,
             "small": requests < MIN_REQUESTS,
-            "models": sorted(models.pop(repo, []), key=lambda item: (-item["requests"], str(item["model"]))),
+            "models": sorted(({"model": item.get("model") or None, "requests": _int(item.get("requests")),
+                               "cost_usd": _num(item.get("cost_usd"))} for item in row.get("models") or [] if isinstance(item, dict)),
+                             key=lambda item: (-item["requests"], str(item["model"]))),
             "top_sessions": sorted(sessions.pop(repo, []), key=lambda item: -(item["cost_usd"] or 0.0)),
             "bins": sorted(bins.pop(repo, []), key=lambda item: item["start"]),
         })
@@ -163,7 +169,10 @@ def repositories(rows: list[dict]) -> dict:
         "folders": sum(repo["kind"] == "folder" for repo in repos),
     }
     flat = [session for repo in repos for session in repo["top_sessions"]]
-    return {"repos": repos, "summary": summary, "sessions": flat}
+    return {"repos": repos, "summary": summary, "sessions": flat,
+            "other_bins": sorted(({"start": _n(row.get("bin_start")), "cost_usd": _n(row.get("cost_usd")),
+                                   "commits": _int(row.get("commits")), "sessions": _int(row.get("sessions"))}
+                                  for row in _of(rows, "other_bin")), key=lambda item: item["start"])}
 
 
 def _brief(repo: dict) -> dict:
