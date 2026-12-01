@@ -5,7 +5,6 @@ import logging
 import math
 import threading
 import time
-from concurrent.futures import Future
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -14,6 +13,7 @@ from ..stores.base import StoreError
 from ..tool_scope import is_selected, normalize_selection, stored_ids_for
 from .history_scope import ScopeError, identity, label, parse_identity
 from .projections.history import HistoryScope, complete_rows, configured_reader, node_scope, scoped_records
+from .reused_answers import ReusedAnswers
 from .session_evidence import EvidenceInputError, session_evidence
 
 logger = logging.getLogger(__name__)
@@ -81,58 +81,17 @@ def _reported_machine(history, tools, now):
 _REPORTED = SimpleNamespace(_reported_history=True, capture="full", _keeps_text=lambda: True)
 
 
-# The session finder reads every session's totals: 13 s on a small cluster for one page. As the board does
-# (history_board), an answer is reused while fresh, and an older one is returned at once while one read in the
-# background refreshes it; the answer says when it was read. Reads of one page wait for the same read.
-_FINDER_FRESH_S = 45.0
-_FINDER_STALE_S = 600.0
-_FINDER_KEYS = 32
-_finder_lock = threading.Lock()
-_finder_answers: dict[tuple, tuple[float, dict]] = {}
-_finder_reads: dict[tuple, Future] = {}
+# The session finder reads every session's totals: 13 s on a small cluster for one page. Its answer is reused
+# (reused_answers.py): fresh for 45 s, then returned at once while one read in the background refreshes it, never
+# older than 10 min; the answer says when it was read. Reads of one page wait for the same read.
+_FINDER = ReusedAnswers("session-finder")
 
 
-def _in_background(refresh, pending) -> None:
-    threading.Thread(target=refresh, args=(pending,), daemon=True, name="session-finder").start()
-
-
-def reused_search(history, finder, now: float, read, *, clock=time.monotonic, background=_in_background) -> dict:
+def reused_search(history, finder, now: float, read, *, clock=None, background=None) -> dict:
     """The finder's answer for *finder*: reused while fresh, else read (in the background when an older answer
     can stand in)."""
     key = (history.reader, history.node, history.qualified, json.dumps(finder.view_params(), sort_keys=True, default=str))
-
-    def refresh(future: Future) -> None:
-        try:
-            answer = {**read(), "generated_at": now}
-        except BaseException as exc:  # noqa: BLE001 - the waiting reads get the error; a stale answer stays
-            with _finder_lock:
-                _finder_reads.pop(key, None)
-            future.set_exception(exc)
-            return
-        with _finder_lock:
-            _finder_answers.pop(key, None)
-            _finder_answers[key] = (clock(), answer)
-            while len(_finder_answers) > _FINDER_KEYS:
-                _finder_answers.pop(next(iter(_finder_answers)))
-            _finder_reads.pop(key, None)
-        future.set_result(answer)
-
-    with _finder_lock:
-        hit = _finder_answers.get(key)
-        age = clock() - hit[0] if hit else None
-        if hit and age < _FINDER_FRESH_S:
-            return hit[1]
-        pending = _finder_reads.get(key)
-        start = pending is None
-        if start:
-            pending = _finder_reads[key] = Future()
-    if hit and age < _FINDER_STALE_S:
-        if start:
-            background(refresh, pending)
-        return hit[1]
-    if start:
-        refresh(pending)
-    return pending.result()
+    return _FINDER.answer(key, read, now, clock=clock, background=background)
 
 
 def route(db, scope, path, query, params, now, *, reader=None):

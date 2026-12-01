@@ -7,6 +7,7 @@ does not hold up another. A figure the source does not report is None, never 0.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from typing import Any
@@ -20,6 +21,7 @@ from .board_filters import Filters
 from .panel_kql import query_block
 from .projection_utils import _label
 from .projections.history import HistoryScope, node_scope
+from .reused_answers import ReusedAnswers
 
 ROW_LIMIT = 1000
 CARDS = {
@@ -1473,16 +1475,30 @@ def chosen_sessions(history: HistoryScope, params: dict, scope: dict) -> dict:
     return {SESSIONS_PARAMETER: sorted(chosen or ())}
 
 
-def insight(card: str, filters: Filters, now: float | None = None, *, history: HistoryScope) -> tuple[int, dict]:
+# Each card's answer reads months of rows (15 to 90 s under load): it is reused per card and parameters
+# (reused_answers.py), fresh for 45 s, then returned at once while one read in the background refreshes it, and never
+# older than 10 min. The answer's generated_at says when it was read.
+ANSWERS = ReusedAnswers("insights")
+
+
+def insight(card: str, filters: Filters, now: float | None = None, *, history: HistoryScope,
+            answers: ReusedAnswers | None = None) -> tuple[int, dict]:
     """One card: its figures for the board's period, the sessions to open, and the KQL that produced them."""
     if card not in CARDS:
         return 404, {"error": "No such insight"}
-    view = CARDS[card]
+    now = time.time() if now is None else now
     # The work cards take the page's coding tool and model filters in their own views; every other card is read for
     # the sessions the two filters choose (stores/kusto/session_scope.py), and its repository order with it.
     own = insights_work.PARAMS.get(card)
     scope = {} if own else session_scope(filters)
     params = {"since": filters.since, "until": filters.until, **(own(filters) if own else {})}
+    key = (history.reader, history.node, history.qualified, card,
+           json.dumps({**params, **scope}, sort_keys=True, default=str))
+    return 200, (answers or ANSWERS).answer(key, lambda: _answer(card, filters, now, history, params, scope), now)
+
+
+def _answer(card: str, filters: Filters, now: float, history: HistoryScope, params: dict, scope: dict) -> dict:
+    view = CARDS[card]
     narrowed = {**params, **chosen_sessions(history, params, scope)}
     rows = READS[card](history, narrowed)
     meta = next(iter(_of(rows, "meta")), {})
@@ -1490,11 +1506,11 @@ def insight(card: str, filters: Filters, now: float | None = None, *, history: H
     repos = repo_order(history, narrowed)
     shape = SHAPES[card](rows, repos["repo_order"]) if card in REPO_SPLIT_CARDS else SHAPES[card](rows)
     shape = session_names(history, shape)
-    return 200, {
+    return {
         "card": card, "view": view, **repos,
         "range": {"since": filters.since, "until": filters.until},
         "data_range": {"first_ts": meta.get("first_ts"), "last_ts": meta.get("last_ts")},
-        "computed_at": _cost(meta.get("computed_at")) or (time.time() if now is None else now),
+        "computed_at": _cost(meta.get("computed_at")) or now,
         **shape,
         # The cards name a tool as the board does; the board's own labels are not loaded on this screen.
         "tool_labels": {tool: _label(tool) for tool in sorted({str(row.get("tool") or "") for row in rows} - {""})},

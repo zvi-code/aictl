@@ -18,6 +18,7 @@ from aictl.context_lists import list_id
 from aictl.dashboard import board_routes, insights
 from aictl.dashboard.board_filters import Filters
 from aictl.dashboard.projections.history import HistoryScope
+from aictl.dashboard.reused_answers import FRESH_S
 from aictl.stores.base import ReadResult, StoreError
 from aictl.stores.kusto.reader import _CACHE_TTL_S, _INSIGHT_CONCURRENCY, _VIEWS, KustoReader, _Turns
 from aictl.stores.kusto.tables import TABLES
@@ -49,11 +50,16 @@ def _request(store, key, ts, *, session="s1", agent="", tool="claude-code", cost
                  cache_read_tokens=100, cache_creation_tokens=cache_write, cost_usd=cost, duration_ms=duration_ms, **values)
 
 
-def test_every_insight_view_is_registered_cached_and_bounded():
+def test_every_insight_view_is_registered_reused_by_its_route_and_bounded():
     for view in insights.CARDS.values():
         # The work cards (insights_work.py) also take the page's tool and model filters.
         assert _VIEWS[view][0].split()[:4] == ["all_nodes", "requested_node", "since", "until"]
-        assert 0 < _CACHE_TTL_S[view] <= 300
+        # The card's answer is reused by its route (reused_answers.py); a second cache under it would make an
+        # answer older than its generated_at says.
+        assert view not in _CACHE_TTL_S
+    # The reads the cards of one screen share are kept no longer than an answer stays fresh.
+    shared = [view for view in _CACHE_TTL_S if view.startswith("insights.")]
+    assert shared and all(0 < _CACHE_TTL_S[view] <= FRESH_S for view in shared)
 
 
 def test_insight_reads_take_turns_so_the_screen_does_not_starve_the_cluster():
@@ -78,7 +84,9 @@ def test_insight_reads_take_turns_so_the_screen_does_not_starve_the_cluster():
     reader._execute = execute
     views = sorted(insights.CARDS.values())
     assert len(views) > _INSIGHT_CONCURRENCY
-    threads = [threading.Thread(target=reader._cached_read, args=(view, (), 60.0, None, 10)) for view in views]
+    # Each card's view is read uncached (its route reuses the answer): the turns hold there too.
+    threads = [threading.Thread(target=reader.read, args=(view, {"since": 0.0, "until": 1.0, "limit": 10}))
+               for view in views]
     for thread in threads:
         thread.start()
     for _ in range(_INSIGHT_CONCURRENCY):

@@ -240,6 +240,17 @@ def _aictl_environment_does_not_leak():
 
 
 @pytest.fixture(autouse=True)
+def _no_reused_answers():
+    """Reused answers (dashboard/reused_answers.py) live in the process: one test's answer, read from its own rows,
+    must not stand in for the next test's question."""
+    yield
+    for name, attr in (("aictl.dashboard.insights", "ANSWERS"), ("aictl.dashboard.scoped_history", "_FINDER")):
+        module = sys.modules.get(name)
+        if module is not None:
+            getattr(module, attr).clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_tool_homes(monkeypatch):
     """The running tool processes of this machine, and the folders they name, are not the test's:
     their environment and open files point at the real tool homes. A test that needs homes from

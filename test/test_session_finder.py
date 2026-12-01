@@ -405,10 +405,10 @@ class TestFinderAnswerReuse:
         from types import SimpleNamespace
 
         from aictl.dashboard import scoped_history
+        from aictl.dashboard.reused_answers import ReusedAnswers
         from aictl.dashboard.session_record import SessionQuery
 
-        monkeypatch.setattr(scoped_history, "_finder_answers", {})
-        monkeypatch.setattr(scoped_history, "_finder_reads", {})
+        monkeypatch.setattr(scoped_history, "_FINDER", ReusedAnswers("session-finder"))
         clock = [1000.0]
         reads = []
         started = []

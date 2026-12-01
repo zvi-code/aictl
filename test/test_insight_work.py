@@ -109,11 +109,11 @@ def _repos(body):
     return {repo["repo"]: repo for repo in body["repos"]}
 
 
-def test_every_work_view_is_registered_cached_and_bounded():
+def test_every_work_view_is_registered_and_bounded():
     for card, view in insights_work.CARDS.items():
         assert insights.CARDS[card] == view and card in insights.SHAPES and card in insights.READS
         assert _VIEWS[view][0].split()[:4] == ["all_nodes", "requested_node", "since", "until"]
-        assert 0 < _CACHE_TTL_S[view] <= 300
+        assert view not in _CACHE_TTL_S  # its route reuses the card's answer (reused_answers.py)
 
 
 def test_every_work_view_carries_the_same_repository_map():

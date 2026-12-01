@@ -520,8 +520,11 @@ _MAX_ROWS = 20_000
 # Each page of these views runs the whole query again, so one large page costs much less
 # than many small ones.
 _VIEW_MAX_ROWS = {"tools.activity_rows": 100_000, "totals.keep": 400_000}
-# Insights read months of rows: a short lifetime lets the screen and its retries share one answer.
-_INSIGHT_TTL_S = 120.0
+# The answer of each Insights view is reused by the route that reads it (dashboard/reused_answers.py), so the views
+# themselves are not cached here. The reads every card of one screen shares (the repository order, the sessions the
+# filters choose, the names of listed sessions) are kept no longer than a card's answer stays fresh (45 s), so a
+# card's answer is never older than its generated_at by more than that.
+_INSIGHT_TTL_S = 45.0
 # The Insights screen asks for every card at once. Run together the cards starve a small cluster and time out, so at
 # most this many run at a time; the others wait their turn (the wait is not part of a query's own time limit).
 _INSIGHT_CONCURRENCY = 2
@@ -564,13 +567,6 @@ class _Turns:
                 self._changed.notify_all()
 _CACHE_TTL_S = {
     "health.totals": 300.0, "health.series": 30.0, "health.flows": 30.0, "nodes.reports": 5.0, "nodes.status": 5.0,
-    "insights.pause_tax": _INSIGHT_TTL_S, "insights.context_carry": _INSIGHT_TTL_S, "insights.subagents": _INSIGHT_TTL_S,
-    "insights.after_failure": _INSIGHT_TTL_S, "insights.rereads": _INSIGHT_TTL_S, "insights.time_split": _INSIGHT_TTL_S,
-    "insights.context_weight": _INSIGHT_TTL_S, "insights.orientation": _INSIGHT_TTL_S, "insights.fixed_context": _INSIGHT_TTL_S,
-    "insights.problem_sessions": _INSIGHT_TTL_S,
-    "insights.work_per_instruction": _INSIGHT_TTL_S,
-    "insights.verified_commits": _INSIGHT_TTL_S,
-    "insights.model_report": _INSIGHT_TTL_S,
     # One order of repositories for the whole Insights screen: every card's answer reads it, so it is read once.
     "insights.repo_rank": _INSIGHT_TTL_S,
     # The sessions the coding tool and model filters choose, read once for the cards of a screen (session_scope.py).
@@ -578,13 +574,6 @@ _CACHE_TTL_S = {
     "insights.model_sessions": _INSIGHT_TTL_S,
     # The names of the sessions a card answer lists, read once per answer (insights.session_names()).
     "insights.session_names": _INSIGHT_TTL_S,
-    "insights.repositories": _INSIGHT_TTL_S,
-    "insights.durations": _INSIGHT_TTL_S,
-    "insights.changes": _INSIGHT_TTL_S,
-    "insights.flows": _INSIGHT_TTL_S,
-    "insights.skills": _INSIGHT_TTL_S,
-    "insights.mcp": _INSIGHT_TTL_S,
-    "insights.kql": _INSIGHT_TTL_S,
     # Every request with a repository in the project filter resolves it from this list: one read serves a page load.
     "projects.catalog": 15.0,
 }
@@ -985,7 +974,8 @@ class KustoReader:
             props.set_parameter(key, value)
         ttl = _CACHE_TTL_S.get(view)
         if ttl is None:
-            return self._execute(view, props, limit, restricted)
+            with self._turn(view):
+                return self._execute(view, props, limit, restricted)
         return self._cached_read(view, tuple(sorted(bound.items())), ttl, props, limit, restricted)
 
     def _cached_read(self, view: str, bound: tuple, ttl: float, props, limit: int,
@@ -1019,7 +1009,7 @@ class KustoReader:
 
         entry = entry or _CachedRead()
         try:
-            with self._insight_turns.turn(self._usual_ms(view)) if view.startswith("insights.") else nullcontext():
+            with self._turn(view):
                 result = self._execute(view, props, limit, restricted)
         except BaseException as exc:  # noqa: BLE001 - resolve waiters even if the leader is interrupted
             now = time.monotonic()
@@ -1044,6 +1034,10 @@ class KustoReader:
                 del self._inflight[key]
         return deepcopy(pending.result())
 
+    def _turn(self, view: str):
+        """An Insights read waits for one of the screen's turns; any other read runs at once."""
+        return self._insight_turns.turn(self._usual_ms(view)) if view.startswith("insights.") else nullcontext()
+
     def _usual_ms(self, view: str) -> float:
         """What this view has cost per query since the daemon started; 0 when it has not run yet."""
         with self._lock:
@@ -1054,7 +1048,8 @@ class KustoReader:
         def answer(response) -> tuple[ReadResult, int]:
             tables = response.primary_results
             if not tables:
-                if view in _CACHE_TTL_S or view in _PAGED_VIEWS or view.startswith("health.sample_"):
+                if (view in _CACHE_TTL_S or view in _PAGED_VIEWS or view.startswith("health.sample_")
+                        or view.startswith("insights.")):
                     raise StoreError("Kusto returned no result table")
                 return ReadResult([]), 0
             result = _read_result(view, tables[0], limit)
