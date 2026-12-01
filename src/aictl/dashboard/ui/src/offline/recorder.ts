@@ -12,6 +12,8 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now)
   const answers: Answers = {}
   let inflight = 0
   let last = now()
+  // When the newest key was first recorded: a tab that reads page after page keeps adding keys; one that polls does not.
+  let fresh = now()
   let size = 0
   const failed = new Set<string>()
   const fetcher: typeof fetch = async (input, init) => {
@@ -25,6 +27,7 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now)
       const body = await response.clone().text()
       const key = answerKey(url)
       const before = answers[key]
+      if (!before) fresh = now()
       if (!before || ok(response.status) || !ok(before.status)) {
         size += body.length - (before?.body.length ?? 0)
         answers[key] = { status: response.status, type: response.headers.get('Content-Type') ?? 'application/json', body }
@@ -48,18 +51,25 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now)
     inflight: () => inflight,
     /** No read in flight for *quiet* ms. */
     idle: (quiet: number) => inflight === 0 && now() - last >= quiet,
+    /** How long ago a key was first recorded (ms). */
+    since: () => now() - fresh,
     /** Start the quiet time again: what was just opened has its time to start its reads. */
-    touch() { last = now() },
+    touch() { last = now(); fresh = now() },
   }
 }
 export type Recorder = ReturnType<typeof createRecorder>
 
-/** Wait until *recorder* has been idle for *quiet* ms, at most *limit* ms; resolves to whether it settled. */
-export async function settled(recorder: Recorder, signal: AbortSignal, { quiet = 1500, limit = 300000, step = 200 } = {}) {
+/**
+ * Wait until *recorder* has been idle for *quiet* ms; resolves to whether it settled. A tab that keeps reading new
+ * answers (page after page of a long session) is waited for; one that reads nothing new for *stall* ms (a read that
+ * polls, or hangs) is not, nor any tab past *limit* ms.
+ */
+export async function settled(recorder: Recorder, signal: AbortSignal,
+  { quiet = 1500, stall = 300000, limit = 3600000, step = 200 } = {}) {
   const started = Date.now()
   while (!signal.aborted) {
     if (recorder.idle(quiet)) return true
-    if (Date.now() - started > limit) return false
+    if (recorder.since() > stall || Date.now() - started > limit) return false
     await new Promise(done => setTimeout(done, step))
   }
   return false

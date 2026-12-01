@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { DATA_MARK, offlinePage, packAnswers, readOfflineCopy, unpackAnswers, type Answers } from '../src/offline/bundle'
 import { copyName, investigatedSession } from '../src/offline/exporter'
 import type { OfflineMeta } from '../src/offline/mode'
-import { createRecorder } from '../src/offline/recorder'
+import { createRecorder, settled } from '../src/offline/recorder'
 import { installOffline, NO_LIVE, NOT_SAVED, offlineFetch, READ_ONLY } from '../src/offline/shim'
 import { answerKey, looseKey, recordable } from '../src/offline/urlKey'
 
@@ -148,6 +148,49 @@ describe('OFFLINE · the recorder', () => {
     expect(recorder.idle(1000)).toBe(true)
     recorder.touch()
     expect(recorder.idle(1000)).toBe(false)
+  })
+})
+
+describe('OFFLINE · waiting for a tab', () => {
+  function busy(script: () => string) {
+    let clock = 0
+    const pending: (() => void)[] = []
+    const base: typeof fetch = () => new Promise(resolve => pending.push(() => resolve(new Response('{}', { status: 200 }))))
+    const recorder = createRecorder(base, () => clock)
+    // Each step of the wait: one read answers and the next starts, at *script*'s URL, 100 ms later.
+    const step = async () => {
+      clock += 100
+      pending.shift()?.()
+      void recorder.fetch(script())
+      await new Promise(done => setTimeout(done))
+    }
+    return { recorder, step, now: () => clock }
+  }
+  async function wait(recorder: ReturnType<typeof createRecorder>, step: () => Promise<void>, now: () => number) {
+    const controller = new AbortController()
+    let steps = 0
+    let ended: number | undefined
+    const result = settled(recorder, controller.signal, { quiet: 1000, stall: 2000, limit: 60000, step: 0 })
+      .then(value => { ended = now(); return value })
+    // Drive the fake clock while the wait runs: 10 s of reads, then the wait is stopped.
+    while (steps < 120 && now() < 10000) { await step(); steps++ }
+    controller.abort()
+    return { settled: await result, ended: ended! }
+  }
+
+  it('waits for a tab that keeps reading new pages', async () => {
+    let page = 0
+    const { recorder, step, now } = busy(() => `/api/list?after=${page++}`)
+    // A list read page after page never goes quiet, and never stalls: the wait goes on until it is stopped.
+    expect(await wait(recorder, step, now)).toEqual({ settled: false, ended: 10000 })
+  })
+
+  it('stops waiting for a tab that only reads the same answer again', async () => {
+    const { recorder, step, now } = busy(() => '/api/poll')
+    const { settled: done, ended } = await wait(recorder, step, now)
+    expect(done).toBe(false)
+    expect(ended).toBeGreaterThan(2000)
+    expect(ended).toBeLessThan(3000)
   })
 })
 
