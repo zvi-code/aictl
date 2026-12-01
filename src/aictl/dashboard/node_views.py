@@ -199,12 +199,24 @@ def runtime_snapshot(reader, node, session_id, now, key=None):
     report does not hold the session, or it does not report the session running: the history decides.
     *session_id* is the node's own id of the session; *key* the id the history keys it by (default the same).
     """
+    return snapshot_of(runtime_report(reader, node, now), session_id, now, key)
+
+
+def runtime_report(reader, node, now) -> list[dict]:
+    """The node's latest fresh runtime report (no row when it has none, or it cannot be read): what
+    ``snapshot_of`` reads a session's record from. It needs no session, so it can be read beside the reads that
+    find which session an agent is."""
     try:
-        answer = reader.read("nodes.reports", node_scope(node) | {
-            "report_mode": "runtime", "include_unreported": False, "limit": 1, "since": report_since(now, STALE_AFTER)})
+        return reader.read("nodes.reports", node_scope(node) | {
+            "report_mode": "runtime", "include_unreported": False, "limit": 1,
+            "since": report_since(now, STALE_AFTER)}).rows
     except StoreError:
-        return None
-    for report in answer.rows:
+        return []
+
+
+def snapshot_of(reports, session_id, now, key=None):
+    """``runtime_snapshot`` of the rows ``runtime_report`` read."""
+    for report in reports:
         sample = _agent_sample(report, now)
         for row in (sample or {}).get("rows") or ():
             if (row.get("native_session_id") or row.get("session_id")) == session_id and row.get("running") is True:

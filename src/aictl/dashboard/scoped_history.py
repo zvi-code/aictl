@@ -336,24 +336,30 @@ def route(db, scope, path, query, params, now, *, reader=None):
             node, raw = resolve_identity(reader, scope, one("id" if is_agent else "session_id"))
             history = HistoryScope(reader, node, qualified=True)
             aid = identity(node, raw)
-            if is_agent:
+            detail = endpoint == "agent" and not one("list")
+            part = one("part") or None
+            # The status in the drawer is the one the agent's board row shows: its node's runtime report, if
+            # it reports the session running, over the history.
+            status_part = detail and (part is None or "agent" in session_details.DETAIL_PARTS.get(part, ()))
+            filters = reports = None
+            if detail:
+                # The agent's session, its node's report and the board's window are read side by side.
+                resolved, filters, reports = session_details.opened_together(
+                    history, aid, now, part, (lambda: node_views.runtime_report(reader, node, now)) if status_part else None)
+            elif is_agent:
                 resolved = projection_utils._resolve_agent(history, aid)
-                if not history.split(resolved[0])[1]:
-                    return result(404, {"error": "No such agent"})
+            if is_agent and not history.split(resolved[0])[1]:
+                return result(404, {"error": "No such agent"})
             reported = _REPORTED
             if endpoint == "agent" and one("list"):
                 return result(*session_details.detail_page(_REPORTED, aid, one("list"), one("after"), history=history,
                                                            resolved=resolved, now=now))
             if endpoint == "agent":
-                part = one("part") or None
-                # The status in the drawer is the one the agent's board row shows: its node's runtime report, if
-                # it reports the session running, over the history.
-                status_part = part is None or "agent" in session_details.DETAIL_PARTS.get(part, ())
                 session = history.split(resolved[0])[1]
-                snapshot = node_views.runtime_snapshot(reader, node, session, now, resolved[0]) if status_part else None
+                snapshot = node_views.snapshot_of(reports, session, now, resolved[0]) if status_part else None
                 return result(*session_details.agent_detail(reported, aid, snapshot, now=now, history=history,
                                                             resolved=resolved, turns_before=number("before"),
-                                                            part=part))
+                                                            part=part, filters=filters))
             if endpoint == "agent/flow":
                 failed = one("failed")
                 if failed not in {"", "0", "1"}:

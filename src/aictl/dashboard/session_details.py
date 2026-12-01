@@ -102,6 +102,36 @@ def _session_filters(history: HistoryScope, sid: str, now: float) -> Any:
     return filters
 
 
+def opened_together(history: HistoryScope, agent_id: str, now: float, part: str | None,
+                    report: Any = None) -> tuple[tuple[str, str], Any, Any]:
+    """The reads an open of the detail *part* makes before the detail, side by side rather than one after the
+    other: the agent's session (``_resolve_agent``), *report()* when given (its node's runtime report) and, for a
+    part that shows the session's board, the board's window (``_session_filters``) of the session the id names:
+    a main agent is named by its session's id, a subagent by "<session>/<agent>". Each waits on the cluster, and
+    one after the other they were half of the time of a part. Returns (resolved, filters, report's answer); the
+    filters are None when the part shows no board, the read failed or the agent is of another session (the
+    detail then reads them itself)."""
+    need = DETAIL_FIELDS if part is None else DETAIL_PARTS.get(part, frozenset())
+    node, raw = history.split(agent_id)
+    session, _, _agent = raw.rpartition(AGENT_SEPARATOR)
+    named = (identity(node or "", session) if history.qualified else session) if session else agent_id
+
+    def window() -> Any:
+        from ..stores.base import StoreError
+
+        try:
+            return _session_filters(history, named, now)
+        except StoreError:
+            return None
+
+    resolved, filters, answer = _gather(_CLUSTER_READS, [
+        lambda: _resolve_agent(history, agent_id),
+        window if need & _BOARD_FIELDS else (lambda: None),
+        report or (lambda: None),
+    ])
+    return resolved, filters if resolved[0] == named else None, answer
+
+
 def _session_board(db: Any, conn: Any, sid: str, snapshot: Any, now: float,
                    history: HistoryScope, counts_only: bool = False, *, filters: Any = None,
                    facts_history: HistoryScope | None = None, subagent_states_only: bool = False) -> _Board:
@@ -250,8 +280,11 @@ def session_numbers(db: Any, sid: str, now: float | None = None, *, history: His
 
 def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None = None,
                  *, history: HistoryScope | None = None, resolved: tuple[str, str] | None = None,
-                 part: str | None = None, turns_before: float | None = None) -> tuple[int, dict]:
+                 part: str | None = None, turns_before: float | None = None,
+                 filters: Any = None) -> tuple[int, dict]:
     """*resolved*: what ``_resolve_agent(history, agent_id)`` returned, when the caller already read it.
+    *filters*: what ``_session_filters(history, session, now)`` returned for the agent's session, when the caller
+    already read it (beside the resolution: ``board_window_ahead``).
 
     *part*: a name of DETAIL_PARTS; the detail then holds only that part's fields and makes only their reads.
     *turns_before*: the start of a turn; ``turns`` is then the page of at most MAX_DETAIL_ROWS turns before it
@@ -276,7 +309,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     # The board covers the session's whole life: only a part that shows a board field reads its first activity.
     uses_board = bool(need & _BOARD_FIELDS)
     own_row = _own_row_only(need)
-    filters = _session_filters(history, sid, now) if uses_board else None
+    filters = (filters or _session_filters(history, sid, now)) if uses_board else None
     base = history
     # The reads below are of this session only: they are read ahead in one query, and the reads of *history*
     # answer from it. A read it does not hold (a page past the first, a read of another session) reads the store.

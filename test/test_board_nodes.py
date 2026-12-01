@@ -494,6 +494,36 @@ def test_a_fleet_agent_open_resolves_its_agent_once(history, kusto_store):
     assert after["agents.resolve"] - before.get("agents.resolve", 0) == 1
 
 
+def test_a_fleet_part_reads_what_it_needs_before_its_detail_side_by_side(history, kusto_store, monkeypatch):
+    """Before its one query of the session, an open of a part that shows the session's board reads the agent's
+    session, its node's runtime report and the board's window. None needs another's answer when the id names its
+    session (a main agent, or "<session>/<agent>"): they are read side by side, each once, and the detail takes the
+    window it was given. One after the other they were half the time of the drawer's header on a long session."""
+    from aictl.dashboard import session_details
+    from aictl.dashboard.history_scope import identity
+
+    reader = kusto_store.history_store.reader
+    gathered, windows = [], []
+    gather, window = session_details._gather, session_details._session_filters
+    monkeypatch.setattr(session_details, "_gather", lambda conn, calls: gathered.append(len(calls)) or gather(conn, calls))
+    monkeypatch.setattr(session_details, "_session_filters", lambda *a: windows.append(a[1]) or window(*a))
+    for agent in (history.sid, f"{history.sid}/child"):
+        gathered.clear(), windows.clear()
+        before = {row["view"]: row["queries"] for row in reader.view_timings()}
+        assert history.call("/agent", id=identity("host-b", agent), part="header")[0] == 200
+        reads = {row["view"]: row["queries"] - before.get(row["view"], 0) for row in reader.view_timings()}
+        # (The fixture's session also reads what only some sessions read: the store's facts, its ended turns. The
+        # reader keeps a node's report a few seconds: the second open reads none.)
+        assert {view: reads.get(view) for view in ("agents.resolve", "sessions.first_activity", "session.bundle")} == \
+            dict.fromkeys(("agents.resolve", "sessions.first_activity", "session.bundle"), 1)
+        assert reads.get("nodes.reports", 0) == (agent == history.sid)
+        assert gathered[0] == 3 and windows == [identity("host-b", history.sid)]
+    # A bare subagent id names no session: its session's window is read after the resolution, as before.
+    windows.clear()
+    assert history.call("/agent", id=identity("host-b", "child"), part="header")[0] == 200
+    assert windows == [identity("host-b", "child"), identity("host-b", history.sid)]
+
+
 def test_fleet_board_aggregates_winners_once_and_reuses_history(history):
     from test_contract import validate_detail
 
