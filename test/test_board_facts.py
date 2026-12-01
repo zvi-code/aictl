@@ -955,6 +955,60 @@ class TestCopilot:
         assert notices == [("agent_idle", {"agent_id": "sub-1", "agent_type": "task", "woke": True}),
                            ("agent_idle", {"agent_id": "sub-2", "woke": False})]
 
+    def test_subagents_get_their_spawn_depth_and_the_lane_worktree_they_work_in(self, db, tmp_path):
+        """Copilot reports neither: a subagent the main agent starts is depth 1, one a subagent starts depth 2; its
+        worktree is the linked worktree its first call names (a file in it, or the folder a command changes into),
+        read from the path when the worktree is gone. A subagent that works in the session's folder has none."""
+        main, lanes = "/work/kit", "/work/kit-copilot-worktrees"
+        write_lines(
+            copilot_events(tmp_path),
+            [
+                ev("session.start", 500, {"context": {"cwd": main}}),
+                ev("user.message", 495, {"content": "run the lanes", "interactionId": "i1"}),
+                ev("tool.execution_start", 490, {"toolCallId": "t1", "toolName": "task", "arguments": {
+                    "name": "lane-a", "agent_type": "general-purpose", "prompt": "p"}}),
+                ev("subagent.started", 489, {"toolCallId": "t1", "agentName": "general-purpose"}, agentId="sub-1"),
+                ev("tool.execution_start", 488, {"toolCallId": "v1", "toolName": "view",
+                                                 "arguments": {"path": f"{lanes}/lane-a/src/x.py"}}, agentId="sub-1"),
+                ev("tool.execution_complete", 487, {"toolCallId": "v1", "success": True}, agentId="sub-1"),
+                ev("tool.execution_start", 486, {"toolCallId": "t2", "toolName": "task", "arguments": {
+                    "name": "helper", "prompt": "p"}}, agentId="sub-1"),
+                ev("subagent.started", 485, {"toolCallId": "t2", "agentName": "explore"}, agentId="sub-2"),
+                ev("tool.execution_start", 484, {"toolCallId": "b1", "toolName": "bash", "arguments": {
+                    "command": f"cd {lanes}/lane-b && ls"}}, agentId="sub-2"),
+                ev("tool.execution_complete", 483, {"toolCallId": "b1", "success": True}, agentId="sub-2"),
+                ev("tool.execution_start", 482, {"toolCallId": "t3", "toolName": "task", "arguments": {"name": "here"}}),
+                ev("subagent.started", 481, {"toolCallId": "t3", "agentName": "explore"}, agentId="sub-3"),
+                ev("tool.execution_start", 480, {"toolCallId": "v3", "toolName": "view",
+                                                 "arguments": {"path": f"{main}/README.md"}}, agentId="sub-3"),
+                ev("subagent.completed", 470, {"toolCallId": "t1", "agentName": "general-purpose", "durationMs": 19000},
+                   agentId="sub-1"),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        agents = {r["agent_id"]: (r["spawn_depth"], r["worktree_path"], r["cwd"], r["completed"]) for r in rows(db, "agents")}
+        assert agents == {"sub-1": (1, f"{lanes}/lane-a", f"{lanes}/lane-a", 1),
+                          "sub-2": (2, f"{lanes}/lane-b", f"{lanes}/lane-b", 0),
+                          "sub-3": (1, "", "", 0)}
+
+    def test_a_session_whose_tokens_come_from_the_store_starts_at_its_session_start(self, db, tmp_path):
+        """Copilot CLI 1.0.79 writes no usage records in events.jsonl, so the store's requests win the tokens; the
+        session still started at session.start, before the store's first request."""
+        write_lines(copilot_events(tmp_path), [
+            ev("session.start", 500, {"context": {"cwd": "/work/cli"}}),
+            ev("user.message", 480, {"content": "go", "interactionId": "i1"}),
+        ])
+        make_store(tmp_path, [(COPILOT_SID, "", MODEL, 120, 30, 80, 10, 0, 1500, 400.0, None, "stop", iso(450))])
+        ingester = make_ingester(db, tmp_path)
+        ingester.poll()
+        ingester.poll()
+        assert rows(db, "requests")[0]["input_tokens"] == 30
+        # The row a node writes after a restart is the store's choice alone (the events file is not read again,
+        # and nothing in memory keeps the earlier start): that choice starts at session.start.
+        chosen = ingester._pick_copilot_source(COPILOT_SID)
+        assert chosen.input_tokens == 30
+        assert chosen.started_at == pytest.approx(NOW - 500, abs=0.01)
+
     def test_compaction_is_a_call_unless_it_has_a_record(self, db, tmp_path):
         used = {"inputTokens": 500, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0, "model": MODEL}
         write_lines(

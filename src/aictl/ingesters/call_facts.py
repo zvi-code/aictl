@@ -776,6 +776,23 @@ def _worktree_top(folder: str) -> str:
     return ""
 
 
+# The folder of a linked worktree as agents lay them out (copilot-worktrees/lane-a, .claude/worktrees/x), read from a
+# path when the worktree is gone and its .git file with it.
+_WORKTREE_FOLDER = re.compile(r"^(.*?/[^/]*worktrees/[^/]+)(?:/|$)")
+
+
+def _linked_worktree(folder: str) -> str:
+    """The top of the linked worktree (a ``.git`` file, not a folder) that holds *folder*, or empty; for a folder
+    that is gone, the ``.../*worktrees/<name>`` part of its path."""
+    if not folder or not os.path.isabs(folder):
+        return ""
+    if os.path.isdir(folder):
+        top = _worktree_top(folder)
+        return top if top and os.path.isfile(os.path.join(top, ".git")) else ""
+    named = _WORKTREE_FOLDER.match(folder)
+    return named[1] if named else ""
+
+
 def _surviving_repository(folder: str) -> str:
     """The worktree top of the nearest folder above *folder* that still exists, for a folder that is gone (a
     removed linked worktree); empty when *folder* exists or none above it is in a repository."""
@@ -2274,6 +2291,9 @@ class CopilotFacts:
         self._api_tools: dict[str, list[str]] = {}
         self._tool_rows: dict[str, fact_rows.ToolInvocationRow] = {}
         self._turn_rows: dict[str, fact_rows.SessionTurnRow] = {}
+        # Each subagent's spawn depth (1: started by the main agent), and the subagents whose worktree is known.
+        self._depths: dict[str, int] = {}
+        self._placed: set[str] = set()
         # Whether the main agent's last turn event was its end: a notice then wakes it.
         self._main_idle = False
 
@@ -2941,6 +2961,8 @@ class CopilotFacts:
         name = agent_label(data.get("agentDisplayName") or spawn.get("name") or data.get("agentName"))
         description = agent_label(spawn.get("description") or data.get("agentDescription"))
         model = str(data.get("model") or spawn.get("model") or "")[:120]
+        # A subagent the main agent started is depth 1; one a subagent started is one deeper than its caller.
+        depth = self._depths[agent_id] = self._depths.get(caller, 0) + 1 if caller else 1
         self.buffer.add_agent(
             fact_rows.AgentRow(
                 agent_id=agent_id,
@@ -2951,6 +2973,7 @@ class CopilotFacts:
                 is_sidechain=1,
                 started_at=ts,
                 description=description,
+                spawn_depth=depth,
                 parent_agent_id=caller,
                 parent_tool_use_id=call_id[:120],
                 resolved_model=model,
@@ -2963,6 +2986,22 @@ class CopilotFacts:
                   "mode": agent_label(spawn.get("mode") or data.get("executionMode"))}
         self._event("subagent_start", str(obj.get("id") or call_id or ts), ts, agent_id, trigger="started",
                     tool_call_id=call_id[:120], detail={k: v for k, v in detail.items() if v})
+
+    def _place_agent(self, agent_id: str, command: str, path: str, ts: float) -> None:
+        """Where a subagent works, which Copilot does not report: the linked worktree its first call names, a
+        file in it or the folder a command changes into first (agents work in their own lane worktrees). A
+        worktree of the session's own folder is not one of its own. Set once per agent."""
+        folder = ""
+        if path:
+            folder = os.path.dirname(absolute_path(path, self.cwd))
+        elif command and (cd := _CD.search(command)):
+            folder = _directory(self.cwd, cd["dir"])
+        tree = _linked_worktree(folder)
+        if not tree or (self.cwd and _linked_worktree(self.cwd) == tree):
+            return
+        self._placed.add(agent_id)
+        self.buffer.add_agent(fact_rows.AgentRow(agent_id=agent_id, session_id=self.sid, tool="copilot-cli",
+                                                 is_sidechain=1, started_at=ts, cwd=tree, worktree_path=tree))
 
     def _agent_ended(self, obj: dict, data: dict, ts: float) -> None:
         """``subagent.completed`` / ``subagent.failed``: the agent row's end, and a ``subagent_end``
@@ -3035,6 +3074,9 @@ class CopilotFacts:
             self._writes[call_id] = (absolute_path(path, self.cwd), operation)
         if name in _COPILOT_SHELLS and isinstance(args.get("command"), str):
             self._commands[call_id] = args["command"]
+        if agent_id and agent_id not in self._placed:
+            self._place_agent(agent_id, args["command"] if isinstance(args.get("command"), str) else "",
+                              target if kind == FILE else "", ts)
         row = fact_rows.ToolInvocationRow(
             dedup_key=self._tool_key(call_id),
             ts=ts,

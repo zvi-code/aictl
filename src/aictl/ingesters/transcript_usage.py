@@ -134,7 +134,7 @@ _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 READER_VERSIONS: dict[str, int] = {
     "claude-transcript": 12,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 5,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 10,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "copilot-events": 11,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
     "copilot-store-content": 7,
@@ -197,6 +197,8 @@ READER_VERSIONS: dict[str, int] = {
     # from a git log line or a removed worktree's branch reflog, with the whole sha. With 10 of copilot-events, a
     # message under an open turn's interactionId is no new turn, a turn's origin is the message's source (empty
     # when none), and each message and system.notification is a context event.
+    # Version 11 of copilot-events: a subagent's spawn_depth, and its cwd and worktree_path from the linked worktree its
+    # first call names; a session whose tokens come from the store keeps its events file's start and last activity.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
@@ -2685,6 +2687,11 @@ class TranscriptUsageIngester:
                     app.project_path = chosen.project_path
                 chosen = app
         assert chosen is not None
+        if events is not None and chosen is not events:
+            # The session started at its events file's session.start, before the store's first request; the
+            # store's usage wins the tokens, not the session's time span.
+            chosen.touch(events.started_at)
+            chosen.touch(events.last_activity_at)
         chosen.tool = self._store.surface(sid)
         return chosen
 
