@@ -31,23 +31,27 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // failed calls) by the repository of the session, the 8 ranked repositories each, every other one summed as repo ''.
 // Medians (thinking time) and effort are not split.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// Every hour of requests_current is read: not every use here keeps only the rows of the range.
+// Every hour of requests_current is read, once (reqs): a call of the period is attributed with its session's
+// requests from any time.
 let requests_secs = requests_current
     | invoke current_rows()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
+// The requests of the period only, to find the sessions of the period without reading every hour again.
+let requests_in_period = requests_current
+    | invoke current_rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s;
+// Every use of the calls keeps only the calls of the period.
 let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let Day = 86400000.0;
-// Sessions first: only the rows of sessions with a request or call version in the period are reduced, plus every
-// tombstone (an old tombstone can carry an empty session_id). The period applies again after the reduction.
-// When the period starts at or before the first row, every session counts and the filter is skipped.
+// Sessions first: only the requests of sessions with a request or call in the period are kept. The period applies
+// again after. For all stored history (since 0) every session counts and the filter is skipped.
 let active = toscalar(union
-        (requests_secs | where (all_nodes or node_id == requested_node) and ts >= since and ts < until | distinct session_id),
+        (requests_in_period | where (all_nodes or node_id == requested_node) and ts >= since and ts < until | distinct session_id),
         (tool_invocations_secs | where (all_nodes or node_id == requested_node) and ts >= since and ts < until | distinct session_id)
     | summarize make_set(session_id));
-let everything = since <= toscalar(union (requests_secs | project ts), (tool_invocations_secs | project ts) | summarize min(ts));
+let everything = since <= 0.0;
 let all_calls = materialize(tool_invocations_secs
     | where (all_nodes or node_id == requested_node)
         and (everything or session_id in (active) or coalesce(column_ifexists('_deleted', false), false))

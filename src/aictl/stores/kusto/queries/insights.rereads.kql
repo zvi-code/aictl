@@ -8,9 +8,9 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 let requests_secs = requests_current
     | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
+// Its one use keeps only the calls of the range.
 let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
+    | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let read_calls = materialize(tool_invocations_secs
     | where all_nodes or node_id == requested_node
