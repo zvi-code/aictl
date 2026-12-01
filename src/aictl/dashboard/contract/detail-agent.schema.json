@@ -8,6 +8,17 @@
     "subagents": {"type": "array", "items": {"$ref": "board-agent-row.schema.json"}},
     "loop": {"anyOf": [{"$ref": "board-loop-row.schema.json"}, {"type": "null"}]},
     "node_scope": {"$ref": "node-scope.schema.json"},
+    "session_scope": {
+      "description": "The session as the KQL tab names it: its id (the pair [\"node\",\"session\"] outside This node), the node that serves the dashboard, and the Kusto link of its steps (null without an https cluster).",
+      "type": "object",
+      "properties": {
+        "session_id": {"type": "string"},
+        "node_id": {"type": ["string", "null"]},
+        "session_kql_url": {"type": ["string", "null"]}
+      },
+      "required": ["session_id", "node_id", "session_kql_url"],
+      "additionalProperties": false
+    },
     "memory_changes": {
       "description": "The session's (or this subagent's) memory and instruction file changes, oldest first. \"\" and null are not known.",
       "type": "array",

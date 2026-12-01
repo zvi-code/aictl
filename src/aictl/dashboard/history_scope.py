@@ -7,10 +7,19 @@ from ..stores import normalize_node_id
 
 
 class ScopeError(ValueError):
-    def __init__(self, message: str, status: int = 400, reason: str = "invalid_scope") -> None:
+    def __init__(self, message: str, status: int = 400, reason: str = "invalid_scope",
+                 candidates: list[dict] | None = None) -> None:
         super().__init__(message)
         self.status = status
         self.reason = reason
+        # The node-qualified records a bare id names (ambiguous_identity): the reader chooses one.
+        self.candidates = candidates
+
+    def payload(self) -> dict:
+        body: dict = {"error": str(self), "reason": self.reason}
+        if self.candidates is not None:
+            body["candidates"] = self.candidates
+        return body
 
 
 @dataclass(frozen=True)

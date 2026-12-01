@@ -11,7 +11,7 @@ from types import SimpleNamespace
 from ..stores import UnresolvedObservationsError, has_history
 from ..stores.base import StoreError
 from ..tool_scope import is_selected, normalize_selection, stored_ids_for
-from .history_scope import ScopeError, identity, label, parse_identity
+from .history_scope import Scope, ScopeError, identity, label, parse_identity
 from .projections.history import HistoryScope, complete_rows, configured_reader, node_scope, scoped_records
 from .reused_answers import ReusedAnswers
 from .session_evidence import EvidenceInputError, session_evidence
@@ -93,6 +93,41 @@ def reused_search(history, finder, now: float, read, *, clock=None, background=N
     can stand in)."""
     key = (history.reader, history.node, history.qualified, json.dumps(finder.view_params(), sort_keys=True, default=str))
     return _FINDER.answer(key, read, now, clock=clock, background=background)
+
+
+_BARE_CANDIDATES = 20
+
+
+def bare_candidates(reader, scope: Scope, raw: str) -> list[dict]:
+    """The node-qualified records a bare (not node-qualified) id names in *scope*: the sessions of that id on each
+    node, else the sessions that hold a subagent of that id. A link copied from This node, or a session id typed
+    into the address, names a session without its node."""
+    from .projection_utils import agent_address
+
+    found = reader.read("sessions.lookup", {**node_scope(scope.node), "requested_session": raw, "limit": _BARE_CANDIDATES})
+    pairs = {(r["node_id"] or "", r["session_id"]) for r in found.rows if r.get("session_id") == raw}
+    if not pairs:
+        agents = reader.read("agents.resolve", {**node_scope(scope.node), "requested_agent": raw, "limit": _BARE_CANDIDATES})
+        best = min((r["priority"] for r in agents.rows), default=None)
+        pairs = {(r["node_id"] or "", agent_address(r["session_id"], raw)) for r in agents.rows if r["priority"] == best}
+    return [{"node_id": label(node), "id": identity(node, value)} for node, value in sorted(pairs)]
+
+
+def resolve_identity(reader, scope: Scope, value: str) -> tuple[str, str]:
+    """(node, id) of a record named node-qualified, or by its bare id when exactly one node of *scope* holds it.
+    A bare id no node holds is a 404; one held by several nodes is a 409 that lists them to choose from."""
+    if value.startswith("["):
+        return parse_identity(value, scope)
+    if not 1 <= len(value) <= 384 or any(ord(c) < 32 for c in value):
+        raise ScopeError("A valid node-qualified identity is required")
+    candidates = bare_candidates(reader, scope, value)
+    where = "on this node" if scope.node is not None else "on any node"
+    if not candidates:
+        raise ScopeError(f"No session or agent {value} is recorded {where}", 404, "not_found", candidates=[])
+    if len(candidates) > 1:
+        raise ScopeError(f"{value} is recorded on more than one node: choose one", 409, "ambiguous_identity",
+                         candidates=candidates)
+    return parse_identity(candidates[0]["id"], Scope("fleet"))
 
 
 def route(db, scope, path, query, params, now, *, reader=None):
@@ -190,8 +225,16 @@ def route(db, scope, path, query, params, now, *, reader=None):
             from .project_filter import catalog
 
             return result(200, catalog(history))
+        if endpoint == "agent/resolve":
+            value = one("id")
+            if value.startswith("["):
+                node, raw = parse_identity(value, scope)
+                return result(200, {"id": value, "candidates": [{"node_id": label(node), "id": identity(node, raw)}]})
+            if not 1 <= len(value) <= 384 or any(ord(c) < 32 for c in value):
+                raise ScopeError("Invalid id")
+            return result(200, {"id": value, "candidates": bare_candidates(reader, scope, value)})
         if endpoint == "session/records":
-            node, raw = parse_identity(one("session_id"), scope)
+            node, raw = resolve_identity(reader, scope, one("session_id"))
             part = one("part")
             if part not in {"events", "processes", "mcp", "calls"}:
                 raise ScopeError("Unknown session record type")
@@ -210,7 +253,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
         if endpoint == "session/convergence":
             from .convergence import session_convergence
 
-            node, raw = parse_identity(one("session_id"), scope)
+            node, raw = resolve_identity(reader, scope, one("session_id"))
             return result(*session_convergence(identity(node, raw), now, history=HistoryScope(reader, node, qualified=True)))
         if endpoint in {"tool", "error"}:
             name = one("name" if endpoint == "tool" else "key")
@@ -232,7 +275,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 raise ScopeError(str(exc)) from exc
             return result(200, reused_search(history, finder, now, lambda: _reader_search(None, history, finder, now=now)))
         if endpoint == "prompt":
-            node, raw = parse_identity(one("session_id"), scope)
+            node, raw = resolve_identity(reader, scope, one("session_id"))
             ts = number("ts")
             if ts is None:
                 raise ScopeError("Missing ts")
@@ -259,12 +302,12 @@ def route(db, scope, path, query, params, now, *, reader=None):
         if path == "/api/board/thinking/search":
             return result(*thinking.handle(path, one, db, history, now, reported=True, query=query))
         if path in thinking.ROUTES:
-            node, raw = parse_identity(one("session_id"), scope)
+            node, raw = resolve_identity(reader, scope, one("session_id"))
             return result(*thinking.handle(path, one, db, HistoryScope(reader, node, qualified=True), now, reported=True,
                                            session=identity(node, raw)))
         if path in memory_views.ROUTES:
             if endpoint.startswith("agent/"):
-                node, raw = parse_identity(one("id"), scope)
+                node, raw = resolve_identity(reader, scope, one("id"))
                 return result(*memory_views.handle(path, one, db, HistoryScope(reader, node, qualified=True), now,
                                                    agent=identity(node, raw)))
             node = scope.node
@@ -275,7 +318,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
             return result(*memory_views.handle(path, one, db, HistoryScope(reader, node, qualified=True), now))
         if endpoint in {"agent", "agent/flow", "agent/transcript", "/api/session-evidence"}:
             is_agent = endpoint.startswith("agent")
-            node, raw = parse_identity(one("id" if is_agent else "session_id"), scope)
+            node, raw = resolve_identity(reader, scope, one("id" if is_agent else "session_id"))
             history = HistoryScope(reader, node, qualified=True)
             aid = identity(node, raw)
             if is_agent:

@@ -32,7 +32,7 @@ from .settings_routes import SettingsRoutes
 _LOCAL_ONLY_ROUTES = ("/api/copilot-sessions", "/api/session-evidence", "/api/context-audit", "/api/effective-models", "/api/board/", "/api/history/board", "/api/live", "/api/settings/file", "/api/settings/tools")
 
 _SCOPED_BOARD_ROUTES = frozenset({
-    "/api/board/agent", "/api/board/agent/flow", "/api/board/agent/transcript",
+    "/api/board/agent", "/api/board/agent/flow", "/api/board/agent/transcript", "/api/board/agent/resolve",
     "/api/board/context", "/api/board/error", "/api/board/file", "/api/board/machine",
     "/api/board/prompt", "/api/board/session/records", "/api/board/sessions",
     "/api/board/skill", "/api/board/tool", "/api/session-evidence",
@@ -221,7 +221,7 @@ class _DashboardHandler(SessionRoutes, SettingsRoutes, MetricsRoutes, RequestMet
                 try:
                     scope = parse_scope(params)
                 except ScopeError as exc:
-                    self._json_response({"error": str(exc), "reason": exc.reason}, status=exc.status)
+                    self._json_response(exc.payload(), status=exc.status)
                     return
                 if scope.kind != "local":
                     if path == "/api/board/index":

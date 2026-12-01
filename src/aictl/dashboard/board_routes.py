@@ -152,7 +152,7 @@ def handle_get(
     except BoardRequestError as exc:
         status, payload = 400, {"error": str(exc)}
     except ScopeError as exc:
-        status, payload = exc.status, {"error": str(exc), "reason": exc.reason}
+        status, payload = exc.status, exc.payload()
     except StoreError as exc:
         status, payload = 503, {"error": str(exc)}
     return status, json.dumps(payload).encode("utf-8")
