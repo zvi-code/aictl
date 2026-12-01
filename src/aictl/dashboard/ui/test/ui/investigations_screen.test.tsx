@@ -3,7 +3,8 @@ import { flush } from 'solid-js'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Answer } from '../../src/drawer/investigationModel'
 import Investigations from '../../src/panels/investigations/Investigations'
-import { extraFocus, failuresByKey, maxConcurrent, percentile, turnWindow } from '../../src/panels/investigations/model'
+import { layoutMarks, squarify } from '../../src/panels/investigations/charts'
+import { distinctNames, extraFocus, failuresByKey, keyGroup, maxConcurrent, percentile, turnWindow } from '../../src/panels/investigations/model'
 import type { PanelContext } from '../../src/panels/types'
 import { installDom, layoutHeaders, mount } from './dom'
 
@@ -15,7 +16,8 @@ const turns = [turn(0, { ts: undefined }), turn(1, { writes: 2 }),
   turn(2, { cost_usd: 875.44, commits: 4, failures: 2, prompt_bytes: 212, preview: 'make it so',
     failures_by_key: [{ key: 'Bash › cargo › test', tool_name: 'Bash', detail_kind: 'program', detail: 'cargo › test', failed: 2,
       exit_codes: { 101: 2 }, recovered: true, next_success_s: 252, calls_until_success: 3 }],
-    steps: [{ kind: 'workflow', label: 'Workflow', count: 4 }, { kind: 'test', label: 'cargo › test', count: 9 }] })]
+    steps: [{ kind: 'workflow', label: 'Workflow', count: 4 }, { kind: 'test', label: 'cargo › test', count: 9 }],
+    activity: { start: T0 + 200, step_s: 1.25, calls: [3, 0, 5], main: [1, 0, 5], failed: [0, 0, 2], writes: [0, 0, 1], commits: [0, 1, 0] } })]
 const report = {
   investigation_id: 'i1', session_id: 's', status: 'done', run: 3, finished_at: T0 + 9000, covered_through: T0 + 8000, covered_turns: 2,
   sections_computed: 7, sections_reused: 0, sections_failed: 0,
@@ -31,7 +33,8 @@ const items: Record<string, Answer['items']> = {
   turns: turns.map((detail, ordinal) => ({ ordinal, kind: 'turn', ts: detail.ts, name: String(detail.turn), detail })),
   commands: [{ ordinal: 0, kind: 'command', name: 'Bash › cargo › test', detail: { tool_name: 'Bash', detail_kind: 'program', detail: 'cargo › test',
     calls: 6, failed: 2, exit_codes: { 101: 2 }, top_targets: [{ target: 'cargo test -p kb', calls: 5 }] } }],
-  files: [{ ordinal: 0, kind: 'file', name: '/repo/src/volume.rs', detail: { path: '/repo/src/volume.rs', reads: 3, writes: 2, read_agents: 1, write_agents: 1 } }],
+  files: [{ ordinal: 0, kind: 'file', name: '/repo/src/volume.rs', detail: { path: '/repo/src/volume.rs', reads: 3, writes: 2, read_agents: 1, write_agents: 1,
+    edits: [{ ts: T0 + 210, tool_name: 'Edit', lines_added: 3, lines_removed: 1, agent_id: 'a1', turn: 2 }, { ts: T0 + 230, tool_name: 'Write', lines_added: 9, lines_removed: 0, turn: 2 }] } }],
   subagents: [
     { ordinal: 0, kind: 'subagent', name: 'explore', agent_id: 'a1', detail: { agent_id: 'a1', cost_usd: 3, requests: 10, first_ts: T0, last_ts: T0 + 600, parent_turn: 2 } },
     { ordinal: 1, kind: 'subagent', name: 'build', agent_id: 'a2', detail: { agent_id: 'a2', cost_usd: 1, requests: 4, first_ts: T0 + 300, last_ts: T0 + 900 } },
@@ -81,7 +84,14 @@ describe('INV-01 · The Investigations screen draws a session report to the appr
     expect(text).toContain('Prompt of 212 bytes, typed by a person')
     expect(text).toContain('make it so')
     expect(text).toMatch(/Workflow 4→cargo › test 9/)
-    expect(text).toMatch(/Bash › cargo › test2101after 3 calls · 4 min 12 s/)
+    expect(text).toContain('exit 101 · next success after 3 calls, 4 min 12 s')
+    // The turn's activity: a column per part, with its figures on hover.
+    const parts = host.querySelectorAll('[aria-label="Activity of turn 2"] [data-mark]')
+    expect(parts.length).toBe(3)
+    // Turn by turn: a column per prompted turn in each of the six lanes, the chosen one pressed.
+    const columns = host.querySelectorAll('[aria-label="Turn by turn"] [data-mark]')
+    expect(columns.length).toBe(12)
+    expect(host.querySelectorAll('[aria-label="Turn by turn"] [aria-pressed="true"]').length).toBe(6)
     // A jump names the turn it shows.
     host.querySelector<HTMLElement>('[data-focus="first_edit"]')!.closest('button')!.click()
     expect(calls.navigate).toEqual([{ turn: 1 }])
@@ -107,13 +117,32 @@ describe('INV-01 · The Investigations screen draws a session report to the appr
     dispose()
   })
 
+  it('keeps the card inside the window: above a figure near its foot, below one near its top', () => {
+    const { ctx } = context('')
+    const { host, dispose } = mount(() => <Investigations ctx={ctx} search="?screen=investigations&session=s" />)
+    const card = host.ownerDocument.querySelector<HTMLElement>('[data-hover-card]')!
+    Object.defineProperty(card, 'offsetHeight', { value: 300 })
+    Object.defineProperty(card, 'offsetWidth', { value: 400 })
+    const figure = host.querySelector<HTMLElement>('[data-figure]')!
+    const at = (top: number, left: number) => () => ({ top, bottom: top + 20, left, right: left + 50, width: 50, height: 20, x: left, y: top, toJSON() {} }) as DOMRect
+    figure.getBoundingClientRect = at(window.innerHeight - 40, window.innerWidth - 60)
+    figure.dispatchEvent(new Event('pointerenter'))
+    expect([card.style.top, card.style.left]).toEqual([`${window.innerHeight - 40 - 8 - 300}px`, `${window.innerWidth - 400 - 8}px`])
+    figure.getBoundingClientRect = at(100, 30)
+    figure.dispatchEvent(new Event('pointerenter'))
+    expect([card.style.top, card.style.left]).toEqual(['128px', '30px'])
+    dispose()
+  })
+
   it('opens a call key at its tool drawer group, a file at its diffs, and a subagent by its drawer id', () => {
     const { ctx, calls } = context('')
     const { host, dispose } = mount(() => <Investigations ctx={ctx} search="?screen=investigations&session=s" />)
-    const figures = Array.from(host.querySelectorAll<HTMLElement>('[data-figure]'))
-    figures.filter(figure => figure.textContent === 'Bash › cargo › test').at(-1)!.click()
-    figures.find(figure => figure.textContent === 'volume.rs')!.click()
+    host.querySelector<HTMLButtonElement>('[aria-label="Calls by key"] [aria-label="Bash › cargo › test: 6"]')!.click()
+    host.querySelector<HTMLButtonElement>('[aria-label="Edits over time"] [data-mark]')!.click()
+    expect(host.querySelectorAll('[aria-label="Edits over time"] [data-mark]').length).toBe(3)
     expect(calls.details).toEqual([{ type: 'tool', name: 'Bash', group: { kind: 'program', detail: 'cargo › test' } }, { type: 'file', path: '/repo/src/volume.rs' }])
+    // A dot per subagent on the cost-by-duration scatter.
+    expect(host.querySelectorAll('[aria-label="cost by duration"] [data-mark]').length).toBe(2)
     expect(host.textContent).toContain('2subagents · 2 completed')
     expect(host.textContent).toContain('1structured results returned')
     host.querySelectorAll<HTMLButtonElement>('[role="list"] button')[0].click()
@@ -142,6 +171,29 @@ describe('INV-02 · The figures the screen computes from a report’s rows', () 
       first_commit: { turn: 2, value: 4, ts: T0 + 200 } })
     expect([percentile([5, 1, 3, 2, 4], 0.5), percentile([5, 1, 3, 2, 4], 0.9), percentile([], 0.5)]).toEqual([3, 5, undefined])
     expect(maxConcurrent([{ start: 0, end: 10 }, { start: 5, end: 15 }, { start: 10, end: 20 }])).toEqual({ count: 2, at: 5 })
+  })
+
+  it('lays milestone names out apart: close marks take further levels, edge names grow inward', () => {
+    // Three marks within a few pixels of each other, one at each edge, on a 1,000 px line.
+    const shares = [0, 30, 30.5, 31, 99.5, 100]
+    const labels = ['Session started', 'First request', 'First tool call', 'First prompt', 'Last tool call', 'Last prompt ended']
+    const placed = layoutMarks(shares, labels, 1000)
+    expect(placed.map(place => place.anchor)).toEqual(['start', 'middle', 'middle', 'middle', 'end', 'end'])
+    expect(new Set(placed.slice(1, 4).map(place => place.level)).size).toBe(3)
+    expect(placed[4].level).not.toBe(placed[5].level)
+  })
+
+  it('lays out tiles with areas in proportion to the values, filling the box', () => {
+    const boxes = squarify([6, 3, 1], { x: 0, y: 0, w: 100, h: 100 })
+    expect(boxes.map(box => Math.round(box.w * box.h))).toEqual([6000, 3000, 1000])
+    expect(Math.round(boxes.reduce((sum, box) => sum + box.w * box.h, 0))).toBe(10000)
+  })
+
+  it('names files apart by the folder that differs, and groups call keys by tool family', () => {
+    const names = distinctNames(['/r/.claude/worktrees/a/src/store/v.rs', '/r/.claude/worktrees/b/src/store/v.rs', '/r/README.md'])
+    expect([...names.values()]).toEqual(['a/…/v.rs', 'b/…/v.rs', 'README.md'])
+    expect([keyGroup({ tool_name: 'Bash', detail_kind: 'program' }), keyGroup({ tool_name: 'Read' }), keyGroup({ tool_name: 'mcp__x__y', detail_kind: 'mcp' }),
+      keyGroup({ tool_name: 'Agent', detail_kind: 'agent' }), keyGroup({ tool_name: 'WebFetch', detail_kind: 'host' })]).toEqual(['shell', 'files', 'mcp', 'agents', 'other'])
   })
 
   it('groups failed calls by key with their exit codes', () => {

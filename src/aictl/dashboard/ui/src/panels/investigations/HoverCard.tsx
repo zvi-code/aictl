@@ -1,6 +1,6 @@
 import type { JSX } from '@solidjs/web'
-import { createContext, createEffect, createSignal, For, Show, useContext } from 'solid-js'
-import { fmtMoney, fmtMs, fmtNum, stampSec } from '../../design/format'
+import { createContext, createEffect, createSignal, For, onCleanup, Show, useContext } from 'solid-js'
+import { fmtMoney, fmtMs, fmtNum, stampSec, toolDisplayName } from '../../design/format'
 import { json } from '../data'
 import { num, shortAgent, str, type Fields } from './model'
 import styles from './investigations.module.css'
@@ -45,7 +45,7 @@ function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
             <span>{stampSec(num(row.ts))}</span>
             <Show when={str(row.agent_id)} fallback={<span>main</span>}>{agent =>
               <button type="button" class={styles.link} title={`Open subagent ${agent()}`} onClick={() => props.cards.openAgent(agent())}>{shortAgent(agent())}</button>}</Show>
-            <span>{requests() ? str(row.model) : [str(row.tool_name), str(row.detail)].filter(Boolean).join(' › ')}</span>
+            <span>{requests() ? str(row.model) : [toolDisplayName(str(row.tool_name)), str(row.detail)].filter(Boolean).join(' › ')}</span>
             <span class={styles.numeric}>{requests() ? `${fmtNum(num(row.tokens))} tokens` : `exit ${str(row.exit_code) || (num(row.failed) ? 'failed' : 'ok')}`}</span>
             <span class={styles.numeric}>{requests() ? fmtMoney(num(row.cost_usd)) : fmtMs(num(row.duration_ms))}</span>
           </li>}</For></ol>
@@ -62,16 +62,33 @@ export function HoverCards(props: { rowsPath: Cards['rowsPath']; openAgent: Card
   const [card, setCard] = createSignal<Card>()
   let element!: HTMLDivElement
   let timer: ReturnType<typeof setTimeout> | undefined
+  let anchor: HTMLElement | undefined
+  // The card goes below its figure, or above it when there is no room below, and stays inside the window; it is
+  // placed again whenever its size changes (its rows arrive after it shows).
+  const GAP = 8
+  const place = () => {
+    if (!anchor || !element) return
+    const at = anchor.getBoundingClientRect(), width = element.offsetWidth, height = element.offsetHeight
+    const below = at.bottom + GAP + height <= window.innerHeight - GAP
+    const top = below ? at.bottom + GAP : Math.max(GAP, at.top - GAP - height)
+    const left = Math.min(Math.max(GAP, at.left), Math.max(GAP, window.innerWidth - width - GAP))
+    element.style.top = `${Math.round(top)}px`
+    element.style.left = `${Math.round(left)}px`
+  }
+  const resized = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
+  onCleanup(() => resized?.disconnect())
   const cards: Cards = {
     rowsPath: (query, after) => props.rowsPath(query, after),
     openAgent: agent => props.openAgent(agent),
     show(next, source) {
       clearTimeout(timer)
       setCard(next)
+      anchor = source
       try {
-        element.hidePopover?.()
-        element.showPopover?.({ source } as never)
-      } catch { /* A browser without anchored popovers shows the card in place. */ }
+        if (!element.matches?.(':popover-open')) element.showPopover?.()
+      } catch { /* A browser without popovers shows the card in place. */ }
+      resized?.observe(element)
+      place()
     },
     hide() {
       clearTimeout(timer)

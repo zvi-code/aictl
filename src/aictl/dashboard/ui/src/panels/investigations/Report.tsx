@@ -1,17 +1,35 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { fmtDur, fmtMoney, fmtN, fmtNum, fmtUsd, stampSec } from '../../design/format'
-import { dataOf, FOCUS, READ_ROUTE, START_ROUTE, startable, type FocusPick, type Investigation as Stored, type Answer } from '../../drawer/investigationModel'
+import { dataOf, FOCUS, milestones, READ_ROUTE, START_ROUTE, startable, type FocusPick, type Investigation as Stored, type Answer } from '../../drawer/investigationModel'
 import { path, Resource } from '../../drawer/shared'
 import { json } from '../data'
 import type { PanelContext } from '../types'
+import { ColumnStrip, TimeMarks, type Lane } from './charts'
 import { Figure } from './HoverCard'
 import type { Opens } from './Investigations'
+import { CommitsAndMemory } from './CommitsAndMemory'
 import { KeysAndFiles } from './KeysAndFiles'
 import { extraFocus, num, rankOf, type Fields } from './model'
 import { SubagentsPart } from './SubagentsPart'
 import { TurnCard } from './TurnCard'
 import control from '../../ui/control.module.css'
 import styles from './investigations.module.css'
+
+type TurnLane = Lane<Fields> & { exact: (value: number) => string; definition: string }
+const LANES: TurnLane[] = [
+  { id: 'cost', label: 'Cost', tone: 'cost', value: turn => num(turn.cost_usd) ?? 0, format: value => fmtUsd(value), exact: value => fmtMoney(value),
+    definition: 'Sum of cost_usd of the priced model requests of every agent in the turn.' },
+  { id: 'calls', label: 'Tool calls', tone: 'calls', value: turn => num(turn.calls) ?? 0, part: turn => num(turn.failures) ?? 0, format: value => fmtNum(value),
+    exact: value => `${fmtNum(value)} calls`, definition: 'Tool calls of every agent in the turn; the failed ones from the foot of the bar.' },
+  { id: 'commits', label: 'Commits', tone: 'commits', value: turn => num(turn.commits) ?? 0, format: value => fmtNum(value),
+    exact: value => `${fmtNum(value)} commits`, definition: 'Commits recorded in the turn.' },
+  { id: 'writes', label: 'File writes', tone: 'writes', value: turn => num(turn.writes) ?? 0, format: value => fmtNum(value),
+    exact: value => `${fmtNum(value)} writes`, definition: 'Writes to files by every agent in the turn.' },
+  { id: 'context', label: 'Context peak', tone: 'context', value: turn => num(turn.ctx_peak) ?? 0, format: value => fmtN(value),
+    exact: value => `${fmtNum(value)} tokens`, definition: 'The largest prompt the main agent sent in the turn.' },
+  { id: 'duration', label: 'Duration', tone: 'duration', value: turn => num(turn.duration_s) ?? 0, format: value => fmtDur(value),
+    exact: value => fmtDur(value), definition: 'From the turn’s first event to its last.' },
+]
 
 const EXTRA_FOCUS = [
   { key: 'largest_prompt', label: 'Largest prompt typed', format: (value: number) => `${fmtNum(value)} bytes` },
@@ -56,6 +74,12 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
   const total = () => num((turnsData().totals as Fields | undefined)?.cost_usd)
   return <>
     <Header ctx={ctx} session={props.session} report={props.report} />
+    <section class={styles.part} aria-label="The session">
+      <div class={styles.partHead}><h3>The session <span class={styles.muted}>· its milestones on its time · hover for the time and how long after the start</span></h3></div>
+      <TimeMarks rows={milestones(dataOf(props.report, 'summary'))} at={mark => mark.ts} label={mark => mark.label}
+        card={mark => () => ({ title: mark.label, value: stampSec(mark.ts), definition: 'A point in the session, from its stored rows.',
+          facts: mark.after_s == null ? [] : [['After the start', fmtDur(mark.after_s)]] })} />
+    </section>
     <Resource read={turnsRead} what="the turns">{data => {
       const turns = createMemo(() => (data().items ?? []).map(item => item.detail as Fields)
         .sort((a, b) => (num(a.turn) ?? 0) - (num(b.turn) ?? 0)))
@@ -102,6 +126,20 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
               </select> of {fmtNum(asked().length)}</label>
           </div>
         </section>
+        <section class={styles.part} aria-label="Turn by turn">
+          <div class={styles.partHead}><h3>Turn by turn <span class={styles.muted}>· a column per prompted turn · each figure on its own scale</span></h3>
+            <span class={styles.muted}>hover a bar for its turn's figure, click to show the turn below</span></div>
+          <ColumnStrip rows={asked()} lanes={LANES} key={turn => num(turn.turn) ?? 0} selected={shown()} axis={turn => String(num(turn.turn))}
+            card={(turn, lane) => () => {
+              const value = lane.value(turn), values = asked().map(lane.value)
+              return { title: `Turn ${String(num(turn.turn))}: ${lane.label.toLowerCase()}`, value: lane.exact?.(value) ?? lane.format(value),
+                definition: lane.definition ?? "", facts: [['Turn started', stampSec(num(turn.ts))], ['Rank', `${fmtNum(rankOf(values, value))} of ${fmtNum(values.length)} turns`],
+                  ['Share of the session', `${fmtNum(Math.round(1000 * value / Math.max(1e-9, values.reduce((sum, item) => sum + item, 0))) / 10)}%`],
+                  ...(lane.part ? [['Failed', fmtNum(lane.part(turn))] as [string, string]] : [])],
+                open: { label: `Show turn ${String(num(turn.turn))}`, run: () => props.select(num(turn.turn) ?? 0) } }
+            }} />
+          <p class={styles.legend}>The chosen turn is marked in every lane · <i class={styles.swatchFailed} /> failed calls, from the foot of the tool calls bar</p>
+        </section>
         <Show when={index() >= 0}>
           <TurnCard id="investigation-turn" turns={turns()} index={index()} total={total()} opens={props.opens} select={props.select}
             rank={(field, value) => rankOf(asked().map(turn => num(turn[field]) ?? 0), value)} ctx={ctx} session={props.session} />
@@ -110,6 +148,7 @@ export function Report(props: { ctx: PanelContext; session: string; report: Stor
     }}</Resource>
     <KeysAndFiles ctx={ctx} session={props.session} report={props.report} opens={props.opens} />
     <SubagentsPart ctx={ctx} session={props.session} report={props.report} opens={props.opens} sessionCost={total()} />
+    <CommitsAndMemory ctx={ctx} session={props.session} report={props.report} opens={props.opens} />
   </>
 }
 

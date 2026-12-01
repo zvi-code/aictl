@@ -1,0 +1,121 @@
+/* The charts of the Investigations screen (charts.tsx). Every mark is a button: it shows its hover card and opens
+   what it names. One colour, one meaning, named in the legend beside the chart. */
+.legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: 0; color: var(--color-muted); font-size: var(--text-sm); }
+.legend span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.legend i { display: inline-block; inline-size: .8em; block-size: .8em; border-radius: 2px; }
+.axis { display: flex; justify-content: space-between; color: var(--color-muted); font-size: var(--text-xs); }
+
+/* Small multiples: a lane per figure, a column per turn. */
+.strip { display: grid; gap: var(--space-1); }
+.stripLane { display: grid; grid-template-columns: 9rem 1fr; gap: var(--space-2); align-items: end; }
+.laneLabel { display: grid; font-size: var(--text-sm); }
+.laneLabel span { color: var(--color-muted); font-size: var(--text-xs); }
+.columns { display: grid; gap: 1px; block-size: 3.2rem; align-items: end; }
+.column {
+  position: relative; display: flex; align-items: flex-end; block-size: 100%; min-inline-size: 0; padding: 0; border: 0;
+  border-radius: 2px 2px 0 0; background: transparent; cursor: pointer;
+}
+.column:hover, .column:focus-visible { background: var(--color-hover); outline: none; }
+.column[aria-pressed="true"] { background: var(--color-selected); box-shadow: inset 0 -2px 0 var(--color-accent); }
+.fill_cost, .fill_calls, .fill_commits, .fill_writes, .fill_context, .fill_duration {
+  position: relative; display: flex; flex-direction: column-reverse; inline-size: 100%; min-block-size: 0; border-radius: 2px 2px 0 0;
+}
+.fill_cost { background: var(--color-chart-1); }
+.fill_calls { background: var(--color-chart-3); }
+.fill_commits { background: var(--color-chart-4); }
+.fill_writes { background: var(--color-chart-2); }
+.fill_context { background: var(--color-chart-5); }
+.fill_duration { background: var(--color-chart-6); }
+.failedPart { display: block; inline-size: 100%; background: var(--color-danger); }
+.axisCell { color: var(--color-muted); font-size: var(--text-xs); text-align: center; overflow: visible; white-space: nowrap; }
+
+/* Horizontal bars. */
+.hbars { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.hbarRow {
+  display: grid; grid-template-columns: minmax(8rem, 14rem) 1fr 4rem; grid-template-areas: "name track value" ". note note";
+  gap: 0 var(--space-2); align-items: center; inline-size: 100%; padding: 2px var(--space-1); border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--color-text); font: inherit; font-size: var(--text-sm); text-align: start; cursor: pointer;
+}
+.hbarRow:hover, .hbarRow:focus-visible { background: var(--color-hover); outline: none; }
+.hbarName { grid-area: name; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-accent); }
+.hbarTrack { grid-area: track; block-size: .7rem; border-radius: 2px; background: var(--color-border-subtle); }
+.hbar_failed, .hbar_reads, .hbar_calls { display: block; block-size: 100%; border-radius: 2px; }
+.hbar_failed { background: var(--color-danger); }
+.hbar_reads { background: var(--color-chart-2); }
+.hbar_calls { background: var(--color-chart-3); }
+.hbarValue { grid-area: value; text-align: end; font-variant-numeric: tabular-nums; }
+.hbarNote { grid-area: note; color: var(--color-muted); font-size: var(--text-xs); }
+
+/* Treemap: tiles by area, the colour of their tool group, a failure strip along the foot. */
+.treemap { position: relative; block-size: 22rem; border-radius: var(--radius-sm); overflow: hidden; }
+.tile_shell, .tile_files, .tile_mcp, .tile_agents, .tile_other {
+  position: absolute; box-sizing: border-box; padding: 2px 4px; overflow: hidden; border: 1px solid var(--color-surface); border-radius: 2px;
+  color: var(--color-on-accent); font: inherit; font-size: var(--text-xs); text-align: start; cursor: pointer;
+}
+.tile_shell, .swatch_shell { background: var(--color-chart-1); }
+.tile_files, .swatch_files { background: var(--color-chart-2); }
+.tile_mcp, .swatch_mcp { background: var(--color-chart-5); }
+.tile_agents, .swatch_agents { background: var(--color-chart-6); }
+.tile_other, .swatch_other { background: var(--color-chart-8); }
+.swatch_failed { background: var(--color-danger); }
+[class^="tile_"]:hover, [class^="tile_"]:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: -2px; z-index: 1; }
+.tileText { display: block; line-height: 1.2; overflow-wrap: anywhere; }
+.tileFailed { position: absolute; inset-inline-start: 0; inset-block-end: 0; block-size: 3px; background: var(--color-danger); }
+
+/* Ticks on a time axis: a row per file, a tick per edit, taller for more lines changed. */
+.ticks { display: grid; gap: 2px; }
+.tickRow { display: grid; grid-template-columns: minmax(8rem, 14rem) 1fr; gap: var(--space-2); align-items: center; }
+.tickName {
+  overflow: hidden; padding: 0; border: 0; background: none; color: var(--color-accent); font: inherit; font-size: var(--text-sm);
+  text-align: start; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+}
+.tickTrack { position: relative; block-size: 1.2rem; border-block-end: 1px solid var(--color-border-subtle); }
+.tick {
+  position: absolute; inset-block-end: 0; min-inline-size: 3px; padding: 0; border: 0; border-inline-end: 1px solid var(--color-surface); border-radius: 1px;
+  background: var(--color-chart-2); cursor: pointer;
+}
+.tick:hover, .tick:focus-visible { background: var(--color-accent); outline: var(--focus-size) solid var(--color-focus); z-index: 1; }
+
+/* Scatter on log axes. */
+.scatterWrap { display: grid; grid-template-columns: auto 1fr; grid-template-areas: "ylabel plot" ". axis" ". xlabel"; gap: var(--space-1) var(--space-2); }
+.yLabel { grid-area: ylabel; writing-mode: vertical-rl; transform: rotate(180deg); color: var(--color-muted); font-size: var(--text-xs); text-align: center; }
+.xLabel { grid-area: xlabel; color: var(--color-muted); font-size: var(--text-xs); text-align: center; }
+.scatterWrap > .axis { grid-area: axis; }
+.scatter { grid-area: plot; position: relative; block-size: 18rem; margin: var(--space-3) var(--space-3) var(--space-3) 4rem; border-inline-start: 1px solid var(--color-border); border-block-end: 1px solid var(--color-border); }
+.yTick { position: absolute; inset-inline-start: -0.5rem; transform: translate(-100%, 50%); color: var(--color-muted); font-size: var(--text-xs); }
+.dot_0, .dot_1, .dot_2, .dot_3, .dot_4, .dot_5 {
+  position: absolute; transform: translate(-50%, 50%); padding: 0; border: 1px solid var(--color-surface); border-radius: 50%; opacity: .8; cursor: pointer;
+}
+.dot_0, .swatch_dot_0 { background: var(--color-chart-1); }
+.dot_1, .swatch_dot_1 { background: var(--color-chart-2); }
+.dot_2, .swatch_dot_2 { background: var(--color-chart-3); }
+.dot_3, .swatch_dot_3 { background: var(--color-chart-4); }
+.dot_4, .swatch_dot_4 { background: var(--color-chart-5); }
+.dot_5, .swatch_dot_5 { background: var(--color-chart-6); }
+[class^="dot_"]:hover, [class^="dot_"]:focus-visible { opacity: 1; outline: var(--focus-size) solid var(--color-focus); z-index: 1; }
+
+/* A turn's activity: a column per part of the turn, stacked main agent and subagent calls, failures and commits marked. */
+.activity { display: grid; grid-template-columns: repeat(48, minmax(0, 1fr)); gap: 1px; block-size: 6rem; align-items: end; }
+.actColumn {
+  position: relative; display: flex; flex-direction: column-reverse; block-size: 100%; padding: 0; border: 0; background: transparent; cursor: pointer;
+}
+.actColumn:hover, .actColumn:focus-visible { background: var(--color-hover); outline: none; }
+.actMain { display: block; background: var(--color-chart-1); }
+.actSub { display: block; background: var(--color-chart-6); }
+.actFailed { position: absolute; inset-block-start: 0; inset-inline: 20%; block-size: 4px; border-radius: 2px; background: var(--color-danger); }
+.actCommit { position: absolute; inset-block-start: 6px; inset-inline: 30%; block-size: 4px; border-radius: 50%; background: var(--color-chart-4); }
+.swatch_main { background: var(--color-chart-1); }
+.swatch_sub { background: var(--color-chart-6); }
+.swatch_commit { background: var(--color-chart-4); }
+
+/* Milestones on the session's time: a dot on the line, its name above or below. */
+.marks { position: relative; block-size: 4.5rem; margin-inline: var(--space-6); }
+.marksLine { position: absolute; inset-inline: 0; inset-block-start: 50%; block-size: 2px; background: var(--color-border); }
+.markAbove, .markBelow {
+  position: absolute; inset-block-start: calc(50% - 5px); inline-size: 10px; block-size: 10px; margin-inline-start: -5px; padding: 0;
+  border: 2px solid var(--color-surface); border-radius: 50%; background: var(--color-chart-1); cursor: pointer;
+}
+.markAbove:hover, .markBelow:hover, .markAbove:focus-visible, .markBelow:focus-visible { outline: var(--focus-size) solid var(--color-focus); z-index: 1; }
+.markText { position: absolute; inset-inline-start: 50%; transform: translateX(-50%); color: var(--color-text); font-size: var(--text-xs); white-space: nowrap; }
+.markText[data-anchor="start"] { inset-inline-start: 0; transform: none; }
+.markText[data-anchor="end"] { inset-inline-start: auto; inset-inline-end: 0; transform: none; }

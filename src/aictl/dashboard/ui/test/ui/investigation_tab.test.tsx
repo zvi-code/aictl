@@ -44,7 +44,7 @@ function tabFor(answer: Answer, opened: unknown[], paths: string[] = []) {
     const section = new URL(asked, 'http://x').searchParams.get('section')
     return { data: section ? { ...answer, items: items[section] ?? [] } : answer, status: 'ready' as const, error: null }
   }, { retry() {} })
-  return { shell: { ctx: { copy() {}, scope: () => 'local', nodeId: () => null, detail }, open: (entry: unknown) => opened.push(entry) } as unknown as DrawerProps,
+  return { shell: { ctx: { copy() {}, scope: () => 'local', nodeId: () => null, detail, navigate: (patch: unknown) => opened.push({ navigate: patch }) }, open: (entry: unknown) => opened.push(entry) } as unknown as DrawerProps,
     entry: { type: 'agent', id: 's', tab: 'investigation' }, detail: () => undefined, agent: () => undefined, runtime: () => undefined,
     session: () => 's' } as unknown as TabProps
 }
@@ -77,21 +77,14 @@ describe('DRW-IN-01 · The Investigation tab draws the stored report, every figu
     dispose()
   })
 
-  it('reads a long list only when asked, and opens a command by its call key', () => {
+  it('reads no long list: it draws the turns and opens the full turn analysis', () => {
     const opened: unknown[] = []
     const paths: string[] = []
     const { host, dispose } = mount(() => <Investigation {...tabFor({ investigation: report, source: 'store' } as Answer, opened, paths)} />)
-    expect(paths.some(path => path.includes('section=commands'))).toBe(false)
-    const list = Array.from(host.querySelectorAll('button')).find(button => button.textContent === 'List the 2 commands')!
-    list.click()
-    flush()
-    expect(paths.some(path => path.includes('section=commands') && path.includes('run=2'))).toBe(true)
-    const command = host.querySelector<HTMLButtonElement>('button[aria-label*="Bash › git › commit"]')!
-    command.click()
-    flush()
-    expect(opened).toEqual([{ type: 'tool', name: 'Bash', group: { kind: 'program', detail: 'git › commit' } }])
-    // A list with no rows is said, not offered.
-    expect(Array.from(host.querySelectorAll('button')).some(button => button.textContent === 'No files')).toBe(true)
+    const sections = new Set(paths.map(path => new URL(path, 'http://x').searchParams.get('section')))
+    expect([...sections].sort()).toEqual(['turns', null].sort())
+    host.querySelector<HTMLButtonElement>('button[data-open-screen]')!.click()
+    expect(opened).toEqual([{ navigate: { screen: 'investigations', session: 's', turn: null } }])
     dispose()
   })
 

@@ -1,26 +1,18 @@
-import type { JSX } from '@solidjs/web'
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
-import { fmtDur, fmtMoney, fmtNum, fmtUsd, stampSec } from '../../design/format'
+import { fmtMoney, fmtNum, fmtUsd, stampSec } from '../../design/format'
 import { json } from '../../panels/data'
 import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import {
-  barHeights, dataOf, FOCUS, milestones, READ_ROUTE, sectionOf, START_ROUTE, startable, subagentId, TURN_MEASURES, turnText,
-  type Answer, type FocusPick, type Investigation as Stored, type Item,
+  barHeights, dataOf, FOCUS, READ_ROUTE, START_ROUTE, startable, TURN_MEASURES, turnText,
+  type Answer, type FocusPick, type Investigation as Stored,
 } from '../investigationModel'
-import { fileDetail, openAgent, Resource, Rows, Section, sessionPath, Stats, type TabProps } from '../shared'
+import { openAgent, Resource, Section, sessionPath, Stats, type TabProps } from '../shared'
 import control from '../../ui/control.module.css'
 import styles from '../drawer.module.css'
 import own from '../investigation.module.css'
 
-/** A row of a section's list: its figures, by name. */
-type Fields = Record<string, unknown>
-const fields = (row: object) => row as Fields
 const num = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined
-const clipText = (value: unknown, length: number) => {
-  const text = typeof value === 'string' ? value : ''
-  return text.length > length ? `${text.slice(0, length - 1)}…` : text
-}
 
 /** The header: what the stored report covers, and the button that computes it again on this node. */
 function Header(props: { tab: TabProps; report: Stored | null; onStarted: () => void }) {
@@ -63,20 +55,6 @@ function Header(props: { tab: TabProps; report: Stored | null; onStarted: () => 
   </div>
 }
 
-/** One section's list, read when the reader asks for it: a session lists thousands of files and subagents. */
-function Listed(props: { tab: TabProps; report: Stored; section: string; noun: string; children: (items: Item[]) => JSX.Element }) {
-  const ctx = untrack(() => props.tab.shell.ctx)
-  const [open, setOpen] = createSignal(false)
-  const count = () => num(sectionOf(props.report, props.section)?.items) ?? 0
-  // The run is in the path: the list of a new run is read again, not taken from the answer of the run before.
-  const read = ctx.detail<Answer>(createMemo(() => open()
-    ? sessionPath(props.tab, READ_ROUTE, { section: props.section, run: props.report.run }) : undefined))
-  return <Show when={open()} fallback={<button type="button" class={control.secondary} disabled={!count()}
-    onClick={() => setOpen(true)}>{count() ? `List the ${fmtNum(count())} ${props.noun}` : `No ${props.noun}`}</button>}>
-    <Resource read={read} part what={`the ${props.noun}`}>{data => props.children(data().items ?? [])}</Resource>
-  </Show>
-}
-
 /** One bar per turn of the chosen figure; the hover holds every figure of the turn and a click opens it in Flow. */
 function TurnBars(props: { turns: Record<string, unknown>[]; open: (ts: number) => void; picked?: number }) {
   const [measure, setMeasure] = createSignal(TURN_MEASURES[0].id)
@@ -107,12 +85,10 @@ function Findings(props: { tab: TabProps; report: Stored }) {
   const ctx = untrack(() => props.tab.shell.ctx)
   const session = () => props.tab.session() ?? props.tab.entry.id
   const openTurn = (ts: number) => openAgent(props.tab, session(), 'flow', { promptAt: ts })
-  const openFile = (path: string) => props.tab.shell.open(fileDetail(ctx, path, session()))
   const summary = () => dataOf(props.report, 'summary')
   const turns = () => dataOf(props.report, 'turns')
   const totals = () => (turns().totals ?? {}) as Record<string, number>
   const focus = () => (turns().focus ?? {}) as Record<string, FocusPick | null>
-  const commands = () => dataOf(props.report, 'commands')
   const files = () => dataOf(props.report, 'files')
   const agents = () => dataOf(props.report, 'subagents')
   const commits = () => dataOf(props.report, 'commits')
@@ -138,11 +114,6 @@ function Findings(props: { tab: TabProps; report: Stored }) {
         <ul class={own.failure}><For each={failedSections()}>{section => <li>{section.section}: {section.error}</li>}</For></ul>
       </Show>
     </Section>
-    <Section title="Milestones">
-      <Rows label="Session milestones" identity={['id']} empty="The session's times are not recorded."
-        rows={milestones(summary()).map(row => ({ ...row, after: row.after_s == null ? undefined : fmtDur(row.after_s) }))}
-        columns={['label', ['ts', 'Time', 'timeSec'], ['after', 'After the start']]} />
-    </Section>
     <Section title={`Turns · ${fmtNum(num(turns().turns) ?? 0)}`}>
       <div class={own.focus} role="group" aria-label="Turns to focus on">
         <For each={FOCUS.filter(item => focus()[item.key])}>{item => {
@@ -162,73 +133,14 @@ function Findings(props: { tab: TabProps; report: Stored }) {
           <Show when={asked().length} fallback={<PanelState state="empty" message="The session has no prompted turn." />}>
             <TurnBars turns={asked()} open={openTurn} picked={picked()} />
           </Show>
-          {/* Turn 0, before the first prompt, has no prompt time: it starts at its first event. */}
-          <Rows label="Turns" rows={rows().map(turn => fields({ ...turn, ts: num(turn.ts) ?? num(turn.first_ts),
-            duration_ms: num(turn.duration_s) == null ? undefined : num(turn.duration_s)! * 1000 }))}
-            identity={['turn']} actionColumn="turn"
-            action={{ label: row => `Open turn ${String(row.turn)} in Flow`, run: row => { const ts = num(row.ts) ?? num(row.first_ts); if (ts != null) openTurn(ts) } }}
-            columns={[['turn', 'Turn', 'ordinal'], ['ts', 'Started', 'timeSec'], ['duration_ms', 'Duration'], 'requests', ['calls', 'Tool calls'],
-              ['failures', 'Failed calls'], 'commits', ['writes', 'File writes'], ['cost_usd', 'Cost'], ['spawns', 'Subagents'],
-              ['ctx_peak', 'Context peak'], 'origin']}
-            hints={{ turn: row => clipText(row.preview, 300) || undefined }} />
         </>
       }}</Resource>
     </Section>
-    <Section title={`Commands · ${fmtNum(num(commands().keys) ?? 0)}`}>
-      <p class={styles.muted}>Each tool call by tool › program › subcommand: {fmtNum(num(commands().calls) ?? 0)} calls, {fmtNum(num(commands().failed) ?? 0)} failed.</p>
-      <Listed tab={props.tab} report={props.report} section="commands" noun="commands">{items =>
-        <Rows label="Commands" rows={items.map(item => fields({ ...item.detail, name: item.name }))} identity={['name']} actionColumn="name"
-          action={{ label: row => `Open ${String(row.name)}: its calls, failures and sessions`,
-            run: row => props.tab.shell.open({ type: 'tool', name: String(row.tool_name),
-              ...(row.detail_kind ? { group: { kind: String(row.detail_kind), detail: String(row.detail) } } : {}) }) }}
-          columns={['name', 'calls', 'failed', ['p50_ms', 'Median time', 'ms'], ['p90_ms', '90th percentile', 'ms'],
-            ['duration_ms', 'Total time', 'ms'], 'agents', ['first_ts', 'First', 'timeSec'], ['last_ts', 'Last', 'timeSec']]}
-          hints={{
-            name: row => (Array.isArray(row.top_targets) ? row.top_targets as Record<string, unknown>[] : []).slice(0, 5)
-              .map(target => `${fmtNum(num(target.calls) ?? 0)}× ${clipText(target.target, 160)}`).join('\n') || undefined,
-            failed: row => Object.entries((row.exit_codes ?? {}) as Record<string, number>).map(([code, count]) => `exit ${code}: ${fmtNum(count)}`).join(' · ') || undefined,
-          }} />}
-      </Listed>
-    </Section>
-    <Section title={`Files · ${fmtNum(num(files().files) ?? 0)}`}>
-      <p class={styles.muted}>{fmtNum(num(files().read) ?? 0)} read ({fmtNum(num(files().reads) ?? 0)} reads, {fmtNum(num(files().repeat_reads) ?? 0)} of them again),
-        {' '}{fmtNum(num(files().written) ?? 0)} written ({fmtNum(num(files().writes) ?? 0)} writes). Open a file for its versions and diffs.</p>
-      <Listed tab={props.tab} report={props.report} section="files" noun="files">{items =>
-        <Rows label="Files" rows={items.map(item => item.detail)} identity={['path']} actionColumn="path"
-          action={{ label: row => `Open ${String(row.path)}: its versions and diffs`, run: row => openFile(String(row.path)) }}
-          columns={[['path', 'File', 'path'], 'reads', ['repeat_reads', 'Read again'], 'writes', ['lines_added', 'Lines added'],
-            ['lines_removed', 'Lines removed'], ['read_agents', 'Agents reading'], ['write_agents', 'Agents writing'],
-            ['written_after_tests', 'Writes after tests'], ['failed_edits', 'Failed edits'], ['first_read_ts', 'First read', 'timeSec'],
-            ['last_write_ts', 'Last write', 'timeSec']]} />}
-      </Listed>
-    </Section>
-    <Section title={`Subagents · ${fmtNum(num(agents().subagents) ?? 0)}`}>
-      <p class={styles.muted}>{fmtUsd(num(agents().cost_usd))}, {fmtNum(num(agents().requests) ?? 0)} requests, {fmtNum(num(agents().calls) ?? 0)} tool calls, {fmtNum(num(agents().failed) ?? 0)} failed.</p>
-      <Listed tab={props.tab} report={props.report} section="subagents" noun="subagents">{items =>
-        <Rows label="Subagents" rows={items.map(item => fields({ ...item.detail, label: item.name, agent_id: item.agent_id || item.detail.agent_id }))}
-          identity={['agent_id']} actionColumn="label"
-          action={{ label: row => `Open ${String(row.label)}`, run: row => openAgent(props.tab, subagentId(session(), String(row.agent_id)), 'overview') }}
-          columns={['label', ['agent_type', 'Type'], ['cost_usd', 'Cost'], 'requests', ['calls', 'Tool calls'], 'failed', 'writes',
-            ['files_written', 'Files written'], 'tests', ['first_ts', 'Started', 'timeSec'], ['last_ts', 'Last', 'timeSec']]}
-          hints={{ label: row => clipText(row.preview, 300) || undefined }} />}
-      </Listed>
-    </Section>
-    <Section title={`Commits · ${fmtNum(num(commits().commits) ?? 0)}`}>
-      <Listed tab={props.tab} report={props.report} section="commits" noun="commits">{items =>
-        <Rows label="Commits" rows={items.map(item => ({ sha: item.name.slice(0, 10), full: item.name, ts: item.ts, subject: item.detail.subject }))}
-          identity={['full']} actionColumn="sha"
-          action={{ label: row => `Open the session's commits (${String(row.full)})`, run: () => openAgent(props.tab, session(), 'commits') }}
-          columns={[['sha', 'Commit'], ['ts', 'Time', 'timeSec'], 'subject']} />}
-      </Listed>
-      <Show when={props.report.text_kept === false}><p class={styles.muted}>Commit subjects are not kept: this node records no text.</p></Show>
-    </Section>
-    <Section title={`Memory updates · ${fmtNum(num(memory().updates) ?? 0)}`}>
-      <Listed tab={props.tab} report={props.report} section="memory" noun="memory updates">{items =>
-        <Rows label="Memory updates" rows={items.map(item => fields({ ...item.detail, ordinal: item.ordinal, ts: item.ts }))} identity={['ordinal']}
-          actionColumn="path" action={{ label: row => `Open ${String(row.path)}: its versions and diffs`, run: row => openFile(String(row.path)) }}
-          columns={[['path', 'File', 'path'], ['ts', 'Time', 'timeSec'], 'operation', 'mechanism', 'actor', ['lines_added', 'Lines added'],
-            ['lines_removed', 'Lines removed']]} />}
-      </Listed>
+    <Section title="The full analysis">
+      <p class={styles.muted}>Turn by turn, the activity of each turn, its failures and recovery, the commands as a treemap, file edits over time,
+        the subagents by cost and duration and their fan-out, commits and memory updates: every figure with the rows behind it.</p>
+      <button type="button" class={control.primary} data-open-screen
+        onClick={() => props.tab.shell.ctx.navigate({ screen: 'investigations', session: props.tab.session() ?? null, turn: null })}>Open the turn analysis</button>
     </Section>
   </>
 }

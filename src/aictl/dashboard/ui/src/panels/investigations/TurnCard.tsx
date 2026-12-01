@@ -1,9 +1,11 @@
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import { fmtDur, fmtMoney, fmtN, fmtNum, fmtPct, fmtUsd, stampSec } from '../../design/format'
-import { path, rowId } from '../../drawer/shared'
-import { Table } from '../../ui/Table'
+import { toolDetailLabel } from '../../design/format'
+import { path } from '../../drawer/shared'
 import { json } from '../data'
 import type { PanelContext } from '../types'
+import { HBars, Mark } from './charts'
+import chart from './charts.module.css'
 import { Figure, type Card } from './HoverCard'
 import type { Opens } from './Investigations'
 import { countedSteps, failuresByKey, num, str, turnStart, turnWindow, type Fields } from './model'
@@ -13,7 +15,7 @@ const ROWS_ROUTE = '/api/board/investigation/rows'
 // The failed calls a turn's table groups when the analyzer stored no summary of them.
 const FAILED_READ = 200
 
-type Failure = { key: string; tool: string; kind?: string; detail: string; failed: number; exits: Record<string, number>; recovered?: boolean;
+type Failure = { label: string; key: string; tool: string; kind?: string; detail: string; failed: number; exits: Record<string, number>; recovered?: boolean;
   next_success_s?: number | null; calls_until_success?: number | null }
 
 export function TurnCard(props: {
@@ -40,6 +42,8 @@ export function TurnCard(props: {
     open: { label: `Open turn ${n()} in Flow`, run: openTurn },
   })
   const failures = createFailures(props, () => window(), () => turn())
+  type Activity = { start: number; step_s: number; calls: number[]; main: number[]; failed: number[]; writes: number[]; commits: number[] }
+  const activity = () => turn().activity && typeof turn().activity === 'object' ? turn().activity as Activity : undefined
   const ctxFirst = () => num(turn().ctx_first), ctxPeak = () => num(turn().ctx_peak)
   const steps = () => Array.isArray(turn().steps) ? turn().steps as { kind: string; label: string; count: number }[] : undefined
   return <section class={styles.part} id={props.id} aria-label={`Turn ${n()}`}>
@@ -93,6 +97,30 @@ export function TurnCard(props: {
         <b>{fmtN(ctxPeak())}</b><span>prompt size peak, main agent</span>
       </Figure>
     </div>
+    <Show when={activity()}>{act => <div class={styles.stack}>
+      <h4>Activity in the turn <span class={styles.muted}>· {fmtNum(act().calls.length)} equal parts of {fmtDur(act().step_s * act().calls.length)} · each part {fmtDur(act().step_s)}</span></h4>
+      <div class={chart.activity} role="group" aria-label={`Activity of turn ${n()}`}>
+        <For each={act().calls}>{(calls, index) => {
+          const top = () => Math.max(1, ...act().calls), main = () => act().main[index()], at = () => act().start + index() * act().step_s
+          return <Mark class={chart.actColumn} label={`${stampSec(at())}: ${fmtNum(calls)} calls`}
+            card={() => ({ title: `Turn ${n()}, ${stampSec(at())} to ${stampSec(at() + act().step_s)}`, value: `${fmtNum(calls)} tool calls`,
+              definition: 'The tool calls of every agent in this part of the turn, with the failed calls, file writes and commits among them.',
+              facts: [['Main agent · subagents', `${fmtNum(main())} · ${fmtNum(calls - main())}`], ['Failed', fmtNum(act().failed[index()])],
+                ['File writes', fmtNum(act().writes[index()])], ['Commits', fmtNum(act().commits[index()])]],
+              rows: { kind: 'calls', since: at(), until: at() + act().step_s },
+              open: { label: `Open turn ${n()} in Flow`, run: openTurn } })}>
+            <span class={chart.actMain} style={{ 'block-size': `${100 * main() / top()}%` }} />
+            <span class={chart.actSub} style={{ 'block-size': `${100 * (calls - main()) / top()}%` }} />
+            <Show when={act().failed[index()]}><span class={chart.actFailed} /></Show>
+            <Show when={act().commits[index()]}><span class={chart.actCommit} /></Show>
+          </Mark>
+        }}</For>
+      </div>
+      <div class={chart.axis}><span>{stampSec(act().start)}</span><span>{stampSec(act().start + act().step_s * act().calls.length / 2)}</span>
+        <span>{stampSec(act().start + act().step_s * act().calls.length)}</span></div>
+      <p class={chart.legend}><span><i class={chart.swatch_main} />main agent calls</span><span><i class={chart.swatch_sub} />subagent calls</span>
+        <span><i class={chart.swatch_failed} />a part with failed calls</span><span><i class={chart.swatch_commit} />a part with a commit</span></p>
+    </div>}</Show>
     <div class={styles.columns}>
       <div class={styles.stack}>
         <h4>What was asked</h4>
@@ -121,26 +149,23 @@ export function TurnCard(props: {
             <span class={styles.ctxAdded} />
           </Figure>
           <p class={styles.legend}><i class={styles.swatchBefore} /> at the prompt {fmtNum(ctxFirst())}
-            <i class={styles.swatchAdded} /> added in the turn {fmtNum(Math.max(0, (ctxPeak() ?? 0) - (ctxFirst() ?? 0)))} · {fmtNum(num(turn().compactions) ?? 0)} compactions</p>
+            <i class={styles.swatchAdded} /> added in the turn {fmtNum(Math.max(0, (ctxPeak() ?? 0) - (ctxFirst() ?? 0)))} · {fmtNum(num(turn().compactions) ?? 0)} {num(turn().compactions) === 1 ? 'compaction' : 'compactions'}</p>
         </Show>
       </div>
       <div class={styles.stack}>
         <h4>Failures and recovery <span class={styles.muted}>· {fmtNum(num(turn().failures))} failed calls in the turn</span></h4>
         <Show when={failures()} fallback={<p class={styles.muted}>Reading the failed calls…</p>}>{list =>
           <Show when={list().length} fallback={<p class={styles.muted}>No call failed in this turn.</p>}>
-            <Table label={`Failed calls of turn ${n()} by call key`} rows={list()} rowId={failure => rowId(failure.key)} fields={[
-              { id: 'key', label: 'Call key', read: failure => failure.key, render: failure =>
-                <Figure class={styles.link} card={() => ({ title: `${failure.key} in turn ${n()}`, value: `${fmtNum(failure.failed)} failed calls`,
-                  definition: 'Calls of this call key that failed in the turn: a non-zero exit, an error result, or a call a rule blocked.',
-                  facts: Object.entries(failure.exits).map(([code, count]) => [`Exit ${code}`, fmtNum(count)] as [string, string]),
-                  rows: { kind: 'calls', ...window(), tool: failure.tool, detail: failure.detail, failed: true },
-                  open: { label: `Open ${failure.key}: its calls, failures and sessions`, run: () => props.opens.key(failure.tool, failure.kind ?? (failure.detail ? 'program' : ''), failure.detail) } })}>
-                  {failure.key}</Figure> },
-              { id: 'failed', label: 'Failed', numeric: true, read: failure => failure.failed },
-              { id: 'exit', label: 'Exit', read: failure => Object.keys(failure.exits).join(', ') || 'none recorded' },
-              { id: 'next', label: 'Next success of the same key', read: failure => failure.recovered === undefined ? 'not measured yet'
-                : failure.recovered ? `after ${fmtNum(failure.calls_until_success)} calls · ${fmtDur(failure.next_success_s)}` : 'none in the turn' },
-            ]} />
+            <HBars rows={list()} value={failure => failure.failed} tone="failed" label={failure => failure.label}
+              note={failure => `exit ${Object.keys(failure.exits).join(', ') || 'not recorded'} · ${failure.recovered === undefined ? 'recovery not measured yet'
+                : failure.recovered ? `next success after ${fmtNum(failure.calls_until_success)} calls, ${fmtDur(failure.next_success_s)}` : 'no later success in the turn'}`}
+              card={failure => () => ({ title: `${failure.label} in turn ${n()}`, value: `${fmtNum(failure.failed)} failed calls`,
+                definition: 'Calls of this call key that failed in the turn: a non-zero exit, an error result, or a call a rule blocked.',
+                facts: [...Object.entries(failure.exits).map(([code, count]) => [`Exit ${code}`, fmtNum(count)] as [string, string]),
+                  ['Next success of the same key', failure.recovered === undefined ? 'not measured yet' : failure.recovered
+                    ? `after ${fmtNum(failure.calls_until_success)} calls · ${fmtDur(failure.next_success_s)}` : 'none in the turn']],
+                rows: { kind: 'calls', ...window(), tool: failure.tool, detail: failure.detail, failed: true },
+                open: { label: `Open ${failure.label}: its calls, failures and sessions`, run: () => props.opens.key(failure.tool, failure.kind ?? (failure.detail ? 'program' : ''), failure.detail) } })} />
           </Show>}
         </Show>
       </div>
@@ -152,7 +177,8 @@ export function TurnCard(props: {
 function createFailures(props: { ctx: PanelContext; session: string }, window: () => { since?: number; until?: number }, turn: () => Fields) {
   const [read, setRead] = createSignal<Failure[]>()
   const stored = createMemo(() => Array.isArray(turn().failures_by_key) ? (turn().failures_by_key as Fields[]).map(row => ({
-    key: str(row.key), tool: str(row.tool_name), kind: str(row.detail_kind), detail: str(row.detail), failed: num(row.failed) ?? 0,
+    key: str(row.key), label: toolDetailLabel(str(row.tool_name), str(row.detail_kind), str(row.detail)), tool: str(row.tool_name),
+    kind: str(row.detail_kind), detail: str(row.detail), failed: num(row.failed) ?? 0,
     exits: (row.exit_codes ?? {}) as Record<string, number>, recovered: !!row.recovered, next_success_s: num(row.next_success_s),
     calls_until_success: num(row.calls_until_success) })) : undefined)
   const key = createMemo(() => stored() ? '' : (num(turn().failures) ?? 0) > 0 ? JSON.stringify(window()) : 'none')
@@ -164,7 +190,7 @@ function createFailures(props: { ctx: PanelContext; session: string }, window: (
       asked = key(); setRead(undefined)
       const { since, until } = window()
       json<{ rows: Fields[] }>(path(props.ctx, ROWS_ROUTE, { session_id: props.session, kind: 'calls', since, until, failed: 1, limit: FAILED_READ }))
-        .then(answer => { if (asked === key()) setRead(failuresByKey(answer.rows)) })
+        .then(answer => { if (asked === key()) setRead(failuresByKey(answer.rows).map(row => ({ ...row, label: toolDetailLabel(row.tool, row.detail ? 'program' : '', row.detail) }))) })
         .catch(() => { if (asked === key()) setRead([]) })
     }
     return read()

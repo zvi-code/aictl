@@ -92,3 +92,32 @@ export function failuresByKey(rows: readonly Fields[]): { key: string; tool: str
 
 /** The short form of a subagent's id the tables show; the full id is the hover. */
 export const shortAgent = (id: string) => id.replace(/^a/, '').slice(0, 8)
+
+/** The shortest name that tells each path apart from the others: its base name, with as many parent folders as it
+ * takes ("volume-rest/…/volume.rs" and "vr-tables/…/volume.rs" for two files of one name in two worktrees). */
+export function distinctNames(paths: readonly string[]): Map<string, string> {
+  const unique = [...new Set(paths)]
+  const parts = new Map(unique.map(path => [path, path.split(/[\\/]/).filter(Boolean)]))
+  const names = new Map<string, string>()
+  for (const path of unique) {
+    const own = parts.get(path)!
+    let depth = 1
+    const tail = (segments: string[], n: number) => segments.slice(-n).join('/')
+    while (depth < own.length && unique.some(other => other !== path && tail(parts.get(other)!, depth) === tail(own, depth))) depth += 1
+    // The folder that differs and the base name; the folders between them are elided.
+    names.set(path, depth <= 2 ? tail(own, depth) : `${own[own.length - depth]}/…/${own[own.length - 1]}`)
+  }
+  return names
+}
+
+/** The tool groups the treemap colours, with their names in its legend. */
+export const KEY_GROUPS = [
+  { id: 'shell', label: 'shell programs' }, { id: 'files', label: 'file tools' }, { id: 'mcp', label: 'MCP tools' },
+  { id: 'agents', label: 'subagents and workflows' }, { id: 'other', label: 'other tools' },
+] as const
+const FILE_TOOLS = new Set(['read', 'edit', 'write', 'multiedit', 'glob', 'grep', 'notebookedit', 'ls'])
+const AGENT_TOOLS = new Set(['agent', 'task', 'workflow', 'sendmessage', 'taskstop'])
+export function keyGroup(row: Fields): string {
+  const kind = str(row.detail_kind), tool = str(row.tool_name).toLowerCase()
+  return kind === 'program' ? 'shell' : kind === 'mcp' ? 'mcp' : kind === 'agent' || AGENT_TOOLS.has(tool) ? 'agents' : FILE_TOOLS.has(tool) ? 'files' : 'other'
+}

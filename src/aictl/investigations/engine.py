@@ -28,6 +28,8 @@ TOP = 20
 FAILURE_KEYS = 6
 STEPS_MAX = 10
 EDITS_MAX = 100
+# The equal parts of a turn its activity is counted in (the turn card's activity chart).
+ACTIVITY_BUCKETS = 48
 # A commit up to this long after a subagent's last request or call can hold what it wrote (subagent in_commit).
 COMMIT_WINDOW_S = 3600.0
 
@@ -162,6 +164,35 @@ def _failures_by_key(calls: Rows) -> Rows:
     return sorted(keys.values(), key=lambda e: (-e["failed"], e["key"]))[:FAILURE_KEYS]
 
 
+def _activity(first: float | None, last: float | None, calls: Rows, writes: Rows) -> dict[str, Any] | None:
+    """A turn's activity over its time in ACTIVITY_BUCKETS equal parts: per part, the calls of every agent (main of the
+    main agent), the failed calls, the file writes and the commits (git › commit calls that did not fail)."""
+    if first is None or last is None:
+        return None
+    step = max(1.0, (last - first) / ACTIVITY_BUCKETS)
+    out: dict[str, Any] = {"start": first, "step_s": step,
+                           **{name: [0] * ACTIVITY_BUCKETS for name in ("calls", "main", "failed", "writes", "commits")}}
+
+    def at(ts: float | None) -> int | None:
+        return None if ts is None else min(ACTIVITY_BUCKETS - 1, max(0, int((ts - first) // step)))
+
+    for call in calls:
+        index = at(call.get("ts"))
+        if index is None:
+            continue
+        out["calls"][index] += 1
+        out["main"][index] += 0 if call.get("agent_id") else 1
+        if _failed(call):
+            out["failed"][index] += 1
+        elif call.get("detail") == "git › commit":
+            out["commits"][index] += 1
+    for write in writes:
+        index = at(write.get("ts"))
+        if index is not None:
+            out["writes"][index] += 1
+    return out
+
+
 def _spread(values: list[float]) -> tuple[float | None, float | None, float | None]:
     """Median, 90th percentile by nearest rank (as the commands view's p90_ms) and largest of *values*."""
     if not values:
@@ -192,6 +223,7 @@ def _turns(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Row
         turn["duration_s"] = (last - first) if first is not None and last is not None else None
     placed = _Calls(history, sid)
     calls_by_turn = placed.by_turn(placed.calls)
+    writes_by_turn = placed.by_turn(placed.writes)
     for turn in turns:
         number = turn.get("turn") or 0
         turn["prompt_id"] = placed.prompt_ids[number - 1] if 0 < number <= len(placed.prompt_ids) else None
@@ -199,6 +231,7 @@ def _turns(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Row
         calls = calls_by_turn.get(number, [])
         turn["failures_by_key"] = _failures_by_key(calls)
         turn["steps"] = _steps([c for c in calls if not c.get("agent_id")])
+        turn["activity"] = _activity(turn.get("first_ts"), turn.get("last_ts"), calls, writes_by_turn.get(number, []))
     asked = [t for t in turns if (t.get("turn") or 0) > 0]
     focus = {"costliest": _pick(asked, "cost_usd"), "most_commits": _pick(asked, "commits"),
              "most_failures": _pick(asked, "failures"), "longest": _pick(asked, "duration_s"),
@@ -341,7 +374,7 @@ def _memory(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Ro
 ANALYZERS: tuple[Analyzer, ...] = (
     Analyzer("summary", 1, ("sessions", "requests", "tool_invocations", "session_prompts", "agents", "file_write_events",
                             "session_commits"), _summary),
-    Analyzer("turns", 2, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
+    Analyzer("turns", 3, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
                           "context_events", "agents", "session_turns"), _turns),
     Analyzer("commands", 1, ("tool_invocations",), _commands),
     Analyzer("files", 2, ("tool_invocations", "file_write_events", "context_events", "session_prompts", "requests"), _files),

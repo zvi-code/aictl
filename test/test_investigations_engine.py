@@ -177,6 +177,12 @@ def test_a_turn_names_its_prompt_its_failed_keys_and_its_step_flow():
         {"kind": "subagents", "label": "2 subagents", "count": 2}, {"kind": "test", "label": "pytest", "count": 1},
         {"kind": "edit", "label": "Edit", "count": 1}]
     assert turns["2"]["steps"] == [{"kind": "commit", "label": "git › commit", "count": 1}]
+    # Activity in 48 equal parts of the turn: turn 1 runs 100-160 (1.25 s a part), turn 2 200-500 (6.25 s a part).
+    one, two = turns["1"]["activity"], turns["2"]["activity"]
+    assert (one["start"], one["step_s"], len(one["calls"])) == (100.0, 1.25, engine.ACTIVITY_BUCKETS)
+    assert (sum(one["calls"]), sum(one["main"]), sum(one["failed"])) == (10, 9, 3)
+    assert [i for i, n in enumerate(one["failed"]) if n] == [4, 12, 16]
+    assert (two["commits"][1], two["writes"][1], sum(two["calls"]), sum(two["main"])) == (1, 1, 2, 1)
 
 
 def test_a_long_step_flow_keeps_its_first_steps_and_one_for_the_rest():
