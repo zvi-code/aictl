@@ -120,7 +120,8 @@ def _stat(path: str) -> tuple[bool, int | None, float | None]:
 def _merge_artifacts(
     index_rows: list[tuple], folder_rows: list[tuple], write_rows: list[tuple], project: str
 ) -> tuple[dict[str, dict], dict[str, int], int, int]:
-    """(artifacts by path, indexed size by path, count of all, bytes of the folder index).
+    """(artifacts by path, recorded size by path (a path without a recorded size has none), count of all, bytes of the
+    folder index).
 
     The one rule for what an artifact is: a file of the session folder, or a file the
     session wrote outside its project. The agent detail and the search both count with it.
@@ -130,7 +131,9 @@ def _merge_artifacts(
     stored: dict[str, int] = {}
     for _sid, path, part, size, mtime in index_rows:
         entries[path] = {"kind": "session-folder", "folder": part or "", "writes": 0, "first_ts": None, "last_ts": None, "_mtime": mtime}
-        stored[path] = int(size or 0)
+        # A size the store does not hold is not recorded, never 0 B: a file with no size has none here.
+        if size is not None:
+            stored[path] = int(size)
     files_total = sum(int(r[1] or 0) for r in folder_rows)
     bytes_total = sum(int(r[2] or 0) for r in folder_rows)
     indexed = len(entries)
@@ -141,7 +144,8 @@ def _merge_artifacts(
             if not path or not os.path.isabs(path) or _under(path, project):
                 continue
             entry = entries[path] = {"kind": "written", "folder": "", "writes": 0, "first_ts": None, "last_ts": None, "_mtime": None}
-            stored[path] = int(size or 0)
+            if size is not None:
+                stored[path] = int(size)
         entry["writes"] += int(writes or 0)
         entry["first_ts"] = first if entry["first_ts"] is None else min(entry["first_ts"], first)
         entry["last_ts"] = last if entry["last_ts"] is None else max(entry["last_ts"], last)

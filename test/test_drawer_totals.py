@@ -75,6 +75,23 @@ def test_the_artifacts_folder_table_is_of_every_artifact_not_the_listed():
     assert folders[0]["folder"] is None or folders[0]["bytes"] >= folders[1]["bytes"]
 
 
+def test_a_written_file_without_a_recorded_size_is_not_zero_bytes():
+    """Artifacts showed 0 B for every file the session wrote, files on disk among them: a write row with no size was
+    read as 0. A size the store does not hold is None (the tab says it is not recorded); a recorded 0 stays 0."""
+    index = [("s", "/home/u/.claude/s/tool-results/a.txt", "tool-results", 0, 1_700_000_000.0),
+             ("s", "/home/u/.claude/s/tool-results/b.txt", "tool-results", None, 1_700_000_001.0)]
+    writes = [("s", "/tmp/out.txt", 1, 1_700_000_002.0, 1_700_000_002.0, None),
+              ("s", "/tmp/sized.txt", 1, 1_700_000_003.0, 1_700_000_003.0, 120)]
+    found = session_record._merge_artifacts(index, [], writes, "/p")
+    listed, total, size = session_record._listed_artifacts(*found)
+    sizes = {row["path"]: row["size_bytes"] for row in listed}
+    assert sizes == {"/home/u/.claude/s/tool-results/a.txt": 0, "/home/u/.claude/s/tool-results/b.txt": None,
+                     "/tmp/out.txt": None, "/tmp/sized.txt": 120}
+    assert (total, size) == (4, 120)
+    folders = {group["folder"]: group["bytes"] for group in session_record.artifact_folders(*found)}
+    assert folders == {"tool-results": 0, "": 120}
+
+
 def test_conversation_items_never_add_up_to_more_than_the_conversation():
     """"Conversation ≈387,771" listed "Replies and tool calls ≈535,837", more than the whole 512,748-token request:
     the items add every step's growth, and the context also shrank between steps."""

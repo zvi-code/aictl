@@ -106,7 +106,8 @@ export default function Artifacts(props: TabProps) {
         <Show when={folder() && of()}><span class={styles.muted}>The list holds the {fmtNum(listed())} newest{of()}: a folder shows those of them in it.</span></Show>
       </div>
       <Rows label="Artifacts" rows={rows()} identity={['path']} columns={shown()} actionColumn="name"
-        hints={{ name: row => text(row.path) }}
+        hints={{ name: row => text(row.path),
+          size_bytes: row => row.size_bytes == null ? 'Size not recorded: the store holds no size for this file' : undefined }}
         empty={filter().trim() || folder() ? 'No listed artifacts match this filter.' : 'No indexed artifacts.'}
         action={{ label: row => subagentOfFile(text(row.path) ?? '', props.entry.id) ? `Open the subagent session of ${text(row.name) ?? text(row.path)}`
           : `${viewable(row) ? 'Inspect' : 'Open'} ${text(row.name) ?? text(row.path)}`, run: row => {
