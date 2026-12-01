@@ -213,10 +213,13 @@ def run(history: Any, writer: Any, session_id: str, *, keep_text: bool, now: Cal
             on_progress({**header, "sections": sections})
     by_name = {s["section"]: s for s in sections}
     summary, turns = by_name.get("summary", {}).get("data") or {}, by_name.get("turns", {}).get("data") or {}
+    # The requests and tool calls the investigation covers are the session's current rows, as the turns counted them;
+    # the inputs' versions count every stored version of a row (a file read again stores it again), so they are the
+    # watermark, never a count. Without the turns section the counts are not known.
+    totals = turns.get("totals") or {}
     finished = now()
     header.update(status="done" if not header["sections_failed"] else "failed", updated_at=finished, finished_at=finished,
-                  covered_requests=int(inputs.get("requests", {}).get("versions") or 0),
-                  covered_tool_calls=int(inputs.get("tool_invocations", {}).get("versions") or 0),
+                  covered_requests=totals.get("requests"), covered_tool_calls=totals.get("calls"),
                   covered_turns=int(turns.get("turns") or session.get("main_prompts") or 0),
                   detail={"duration_s": finished - started, "session": {k: summary.get(k) for k in ("tool", "model")}})
     storage.write_header(writer, header)

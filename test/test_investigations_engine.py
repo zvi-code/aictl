@@ -17,7 +17,8 @@ class Store:
     node_id = "node-1"
 
     def __init__(self) -> None:
-        self.versions = {"requests": 4, "tool_invocations": 6, "session_prompts": 2, "file_write_events": 2,
+        # Stored versions, more than the current rows: each file read again stores its rows again.
+        self.versions = {"requests": 9, "tool_invocations": 13, "session_prompts": 2, "file_write_events": 2,
                          "session_commits": 1, "agents": 1, "context_events": 0, "session_turns": 2, "sessions": 1}
         self.written: dict[str, dict[tuple, dict]] = {"investigations": {}, "investigation_sections": {},
                                                       "investigation_items": {}}
@@ -93,6 +94,8 @@ def test_an_investigation_stores_a_section_per_analyzer_with_its_rows_named():
     assert sorted(sections) == ["commands", "commits", "files", "memory", "subagents", "summary", "turns"]
     assert {s["outcome"] for s in sections.values()} == {"computed"}
     assert (result["status"], result["sections_computed"], result["sections_reused"], result["run"]) == ("done", 7, 0, 1)
+    # The covered requests and calls are the session's current rows (the turns' totals), never the stored versions:
+    # the long session read 69,105 requests and 145,676 calls for its 34,537 and 36,419.
     assert (result["covered_requests"], result["covered_tool_calls"], result["covered_turns"]) == (4, 6, 2)
     # The focus picks name a turn and the value that picked it; turn 0 (before the first prompt) is never one.
     focus = sections["turns"]["data"]["focus"]
@@ -143,6 +146,11 @@ def test_a_failed_analyzer_keeps_the_other_sections(monkeypatch):
     monkeypatch.setattr(engine, "ANALYZERS", analyzers)
     result = engine.run(store, store, SID, keep_text=True)
     assert (result["status"], result["sections_failed"], result["sections_computed"]) == ("failed", 1, 6)
+    # Without the turns, the counts of requests and calls are not known: no figure, rather than a count of versions.
+    analyzers = tuple(engine.Analyzer(a.name, a.version, a.tables, broken) if a.name == "turns" else a for a in engine.ANALYZERS)
+    monkeypatch.setattr(engine, "ANALYZERS", analyzers)
+    blind = engine.run(Store(), Store(), SID, keep_text=True)
+    assert (blind["covered_requests"], blind["covered_tool_calls"]) == (None, None)
     assert _sections(result)["files"]["error"] == "ValueError: no rows"
 
 
