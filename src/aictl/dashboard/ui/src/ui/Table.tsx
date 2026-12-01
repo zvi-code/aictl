@@ -127,7 +127,7 @@ function Cells<T extends object>(props: SortedTableProps<T> & { row: T }) {
         if (typeof raw === 'number') return field().compact?.(raw)
       }
       // A paged table keeps each text cell to one line too, so a long text never makes a tall row.
-      const text = <Show when={short()} fallback={<Show when={field().clip && !props.pageSize}
+      const plain = <Show when={short()} fallback={<Show when={field().clip && !props.pageSize}
         fallback={props.pageSize ? <span class={styles.line} data-line>{display()}</span> : display()}>
         <span class={styles.clipStart} title={display()}><span dir="ltr">{display()}</span></span>
       </Show>}>{compact => <>
@@ -135,6 +135,7 @@ function Cells<T extends object>(props: SortedTableProps<T> & { row: T }) {
           aria-hidden="true">{compact()}</span>
         <span class={styles.visuallyHidden}>{display()}</span>
       </>}</Show>
+      const text = <Show when={field().render && !missing()} fallback={plain}>{field().render!(props.row)}</Show>
       // A cut text shows in full on hover.
       return <td class={styles.cell} data-col={field().id} data-numeric={props.pageSize && (typeof value() === 'number' || field().numeric) ? '' : undefined}
         title={field().hint?.(props.row) ?? display()}>

@@ -1,14 +1,15 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailThinking, DetailThinkingSearch } from '../data/contract.gen'
-import { fmtNum, stamp, toolDisplayName } from '../design/format'
-import { nodeCell } from '../data/nodeNames'
+import { fmtNum, NO_MODEL, stamp, utcDayLabel } from '../design/format'
+import { nodeCell, nodeNoun, nodeTitle } from '../data/nodeNames'
 import { blockNote } from '../drawer/thinkingModel'
 import { detailPath, detailRead } from '../panels/data'
-import { insightWindow } from '../panels/insights/insightsModel'
+import { insightWindow, toolLabel } from '../panels/insights/insightsModel'
+import { sessionHover, shortSessionId } from '../panels/insights/sessionName'
 import { States } from '../panels/kinds/States'
 import {
-  flowTarget, PAGE_SIZE, pageText, searchQuery, searchSummary, shareText, snippetText,
-  type SearchBlock, type SearchSort, type SearchState,
+  dayPlot, flowTarget, markParts, PAGE_SIZE, pageText, searchQuery, searchSummary, shareText, snippetText,
+  type Needles, type SearchBlock, type SearchSort, type SearchState,
 } from '../panels/thinking/thinkingSearchModel'
 import type { PanelContext } from '../panels/types'
 import { Chart } from '../ui/Chart'
@@ -16,13 +17,23 @@ import { CodeView } from '../ui/CodeView'
 import { Icon } from '../ui/Icon'
 import { Table } from '../ui/Table'
 import type { Field } from '../ui/tableModel'
+import { modelPatch, nodePatch, toolPatch } from './links'
 import styles from './Thinking.module.css'
 
 const rowKey = (block: SearchBlock) => JSON.stringify([block.node_id, block.session_id, block.thinking_key])
+// Stored tool values that name no tool: nothing to open or filter.
+const NO_TOOL = new Set(['', 'any', 'unknown'])
+
+/** A text with the runs that match the search marked. */
+function Marked(props: { text: string; search?: Needles }) {
+  return <For each={markParts(props.text, props.search)}>{part =>
+    <Show when={part.match} fallback={part.text}><mark class={styles.match}>{part.text}</mark></Show>}</For>
+}
 
 /**
  * Search and browse the thinking text of model calls: whole-term search over the page's period, tools, model,
  * projects and nodes, with the count of matching blocks, their split by tool, model and day, and one page of blocks.
+ * Every node, tool, model and session drawn opens what it names; the tool and model splits filter the search.
  */
 export default function Thinking(props: { ctx: PanelContext; search: string }) {
   const ctx = untrack(() => props.ctx)
@@ -38,6 +49,9 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
     const block = open()
     return block && detailPath(ctx, '/api/board/thinking', new URLSearchParams({ session_id: block.session_id, key: block.thinking_key }))
   }))
+  // The board's names of the tools, as every other screen shows them.
+  const label = (tool: string) => ctx.board('tool_labels')?.[tool] ?? toolLabel(tool)
+  const modelName = (model: string) => model || NO_MODEL
   const submit = (event: SubmitEvent) => {
     event.preventDefault()
     setOpen(undefined)
@@ -51,16 +65,32 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
     const target = flowTarget(block)
     ctx.openAgent(target.id, 'flow', target.extra)
   }
+  // A split row keeps the search to that tool or model; the row of the filter in force lifts it again.
+  const onlyTool = (tool: string) => ctx.tools()?.length === 1 && ctx.tools()![0] === tool
+  const onlyModel = (model: string) => ctx.filters().model === model
+  const filterTool = (tool: string) => { setOpen(undefined); ctx.navigate({ tools: onlyTool(tool) ? null : tool }) }
+  const filterModel = (model: string) => { setOpen(undefined); ctx.navigate({ model: onlyModel(model) ? null : model }) }
+  const needles = () => data()?.search
   const fields: Field<SearchBlock>[] = [
     { id: 'ts', label: 'Time', read: block => block.ts, format: value => stamp(Number(value), true), numeric: true },
-    { id: 'node_id', label: 'Node', ...nodeCell<SearchBlock>(block => block.node_id), sortable: false },
-    { id: 'tool', label: 'Tool', read: block => toolDisplayName(block.tool), sortable: false },
-    { id: 'model', label: 'Model', read: block => block.model, sortable: false },
-    { id: 'title', label: 'Session', read: block => block.title || block.session_id, sortable: false,
-      hint: block => `Session ${block.session_id}${block.agent_id ? `, subagent ${block.agent_id}` : ''}` },
+    { id: 'node_id', label: 'Node', ...nodeCell<SearchBlock>(block => block.node_id), sortable: false,
+      action: { label: block => ctx.scope() === 'fleet' && block.node_id && block.node_id !== 'legacy'
+        ? `Show ${nodeNoun(block.node_id)} (${nodeTitle(block.node_id)})` : undefined,
+      run: block => ctx.navigate(nodePatch(block.node_id)) } },
+    { id: 'tool', label: 'Tool', read: block => label(block.tool), sortable: false,
+      action: { label: block => NO_TOOL.has(block.tool) ? undefined : `Show ${label(block.tool)} on the board`,
+        run: block => ctx.navigate(toolPatch(block.tool)) } },
+    { id: 'model', label: 'Model', read: block => modelName(block.model), sortable: false,
+      action: { label: block => block.model ? `Show ${block.model} on the board` : undefined, run: block => ctx.navigate(modelPatch(block.model)) } },
+    { id: 'title', label: 'Session', read: block => block.title || shortSessionId(block.session_id), sortable: false,
+      hint: block => sessionHover({ session_id: block.session_id, node_id: block.node_id, title: block.title })
+        + (block.agent_id ? `\nSubagent: ${block.agent_id}` : ''),
+      action: { label: block => `Open session ${block.title || shortSessionId(block.session_id)}`, run: block => ctx.openAgent(block.session_id) } },
     { id: 'chars', label: 'Characters', read: block => block.chars, format: value => fmtNum(Number(value)), numeric: true },
-    { id: 'snippet', label: 'Text', read: block => snippetText(block) || (data()?.text_kept ? 'Text no longer kept' : 'Text not kept on this node'),
-      sortable: false, title: 'The text around the first match; select Show text for the whole block.',
+    { id: 'snippet', label: 'Text', read: block => snippetText(block, needles()) || (data()?.text_kept ? 'Text no longer kept' : 'Text not kept on this node'),
+      sortable: false, title: 'The text around the first match, the match marked; select it for the whole block.',
+      render: block => <Show when={snippetText(block, needles())} fallback={data()?.text_kept ? 'Text no longer kept' : 'Text not kept on this node'}>
+        {text => <Marked text={text()} search={needles()} />}</Show>,
       action: { label: () => 'Show text', run: block => setOpen(block) } },
   ]
   const describe = () => period().id === 'all' ? `All stored history up to ${stamp(period().until, true)}`
@@ -83,7 +113,13 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
     </form>
 
     <States result={result} retry={read.retry}>
-      <Show when={data()}>{body => <>
+      <Show when={data()}>{body => {
+        const days = createMemo(() => dayPlot(body().by_day))
+        const splits = () => [
+          { title: 'By tool', items: body().by_tool, name: label, chosen: onlyTool, choose: filterTool, can: (name: string) => !NO_TOOL.has(name) },
+          { title: 'By model', items: body().by_model, name: modelName, chosen: onlyModel, choose: filterModel, can: (name: string) => Boolean(name) },
+        ]
+        return <>
         <section class={styles.summary} aria-label="Matching blocks">
           <p class={styles.total}><strong>{fmtNum(body().total)}</strong>
             <span>{searchSummary(body().search)} · {fmtNum(body().chars)} characters
@@ -92,22 +128,31 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
             <p class={styles.note}>This node keeps no text: blocks are listed with their size, and text is not searched.</p>
           </Show>
           <div class={styles.splits}>
-            <For each={[['By tool', body().by_tool, toolDisplayName], ['By model', body().by_model, (name: string) => name || 'No model id']] as const}>
-              {([title, items, name]) => <div>
-                <h2>{title}</h2>
-                <ul class={styles.split}><For each={items}>{item =>
-                  <li title={`${fmtNum(item.chars)} characters`}>
-                    <span class={styles.name}>{name(item.name)}</span>
-                    <span class={styles.bar} style={{ 'inline-size': `${body().total ? item.blocks / body().total * 100 : 0}%` }} />
-                    <span class={styles.value}>{shareText(item.blocks, body().total)}</span>
-                  </li>
-                }</For></ul>
-              </div>}
-            </For>
+            <For each={splits()}>{split => <div>
+              <h2>{split.title}</h2>
+              <ul class={styles.split}><For each={split.items}>{item =>
+                <li title={`${split.name(item.name)}: ${shareText(item.blocks, body().total)}, ${fmtNum(item.chars)} characters`}>
+                  <Show when={split.can(item.name)} fallback={<span class={styles.name}>{split.name(item.name)}</span>}>
+                    <button type="button" class={styles.filter} aria-pressed={split.chosen(item.name) ? 'true' : 'false'}
+                      aria-label={split.chosen(item.name) ? `${split.name(item.name)}: show every ${split.title === 'By tool' ? 'tool' : 'model'} again`
+                        : `${split.name(item.name)}: search only its blocks`}
+                      onClick={() => split.choose(item.name)}>{split.name(item.name)}</button>
+                  </Show>
+                  <span class={styles.bar} style={{ 'inline-size': `${body().total ? item.blocks / body().total * 100 : 0}%` }} />
+                  <span class={styles.value}>{shareText(item.blocks, body().total)}</span>
+                </li>
+              }</For></ul>
+            </div>}</For>
           </div>
           <Show when={body().by_day.length > 1}>
-            <Chart label="Matching blocks per day" description="Matching blocks per UTC day." xAxis="time"
-              series={[{ label: 'Blocks', color: 0 }]} points={body().by_day.map(day => ({ x: day.day, values: [day.blocks] }))} />
+            <div class={styles.days}>
+              <Chart label="Matching blocks per day" description="Matching blocks per UTC day." xAxis="time" bars step={86400}
+                series={[{ label: 'Blocks', color: 0 }]} points={days().points} yRange={days().yRange}
+                ticks={values => values.map(value => fmtNum(value))}
+                tooltip={at => <Show when={days().tip(at().index)}>{tip => <div class={styles.tip} data-day-tip>
+                  <strong>{utcDayLabel(tip().day)}</strong><span>{tip().blocks}</span><span>{tip().chars}</span>
+                </div>}</Show>} />
+            </div>
           </Show>
         </section>
 
@@ -125,7 +170,7 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
 
         <Show when={open()}>{block => <section class={styles.text} aria-label="Block text">
           <header>
-            <h2>{toolDisplayName(block().tool)} · {block().model} · {stamp(block().ts, true)} · {fmtNum(block().chars)} characters</h2>
+            <h2>{label(block().tool)} · {modelName(block().model)} · {stamp(block().ts, true)} · {fmtNum(block().chars)} characters</h2>
             <button class={styles.smallButton} type="button" onClick={() => openFlow(block())}>{block().call_ts != null ? 'Open call in flow' : 'Open session flow'}</button>
             <button class={styles.smallButton} type="button" aria-label="Close block text" onClick={() => setOpen(undefined)}><Icon glyph="close" small /></button>
           </header>
@@ -137,7 +182,7 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
             }</For>
           }</Show>
         </section>}</Show>
-      </>}</Show>
+      </>}}</Show>
     </States>
   </div>
 }

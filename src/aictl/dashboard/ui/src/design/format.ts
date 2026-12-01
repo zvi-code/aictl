@@ -138,6 +138,11 @@ export const dayLabel = (ts: number) => {
   return MONTHS[d.getMonth()] + ' ' + d.getDate();
 };
 /** "Jul 9, 2026": a day with its year, for the start of a long period. */
+/** A UTC day bucket (its start in epoch seconds) as its date: `Nov 24, 2026`, whatever the browser's time zone. */
+export const utcDayLabel = (ts: number) => {
+  const d = new Date(ts * 1000);
+  return MONTHS[d.getUTCMonth()] + ' ' + d.getUTCDate() + ', ' + d.getUTCFullYear();
+};
 export const dateLabel = (ts: number) => dayLabel(ts) + ', ' + new Date(ts * 1000).getFullYear();
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** "Sat Nov 7": a day in a table, the same month-day order as the axes. */

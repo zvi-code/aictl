@@ -21,13 +21,73 @@ export function searchQuery(state: SearchState, period: { since: number; until: 
   return query
 }
 
-/** The snippet as it sits in the block: an ellipsis where text before or after it is left out. */
-export function snippetText(block: SearchBlock): string {
+/** What the search looks for: whole terms (as Kusto's has: no letter or digit either side) and quoted phrases. */
+export type Needles = Pick<DetailThinkingSearch['search'], 'terms' | 'phrases'>
+// The text kept before the first match, so a one-line cell shows the match near its start.
+const LEAD = 40
+
+const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/** One expression that finds any term or phrase of the search, ignoring case; undefined for an empty search. */
+export function matcher(search: Needles | undefined): RegExp | undefined {
+  const parts = [
+    ...(search?.phrases ?? []).filter(Boolean).map(escape),
+    ...(search?.terms ?? []).filter(Boolean).map(term => `(?<![\\p{L}\\p{N}])${escape(term)}(?![\\p{L}\\p{N}])`),
+  ]
+  return parts.length ? new RegExp(parts.join('|'), 'giu') : undefined
+}
+
+/** The snippet as it sits in the block, the first match moved near its start: an ellipsis where text before or after
+    it is left out. */
+export function snippetText(block: SearchBlock, search?: Needles): string {
   if (!block.snippet) return ''
   const start = block.snippet_at ?? 0
-  const before = start > 0 ? '…' : ''
+  let text = block.snippet.replace(/\s+/g, ' ').trim()
+  const found = matcher(search)?.exec(text)
+  const cut = found && found.index > LEAD ? text.lastIndexOf(' ', found.index - LEAD) + 1 || found.index - LEAD : 0
+  text = text.slice(cut)
+  const before = start > 0 || cut > 0 ? '…' : ''
   const after = block.chars != null && start + block.snippet.length < block.chars ? '…' : ''
-  return `${before}${block.snippet.replace(/\s+/g, ' ').trim()}${after}`
+  return `${before}${text}${after}`
+}
+
+/** A text cut into the runs that match the search and those that do not, for marking the matches. */
+export function markParts(text: string, search?: Needles): { text: string; match: boolean }[] {
+  const find = matcher(search)
+  if (!find || !text) return text ? [{ text, match: false }] : []
+  const parts: { text: string; match: boolean }[] = []
+  let at = 0
+  for (const found of text.matchAll(find)) {
+    if (!found[0]) continue
+    if (found.index > at) parts.push({ text: text.slice(at, found.index), match: false })
+    parts.push({ text: found[0], match: true })
+    at = found.index + found[0].length
+  }
+  if (at < text.length) parts.push({ text: text.slice(at), match: false })
+  return parts
+}
+
+type Day = DetailThinkingSearch['by_day'][number]
+
+/** The per-day chart: one bar per UTC day, a value axis from zero to a round number above the busiest day (so it has
+    ticks), and per day its blocks and characters for the tooltip. */
+export function dayPlot(days: readonly Day[]) {
+  const top = Math.max(0, ...days.map(day => day.blocks))
+  return {
+    points: days.map(day => ({ x: day.day, values: [day.blocks] })),
+    yRange: [0, roundUp(top)] as const,
+    tip: (index: number) => {
+      const day = days[index]
+      return day && { day: day.day, blocks: `${fmtNum(day.blocks)} ${day.blocks === 1 ? 'block' : 'blocks'}`, chars: `${fmtNum(day.chars)} characters` }
+    },
+  }
+}
+
+/** The smallest of 1, 2 or 5 times a power of ten at or above n (at least 1). */
+export function roundUp(n: number): number {
+  if (!(n > 1)) return 1
+  const power = 10 ** Math.floor(Math.log10(n))
+  return [1, 2, 5, 10].map(step => step * power).find(value => value >= n)!
 }
 
 /** "1,204 blocks · 37%" of one tool or model among all matches. */

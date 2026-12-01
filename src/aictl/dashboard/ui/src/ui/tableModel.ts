@@ -4,6 +4,7 @@ import {
 } from '@tanstack/table-core'
 import { storeReactivityBindings } from '@tanstack/table-core/store-reactivity-bindings'
 
+import type { JSX } from '@solidjs/web'
 import { fmtNum } from '../design/format'
 
 export type RowIdentity = string
@@ -23,6 +24,9 @@ export type Field<T> = {
   action?: { label: (row: T) => string | undefined; run: (row: T) => void }
   /** Tooltip text for this row's cell. */
   hint?: (row: T) => string | undefined
+  /** The cell's content in place of its text, such as the text with its matches marked; read, format and sort still
+      use the value. */
+  render?: (row: T) => JSX.Element
 }
 
 const collator = new Intl.Collator(undefined, { numeric: true })

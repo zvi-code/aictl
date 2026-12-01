@@ -28,6 +28,27 @@
 .split { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; font-size: var(--text-xs); }
 .split li { display: grid; grid-template-columns: minmax(6rem, 12rem) 1fr max-content; align-items: center; gap: var(--space-3); }
 .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A split row's name filters the search to it; pressed while that filter is in force. */
+.filter {
+  composes: focus from "../ui/control.module.css";
+  padding: 0; border: 0; background: none; font: inherit; color: var(--color-accent); cursor: pointer; text-align: start;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.filter:hover { text-decoration: underline; }
+.filter[aria-pressed="true"] { font-weight: var(--weight-strong); color: var(--color-selected-text); }
+/* The per-day chart has a height of its own, so its value axis has room for ticks. */
+.days { block-size: var(--panel-sm); min-inline-size: 0; }
+.tip { display: grid; gap: var(--space-1); font-variant-numeric: tabular-nums; }
+/* A match of the search inside a snippet. */
+.match { background: var(--color-selected); color: var(--color-selected-text); border-radius: var(--radius-sm); }
+/* The text column takes the room: the time and the names keep to what they need. */
+.results table:not([data-sized]) th[data-col="ts"] { inline-size: 9rem; }
+.results table:not([data-sized]) th[data-col="node_id"] { inline-size: 4rem; }
+.results table:not([data-sized]) th[data-col="tool"] { inline-size: 8rem; }
+.results table:not([data-sized]) th[data-col="model"] { inline-size: 10rem; }
+.results table:not([data-sized]) th[data-col="title"] { inline-size: 12rem; }
+.results table:not([data-sized]) th[data-col="chars"] { inline-size: 6rem; }
+.results table:not([data-sized]) th[data-col="@actions"] { inline-size: 9rem; }
 .bar { display: block; block-size: var(--space-3); min-inline-size: 1px; border-radius: var(--radius-sm); background: var(--color-chart-1); }
 .value { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 
