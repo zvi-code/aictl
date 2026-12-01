@@ -94,6 +94,14 @@ def handle_get(
             from ..investigations import routes as investigation_routes
 
             status, payload = investigation_routes.read(history, one)
+        elif path == "/api/board/investigation/rows":
+            from ..investigations import routes as investigation_routes
+
+            status, payload = investigation_routes.rows(history, one)
+        elif path == "/api/board/investigations":
+            from ..investigations import routes as investigation_routes
+
+            status, payload = investigation_routes.listed(history)
         elif path in memory_views.ROUTES:
             status, payload = memory_views.handle(path, one, db, history, now)
         elif path in thinking.ROUTES:

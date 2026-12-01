@@ -16,6 +16,12 @@ from . import engine, storage
 
 START = "/api/board/investigations/start"
 READ = "/api/board/investigation"
+LIST = "/api/board/investigations"
+ROWS = "/api/board/investigation/rows"
+# The rows a hover card or a list shows at a time.
+ROWS_PAGE, ROWS_MAX = 50, 200
+# The newest investigations a list shows, newest first.
+LIST_LIMIT = 200
 
 _LOCK = threading.Lock()
 # Per session: the state of its newest run in this process (running, or its result).
@@ -57,6 +63,59 @@ def start(db: Any, history: Any, data: dict[str, Any], *, wait: bool = False) ->
     if wait:
         thread.join()
     return 202, {"session_id": session_id, "status": "running"}
+
+
+def listed(history: Any) -> tuple[int, dict[str, Any]]:
+    """The stored investigations, newest first, with those running in this process that have none stored yet."""
+    rows = history.read("investigations.list", limit=LIST_LIMIT, page=True)
+    stored = {row.get("session_id") for row in rows}
+    with _LOCK:
+        running = [{k: v for k, v in run.items() if k != "sections"} for sid, run in _RUNS.items()
+                   if run.get("status") == "running" and sid not in stored]
+    return 200, {"investigations": running + rows, "limit": LIST_LIMIT}
+
+
+def _at(value: str, name: str) -> str:
+    """An epoch time in seconds as the ISO text the views take; '' when not given."""
+    if not value:
+        return ""
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise ValueError(f"{name} must be a time in seconds") from None
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(seconds, timezone.utc).isoformat()
+
+
+def rows(history: Any, one: Any) -> tuple[int, dict[str, Any]]:
+    """The rows behind one figure: the session's requests or tool calls of a window (``since``, ``until``), of the
+    main agent (``agent=main``) or one subagent, of one call key (``tool``, ``detail``), only failed ones
+    (``failed=1``); oldest first, a page at a time (``after``, ``limit``)."""
+    asked = one
+
+    def one(key: str) -> str:  # a parameter not given is '' whatever the caller's lookup answers
+        return asked(key) or ""
+
+    session_id, kind = one("session_id"), one("kind")
+    if not session_id:
+        return 400, {"error": "Missing session_id"}
+    if kind not in {"requests", "calls"}:
+        return 400, {"error": "kind must be requests or calls"}
+    try:
+        since, until = _at(one("since"), "since"), _at(one("until"), "until")
+        limit = int(one("limit") or ROWS_PAGE)
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
+    if not 1 <= limit <= ROWS_MAX:
+        return 400, {"error": f"limit must be 1 to {ROWS_MAX}"}
+    agent = one("agent")
+    page, cursors, more = history.read_page(
+        "investigate.rows", sid=session_id, limit=limit, after=one("after") or None, row_kind=kind, from_at=since,
+        to_at=until, agent_scope="main" if agent == "main" else "agent" if agent else "",
+        requested_agent="" if agent == "main" else agent, key_tool=one("tool"), key_detail=one("detail"),
+        failed_only="1" if one("failed") == "1" else "")
+    return 200, {"rows": page, "next": cursors[-1] if more and cursors else None}
 
 
 def read(history: Any, one: Any) -> tuple[int, dict[str, Any]]:

@@ -50,7 +50,10 @@ function Header(props: { tab: TabProps; report: Stored | null; onStarted: () => 
       num(report.covered_through) == null ? '' : ` · covers the session's rows through ${stampSec(report.covered_through)}`}`
   }
   return <div class={own.header}>
-    <p class={styles.muted} role="status" data-investigation-status>{line()}</p>
+    <p class={styles.muted} role="status" data-investigation-status>{line()}
+      <Show when={props.report?.sections.length}>{' · '}<button type="button" class={styles.nameLink} data-open-screen
+        onClick={() => props.tab.shell.ctx.navigate({ screen: 'investigations', session: props.tab.session() ?? null, turn: null })}>
+        Open the full turn analysis</button></Show></p>
     <button type="button" class={control.primary} disabled={!can().id || running() || asking()} onClick={() => void start()}
       title={can().reason ?? (props.report ? 'Read the session again; only the sections whose rows changed are computed again.'
         : 'Compute the report from the session’s stored rows, on this node.')}>

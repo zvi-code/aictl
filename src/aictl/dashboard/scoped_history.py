@@ -278,6 +278,18 @@ def route(db, scope, path, query, params, now, *, reader=None):
             node, raw = resolve_identity(reader, scope, one("session_id"))
             asked = {"session_id": raw, "section": one("section")}
             return result(*investigation_routes.read(HistoryScope(reader, node), lambda key: asked.get(key, "")))
+        if endpoint == "investigation/rows":
+            from ..investigations import routes as investigation_routes
+
+            node, raw = resolve_identity(reader, scope, one("session_id"))
+            asked = {**{key: one(key) for key in ("kind", "since", "until", "agent", "tool", "detail", "failed", "after",
+                                                   "limit")}, "session_id": raw}
+            return result(*investigation_routes.rows(HistoryScope(reader, node), lambda key: asked.get(key, "")))
+        if endpoint == "investigations":
+            # Every node's stored investigations: their session ids are node-qualified, as the drawer opens them.
+            from ..investigations import routes as investigation_routes
+
+            return result(*investigation_routes.listed(history))
         if endpoint in {"tool", "error"}:
             name = one("name" if endpoint == "tool" else "key")
             if not name:

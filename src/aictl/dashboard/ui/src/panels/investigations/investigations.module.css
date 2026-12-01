@@ -1,0 +1,120 @@
+/* The Investigations screen (Investigations.tsx): one session's report, every figure with its hover card. */
+.screen { display: grid; gap: var(--space-4); padding: var(--space-4); min-inline-size: 0; }
+.crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); color: var(--color-muted); font-size: var(--text-sm); }
+.crumbs a { color: inherit; }
+.muted { color: var(--color-muted); font-size: var(--text-sm); font-weight: normal; }
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.head h2 { margin: 0; font-size: var(--text-xl); }
+.head p { margin: var(--space-1) 0 0; }
+.part {
+  display: grid; align-content: start; gap: var(--space-3); min-inline-size: 0; padding: var(--space-4);
+  border: var(--border-size) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface);
+}
+.part h2, .part h3, .part h4 { margin: 0; }
+.part h3 { font-size: var(--text-md); }
+.part h4 { font-size: var(--text-sm); }
+.partHead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 30rem), 1fr)); gap: var(--space-4); align-items: start; }
+.stack { display: grid; gap: var(--space-2); align-content: start; min-inline-size: 0; }
+
+.link, .figure {
+  margin: 0; padding: 0; border: 0; background: none; font: inherit; color: var(--color-accent); text-align: start; cursor: pointer;
+  text-decoration: underline dotted; text-underline-offset: .2em; overflow-wrap: anywhere;
+}
+.link:hover, .figure:hover { text-decoration-style: solid; }
+.link:focus-visible, .figure:focus-visible, .chip:focus-visible, .chipOn:focus-visible, .tile:focus-visible, .lane:focus-visible {
+  outline: var(--focus-size) solid var(--color-focus); outline-offset: var(--space-1);
+}
+
+/* The jumps: one chip per figure, naming the turn and the value that picked it. */
+.chips { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.chip, .chipOn {
+  padding: var(--space-1) var(--space-3); border: var(--border-size) solid var(--color-border); border-radius: var(--radius-sm);
+  background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--text-sm); cursor: pointer;
+}
+.chip:hover { background: var(--color-hover); }
+.chipOn { border-color: var(--color-accent); background: var(--color-selected); color: var(--color-selected-text); }
+.picker { display: inline-flex; gap: var(--space-2); align-items: center; font-size: var(--text-sm); }
+.step {
+  padding: var(--space-1) var(--space-3); border: var(--border-size) solid var(--color-border); border-radius: var(--radius-sm);
+  background: var(--color-surface); color: var(--color-text); font: inherit; font-size: var(--text-sm); cursor: pointer;
+}
+.step:disabled { color: var(--color-muted); cursor: not-allowed; }
+
+/* The tiles of a turn or of the subagents: the value large, what it counts below; each opens its card. */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); gap: var(--space-2); }
+.tile {
+  display: grid; gap: var(--space-1); align-content: start; padding: var(--space-3); text-align: start; cursor: pointer; font: inherit;
+  border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-page); color: var(--color-text);
+}
+.tile:hover { border-color: var(--color-accent); }
+.tile b { font-size: var(--text-xl); font-weight: var(--weight-strong); }
+.tile span { color: var(--color-muted); font-size: var(--text-sm); }
+
+.asked { display: grid; gap: var(--space-2); padding: var(--space-3); border-radius: var(--radius-sm); background: var(--color-page); font-size: var(--text-sm); }
+.asked p { margin: 0; }
+.asked blockquote, .quote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-block-size: 8rem; overflow: auto; font-size: var(--text-sm); }
+.flow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.flowStep { padding: var(--space-1) var(--space-2); border: var(--border-size) solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-page); color: var(--color-text); text-decoration: none; }
+.arrow { color: var(--color-muted); }
+
+/* The context bar: what the prompt held, then what the turn added up to its peak. */
+.ctxBar { display: flex; inline-size: 100%; block-size: var(--space-4); border-radius: var(--radius-sm); overflow: hidden; background: var(--color-chart-2); cursor: default; }
+.ctxBefore { display: block; background: var(--color-chart-5); }
+.ctxAdded { display: block; flex: 1; }
+.swatchBefore, .swatchAdded, .swatchCalls, .swatchReads, .swatchWrites, .swatchLane { display: inline-block; inline-size: .8em; block-size: .8em; margin-inline: var(--space-2) var(--space-1); border-radius: 2px; vertical-align: -.05em; }
+.swatchBefore { background: var(--color-chart-5); }
+.swatchAdded { background: var(--color-chart-2); }
+.legend { margin: 0; color: var(--color-muted); font-size: var(--text-sm); }
+
+.table { inline-size: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+.table th { text-align: start; font-weight: var(--weight-medium); color: var(--color-muted); padding: var(--space-1) var(--space-2); border-block-end: var(--border-size) solid var(--color-border); }
+.table td { padding: var(--space-1) var(--space-2); border-block-end: var(--border-size) solid var(--color-border-subtle); vertical-align: top; }
+.numeric { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rowOpen td { background: var(--color-selected); color: var(--color-selected-text); }
+.expand { margin-inline-start: var(--space-1); padding: 0 var(--space-1); border: 0; background: none; color: var(--color-muted); cursor: pointer; font: inherit; }
+
+/* The bars of a table: one colour per measure, named in the legend under the table. */
+.barTrack { display: block; inline-size: 8rem; block-size: .6rem; border-radius: 2px; background: var(--color-border-subtle); }
+.bar_calls, .bar_reads, .bar_writes { display: block; block-size: 100%; border-radius: 2px; }
+.bar_calls, .swatchCalls { background: var(--color-chart-1); }
+.bar_reads, .swatchReads { background: var(--color-chart-3); }
+.bar_writes, .swatchWrites { background: var(--color-chart-4); }
+
+/* The fan-out lanes: one row per subagent on the session's time; every subagent draws thin rows in a scroll box. */
+.lanes, .lanesDense { position: relative; display: grid; gap: 2px; padding-block: var(--space-1); }
+.lanesDense { max-block-size: 30rem; overflow-y: auto; gap: 1px; }
+.tick { position: absolute; inset-block: 0; inline-size: 1px; background: var(--chart-grid-color); }
+.laneRow { position: relative; block-size: 1.1rem; }
+.lanesDense .laneRow { block-size: 4px; }
+.laneBar { position: absolute; inset-block: 2px; min-inline-size: 3px; padding: 0; border: 0; border-radius: 2px; background: var(--color-chart-6); cursor: pointer; }
+.lanesDense .laneBar { inset-block: 0; }
+.laneBar:hover, .laneBar:focus-visible { background: var(--color-accent); outline: var(--focus-size) solid var(--color-focus); }
+.laneName { position: absolute; inset-block: 0; color: var(--color-muted); font-size: var(--text-xs); line-height: 1.1rem; white-space: nowrap; }
+.axis { display: flex; justify-content: space-between; color: var(--color-muted); font-size: var(--text-xs); }
+.swatchLane { background: var(--color-chart-6); }
+
+/* The hover card: one per page, next to the figure under the pointer or the focus. */
+.card {
+  position-area: block-end span-inline-end;
+  position-try-fallbacks: flip-block, block-start span-inline-end, block-end span-inline-start;
+  inline-size: min(34rem, 92vw); margin: var(--space-2); padding: var(--space-3) var(--space-4);
+  border: var(--border-size) solid var(--color-border); border-radius: var(--radius-md); background: var(--color-raised); color: var(--color-text);
+  box-shadow: var(--elevation-2); font: var(--text-sm)/var(--leading-normal) var(--font-ui);
+}
+.cardTitle { margin: 0; font-weight: var(--weight-strong); }
+.cardDefinition { margin: var(--space-1) 0 var(--space-2); color: var(--color-muted); overflow-wrap: anywhere; }
+.cardFacts { display: grid; gap: var(--space-1); margin: 0; }
+.cardFacts div { display: flex; justify-content: space-between; gap: var(--space-3); border-block-end: var(--border-size) solid var(--color-border-subtle); }
+.cardFacts dt { color: var(--color-muted); }
+.cardFacts dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cardRows { margin-block-start: var(--space-2); }
+.cardRows table { inline-size: 100%; border-collapse: collapse; }
+.cardRows th { text-align: start; color: var(--color-muted); font-weight: var(--weight-medium); }
+.cardRows td, .cardRows th { padding: 2px var(--space-1); }
+.cardRows p { margin: 0; }
+.cardAction { margin-block-start: var(--space-3); padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-control); background: var(--color-accent); color: var(--color-on-accent); font: inherit; cursor: pointer; }
+.cardList { display: grid; gap: var(--space-1); margin: var(--space-1) 0 0; padding: 0; list-style: none; }
+.cardList li { display: grid; grid-template-columns: 8.5rem 5.5rem 1fr auto auto; gap: var(--space-2); align-items: baseline; }
+.idCell { display: inline-flex; align-items: baseline; gap: var(--space-1); }

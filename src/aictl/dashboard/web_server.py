@@ -39,7 +39,7 @@ _SCOPED_BOARD_ROUTES = frozenset({
     "/api/board/mcp", "/api/board/mcp/server", "/api/board/convergence", "/api/board/session/convergence",
     "/api/board/memory/diff", "/api/board/memory/versions", "/api/board/agent/recalls", "/api/board/agent/checkpoint/files",
     "/api/board/projects", "/api/board/settings", "/api/board/thinking", "/api/board/thinking/search",
-    "/api/board/investigation", *INSIGHT_ROUTES,
+    "/api/board/investigation", "/api/board/investigations", "/api/board/investigation/rows", *INSIGHT_ROUTES,
 })
 
 GET_ROUTES = {
@@ -70,7 +70,8 @@ GET_ROUTES = {
         "/api/board/mcp", "/api/board/mcp/server", "/api/board/convergence", "/api/board/session/convergence",
         "/api/board/memory/diff", "/api/board/memory/versions", "/api/board/agent/recalls",
         "/api/board/agent/checkpoint/files", "/api/board/projects", "/api/board/settings", "/api/board/thinking",
-        "/api/board/thinking/search", "/api/board/investigation", *INSIGHT_ROUTES,
+        "/api/board/thinking/search", "/api/board/investigation", "/api/board/investigations", "/api/board/investigation/rows",
+        *INSIGHT_ROUTES,
     ), "_serve_board"),
     "/api/samples": "_serve_samples",
     "/api/context-audit": "_serve_context_audit",

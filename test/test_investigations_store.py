@@ -87,6 +87,17 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     edits = {item["name"]: item["detail"]["edits"] for item in files}["/repo/a.py"]
     assert [(e["tool_name"], e["lines_added"], e["lines_removed"], e["turn"]) for e in edits] == [("Edit", 3, 1, 1)]
 
+    # The rows behind a figure: the failed calls of one call key, and the requests of a window (r1 once, not twice).
+    start = NOW - 1000
+    status, failed = routes.rows(history, {"session_id": SID, "kind": "calls", "tool": "Bash", "detail": "git › commit",
+                                           "failed": "1"}.get)
+    assert status == 200 and [row["ts"] for row in failed["rows"]] == [start + 30] and failed["next"] is None
+    window = {"session_id": SID, "kind": "requests", "since": str(start), "until": str(start + 100), "limit": "1"}
+    status, first = routes.rows(history, window.get)
+    assert status == 200 and [row["cost_usd"] for row in first["rows"]] == [1.0] and first["next"]
+    status, second = routes.rows(history, {**window, "after": first["next"]}.get)
+    assert [row["cost_usd"] for row in second["rows"]] == [2.0] and second["next"] is None
+
     # Read back through the route, as the dashboard does: the stored report, every section reused on a re-run.
     status, body = routes.read(history, {"session_id": SID}.get)
     assert status == 200 and body["investigation"]["covered_requests"] == 3

@@ -372,3 +372,12 @@ def test_every_route_the_scoped_dispatcher_answers_passes_the_servers_scope_gate
             answered.add(path)
     assert "/api/board/investigation" in answered
     assert answered - _SCOPED_BOARD_ROUTES - {"/api/board/index"} == set()
+
+
+def test_the_list_route_names_stored_and_running_investigations(monkeypatch):
+    store = Store()
+    monkeypatch.setattr(routes, "_RUNS", {"other": {"session_id": "other", "status": "running", "sections": []}})
+    engine.run(store, store, SID, keep_text=True)
+    status, body = routes.listed(store)
+    assert status == 200 and [row["session_id"] for row in body["investigations"]] == ["other", SID]
+    assert "sections" not in body["investigations"][0]

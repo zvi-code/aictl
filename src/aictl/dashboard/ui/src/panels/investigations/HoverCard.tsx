@@ -1,0 +1,114 @@
+import type { JSX } from '@solidjs/web'
+import { createContext, createEffect, createSignal, For, Show, useContext } from 'solid-js'
+import { fmtMoney, fmtMs, fmtNum, stampSec } from '../../design/format'
+import { json } from '../data'
+import { num, shortAgent, str, type Fields } from './model'
+import styles from './investigations.module.css'
+
+/** The rows behind a figure: the session's requests or tool calls of a window, an agent, a call key. */
+export type RowsQuery = { kind: 'requests' | 'calls'; since?: number; until?: number; agent?: string; tool?: string; detail?: string; failed?: boolean }
+/** What the card of one figure says: the exact value, what it counts, the facts around it, the rows behind it and
+ * where a click goes. */
+export type Card = {
+  title: string; value: string; definition: string
+  facts?: readonly (readonly [string, string])[]
+  rows?: RowsQuery
+  open?: { label: string; run: () => void }
+}
+type Cards = {
+  show(card: Card, source: HTMLElement): void
+  hide(): void
+  rowsPath(query: RowsQuery, after?: string): string
+  openAgent(agent: string): void
+}
+const CardContext = createContext<Cards>()
+
+const ROWS_SHOWN = 3
+
+function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
+  const [rows, setRows] = createSignal<Fields[]>()
+  const [next, setNext] = createSignal<string | null>(null)
+  const [failure, setFailure] = createSignal<string>()
+  const load = (after?: string) => {
+    json<{ rows: Fields[]; next: string | null }>(props.cards.rowsPath(props.query, after))
+      .then(answer => { setRows(answer.rows); setNext(answer.next) })
+      .catch(error => setFailure(String(error).replace(/^Error: /, '')))
+  }
+  createEffect(() => props.query, () => load())
+  const requests = () => props.query.kind === 'requests'
+  return <div class={styles.cardRows}>
+    <Show when={!failure()} fallback={<p class={styles.muted}>Could not read the rows: {failure()}</p>}>
+      <Show when={rows()} fallback={<p class={styles.muted}>Reading the rows behind it…</p>}>{list =>
+        <Show when={list().length} fallback={<p class={styles.muted}>No rows.</p>}>
+          <p class={styles.muted}>Rows behind it, oldest first: time · agent · {requests() ? 'model · tokens · cost' : 'call key · exit · time'}</p>
+          <ol class={styles.cardList}><For each={list()}>{row => <li>
+            <span>{stampSec(num(row.ts))}</span>
+            <Show when={str(row.agent_id)} fallback={<span>main</span>}>{agent =>
+              <button type="button" class={styles.link} title={`Open subagent ${agent()}`} onClick={() => props.cards.openAgent(agent())}>{shortAgent(agent())}</button>}</Show>
+            <span>{requests() ? str(row.model) : [str(row.tool_name), str(row.detail)].filter(Boolean).join(' › ')}</span>
+            <span class={styles.numeric}>{requests() ? `${fmtNum(num(row.tokens))} tokens` : `exit ${str(row.exit_code) || (num(row.failed) ? 'failed' : 'ok')}`}</span>
+            <span class={styles.numeric}>{requests() ? fmtMoney(num(row.cost_usd)) : fmtMs(num(row.duration_ms))}</span>
+          </li>}</For></ol>
+          <Show when={next()}>{after => <button type="button" class={styles.link} onClick={() => load(after())}>Next {ROWS_SHOWN} rows</button>}</Show>
+        </Show>}
+      </Show>
+    </Show>
+  </div>
+}
+
+/** One card for the page, shown next to the figure under the pointer or the focus. Moving into the card keeps it,
+ * so its rows and its link can be used. */
+export function HoverCards(props: { rowsPath: Cards['rowsPath']; openAgent: Cards['openAgent']; children: JSX.Element }) {
+  const [card, setCard] = createSignal<Card>()
+  let element!: HTMLDivElement
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const cards: Cards = {
+    rowsPath: (query, after) => props.rowsPath(query, after),
+    openAgent: agent => props.openAgent(agent),
+    show(next, source) {
+      clearTimeout(timer)
+      setCard(next)
+      try {
+        element.hidePopover?.()
+        element.showPopover?.({ source } as never)
+      } catch { /* A browser without anchored popovers shows the card in place. */ }
+    },
+    hide() {
+      clearTimeout(timer)
+      timer = setTimeout(() => { setCard(undefined); try { element.hidePopover?.() } catch { /* not shown */ } }, 250)
+    },
+  }
+  return <CardContext value={cards}>
+    {props.children}
+    <div ref={element} popover="manual" class={styles.card} role="tooltip" data-hover-card
+      onPointerEnter={() => clearTimeout(timer)} onPointerLeave={() => cards.hide()}>
+      <Show when={card()}>{shown => <>
+        <p class={styles.cardTitle}>{shown().title}</p>
+        <p class={styles.cardDefinition}>{shown().definition}</p>
+        <dl class={styles.cardFacts}>
+          <div><dt>Exact value</dt><dd>{shown().value}</dd></div>
+          <For each={shown().facts ?? []}>{([label, value]) => <div><dt>{label}</dt><dd>{value}</dd></div>}</For>
+        </dl>
+        <Show when={shown().rows}>{query => <RowsBehind query={query()} cards={cards} />}</Show>
+        <Show when={shown().open}>{open => <button type="button" class={styles.cardAction} onClick={() => open().run()}>{open().label}</button>}</Show>
+      </>}</Show>
+    </div>
+  </CardContext>
+}
+
+/** A figure that shows its card on hover and focus, and runs the card's link on a click. */
+export function Figure(props: { card: () => Card; children: JSX.Element; class?: string; as?: 'button' | 'span' }) {
+  const cards = useContext(CardContext)
+  const show = (event: Event) => cards?.show(props.card(), event.currentTarget as HTMLElement)
+  const hide = () => cards?.hide()
+  return <Show when={props.as === 'span'} fallback={<button type="button" class={props.class ?? styles.figure} data-figure
+    onPointerEnter={show} onFocus={show} onPointerLeave={hide} onBlur={hide} onClick={() => props.card().open?.run()}>{props.children}</button>}>
+    <span class={props.class ?? styles.figure} data-figure tabindex={0} onPointerEnter={show} onFocus={show} onPointerLeave={hide} onBlur={hide}>
+      {props.children}</span>
+  </Show>
+}
+
+/** A figure drawn as a mark of a chart (an SVG shape): the same card on hover and focus. */
+export function useCards() {
+  return useContext(CardContext)
+}

@@ -1,0 +1,118 @@
+import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
+import { fmtDur, fmtMoney, fmtN, fmtNum, fmtUsd, stampSec } from '../../design/format'
+import { dataOf, FOCUS, READ_ROUTE, START_ROUTE, startable, type FocusPick, type Investigation as Stored, type Answer } from '../../drawer/investigationModel'
+import { path, Resource } from '../../drawer/shared'
+import { json } from '../data'
+import type { PanelContext } from '../types'
+import { Figure } from './HoverCard'
+import type { Opens } from './Investigations'
+import { KeysAndFiles } from './KeysAndFiles'
+import { extraFocus, num, rankOf, type Fields } from './model'
+import { SubagentsPart } from './SubagentsPart'
+import { TurnCard } from './TurnCard'
+import control from '../../ui/control.module.css'
+import styles from './investigations.module.css'
+
+const EXTRA_FOCUS = [
+  { key: 'largest_prompt', label: 'Largest prompt typed', format: (value: number) => `${fmtNum(value)} bytes` },
+  { key: 'first_edit', label: 'First edit', format: () => '' },
+  { key: 'first_commit', label: 'First commit', format: () => '' },
+]
+
+/** One section's list rows, read for this run of the report. */
+export function useItems(ctx: PanelContext, props: { session: string; report: Stored }, section: string) {
+  return ctx.detail<Answer>(createMemo(() => path(ctx, READ_ROUTE, { session_id: props.session, section, run: props.report.run })))
+}
+
+function Header(props: { ctx: PanelContext; session: string; report: Stored }) {
+  const [state, setState] = createSignal<string>()
+  const can = () => startable(props.ctx.scope(), props.session)
+  const start = () => {
+    const id = can().id
+    if (!id) return
+    setState('Starting…')
+    json(START_ROUTE, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ session_id: id }) })
+      .then(() => setState('Running: the report updates when it is done (reload the page).'))
+      .catch(error => setState(`Could not start: ${String(error).replace(/^Error: /, '')}`))
+  }
+  const report = () => props.report
+  return <div class={styles.head}>
+    <div>
+      <h2>Turn analysis <span class={styles.muted}>· {fmtNum(num(report().covered_turns) ?? 0)} turns · choose a turn or jump by what stands out</span></h2>
+      <p class={styles.muted} data-investigation-status>Run {fmtNum(report().run ?? 1)}, {stampSec(num(report().finished_at) ?? num(report().updated_at))} · {
+        fmtNum(report().sections_computed ?? 0)} sections computed, {fmtNum(report().sections_reused ?? 0)} reused, {fmtNum(report().sections_failed ?? 0)} failed · covers
+        the session's rows through {stampSec(num(report().covered_through))}{state() ? ` · ${state()}` : ''}</p>
+    </div>
+    <button type="button" class={control.secondary} disabled={!can().id} onClick={start}
+      title={can().reason ?? 'Read the session again; only the sections whose rows changed are computed again.'}>Update</button>
+  </div>
+}
+
+export function Report(props: { ctx: PanelContext; session: string; report: Stored; opens: Opens; turn?: number; select: (turn: number) => void }) {
+  const ctx = untrack(() => props.ctx)
+  const turnsRead = useItems(ctx, props, 'turns')
+  const turnsData = () => dataOf(props.report, 'turns')
+  const focus = () => (turnsData().focus ?? {}) as Record<string, FocusPick | null>
+  const total = () => num((turnsData().totals as Fields | undefined)?.cost_usd)
+  return <>
+    <Header ctx={ctx} session={props.session} report={props.report} />
+    <Resource read={turnsRead} what="the turns">{data => {
+      const turns = createMemo(() => (data().items ?? []).map(item => item.detail as Fields)
+        .sort((a, b) => (num(a.turn) ?? 0) - (num(b.turn) ?? 0)))
+      const asked = createMemo(() => turns().filter(turn => (num(turn.turn) ?? 0) > 0))
+      const extra = createMemo(() => extraFocus(turns()))
+      // The turn shown: the one asked for, else the costliest.
+      const shown = createMemo(() => props.turn ?? focus().costliest?.turn ?? num(asked()[0]?.turn) ?? 0)
+      const index = createMemo(() => turns().findIndex(turn => num(turn.turn) === shown()))
+      const pickCard = (label: string, pick: FocusPick, value: string) => () => {
+        const turn = turns().find(row => num(row.turn) === pick.turn)
+        return {
+          title: `${label}: turn ${pick.turn}`, value: value || `turn ${pick.turn}`,
+          definition: `The turn with the largest value of this figure among the ${fmtNum(asked().length)} prompted turns; turn 0, before the first prompt, is never one.`,
+          facts: [['Turn started', stampSec(pick.ts)], ...(turn ? [['Its cost', fmtMoney(num(turn.cost_usd))] as const] : [])] as [string, string][],
+          open: { label: `Show turn ${pick.turn}`, run: () => props.select(pick.turn) },
+        }
+      }
+      // Jumping to a turn keeps the page where it is: the turn card is right below the jumps.
+      createEffect(() => props.turn, turn => { if (turn != null) document.getElementById('investigation-turn')?.scrollIntoView({ block: 'nearest' }) })
+      return <>
+        <section class={styles.part} aria-label="Focus">
+          <div class={styles.partHead}><h3>Focus</h3>
+            <span class={styles.muted}>each jump is the largest of its figure over the {fmtNum(asked().length)} turns · hover shows what picked it</span></div>
+          <div class={styles.chips} role="group" aria-label="Turns to focus on">
+            <For each={FOCUS.filter(item => focus()[item.key])}>{item => {
+              const pick = () => focus()[item.key]!
+              return <Figure class={pick().turn === shown() ? styles.chipOn : styles.chip}
+                card={() => ({ ...pickCard(item.label, pick(), item.exact(pick().value))(),
+                  facts: [['Value', item.exact(pick().value)], ['Turn started', stampSec(pick().ts)],
+                    ['Rank', `1 of ${fmtNum(asked().length)} turns`]] as [string, string][] })}>
+                <span data-focus={item.key}>{item.label} · turn {pick().turn} · {item.format(pick().value)}</span>
+              </Figure>
+            }}</For>
+            <For each={EXTRA_FOCUS.filter(item => extra()[item.key])}>{item => {
+              const pick = () => extra()[item.key]!
+              return <Figure class={pick().turn === shown() ? styles.chipOn : styles.chip}
+                card={pickCard(item.label, pick(), item.format(pick().value))}>
+                <span data-focus={item.key}>{item.label} · turn {pick().turn}{item.format(pick().value) ? ` · ${item.format(pick().value)}` : ''}</span>
+              </Figure>
+            }}</For>
+            <label class={styles.picker}>Turn
+              <select value={String(shown())} onChange={event => props.select(Number(event.currentTarget.value))}>
+                <For each={turns()}>{turn => <option value={String(num(turn.turn))}>{String(num(turn.turn))}</option>}</For>
+              </select> of {fmtNum(asked().length)}</label>
+          </div>
+        </section>
+        <Show when={index() >= 0}>
+          <TurnCard id="investigation-turn" turns={turns()} index={index()} total={total()} opens={props.opens} select={props.select}
+            rank={(field, value) => rankOf(asked().map(turn => num(turn[field]) ?? 0), value)} ctx={ctx} session={props.session} />
+        </Show>
+      </>
+    }}</Resource>
+    <KeysAndFiles ctx={ctx} session={props.session} report={props.report} opens={props.opens} />
+    <SubagentsPart ctx={ctx} session={props.session} report={props.report} opens={props.opens} sessionCost={total()} />
+  </>
+}
+
+export const usd = (value: number | undefined) => value == null ? 'not recorded' : fmtUsd(value)
+export const tokens = (value: number | undefined) => value == null ? 'not recorded' : `${fmtN(value)} tokens`
+export const duration = (seconds: number | undefined) => seconds == null ? 'not recorded' : fmtDur(seconds)

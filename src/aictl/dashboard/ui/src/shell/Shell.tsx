@@ -34,22 +34,24 @@ const Overview = lazy(() => import('./Overview'))
 const Health = lazy(() => import('./Health'))
 const Insights = lazy(() => import('./Insights'))
 const Thinking = lazy(() => import('./Thinking'))
+const Investigations = lazy(() => import('../panels/investigations/Investigations'))
 const Settings = lazy(() => import('./Settings'))
 const Index = lazy(() => import('./Index'))
 const Drawer = lazy(() => import('../drawer/DrawerView'))
-const screenNames = { board: 'Overview', health: 'Health', insights: 'Insights', thinking: 'Search', index: 'Index', settings: 'Settings' }
+const screenNames = { board: 'Overview', health: 'Health', insights: 'Insights', investigations: 'Investigations', thinking: 'Search', index: 'Index', settings: 'Settings' }
 // The top row names the places. Health holds the store's index and the settings as its parts; each part keeps its
 // own address (`screen=`), so links to it still open it. Search holds the search of thinking text (`screen=thinking`).
 const places: { id: Screen; holds: Screen[] }[] = [
   { id: 'board', holds: ['board'] },
   { id: 'health', holds: ['health', 'index', 'settings'] },
   { id: 'insights', holds: ['insights'] },
+  { id: 'investigations', holds: ['investigations'] },
   { id: 'thinking', holds: ['thinking'] },
 ]
 const partNames: Partial<Record<Screen, string>> = {
   health: 'Nodes and store', index: 'Index', settings: 'Settings',
 }
-const screenGlyphs: Record<Screen, Glyph> = { board: 'top', health: 'health', insights: 'spark', thinking: 'search', index: 'sources', settings: 'settings' }
+const screenGlyphs: Record<Screen, Glyph> = { board: 'top', health: 'health', insights: 'spark', investigations: 'check', thinking: 'search', index: 'sources', settings: 'settings' }
 const sectionGlyphs: Record<string, Glyph> = {
   top: 'top', usage: 'usage', agents: 'agents', sessions: 'clock', prompts: 'prompts', context: 'context', tools: 'tools',
   changes: 'changes', resources: 'resources', effect: 'effect', sources: 'sources',
@@ -465,6 +467,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
             <Match when={screen() === 'board'}><Overview ctx={ctx} anchor={query().hash} order={sectionOrder} /></Match>
             <Match when={screen() === 'health'}><Health ctx={ctx} order={sectionOrder} /></Match>
             <Match when={screen() === 'insights'}><Insights ctx={ctx} search={search()} /></Match>
+            <Match when={screen() === 'investigations'}><Investigations ctx={ctx} search={search()} /></Match>
             <Match when={screen() === 'thinking'}><Thinking ctx={ctx} search={search()} /></Match>
             <Match when={screen() === 'index'}><Index ctx={ctx} /></Match>
             <Match when={screen() === 'settings'}><Settings ctx={ctx} /></Match>

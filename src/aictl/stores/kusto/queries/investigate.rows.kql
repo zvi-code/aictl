@@ -1,0 +1,47 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, row_kind:string, from_at:string = '',
+    to_at:string = '', agent_scope:string = '', requested_agent:string = '', key_tool:string = '',
+    key_detail:string = '', failed_only:string = '', after_row:string = '', row_limit:long
+);
+// The rows behind one figure of an investigation (investigations/routes.py rows): one session's model requests
+// (row_kind 'requests') or tool calls ('calls'), oldest first, a page at a time. from_at and to_at (times as text)
+// keep the rows from the first up to, not including, the second; agent_scope keeps the main agent's ('main'), one
+// subagent's ('agent', requested_agent) or every agent's (''). For calls, key_tool and key_detail keep
+// one call key (call_detail) and failed_only the failed calls. Times are epoch seconds.
+let range_start = todatetime(from_at);
+let range_end = todatetime(to_at);
+let wanted_agent = requested_agent;
+let cursor_row = parse_json(after_row);
+let requests_rows = requests_current
+    | where row_kind == 'requests' and session_id == requested_session
+    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
+    | invoke current_rows()
+    | where all_nodes or node_id == requested_node
+    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | project node_id, ts, key=dedup_key, agent_id, model,
+              tokens=coalesce(input_tokens, long(0)) + coalesce(output_tokens, long(0)) + coalesce(cache_read_tokens, long(0))
+                  + coalesce(cache_creation_tokens, long(0)),
+              cost_usd, duration_ms, failed=tolong(coalesce(is_error, false)), tool_name='', detail='', exit_code='';
+let call_rows = tool_invocations_current
+    | where row_kind == 'calls' and session_id == requested_session
+    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke call_detail()
+    | where isempty(key_tool) or (tool_name == key_tool and detail == key_detail)
+    | extend failed=tolong(coalesce(failed, false) or coalesce(is_error, false))
+    | where failed_only != '1' or failed == 1
+    | project node_id, ts, key=dedup_key, agent_id, model='', tokens=long(null), cost_usd=real(null), duration_ms,
+              failed, tool_name, detail, exit_code=tostring(exit_code);
+union requests_rows, call_rows
+| extend ts = (ts - datetime(1970-01-01)) / 1s
+| where isempty(after_row) or ts > toreal(cursor_row[0]) or (ts == toreal(cursor_row[0]) and strcmp(key, tostring(cursor_row[1])) > 0)
+| order by ts asc, key asc
+| take row_limit
+| project node_id, ts, agent_id, model, tokens, cost_usd, duration_ms, failed, tool_name, detail, exit_code,
+          _page_cursor=tostring(pack_array(ts, key))

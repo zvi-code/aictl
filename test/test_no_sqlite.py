@@ -102,6 +102,8 @@ def _dashboard_requests(root):
         "/api/board/thinking": "/api/board/thinking?session_id=no-sqlite-probe",
         "/api/board/thinking/search": "/api/board/thinking/search?sort=no-sqlite-probe",
         "/api/board/investigation": "/api/board/investigation?session_id=no-sqlite-probe",
+        "/api/board/investigations": "/api/board/investigations?scope=fleet",
+        "/api/board/investigation/rows": "/api/board/investigation/rows?session_id=no-sqlite-probe&kind=calls",
         **{route: recorded[route] for route in (
             "/api/api-calls", "/api/board/agent", "/api/board/agent/flow", "/api/board/agent/transcript",
             "/api/board/context", "/api/board/error", "/api/board/excerpt", "/api/board/file",
