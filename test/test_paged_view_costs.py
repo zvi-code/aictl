@@ -150,3 +150,43 @@ def test_a_read_many_bundle_reads_the_hours_of_its_sessions_only():
     source = inspect.getsource(R.KustoReader.read_many)
     assert "aictl_first_at" in source and "aictl_last_at" not in source
     assert any("aictl_first_at" in line for line in R._SESSION_LIVES)
+
+
+# The raw sources of sequence.flow and the bound each takes before its rows are converted, reduced or joined. A 2-hour
+# window of a session of 36,419 calls scanned 14 M rows: the window was applied after each whole table was converted.
+FLOW_SOURCES = {
+    "agents": "session", "context_events": "until", "copilot_session_messages": "window",
+    "cursor_session_messages": "window", "events": "session", "session_digests": "session", "session_steps": "window",
+    "vscode_chat_messages": "session", "requests_current": "hours", "session_prompts_current": "around",
+    "tool_invocations_current": "around",
+}
+
+
+def test_the_flow_bounds_every_source_before_any_heavy_step():
+    text = _text("sequence.flow")
+    for table, bound in FLOW_SOURCES.items():
+        found = list(re.finditer(rf"=\s*{table}\b", text))
+        assert found, table
+        for match in found:
+            definition = text[match.end(): text.index(";", match.end())]
+            first_step = re.search(r"\|\s*(extend|summarize|join|project|invoke current_rows\(\))", definition)
+            head = definition[: first_step.start()] if first_step else definition
+            if bound == "hours":
+                assert "invoke session_hours(all_nodes, requested_node, requested_session)" in head \
+                    or "invoke current_rows_around(since, until)" in head, (table, head)
+            elif bound == "around":
+                assert "invoke current_rows_around(since, until)" in definition, table
+            else:
+                assert "session_id == requested_session" in head and "all_nodes or node_id == requested_node" in head, table
+                if bound in ("window", "until"):
+                    assert "ts < window_to" in head, table
+                if bound == "window":
+                    assert "ts >= window_from" in head, table
+
+
+def test_the_flow_reads_the_calls_of_its_window_in_the_hours_around_it():
+    text = _text("sequence.flow")
+    calls = text[text.index("let calls = materialize("):]
+    assert calls.split("\n", 1)[0].strip().endswith("requests_window_secs")
+    window = text[text.index("let requests_window_secs"):]
+    assert "invoke current_rows_around(since, until)" in window[: window.index(";")]
