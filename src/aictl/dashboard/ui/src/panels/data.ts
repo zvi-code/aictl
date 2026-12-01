@@ -1,5 +1,6 @@
 import { createEffect, createMemo, createSignal, untrack } from 'solid-js'
 import type { BoardFields, DetailResponses, LiveTopicData, TopicSourceStatus } from '../data/contract.gen'
+import { DATAPOINTS } from '../data/datapoints.gen'
 import { createResourceCache } from '../data/resource'
 import type { AppliedLiveChange } from '../data/store'
 import { boardQuery, windowOf, withProjects, type Screen } from '../data/filters'
@@ -266,14 +267,6 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     const state = useRead(format === 'text' ? textCache : detailCache, scoped, ctx.revision, token, options?.movingWindow, options?.settled)
     return Object.assign(() => state() as DetailState<T> | undefined, { retry: state.retry })
   }
-  const catalog = detail<unknown[]>(() => {
-    const route = ctx.client.store.meta.capabilities?.datapoint_catalog
-    return screen() !== 'settings' && (route === '/api/datapoints' || ctx.scope() !== 'local') ? '/api/datapoints' : undefined
-  })
-  const entries = createMemo(() => new Map((Array.isArray(catalog()?.data) ? catalog()!.data! : []).flatMap(entry => {
-    const row = object(entry)
-    return typeof row?.key === 'string' ? [[row.key, row] as const] : []
-  })))
   const sourceStatuses = createMemo(() => statuses(ctx.client))
   const read = (source: Source): Read => {
     if ('route' in source) return { state: 'unavailable' }
@@ -359,15 +352,12 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     board<K extends keyof BoardFields>(field: K, wholeRange = false) {
       return read({ field, wholeRange }).value as BoardFields[K] | undefined
     },
+    // Units and aggregation ship with the build (datapoints.gen.ts), so a store that lost catalog rows
+    // cannot turn a cost into a bare number or make a legend add up percentiles.
     metadata(key: string) {
-      const entry = entries().get(key)
-      if (!entry) return
-      return {
-        label: typeof entry.label === 'string' ? entry.label : key.split('.').at(-1)?.replaceAll('_', ' '),
-        unit: typeof entry.unit === 'string' ? entry.unit : undefined,
-        format: typeof entry.format === 'string' ? entry.format : undefined,
-        description: typeof entry.explanation === 'string' && entry.explanation ? entry.explanation : undefined,
-      }
+      if (!Object.hasOwn(DATAPOINTS, key)) return
+      const { unit, aggregate, description } = DATAPOINTS[key]
+      return { label: key.split('.').at(-1)?.replaceAll('_', ' '), unit, aggregate, description: description || undefined }
     },
   }
 }

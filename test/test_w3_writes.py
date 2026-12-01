@@ -45,9 +45,14 @@ def test_catalog_emits_only_changes_and_quality_counters_survive_restart(history
     count = catalog.sync({})
     assert count > 0
     key = next(iter(catalog.rows))
-    assert catalog.sync({}) == DatapointCatalog(writer, state).sync() == 0
+    assert catalog.sync({}) == 0
     assert catalog.sync({key: {"source": "changed"}}) == 1
-    assert DatapointCatalog(writer, state).sync() == 0
+    # A restart writes the full catalog once even though its state file says nothing changed:
+    # the state file records what this node wrote, not what the store still holds, and a
+    # store that lost rows must be refilled (it once served 35 of 230 definitions).
+    restarted = DatapointCatalog(writer, state)
+    assert restarted.sync() == count
+    assert restarted.sync() == 0
 
     state = StateFile(tmp_path / "quality.json")
     quality = CollectionStatus(writer, state)
@@ -58,7 +63,7 @@ def test_catalog_emits_only_changes_and_quality_counters_survive_restart(history
     CollectionStatus(writer, state).record_data_quality("file-sync", "failed", ts=now + 1)
     writer.flush()
     tables = dict(client.ingestions)
-    assert len(tables["datapoint_catalog"]) == count + 1
+    assert len(tables["datapoint_catalog"]) == count + 1 + count
     assert [(r["count"], r["last_ok_at"]) for r in tables["data_quality_status"]] == [(1, epoch_datetime(now)), (2, epoch_datetime(now))]
 
 

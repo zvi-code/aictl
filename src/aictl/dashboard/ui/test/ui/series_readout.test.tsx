@@ -8,7 +8,7 @@ import { installDom, key, mount } from './dom'
 vi.mock('uplot', () => ({ default: class { setSize() {} setData() {} setSeries() {} redraw() {} destroy() {} } }))
 vi.mock('uplot/dist/uPlot.min.css', () => ({}))
 
-const units: Record<string, string> = { failed: 'count', share: 'ratio', opus: 'ratio' }
+const units: Record<string, string> = { failed: 'count', share: 'ratio', opus: 'ratio', a: 'tokens', b: 'tokens' }
 const ctx = {
   metadata: (path: string) => ({ unit: units[path] }),
   board: () => ({ bucket_s: 3600 }),

@@ -10,7 +10,7 @@ import { at } from '../data'
 import type { Breakdown, ChartOptions, FieldRef, PanelProps, Read } from '../types'
 import { presentation } from './model'
 import { States } from './States'
-import { aggregateFor, axisNaming, rangeValues } from './seriesReadout'
+import { axisNaming, rangeValues } from './seriesReadout'
 import styles from './kinds.module.css'
 
 type SeriesRow = { x: number; values: (number | null)[] }
@@ -68,7 +68,7 @@ export function SeriesView(props: {
       series.label === b[i].label && series.visible === b[i].visible && series.color === b[i].color),
   })
   // The series of a stack add up: a part can be given as a share of the whole.
-  const adds = createMemo(() => Boolean(props.stack) && display().every(field => aggregateFor(field.unit) === 'sum'))
+  const adds = createMemo(() => Boolean(props.stack) && display().every(field => field.aggregate === 'sum'))
   const step = createMemo(() => stepOf(rows().map(row => row.x)) ?? bucketSeconds())
   const points = createMemo(() => rows().map(row => {
     if (!props.stack) return ratio() ? { x: row.x, values: row.values.map(value => value === null ? null : value * 100) } : row
@@ -119,11 +119,11 @@ export function SeriesView(props: {
   // Until a bucket is picked the readout is the range: totals, or averages for shares and gauges.
   const reading = createMemo(() => {
     const row = picked()
-    const values = row ? row.values : rangeValues(rows(), display().map(field => field.unit))
+    const values = row ? row.values : rangeValues(rows(), display().map(field => field.aggregate))
     const shown = values.map((_, i) => visible(i))
     const total = adds() ? values.reduce<number>((sum, value, i) => sum + (shown[i] ? value ?? 0 : 0), 0) : 0
     return { total: adds() ? total : null, items: values.map((value, i) => !visible(i) ? '' : value == null ? '–' : [
-      `${brief(i, value)}${row || aggregateFor(display()[i].unit) === 'sum' ? '' : ' avg'}`,
+      `${brief(i, value)}${row || display()[i].aggregate === 'sum' ? '' : ' avg'}`,
       adds() ? share(value, total) : '',
     ].filter(Boolean).join(' · ')) }
   })

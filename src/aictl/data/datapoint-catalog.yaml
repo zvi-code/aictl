@@ -7,6 +7,9 @@
 #   source:         How the value is collected or calculated (the function or query that computes it)
 #   source_type:    raw | deduced | aggregated
 #   unit:           tokens, bytes, percent, count, rate_bps, usd, seconds, ratio
+#   aggregate:      sum | mean, how a chart legend reads the value over a range (optional).
+#                   By default counts, tokens and usd add up and every other unit is averaged;
+#                   set mean for a level sampled over time, such as tokens held in memory files.
 #   update_freq:    realtime | on-collect | on-discovery | static
 #   tab:            The board section that shows it: Agents, Usage and cost, Prompts and skills,
 #                   Context, Tools, failures and speed, Changes and testing, Machine,
@@ -731,6 +734,7 @@ memory.growth_chart:
     value of its time slot.
   source_type: aggregated
   unit: tokens
+  aggregate: mean
   update_freq: on-collect
   tab: Context
   section: Agent memory

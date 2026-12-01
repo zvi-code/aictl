@@ -100,12 +100,21 @@ def _catalog_rows():
 
 
 class DatapointCatalog:
+    """Write the datapoint catalog to the store.
+
+    The first sync of each process writes every definition: the state file records what this
+    node wrote, not what the store still holds, and a store that lost rows (a re-created table,
+    a migration that did not carry them) would otherwise never be refilled. Later syncs write
+    only the definitions that changed since, so the steady state stays one write per change.
+    """
+
     def __init__(self, writer, state: StateFile | None = None) -> None:
         self.writer = writer_or_discard(writer)
         self.state = state
         self.rows = load_state(state)
         self.last_refresh = -float("inf")
         self.changed = False
+        self.written = False  # whether this process has written the full catalog yet
 
     def sync(self, builders=None) -> int:
         definitions = _catalog_rows()
@@ -121,12 +130,13 @@ class DatapointCatalog:
             data["source_dynamic"] = (previous.get("source_dynamic", "{}") if builders is None else
                                       json.dumps(builders.get(key, {}), sort_keys=True, default=str))
             rows[key] = data
-            if data != previous:
+            if data != previous or not self.written:
                 changed.append(dict(data, updated_at=now))
         removed = self.rows.keys() - rows.keys()
         self.changed = bool(changed or removed)
         if changed:
             self.writer.upsert("datapoint_catalog", changed)
+        self.written = True
         if removed:
             self.writer.delete("datapoint_catalog", [dict(project="", key=key) for key in sorted(removed)])
         if self.changed and self.state is not None:

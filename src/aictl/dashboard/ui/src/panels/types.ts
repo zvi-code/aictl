@@ -1,6 +1,7 @@
 import type { SeriesColour } from '../ui/seriesColours'
 import type { Accessor, Component } from 'solid-js'
 import type { BoardFields, LiveTopicData } from '../data/contract.gen'
+import type { Aggregate } from '../data/datapoints.gen'
 import type { LiveClient } from '../data/live'
 import type { boardNodeScope, TimeWindow, UrlPatch } from '../data/urlState'
 import type { Filters } from '../data/filters'
@@ -102,8 +103,9 @@ export interface PanelContext {
    * read in sections: only a section some panel on screen needs is asked for. */
   need(sources: readonly Source[]): void
   detail<T>(path: Accessor<string | undefined>, format?: 'text', options?: DetailOptions): DetailResource<T>
-  /** A datapoint of the catalog: its label, unit and format, and `description`, what it is and counts. */
-  metadata(key: string): { label?: string; unit?: string; format?: string; description?: string } | undefined
+  /** A catalog datapoint from the build (datapoints.gen.ts): its unit, range aggregation and `description`, what it
+   * is and counts. */
+  metadata(key: string): { label?: string; unit?: string; aggregate?: Aggregate; format?: string; description?: string } | undefined
   navigate(patch: UrlPatch): void
   jump(section: string): void
   select(window: TimeWindow | null): void

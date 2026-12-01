@@ -14,7 +14,6 @@ afterEach(() => vi.unstubAllGlobals())
 function board(scope: NodeScope, returnedNode = 'node-a') {
   const fetch = vi.fn<typeof globalThis.fetch>(async path => {
     const url = new URL(String(path), location.origin)
-    if (url.pathname === '/api/datapoints') return Response.json([])
     const node_scope = scope === 'node' ? { kind: 'node', node_id: returnedNode } : { kind: scope }
     // A node or fleet board answers in sections; this node's whole-range charts are one read.
     const tokens = [url.searchParams.get('view') === 'charts' || url.searchParams.get('since') === '3600' ? 100 : 10]
@@ -40,7 +39,6 @@ function board(scope: NodeScope, returnedNode = 'node-a') {
   })
   flush()
   const requests = () => fetch.mock.calls.map(([url]) => new URL(String(url), location.origin))
-    .filter(url => url.pathname !== '/api/datapoints')
     .map(url => [url.pathname, Object.fromEntries([...url.searchParams].map(([key, value]) =>
       [key, key === 'viewer' ? value.replace(/^\w+-/, '') : value]))])
   return { ...result, requests }
@@ -67,6 +65,21 @@ it.each<NodeScope>(['local', 'node', 'fleet'])('reads only the required %s windo
         expect(data.read({ field: 'series', path: 'tokens' })).toMatchObject({ state: 'ready', value: [10] })
       }
     })
+  } finally { dispose() }
+})
+
+it.each<NodeScope>(['local', 'fleet'])('gives each datapoint its unit and description from the build, with no catalog read (%s)', scope => {
+  // A store that had lost catalog rows once left the fleet board's cost, shares and latencies without units.
+  const { data, dispose, requests } = board(scope)
+  try {
+    expect(['board.kpi.cost_usd', 'board.kpi.cached_share', 'board.latency.reply', 'overview.mem_mb']
+      .map(key => data.metadata(key))).toMatchObject([
+      { unit: 'usd', aggregate: 'sum' }, { unit: 'ratio', aggregate: 'mean' },
+      { unit: 'seconds', aggregate: 'mean' }, { unit: 'bytes', aggregate: 'mean' }])
+    // The hovers' description is the catalog's explanation.
+    expect(data.metadata('board.kpi.cost_usd')?.description).toMatch(/\w{4}/)
+    expect(data.metadata('not.a.datapoint')).toBeUndefined()
+    expect(requests().map(([path]) => path)).not.toContain('/api/datapoints')
   } finally { dispose() }
 })
 

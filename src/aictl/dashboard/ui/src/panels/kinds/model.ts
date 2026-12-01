@@ -1,6 +1,7 @@
 import { at, object } from '../data'
 import type { FieldRef, KeyedRow, NodeScope, PanelContext, PanelDef, Read, Row } from '../types'
 import { fmtBps, fmtBytes, fmtDur, fmtMoney, fmtNum, fmtPct } from '../../design/format'
+import { aggregateFor } from './seriesReadout'
 
 export const scalar = (value: unknown) =>
   typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)) ? value : undefined
@@ -11,10 +12,8 @@ export function presentation(ctx: PanelContext, field: FieldRef) {
   const format = (value: string | number | boolean) => {
     if (typeof value !== 'number') return String(value)
     value *= field.scale ?? 1
-    if (metadata?.format === 'datetime' || unit === 'epoch_s' || (!metadata?.format && field.format === 'timestamp')) {
-      return new Date(value * 1000).toLocaleString()
-    }
-    if (unit === 'ratio' || metadata?.format === 'percent') return fmtPct(value * 100)
+    if (unit === 'epoch_s' || (!unit && field.format === 'timestamp')) return new Date(value * 1000).toLocaleString()
+    if (unit === 'ratio') return fmtPct(value * 100)
     if (unit === 'usd') return fmtMoney(value)
     if (unit === 'percent') return fmtPct(value)
     if (unit === 'bytes') return fmtBytes(value)
@@ -22,7 +21,7 @@ export function presentation(ctx: PanelContext, field: FieldRef) {
     if (unit === 'seconds') return fmtDur(value)
     return fmtNum(value)
   }
-  return { label: field.label ?? metadata?.label ?? field.path.split('.').at(-1)!.replaceAll('_', ' '), unit, format }
+  return { label: field.label ?? field.path.split('.').at(-1)!.replaceAll('_', ' '), unit, aggregate: aggregateFor(unit, metadata?.aggregate), format }
 }
 
 export function keyedRows(result: Read, identity?: readonly string[]): KeyedRow[] {
