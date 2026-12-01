@@ -111,7 +111,7 @@ describe('BOARD-SECTIONS-02 · a tile shows its figure when its own section answ
       const tile = (label: string) => [...host.querySelectorAll('dl')].find(dl => dl.querySelector('dt')?.textContent === label)!
       expect(tile('Agents running').textContent).toContain('Reading…')
       // The store's text is said in words; the full text stays on the tile's hover.
-      expect(tile('Tool calls').textContent).toContain('The history store did not answer in time.')
+      expect(tile('Tool calls').textContent).toContain('The tools.series read failed (timed out).')
       expect(tile('Tool calls').querySelector(`[title="${reason}"]`)).not.toBeNull()
       expect(board.ctx.read({ field: 'kpis', path: 'tool_calls' })).toEqual({ state: 'error', message: reason })
       expect(board.ctx.read({ field: 'kpis', path: 'p95_ms' })).toMatchObject({ state: 'ready', value: 2400 })
