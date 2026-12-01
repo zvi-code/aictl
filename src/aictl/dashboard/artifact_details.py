@@ -16,7 +16,15 @@ from ..ingesters._common import project_root
 from ..stores import local_node_id, normalize_node_id
 from ..tool_scope import stored_ids_for
 from .board_filters import Filters, _detail_filters
-from .board_projection import ERROR_VARIANTS, _agent_key, _api_error_key, _Board, _error_first_line, _tool_error_key, error_label
+from .board_projection import (
+    ERROR_VARIANTS,
+    _agent_key,
+    _api_error_key,
+    _Board,
+    _error_first_line,
+    _tool_error_key,
+    error_label,
+)
 from .projection_utils import MAX_DETAIL_ROWS, _ms, _one_line, _parse_detail, _usd, mask_secrets
 from .projections.history import (
     HistoryScope,

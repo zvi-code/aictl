@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
+from core_store_fakes import current
 
 from aictl.ingesters.call_facts import apply_patch_files, command_head, edit_line_counts, target_of
 from aictl.ingesters.transcript_usage import TranscriptUsageIngester
@@ -22,7 +23,6 @@ from aictl.state_file import StateFile
 from aictl.stores.base import StoreError
 from aictl.stores.testing import MemoryWriter
 from aictl.tool_calls import ToolCalls
-from core_store_fakes import current
 
 NOW = time.time()
 SESSION = "11111111-1111-4111-8111-111111111111"

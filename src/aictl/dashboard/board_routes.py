@@ -13,7 +13,15 @@ from urllib.parse import parse_qs, urlparse
 from ..stores.base import StoreError
 from ..tool_scope import normalize_selection
 from . import insights
-from .artifact_details import error_detail, error_page, file_detail, file_excerpt, prompt_detail, skill_detail, tool_detail
+from .artifact_details import (
+    error_detail,
+    error_page,
+    file_detail,
+    file_excerpt,
+    prompt_detail,
+    skill_detail,
+    tool_detail,
+)
 from .board_filters import BoardRequestError, parse_filters
 from .history_scope import ScopeError, identity_parts, parse_scope
 from .http_request import _local_request
