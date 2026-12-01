@@ -106,7 +106,9 @@ function tokenize(source: string): Token[] {
 }
 
 const SEPARATORS = new Set([';', '&&', '||', '|', '&', '\n'])
-const PREFIXES = new Set(['sudo', 'env', 'time', 'nohup', 'exec', 'command', 'builtin', 'if', 'then', 'do', 'else', 'elif', 'while', 'until', '!', '{'])
+const PREFIXES = new Set(['sudo', 'env', 'time', 'nohup', 'exec', 'command', 'builtin', 'if', 'then', 'do', 'else', 'elif', 'while', 'until', '!', '{', 'try'])
+/** Python flags without a value before `-m`: `py -3 -m pytest`, `python -u -m pytest`. */
+const PYTHON_FLAG = /^-(\d[\d.]*(-\d+)?|[uBEsSIOqdv]+)$/
 const ENDS = new Set(['fi', 'done', 'esac', '}', 'end'])
 const FOLDER = new Set(['cd', 'pushd', 'popd', 'set-location', 'sl', 'chdir'])
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'])
@@ -156,7 +158,12 @@ function readPart(part: Part, depth: number): Read | { inner: string } {
   if (!first.quoted && ENDS.has(lower)) return 'setup'
   if (!first.quoted && first.text.startsWith('$')) {
     // `$x = …` sets a variable; `$x.Method()` or `$x` alone runs something unknown.
-    return words[1]?.text === '=' || /^\$[\w:]+\s*=/.test(first.text) || /^\$[\w:]+=/.test(first.text) ? 'setup' : 'unknown'
+    const sets = words[1]?.text === '=' || /^\$[\w:]+\s*=/.test(first.text) || /^\$[\w:]+=/.test(first.text)
+    // `$p = Start-Process dotnet` keeps what a program printed: the program is what runs.
+    if (sets && words[1]?.text === '=' && words[2] && !words[2].quoted && /^[A-Za-z]/.test(words[2].text)) {
+      return readPart({ words: words.slice(2), call: false }, depth)
+    }
+    return sets ? 'setup' : 'unknown'
   }
   if (!first.quoted && /^\[[^\]]*\]/.test(first.text)) return 'unknown'
   const name = baseName(first.text)
@@ -179,7 +186,18 @@ function readPart(part: Part, depth: number): Read | { inner: string } {
     }
   }
   const rest = (from: number) => words.slice(from).map(word => word.text)
-  if (PYTHONS.has(key) && words[1]?.text === '-m' && words[2] && NAME.test(words[2].text)) return { program: words[2].text, args: rest(3) }
+  if (depth < 3 && POWERSHELLS.has(key)) {
+    // `powershell -File .\build.ps1` runs the script.
+    const script = words.findIndex((word, index) => index > 0 && /^-(f|file)$/i.test(word.text))
+    if (script > 0 && words[script + 1] && NAME.test(baseName(words[script + 1].text))) {
+      return { program: baseName(words[script + 1].text), args: rest(script + 2) }
+    }
+  }
+  if (PYTHONS.has(key)) {
+    let at = 1
+    while (at < words.length && PYTHON_FLAG.test(words[at].text)) at++
+    if (words[at]?.text === '-m' && words[at + 1] && NAME.test(words[at + 1].text)) return { program: words[at + 1].text, args: rest(at + 2) }
+  }
   if (!name || !NAME.test(name)) return 'unknown'
   return { program: name, args: rest(1) }
 }
@@ -197,8 +215,12 @@ function programsOf(command: string, depth: number): Ran[] | undefined {
       programs.push(UNKNOWN)
       continue
     }
+    // cmd's `set A=b &&` only sets a variable (shell_program.py reads it so too).
+    if ('program' in read && read.program.toLowerCase() === 'set' && read.args[0]?.includes('=')) continue
     if ('inner' in read) {
-      const inner = programsOf(read.inner, depth + 1)
+      // `cmd /c "a && b"` passes one quoted command: it is read inside the quotes.
+      const text = read.inner.trim()
+      const inner = programsOf(text.length > 1 && text[0] === text.at(-1) && (text[0] === '"' || text[0] === "'") ? text.slice(1, -1) : text, depth + 1)
       if (!inner) { if (!programs.length) return undefined; programs.push(UNKNOWN); continue }
       programs.push(...inner)
       continue

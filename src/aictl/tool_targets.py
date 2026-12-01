@@ -94,6 +94,10 @@ def _first_word(command: str) -> str:
         if not words or (words[0] == "cd" and part is not command):
             continue
         first = words[0].strip("\"'`()")
+        dotnet = re.match(r"^\[([\w.]{1,62})\]", first)
+        if dotnet:
+            # A .NET static call, ``[System.IO.File]::ReadAllText(...)``: the type it calls.
+            return f"[{dotnet.group(1)}]"
         if first.startswith(("$", "[", "@", "{")):
             # A variable or an expression, not a program: keep its sigil so it reads as a shell construct.
             return (first[0] + re.sub(r"[^\w.+-]", "", first.split("=", 1)[0]))[:64]
@@ -202,6 +206,7 @@ def describe_call(name: str | None, args: Any, *, keep_text: bool, server_hint: 
     if is_mcp_name(name):
         out.update(target=split_mcp(name, hint=server_hint)[1][:TARGET_MAX],
                    arg_names=",".join(sorted(str(k) for k in args))[:ARG_NAMES_MAX])
+        out.update(_mcp_deeper(args))
         return out
     if name in _SKILL_TOOLS:
         out.update(target_kind=SKILL, target=_first_string(args, ("skill", "name"))[:TARGET_MAX])
@@ -257,6 +262,77 @@ def describe_call(name: str | None, args: Any, *, keep_text: bool, server_hint: 
     if _FETCH_NAME.search(name):
         out["target_kind"] = URL
     return out
+
+
+_REPO_PART = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+_ACTION_KEYS = ("action", "operation", "method", "subcommand")
+_ACTION = re.compile(r"^[A-Za-z][\w.:-]{0,63}$")
+
+
+def _mcp_deeper(args: dict) -> dict[str, str]:
+    """What one MCP call did, one step below its server and tool, as identifiers only: the program its command ran
+    (``command_name``, by the shell rule), the host of the URL it fetched (``url_host``), the repository it worked
+    on (``owner/repo``) or the action it was asked for (``screenshot``), the last two in ``target``."""
+    command = _first_string(args, _COMMAND_KEYS)
+    if command:
+        return {"command_name": program_name(command)}
+    url = _first_string(args, _URL_KEYS)
+    if url.startswith(("http://", "https://")):
+        host = url_host(url)
+        if host:
+            return {"url_host": host}
+    owner, repo = args.get("owner"), args.get("repo")
+    if isinstance(owner, str) and isinstance(repo, str) and _REPO_PART.match(owner) and _REPO_PART.match(repo):
+        return {"target": f"{owner}/{repo}"}
+    if isinstance(repo, str) and repo.count("/") == 1 and all(_REPO_PART.match(p) for p in repo.split("/")):
+        return {"target": repo}
+    for key in _ACTION_KEYS:
+        value = args.get(key)
+        if isinstance(value, str) and _ACTION.match(value):
+            return {"target": value}
+    return {}
+
+
+# ─── The detail of a call ────────────────────────────────────────────
+# One step below the tool name: what a call ran, delegated to, read or fetched. The same rule is the KQL function
+# ``call_detail`` (stores/kusto/view_functions.py) and ``callDetail`` of the UI (ui/src/design/format.ts);
+# test/tool_detail_cases.json holds the cases all three pass.
+
+# The tools whose argument is a shell command line, compared without case (ui drawer/shellCommand.ts SHELL_TOOLS).
+SHELL_TOOLS = frozenset({
+    "bash", "sh", "zsh", "shell", "powershell", "pwsh", "cmd", "run_in_terminal", "exec", "exec_command",
+    "shell_command", "local_shell", "run_command", "run_shell_command", "execute_command", "terminal",
+})
+AGENT_TOOLS = frozenset(name.lower() for name in _AGENT_TOOLS)
+SKILL_TOOLS = frozenset(name.lower() for name in _SKILL_TOOLS)
+# The kinds of detail: the program a command ran, the subagent type, the skill, the host fetched, and what an MCP
+# call did (its program, host, repository or action).
+PROGRAM, AGENT_TYPE, SKILL_NAME, HOST, MCP = "program", "agent", "skill", "host", "mcp"
+
+
+def call_detail(tool_name: str | None, *, target_kind: str | None = "", target: str | None = "",
+                command_name: str | None = "", url_host: str | None = "", mcp_server: str | None = "",
+                mcp_tool: str | None = "") -> tuple[str, str]:
+    """(kind, detail) of a stored call; ("", "") for a tool with no step below its name.
+
+    A call of a kind with an empty detail (a shell call whose command was not recorded) keeps its kind, so it reads
+    "Bash › no command recorded" and is never merged into another row.
+    """
+    name = tool_name or ""
+    kind, target, mcp_tool = target_kind or "", target or "", mcp_tool or ""
+    lower = name.lower()
+    if mcp_server or is_mcp_name(name):
+        deeper = "" if not target or target == mcp_tool or name.endswith(("__" + target, "/" + target)) else target
+        return MCP, command_name or url_host or deeper
+    if kind == AGENT or lower in AGENT_TOOLS:
+        return AGENT_TYPE, target
+    if kind == SKILL or lower in SKILL_TOOLS:
+        return SKILL_NAME, target
+    if kind == COMMAND or lower in SHELL_TOOLS:
+        return PROGRAM, command_name or ""
+    if kind == URL or url_host:
+        return HOST, url_host or ""
+    return "", ""
 
 
 def call_target(name: str | None, args: Any, *, server_hint: str = "") -> tuple[str, str]:

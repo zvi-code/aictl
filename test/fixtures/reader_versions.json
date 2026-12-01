@@ -1,15 +1,15 @@
 {
   "claude-transcript": {
     "hash": "3571a85d6f04aa48",
-    "version": 3
+    "version": 4
   },
   "codex-rollout": {
     "hash": "fef0a87db0ace2d5",
-    "version": 1
+    "version": 2
   },
   "copilot-events": {
     "hash": "2bcd4a2940f39983",
-    "version": 5
+    "version": 6
   },
   "copilot-store": {
     "hash": "a4e2ee7a58cd35cf",
@@ -17,7 +17,7 @@
   },
   "copilot-store-content": {
     "hash": "e57337156c756e8c",
-    "version": 2
+    "version": 3
   },
   "session-metadata": {
     "hash": "236def42b9f08db0",
@@ -25,10 +25,10 @@
   },
   "vscode-chat-session": {
     "hash": "2eec19d520ef93bf",
-    "version": 4
+    "version": 5
   },
   "vscode-debug-log": {
     "hash": "434417ff2c2b48ae",
-    "version": 3
+    "version": 4
   }
 }

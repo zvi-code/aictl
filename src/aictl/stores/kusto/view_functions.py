@@ -26,14 +26,26 @@ range to the rows' times::
 utils.estimate_tokens_from_size) and ``whole`` (false where only the stored, cut text gave the size)::
 
     session_prompts_current | invoke current_rows_around(since, until) | invoke prompt_sizes()
+
+``call_detail``: on tool_invocations rows, ``detail_kind`` and ``detail``, the step below the tool name that a view
+groups by beside ``tool_name`` (tool_targets.call_detail is the same rule; test/tool_detail_cases.json the cases)::
+
+    tool_calls | invoke call_detail() | summarize calls=count() by tool_name, detail_kind, detail
 """
 
 from __future__ import annotations
 
 import re
 
+from ...tool_targets import _SERVER_TOOL, AGENT_TOOLS, SHELL_TOOLS, SKILL_TOOLS
 from ...utils import BYTES_PER_TOKEN
 from .current import CURRENT_READ_MARGIN, HOUR
+
+_MCP_NAME = _SERVER_TOOL.pattern
+
+
+def _names(names: frozenset[str]) -> str:
+    return ", ".join(f"'{name}'" for name in sorted(names))
 
 # Epoch seconds clamped to the datetime range before they convert: unixtime_seconds_todatetime(1e20) is not null.
 _SINCE = "unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0))"
@@ -76,6 +88,31 @@ FUNCTIONS: dict[str, str] = {
         "    | extend prompt_bytes = iff(whole, column_ifexists('text_bytes', long(null)), tolong(string_size(text)))\n"
         "    | extend prompt_tokens = iff(prompt_bytes > 0,"
         f" (prompt_bytes + {BYTES_PER_TOKEN - 1}) / {BYTES_PER_TOKEN}, long(0))\n"
+        "};"
+    ),
+
+    "call_detail": (
+        "// The detail of each tool call, one step below its tool name (tool_targets.call_detail): detail_kind 'program'"
+        " (the program a\n"
+        "// shell command ran), 'agent' (the subagent type), 'skill', 'host' (the host fetched) or 'mcp' (the program,"
+        " host, repository\n"
+        "// or action of an MCP call); '' for a tool with none. A kind with an empty detail was not recorded.\n"
+        "let call_detail = (rows:(tool_name:string, target_kind:string, target:string, command_name:string,"
+        " url_host:string,\n"
+        "        mcp_server:string, mcp_tool:string)) {\n"
+        "    rows\n"
+        f"    | extend detail_kind = case(isnotempty(mcp_server) or tool_name matches regex @'{_MCP_NAME}', 'mcp',\n"
+        f"        target_kind == 'agent' or tool_name in~ ({_names(AGENT_TOOLS)}), 'agent',\n"
+        f"        target_kind == 'skill' or tool_name in~ ({_names(SKILL_TOOLS)}), 'skill',\n"
+        f"        target_kind == 'command' or tool_name in~ ({_names(SHELL_TOOLS)}), 'program',\n"
+        "        target_kind == 'url' or isnotempty(url_host), 'host', '')\n"
+        "    | extend detail = case(\n"
+        "        detail_kind == 'mcp', iff(isnotempty(command_name), command_name, iff(isnotempty(url_host), url_host,\n"
+        "            iff(isempty(target) or target == mcp_tool or tool_name endswith_cs strcat('__', target)\n"
+        "                or tool_name endswith_cs strcat('/', target), '', target))),\n"
+        "        detail_kind in ('agent', 'skill'), target,\n"
+        "        detail_kind == 'program', command_name,\n"
+        "        detail_kind == 'host', url_host, '')\n"
         "};"
     ),
 

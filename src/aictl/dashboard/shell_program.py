@@ -25,7 +25,7 @@ from dataclasses import dataclass
 
 _SEPARATORS = {";", "&&", "||", "|", "&", "\n"}
 _PREFIXES = {"sudo", "env", "time", "nohup", "exec", "command", "builtin", "if", "then", "do", "else", "elif",
-             "while", "until", "!", "{"}
+             "while", "until", "!", "{", "try"}
 _ENDS = {"fi", "done", "esac", "}", "end"}
 _FOLDER = {"cd", "pushd", "popd", "set-location", "sl", "chdir"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish"}
@@ -33,6 +33,7 @@ _POWERSHELLS = {"pwsh", "powershell"}
 _PYTHONS = {"python", "python3", "py"}
 _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.+-]*$")
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_PYTHON_FLAG = re.compile(r"^-(\d[\d.]*(-\d+)?|[uBEsSIOqdv]+)$")
 _HEREDOC = re.compile(r"^<<-?\s*(['\"]?)([A-Za-z_][\w-]*)\1")
 
 
@@ -182,6 +183,9 @@ def _read(words: list[_Word], call: bool, depth: int):
     if not first.quoted and first.text.startswith("$"):
         # Board addition: PowerShell's ``$env:PATH += ";C:\x"`` also only sets a variable.
         sets = (len(words) > 1 and words[1].text in ("=", "+=")) or re.match(r"^\$[\w:]+\s*\+?=", first.text)
+        # PowerShell's ``$p = Start-Process dotnet`` keeps what a program printed: the program is what runs.
+        if sets and len(words) > 2 and words[1].text == "=" and not words[2].quoted and re.match(r"^[A-Za-z]", words[2].text):
+            return _read(words[2:], False, depth)
         if sets:
             return "setup"
         # Board addition: an interpreter in a variable, ``$PY -m pytest``, plainly names its module.
@@ -210,8 +214,18 @@ def _read(words: list[_Word], call: bool, depth: int):
         if flag and len(words) > flag + 1:
             tail = words[flag + 1:]
             return ("inner", tail[0].text if len(tail) == 1 else " ".join(f"'{w.text}'" if w.quoted else w.text for w in tail))
-    if key in _PYTHONS and len(words) > 2 and words[1].text == "-m" and _NAME.match(words[2].text):
-        return ("program", words[2].text, [w.text for w in words[3:]])
+    if depth < 3 and key in _POWERSHELLS:
+        # ``powershell -File .\build.ps1`` runs the script.
+        script = next((k for k, w in enumerate(rest, 1) if re.match(r"^-(f|file)$", w.text, re.I)), 0)
+        if script and len(words) > script + 1 and _NAME.match(_base(words[script + 1].text)):
+            return ("program", _base(words[script + 1].text), [w.text for w in words[script + 2:]])
+    if key in _PYTHONS:
+        # ``py -3 -m pytest``, ``python -u -m pytest``: flags without a value before ``-m``.
+        at = 1
+        while at < len(words) and _PYTHON_FLAG.match(words[at].text):
+            at += 1
+        if len(words) > at + 1 and words[at].text == "-m" and _NAME.match(words[at + 1].text):
+            return ("program", words[at + 1].text, [w.text for w in words[at + 2:]])
     if not name or not _NAME.match(name):
         return "unknown"
     return ("program", name, [w.text for w in rest])

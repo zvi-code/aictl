@@ -131,16 +131,16 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 3,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
-    "codex-rollout": 1,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 5,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "claude-transcript": 4,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "codex-rollout": 2,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
+    "copilot-events": 6,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
-    "copilot-store-content": 2,
+    "copilot-store-content": 3,
     # Version 2 of both VS Code kinds: a request whose source does not report the cached part of the
     # prompt is stored with no cost (cost_usd null), not priced as all uncached input.
-    "vscode-debug-log": 3,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
-    "vscode-chat-session": 4,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
+    "vscode-debug-log": 4,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
+    "vscode-chat-session": 5,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
     # Claude workflows/wf_*.json, Copilot session.db todos and session-store.db checkpoints:
     # session_outcomes.MetadataReaders. Small files, read again at once, not paced.
     "session-metadata": 1,
@@ -160,6 +160,11 @@ READER_VERSIONS: dict[str, int] = {
     # With the same versions, a successful shell call that ran git commit
     # without printing the commit (-q, output piped away) gets its commits from the HEAD reflog of the
     # worktree it committed in (session_commits basis "reflog"), while that worktree is on disk.
+    # Version 4 of claude-transcript, 2 of codex-rollout, 6 of copilot-events, 3 of copilot-store-content, 4 of
+    # vscode-debug-log and 5 of vscode-chat-session: an MCP call stores what it did one step below its tool (the
+    # program its command ran, the host it fetched, its repository or action: tool_targets._mcp_deeper), and a
+    # PowerShell command names its program where it did not (``$p = Start-Process x``, ``try { dotnet build }``,
+    # ``powershell -File x.ps1``, ``py -3 -m pytest``, ``[System.IO.File]::...``).
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.
