@@ -10,6 +10,8 @@ import { defaultSection, fitGrid, layoutKey, panelOrder, panelSizes, pruneDock, 
   type LayoutScreen, type Placement, type SectionState } from './layout'
 import { StaticDock, type Drop } from './StaticDock'
 import type { PanelContext, PanelDef, PanelProps } from './types'
+import { scopeReason } from './scopeRules'
+import { scopeParam } from '../data/urlState'
 import styles from './DockScreen.module.css'
 
 const Rows = lazy(() => import('./kinds/Rows'))
@@ -28,13 +30,31 @@ function panelView(def: PanelDef) {
   return view
 }
 
+/** A panel in view: it asks for its board fields while it is mounted, near the viewport, in an open section. */
+function Mounted(props: PanelProps) {
+  const { ctx, def } = untrack(() => props)
+  ctx.need(def.kind === 'chart' ? [...def.sources, def.chart.x] : def.sources)
+  const View = panelView(def)
+  return <View def={def} ctx={ctx} params={props.params} />
+}
+
+/** A panel with nothing to show in this node scope keeps its place and says where it is shown. */
+function ScopeNote(props: { def: PanelDef; ctx: PanelContext }) {
+  return <p class={styles.scopeNote} data-scope-note>
+    Shown on This node only: this panel {scopeReason(props.def)}.{' '}
+    <button type="button" class={styles.button} onClick={() => props.ctx.navigate({ scope: scopeParam('local'), node_id: null })}>
+      Show This node
+    </button>
+  </p>
+}
+
 type Module = typeof import('./DockEditor')
 type Position = Parameters<DockviewApi['addPanel']>[0]['position']
 
 export default function DockScreen(props: {
   screen: LayoutScreen; definitions: readonly PanelDef[]; ctx: PanelContext; order: (order: string[]) => void; heading?: JSX.Element
-  /** Whether a panel has anything to show now, such as in the selected node scope. A panel that has not
-   * stays in the saved layout but is not drawn, and a section left with none is not drawn or listed. */
+  /** Whether a panel has anything to show now, such as in the selected node scope. A panel that has not keeps its
+   * place, its section and its entry in the section list: it says it is shown on This node only, with a link there. */
   shown?: (def: PanelDef) => boolean
 }) {
   const owner = getOwner()
@@ -75,7 +95,7 @@ export default function DockScreen(props: {
     } catch { /* Ignore an unreadable or invalid saved layout. */ }
     setLayout(restored ?? defaultLayout())
   })
-  const drawn = createMemo(() => new Set([...defs().values()].filter(def => !props.shown || props.shown(def)).map(def => def.id)))
+  const drawn = createMemo(() => new Set(defs().keys()))
   const shownCount = (section: SectionState) => Object.keys(section.tree.panels).filter(id => drawn().has(id)).length
   // The editor keeps an empty section so a panel can be moved into it.
   const order = createMemo(() => layout().filter(section => editing() || shownCount(section)).map(section => section.id),
@@ -249,9 +269,7 @@ export default function DockScreen(props: {
         element.style.removeProperty('min-block-size')
         const ctx = untrack(() => props.ctx)
         dispose = runWithOwner(owner, () => render(() => {
-          // A panel asks for its board fields while it is mounted: near the viewport, in an open section.
-          ctx.need(def.kind === 'chart' ? [...def.sources, def.chart.x] : def.sources)
-          const View = panelView(def)
+          const inScope = () => !props.shown || props.shown(def)
           const hideTitle = () => !editing() && (where()?.stacked || flow && def.id === 'kpis')
           return <Panel title={def.title} size={def.defaultSize} fill={!flow} flow={flow}
             height={flow ? undefined : height()} maxHeight={flow ? height() : undefined}
@@ -277,7 +295,9 @@ export default function DockScreen(props: {
                 </select>
               </Show>
             </div></Show>}>
-            <View def={def} ctx={props.ctx} params={params()} />
+            <Show when={inScope()} fallback={<ScopeNote def={def} ctx={ctx} />}>
+              <Mounted def={def} ctx={props.ctx} params={params()} />
+            </Show>
           </Panel>
         }, element))
       },

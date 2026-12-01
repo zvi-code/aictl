@@ -24,3 +24,8 @@ export function shownInScope(def: Pick<PanelDef, 'id' | 'sources'>, scope: NodeS
   if (Object.hasOwn(RECORDED, def.id)) return true
   return !liveOnly(def.sources)
 }
+
+/** Why a panel shows nothing outside "This node", in words for the note that keeps its place on the board. */
+export function scopeReason(def: Pick<PanelDef, 'id'>): string {
+  return LOCAL_ONLY[def.id] ?? 'reads the live runtime of the node that serves this page'
+}

@@ -27,12 +27,14 @@ const def = (id: string, sources: PanelDef['sources']): PanelDef => ({
 const panels = ['kpis', 'tokens', 'alerts', 'cpu', 'findings', 'settings', 'coverage'].map(id => def(id, byId.get(id)!.sources))
 
 function screen(scope: NodeScope) {
-  const ctx = { client: { store: { meta: { capabilities: {} } } }, scope: () => scope, need() {} } as unknown as PanelContext
+  const navigated: unknown[] = []
+  const ctx = { client: { store: { meta: { capabilities: {} } } }, scope: () => scope, need() {},
+    navigate: (patch: unknown) => navigated.push(patch) } as unknown as PanelContext
   let order: string[] = []
   const { host, dispose } = mount(() => <DockScreen screen="board" definitions={panels} ctx={ctx}
     order={ids => { order = ids }} shown={panel => shownInScope(panel, scope)} />)
   flush()
-  return { host, dispose, order: () => order }
+  return { host, dispose, order: () => order, navigated: () => navigated }
 }
 
 beforeEach(() => {
@@ -40,40 +42,35 @@ beforeEach(() => {
   Object.assign(globalThis, { IntersectionObserver: SeeAll })
 })
 
-describe('BRD-SCOPE-01 · A panel with nothing to say in the scope is not drawn', () => {
-  it('draws a live-only panel on This node and leaves it out in fleet scope', () => {
+describe('BRD-SCOPE-01 · A panel with nothing to say in the scope keeps its place and says where it is shown', () => {
+  it('draws a live-only panel on This node, and in fleet scope a note with a link to This node in its place', async () => {
     const local = screen('local')
-    expect(local.host.querySelector('#p-alerts')).not.toBeNull()
-    expect(local.host.querySelector('#sec-effect')).not.toBeNull()
+    await vi.waitFor(() => { flush(); expect(local.host.querySelector('#p-alerts [data-view="alerts"]')).not.toBeNull() })
+    expect(local.host.querySelector('[data-scope-note]')).toBeNull()
     expect(local.order()).toContain('effect')
     local.dispose()
 
     const fleet = screen('fleet')
-    expect(fleet.host.querySelector('#p-alerts')).toBeNull()
-    expect(fleet.host.querySelector('#p-findings')).toBeNull()
+    for (const id of ['alerts', 'findings', 'settings']) {
+      const note = fleet.host.querySelector(`#p-${id} [data-scope-note]`)!
+      expect(note.textContent).toContain('Shown on This node only')
+      expect(fleet.host.querySelector(`#p-${id} [data-view]`)).toBeNull()
+    }
     // The Machine section keeps the panel that reads recorded history.
-    expect(fleet.host.querySelector('#p-cpu')).not.toBeNull()
+    await vi.waitFor(() => { flush(); expect(fleet.host.querySelector('#p-cpu [data-view="cpu"]')).not.toBeNull() })
+    expect(fleet.host.querySelector('#p-cpu [data-scope-note]')).toBeNull()
+    // The link switches to This node.
+    ;(fleet.host.querySelector('#p-findings [data-scope-note] button') as HTMLButtonElement).click()
+    expect(fleet.navigated()).toEqual([{ scope: 'local', node_id: null }])
     fleet.dispose()
   })
 
-  it('leaves a section with no drawn panel off the page and out of the rail', () => {
+  it('keeps Settings in effect on the page and in the rail in fleet scope', () => {
     const fleet = screen('fleet')
-    expect(fleet.host.querySelector('#sec-effect')).toBeNull()
+    expect(fleet.host.querySelector('#sec-effect')).not.toBeNull()
     expect(fleet.host.textContent).not.toContain('No panels in this section')
-    expect(fleet.order()).not.toContain('effect')
+    expect(fleet.order()).toContain('effect')
     expect(fleet.order()).toContain('resources')
-    fleet.dispose()
-  })
-
-  it('shows every panel again in the editor, with the empty section kept as a drop target', async () => {
-    const fleet = screen('fleet')
-    ;(fleet.host.querySelector('[data-edit-layout]') as HTMLButtonElement).click()
-    // The editor loads on demand: wait for it, not for a fixed time, which a busy run can outlast.
-    await vi.waitFor(() => {
-      flush()
-      expect(fleet.host.querySelector('#sec-effect')).not.toBeNull()
-    })
-    expect(fleet.host.querySelector('#p-findings')).toBeNull()
     fleet.dispose()
   })
 })
