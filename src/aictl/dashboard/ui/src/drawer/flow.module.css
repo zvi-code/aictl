@@ -448,6 +448,11 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .mapRunning[data-running="cost"] { fill: color-mix(in srgb, var(--color-usage-cost) 28%, transparent); stroke: var(--color-usage-cost); }
 .mapRunning[data-running="in"] { fill: color-mix(in srgb, var(--color-usage-in) 28%, transparent); stroke: var(--color-usage-in); }
 .mapRunning[data-running="out"] { fill: color-mix(in srgb, var(--color-usage-out) 28%, transparent); stroke: var(--color-usage-out); }
+.mapStretch { pointer-events: none; }
+.mapStretch[data-stretch="cost"] { fill: var(--color-usage-cost); }
+.mapStretch[data-stretch="in"] { fill: var(--color-usage-in); }
+.mapStretch[data-stretch="out"] { fill: var(--color-usage-out); }
+.mapHit:hover + .mapStretch { fill: var(--color-text); }
 .swatch[data-usage="cost"] { background: var(--color-usage-cost); }
 .swatch[data-usage="in"] { background: var(--color-usage-in); }
 .swatch[data-usage="out"] { background: var(--color-usage-out); }

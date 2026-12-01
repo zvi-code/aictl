@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import { fmtDur, fmtMoney, fmtN, fmtNum, fmtUsdEach, stampSec } from '../design/format'
 import { Icon } from '../ui/Icon'
+import { Segmented } from '../ui/Segmented'
 import { workLabels } from './chartModel'
 import { laneText } from './diagramModel'
 import { stepKindLabels } from './FlowParts'
@@ -11,6 +12,13 @@ import {
 } from './mapModel'
 import { stepTitle, totalsOf, waitLabel, type Step } from './flowSteps'
 import styles from './flow.module.css'
+
+// How the cost and token lanes are drawn, remembered per browser: the sum of each stretch of time, or the running total.
+const USAGE_VIEW_KEY = 'aictl-pref-flow-usage-view'
+export type UsageView = 'stretch' | 'running'
+function storedUsageView(): UsageView {
+  try { return localStorage.getItem(USAGE_VIEW_KEY) === 'running' ? 'running' : 'stretch' } catch { return 'stretch' }
+}
 
 const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFixed(3)}%`
 /** How many of a skill's uses are listed by their time before "+n more". */
@@ -104,12 +112,20 @@ export function FlowMap(props: {
   const loaded = createMemo(() => totalsOf(props.steps))
   const knownCommits = createMemo(() => props.commits == null ? undefined : commitsOf(props.commits))
   const commits = createMemo(() => commitMarks(knownCommits() ?? [], props.steps, axis(), COMMIT_MARK_PX / width()))
-  // A usage lane shows when some request reports its figure. It draws the running total over the loaded steps, each
-  // lane to the scale of its own total: how fast cost and tokens grew, and where they jumped.
+  // A usage lane shows when some request reports its figure. It draws either the sum of each stretch of time (where the
+  // spend was), each lane to the scale of its largest stretch, or the running total over the loaded steps (how fast it
+  // grew), each lane to the scale of its own total.
+  const [usageView, setUsageView] = createSignal<UsageView>(storedUsageView())
+  const chooseUsageView = (view: string) => {
+    const next: UsageView = view === 'running' ? 'running' : 'stretch'
+    setUsageView(next)
+    try { localStorage.setItem(USAGE_VIEW_KEY, next) } catch { /* not kept */ }
+  }
   const usageLanes = createMemo(() => (['cost', 'in', 'out'] as const).flatMap(lane => {
     let sum = 0
     const sofar = usage().map(bin => (sum += usageValue[lane](bin)))
-    return sum > 0 ? [{ lane, total: sum, sofar }] : []
+    const max = Math.max(0, ...usage().map(usageValue[lane]))
+    return sum > 0 ? [{ lane, total: sum, sofar, max }] : []
   }))
   const usageLane = (lane: UsageLane) => usageLanes().find(item => item.lane === lane)
   const oneDay = () => {
@@ -153,9 +169,9 @@ export function FlowMap(props: {
     ...spans().length ? [{ id: 'agents', name: 'Subagents', title: 'Each subagent from its first loaded step to its last.' }] : [],
     ...bins().length ? [{ id: 'work', name: 'Time spent', title: 'Who had the clock: the share of each moment spent waiting for the model and inside each kind of tool call. Empty height is time with nothing running.' }] : [],
     ...context().length ? [{ id: 'context', name: 'Context', title: 'Tokens the model read for each request (input, cache read and cache write). A drop is a compaction.' }] : [],
-    ...usageLane('cost') ? [{ id: 'cost', name: 'Cost', title: 'The running total of the price of the model requests, every agent\'s, rising when each reply arrived; the lane\'s top is the total of the loaded steps. Requests without a price are not counted.' }] : [],
-    ...usageLane('in') ? [{ id: 'tokens-in', name: 'Tokens in', title: 'The running total of the tokens the model read (input + cache read + cache write), every agent\'s requests, rising when each reply arrived; the lane\'s top is the total of the loaded steps.' }] : [],
-    ...usageLane('out') ? [{ id: 'tokens-out', name: 'Tokens out', title: 'The running total of the output tokens the model wrote (tool calls included), every agent\'s requests, rising when each reply arrived; the lane\'s top is the total of the loaded steps.' }] : [],
+    ...usageLane('cost') ? [{ id: 'cost', name: 'Cost', title: 'The price of the model requests, every agent\'s, at the time each reply arrived: per stretch of time, or as the running total, as the switch under the map chooses. Requests without a price are not counted.' }] : [],
+    ...usageLane('in') ? [{ id: 'tokens-in', name: 'Tokens in', title: 'Tokens the model read (input + cache read + cache write), every agent\'s requests, at the time each reply arrived: per stretch of time, or as the running total, as the switch under the map chooses.' }] : [],
+    ...usageLane('out') ? [{ id: 'tokens-out', name: 'Tokens out', title: 'Output tokens the model wrote (tool calls included), every agent\'s requests, at the time each reply arrived: per stretch of time, or as the running total, as the switch under the map chooses.' }] : [],
     ...commits().marks.length ? [{ id: 'commits', name: 'Commits', title: 'The session\'s commits, each at its time: what each git commit call printed or wrote in the reflog. Select one to go to the step that made it.' }] : [],
     ...failures().length ? [{ id: 'failed', name: 'Failed', title: 'Failed model requests and tool calls.' }] : [],
   ])
@@ -257,13 +273,22 @@ export function FlowMap(props: {
         <For each={usageLanes()}>{item =>
           <div class={styles.lane} data-lane={item.lane === 'cost' ? 'cost' : `tokens-${item.lane}`} data-usage-lane={item.lane}>
             <svg class={styles.mapSvg} viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
-              <path class={styles.mapRunning} data-running={item.lane} d={runningPath(usage(), item.sofar, item.total)} />
-              <For each={usage()}>{(bin, index) =>
-                <g data-usage-bin><title>{usageTitle(item.lane, bin, time, item.sofar[index()])}</title>
-                  <rect class={styles.mapHit} x={+(bin.x * 1000).toFixed(2)} y={0} width={+(bin.w * 1000).toFixed(2)} height={100} /></g>
-              }</For>
+              <Show when={usageView() === 'running'}>
+                <path class={styles.mapRunning} data-running={item.lane} d={runningPath(usage(), item.sofar, item.total)} />
+              </Show>
+              <For each={usage()}>{(bin, index) => {
+                const x = +(bin.x * 1000).toFixed(2), w = +(bin.w * 1000).toFixed(2), value = usageValue[item.lane](bin)
+                // A stretch with a value keeps a visible height however small; its hover gives the value.
+                const height = +Math.max(6, value / Math.max(item.max, 1e-12) * 100).toFixed(2)
+                return <g data-usage-bin><title>{usageTitle(item.lane, bin, time, usageView() === 'running' ? item.sofar[index()] : undefined)}</title>
+                  <rect class={styles.mapHit} x={x} y={0} width={w} height={100} />
+                  <Show when={usageView() === 'stretch' && value > 0}>
+                    <rect class={styles.mapStretch} data-stretch={item.lane} x={+(x + 0.15 * w).toFixed(2)} y={+(100 - height).toFixed(2)}
+                      width={+(0.7 * w).toFixed(2)} height={height} />
+                  </Show></g>
+              }}</For>
             </svg>
-            <span class={styles.mapMax}>total {usageMax[item.lane](item.total)}</span>
+            <span class={styles.mapMax}>{usageView() === 'running' ? `total ${usageMax[item.lane](item.total)}` : `max ${usageMax[item.lane](item.max)}`}</span>
           </div>
         }</For>
         <Show when={commits().marks.length}>
@@ -322,8 +347,13 @@ export function FlowMap(props: {
     <Show when={usageLanes().length || knownCommits()}>
       <ul class={styles.workKey} aria-label="Cost, tokens and commits of the loaded steps" data-usage-key>
         <Show when={usageLanes().length}>
-          <li class={styles.keyLead} title="Cost, tokens in and tokens out are running totals over the loaded steps, each in its own colour and to the scale of its own total; Context is drawn in grey to the scale of its largest request.">
-            Running totals of the loaded steps:</li>
+          <li class={styles.keyLead} data-usage-view-choice>
+            <Segmented label="How cost and tokens are drawn" value={usageView()} onChange={chooseUsageView}
+              options={[{ id: 'stretch', label: 'Per stretch' }, { id: 'running', label: 'Running total' }]} /></li>
+          <li class={styles.keyLead} title={usageView() === 'running'
+            ? 'Cost, tokens in and tokens out are running totals over the loaded steps, each in its own colour and to the scale of its own total; Context is drawn in grey to the scale of its largest request.'
+            : 'Cost, tokens in and tokens out are summed per stretch of time, at the time each reply arrived, each in its own colour and to the scale of its own largest stretch; Context is drawn in grey to the scale of its largest request.'}>
+            Totals of the loaded steps:</li>
         </Show>
         <Show when={usageLane('cost')}><li data-usage-total="cost"
           title={`Cost: cost_usd summed over the ${fmtNum(loaded().costCalls)} priced of the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's. ${loaded().requests - loaded().costCalls ? `${fmtNum(loaded().requests - loaded().costCalls)} ${loaded().requests - loaded().costCalls === 1 ? 'request has' : 'requests have'} no price and ${loaded().requests - loaded().costCalls === 1 ? 'is' : 'are'} not counted.` : 'Every request has a price.'}`}>

@@ -150,8 +150,25 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     dispose()
   })
 
-  it('draws cost and tokens as running totals: each column\'s hover the total so far and its own exact value', () => {
+  it('draws cost and tokens per stretch of time by default, each lane in its own colour to its largest stretch', () => {
+    try { localStorage.removeItem('aictl-pref-flow-usage-view') } catch { /* none */ }
     const { host, dispose } = render(priced, commits)
+    const cost = all(host, '[data-usage-lane="cost"] [data-usage-bin] title').map(title => title.textContent ?? '')
+    expect(cost[0]).toMatch(/^Cost \$0\.75: the price of 2 priced requests/)
+    expect(host.querySelectorAll('[data-stretch="cost"]').length).toBe(2)
+    expect(host.querySelectorAll('[data-running]').length).toBe(0)
+    expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('max $0.75')
+    dispose()
+  })
+
+  it('switches to running totals and remembers the choice: each column\'s hover the total so far and its own exact value', () => {
+    try { localStorage.removeItem('aictl-pref-flow-usage-view') } catch { /* none */ }
+    const first = render(priced, commits)
+    Array.from(first.host.querySelectorAll<HTMLButtonElement>('[data-usage-view-choice] button')).find(button => button.textContent === 'Running total')!.click()
+    first.dispose()
+    // Opened again, the map keeps the running totals.
+    const { host, dispose } = render(priced, commits)
+    expect(host.querySelectorAll('[data-stretch]').length).toBe(0)
     const titles = (lane: string) => all(host, `[data-usage-lane="${lane}"] [data-usage-bin] title`).map(title => title.textContent ?? '')
     const cost = titles('cost')
     // Every column of requests has a hover, the one with no price too: it adds nothing to the total.
@@ -174,7 +191,7 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
   it('names each lane in the key with its total over the loaded steps', () => {
     const { host, dispose } = render(priced, commits)
     const key = all(host, '[data-usage-key] li').map(item => item.textContent?.replace(/\s+/g, ' ').trim())
-    expect(key).toEqual(['Running totals of the loaded steps:', 'cost $0.88· 3 of 4 priced', 'tokens in 3.1 k', 'tokens out 14', 'commits 1· 1 outside the loaded steps'])
+    expect(key).toEqual(['Per stretchRunning total', 'Totals of the loaded steps:', 'cost $0.88· 3 of 4 priced', 'tokens in 3.1 k', 'tokens out 14', 'commits 1· 1 outside the loaded steps'])
     expect(host.querySelector('[data-usage-total="in"]')?.getAttribute('title')).toBe(
       'Tokens in 3,138 = input 31 + cache read 3,003 + cache write 104, summed over the 4 model requests in the loaded steps, every agent\'s.')
     expect(host.querySelector('[data-usage-total="cost"]')?.getAttribute('title')).toContain('1 request has no price and is not counted.')
