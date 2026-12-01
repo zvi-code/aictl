@@ -286,7 +286,7 @@ def _read_on(detail_page, first, cursor, name):
 
 
 def test_the_drawer_reads_each_list_of_a_long_session_to_its_end(kusto_store, monkeypatch):
-    """Changes, Failures and Artifacts said "200 of 513 listed" and could not show the rest. Each list now gives a
+    """Tool calls, Changes, Failures and Artifacts said "200 of 513 listed" and could not show the rest. Each list now gives a
     continuation, and the pages after it hold every row once: the failures in time order across their two sources
     (a request failure older than the listed tool failures waits for the page that reaches its time)."""
     from kusto_replay import NOW
@@ -315,12 +315,15 @@ def test_the_drawer_reads_each_list_of_a_long_session_to_its_end(kusto_store, mo
 
     status, body = session_details.agent_detail(kusto_store, SID, None, NOW)
     assert status == 200, body
-    assert len(body["files"]) == len(body["errors"]) == len(body["artifacts"]) == 2
-    assert all(body["pages"][name] for name in ("files", "errors", "artifacts"))
+    assert len(body["files"]) == len(body["errors"]) == len(body["artifacts"]) == len(body["tool_calls"]) == 2
+    assert all(body["pages"][name] for name in ("tool_calls", "files", "errors", "artifacts"))
 
     def page(name, after):
         return session_details.detail_page(kusto_store, SID, name, after, now=NOW)
 
+    calls, _ = _read_on(page, body["tool_calls"], body["pages"]["tool_calls"], "tool_calls")
+    assert [row["ts"] for row in calls] == [NOW - 60 + i for i in (3, 2, 1, 0)]
+    assert {row["agent"] for row in calls} == {"Main agent"}
     files, _ = _read_on(page, body["files"], body["pages"]["files"], "files")
     assert sorted(row["path"] for row in files) == sorted([f"/p/f{i}.py" for i in range(5)] + [f"/tmp/out{i}.txt" for i in range(3)])
     errors, pages = _read_on(page, body["errors"], body["pages"]["errors"], "errors")

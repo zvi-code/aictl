@@ -7,7 +7,8 @@ import { PanelState } from '../../ui/PanelState'
 import { Table } from '../../ui/Table'
 import type { Field } from '../../ui/tableModel'
 import { openAgent, Resource, Rows, rowId, Section, Stats, type TabProps } from '../shared'
-import { callCounts, FAR_ABOVE_MEDIAN, relativeTarget, spread, telling } from '../toolCallsModel'
+import { listPages, MoreRows } from '../listPages'
+import { callCounts, FAR_ABOVE_MEDIAN, namedCalls, relativeTarget, spread, telling } from '../toolCallsModel'
 import { mcpTotals } from '../toolModel'
 
 type ToolRow = DetailAgent['tool_totals'][number]
@@ -25,8 +26,12 @@ const spreadHover = (row: ToolRow) =>
 
 export default function Tools(props: TabProps) {
   const openTool = (name: string) => props.shell.open({ type: 'tool', name })
+  // The server lists the newest 200 calls; the older ones are read page by page.
+  const pages = listPages(props, 'tool_calls', createMemo(() => props.detail()?.data?.tool_calls),
+    createMemo(() => props.detail()?.data?.pages?.tool_calls))
+  const calls = createMemo(() => namedCalls(pages.rows()))
   return <Resource read={props.detail}>{data => {
-    const counts = createMemo(() => callCounts(data()))
+    const counts = createMemo(() => callCounts({ ...data(), tool_calls: calls() }))
     const servers = createMemo(() => mcpTotals(data().tool_totals))
     const tools = createMemo(() => data().tool_totals?.slice().sort((a, b) => b.calls - a.calls || a.name.localeCompare(b.name)))
     // The list is the newest calls only; the total says how many calls the session made.
@@ -121,10 +126,11 @@ export default function Tools(props: TabProps) {
             ['output', 'Recorded output', 'bytes'], ['partial', 'Some times or sizes unavailable']]} /></Section>
       </Show>
       <Section title={shown() == null ? 'Individual calls' : `Individual calls · newest ${fmtN(shown()!.listed)} of ${fmtN(shown()!.calls)} shown`}>
-        <Show when={data().tool_calls} fallback={<PanelState state="unavailable" />}>{rows =>
+        <Show when={data().tool_calls && calls()} fallback={<PanelState state="unavailable" />}>{rows =>
           <Table label="Individual calls" rows={rows()} fields={telling(callFields(), rows())}
             rowId={row => rowId(row.ts, row.agent_id, row.name, row.target)} />
         }</Show>
+        <MoreRows pages={pages} noun="calls" total={counts().calls} />
       </Section>
     </>
   }}</Resource>

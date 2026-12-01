@@ -197,7 +197,8 @@ export function Rows<T extends object>(props: {
     return {
       id: key, label, read: row => {
         const value = (row as Row)[key]
-        return number(value) ?? text(value) ?? (typeof value === 'boolean' ? value : undefined)
+        // A flag reads as a word in a table, not as true or false.
+        return number(value) ?? text(value) ?? (typeof value === 'boolean' ? value ? 'yes' : 'no' : undefined)
       },
       ...(format === 'path' ? { clip: 'start' as const } : format ? { format: (value: unknown) => {
         const n = number(value)

@@ -8,6 +8,16 @@ type Calls = Pick<DetailAgent, 'agent' | 'tool_calls' | 'tool_totals'>
  * The session's tool calls and failed calls. The listed calls are the newest few hundred only, so the counts come from
  * the session record, then from the per-tool totals, and from the list only when neither has them.
  */
+/**
+ * The calls of later pages name only the main agent (the server reads no board for a page): a subagent's call takes
+ * the name an earlier listed call of that agent has.
+ */
+export function namedCalls<T extends { agent_id?: string | null; agent?: string | null }>(rows: readonly T[]): T[] {
+  const names = new Map<string, string>()
+  for (const row of rows) if (row.agent_id && row.agent) names.set(row.agent_id, row.agent)
+  return rows.map(row => row.agent || !row.agent_id || !names.has(row.agent_id) ? row : { ...row, agent: names.get(row.agent_id)! })
+}
+
 export function callCounts(data: Calls) {
   const totals = data.tool_totals
   const sum = (key: 'calls' | 'failed') => totals?.length ? totals.reduce((total, row) => total + (row[key] ?? 0), 0) : undefined

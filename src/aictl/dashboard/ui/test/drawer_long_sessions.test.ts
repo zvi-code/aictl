@@ -138,3 +138,12 @@ describe('DRW-LONG-04 · Events and source steps read as the reader reads', () =
     expect([call.called_tool, round.called_tool, call.text_words]).toEqual(['bash', undefined, 'not reported by the source'])
   })
 })
+
+describe('DRW-LONG-CALLS · the calls of later pages', () => {
+  it('name a subagent from an earlier listed call of that agent, and keep a name they have', async () => {
+    const { namedCalls } = await import('../src/drawer/toolCallsModel')
+    const rows = [{ agent_id: 's/a1', agent: 'Code review' }, { agent_id: 's', agent: 'Main agent' },
+      { agent_id: 's/a1', agent: null }, { agent_id: 's/a2', agent: null }, { agent_id: 's', agent: 'Main agent' }]
+    expect(namedCalls(rows).map(row => row.agent)).toEqual(['Code review', 'Main agent', 'Code review', null, 'Main agent'])
+  })
+})

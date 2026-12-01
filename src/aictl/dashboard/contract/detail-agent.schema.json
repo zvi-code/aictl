@@ -151,6 +151,7 @@
       "description": "The continuation of each list the detail holds that stops at its first rows: the next page is list=<name>&after=<continuation>; null when the list is whole.",
       "type": "object",
       "properties": {
+        "tool_calls": {"type": ["string", "null"]},
         "files": {"type": ["string", "null"]},
         "errors": {"type": ["string", "null"]},
         "artifacts": {"type": ["string", "null"]}

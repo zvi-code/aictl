@@ -287,8 +287,9 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     # (when nothing was read ahead) runs them side by side.
     with _StagedReads(_CLUSTER_READS, [
         (lambda: typed_rows(history.read("sequence.otel", sid=sid)) if root else {}) if otel_needed else dict,
-        (lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, **detail_scope))
-        if wants("tool_calls") else list,
+        # One row more than the list: the count row comes first.
+        (lambda: history.read_page("tools.detail", limit=MAX_DETAIL_ROWS + 1, **detail_scope))
+        if wants("tool_calls") else _no_page,
         (lambda: _agent_models(history, sid, requested_agent, root, now)) if wants("by_model") else list,
         (lambda: _agent_turns(history, sid, requested_agent, before=turns_before)) if wants("turns") else list,
         (lambda: history.read("tools.detail", query_mode="tests", real_calls=False, **detail_scope))
@@ -325,7 +326,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
             activity, titles = _gather(_CLUSTER_READS, [
                 lambda: board._activity_for(keys),
                 lambda: board._titles(keys, requested_agent=requested_agent if own_row else None)])
-        (otel_facts, page, by_model, turns, test_rows, context_facts, tool_failures, tool_totals, file_page,
+        (otel_facts, call_page, by_model, turns, test_rows, context_facts, tool_failures, tool_totals, file_page,
          lm_by_extension, request_failures, session, skills, memory_rows, checkpoint_rows, config_rows, total_rows) = (
             reads.result(i) for i in range(17))
     # Without the board, a part that needs the session's project for its record reads it from the session row.
@@ -358,29 +359,12 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     if live is None and process is not None:
         process["cpu_percent"] = process["mem_mb"] = None
 
-    fields = ("ts", "tool_name", "target", "duration_ms", "is_error", "confirm", "input_bytes", "output_bytes")
-
     def call_agent(raw_agent: str | None) -> tuple[str, str | None]:
         """The address of the agent that made a call, and its name (the title of its row on the board)."""
         key = _agent_key(sid, raw_agent)
         return key, "Main agent" if key == sid else titles.get((sid, key))
 
-    tool_calls = [
-        {
-            "ts": ts,
-            "name": name,
-            "target": _one_line(target, 300),
-            "duration_ms": duration or None,
-            "failed": bool(failed),
-            "confirm": confirm or None,
-            "input_bytes": in_bytes,
-            "output_bytes": out_bytes,
-            "agent_id": call_agent(r.get("agent_id"))[0],
-            "agent": call_agent(r.get("agent_id"))[1],
-        }
-        for r in page if r["row_type"] == "item"
-        for ts, name, target, duration, failed, confirm, in_bytes, out_bytes in (tuple(r[k] for k in fields),)
-    ]
+    tool_calls = [_tool_call(r, call_agent) for r in call_page[0] if r["row_type"] == "item"]
     files = [_changed_file(r) for r in file_page[0]]
     tests = []
     for r in test_rows:
@@ -451,7 +435,8 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     if part == "counts":
         return 200, {"counts": detail_counts(out)}
     # The continuation of each list that stops at MAX_DETAIL_ROWS rows (None when it is whole): detail_page reads on.
-    pages = {"files": _last_cursor(file_page) if "files" in out else _ABSENT,
+    pages = {"tool_calls": _last_cursor(call_page) if "tool_calls" in out else _ABSENT,
+             "files": _last_cursor(file_page) if "files" in out else _ABSENT,
              "errors": errors_next if "errors" in out else _ABSENT,
              "artifacts": record.get("pages", {}).get("artifacts") if "artifacts" in out else _ABSENT}
     out.pop("pages", None)
@@ -473,13 +458,21 @@ def _last_cursor(page: tuple[list[dict], tuple[str | None, ...], bool]) -> str |
     return cursors[-1] if more and cursors else None
 
 
+def _tool_call(row: dict, call_agent: Any) -> dict:
+    """One call of the Tool calls list; *call_agent*: the address and the name of the agent that made a call."""
+    address, name = call_agent(row.get("agent_id"))
+    return {"ts": row["ts"], "name": row["tool_name"], "target": _one_line(row["target"], 300),
+            "duration_ms": row["duration_ms"] or None, "failed": bool(row["is_error"]), "confirm": row["confirm"] or None,
+            "input_bytes": row["input_bytes"], "output_bytes": row["output_bytes"], "agent_id": address, "agent": name}
+
+
 def _changed_file(row: dict) -> dict:
     return {"path": row["path"], "lines_added": _maybe_int(row["added"]), "lines_removed": _maybe_int(row["removed"]),
             "edits": row["edits"]}
 
 
 # The lists of the detail that stop at MAX_DETAIL_ROWS rows and that detail_page reads on, page by page.
-PAGED_LISTS = ("files", "errors", "artifacts")
+PAGED_LISTS = ("tool_calls", "files", "errors", "artifacts")
 # The sources of the Failures list, each read newest first: failed tool calls and failed model requests.
 _FAILURE_VIEWS = {"tool": "tools.detail", "request": "requests.errors"}
 
@@ -562,6 +555,16 @@ def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: Histo
                      for source in _FAILURE_VIEWS if source in starts}
             rows, following = _failures_page(pages, starts)
             return 200, {"rows": rows, "next": following}
+        if name == "tool_calls":
+            # A page names the main agent; the drawer names a subagent from the rows it already lists.
+            def call_agent(raw: str | None) -> tuple[str, str | None]:
+                key = _agent_key(sid, raw)
+                return key, "Main agent" if key == sid else None
+
+            page = history.read_page("tools.detail", limit=MAX_DETAIL_ROWS, after=_cursor(after, 6), sid=sid,
+                                     requested_agent="" if root else history.split(bare)[1])
+            return 200, {"rows": [_tool_call(r, call_agent) for r in page[0] if r["row_type"] == "item"],
+                         "next": _last_cursor(page)}
         if not root:
             # A subagent lists no files or artifacts: its session's are on the main agent's detail.
             return 200, {"rows": [], "next": None}

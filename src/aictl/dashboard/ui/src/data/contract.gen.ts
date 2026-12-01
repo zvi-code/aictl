@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 3aa033fd449bb610c6588d721eb0e1a921dd9d7d7e9296e198528c67935f1023
+// Schema digest: a1ec67657788fa791922ec2114114cfcda0ebfaebc85f7b67322fd7f1d4589f2
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1032,6 +1032,7 @@ export type DetailAgent = {
     lines_removed: number | null;
   } | null;
   pages?: {
+    tool_calls?: string | null;
     files?: string | null;
     errors?: string | null;
     artifacts?: string | null;
