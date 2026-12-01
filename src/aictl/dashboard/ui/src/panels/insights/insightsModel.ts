@@ -2,7 +2,7 @@
 // The server returns None for a figure the source does not report; every sentence here says
 // "not reported" for it and never reads it as zero.
 import { createSignal, untrack } from 'solid-js'
-import { fmtBytes, fmtDur, fmtHours, fmtMs, fmtN, fmtNum, fmtShare, fmtUsd, stamp } from '../../design/format'
+import { fmtBytes, fmtDur, fmtHours, fmtMs, fmtN, fmtNum, fmtShare, fmtUsd, stamp, toolDetailLabel } from '../../design/format'
 import { parseFilters, PERIODS, windowOf } from '../../data/filters'
 import type { QueryBlock } from '../overview/b/patternsModel'
 import type { AutonomyBody } from './autonomyModel'
@@ -57,6 +57,8 @@ export type PauseCauseLead = {
 /** A call that ran longest in a pause where a call was still running: its tool name and, for a command, its program. */
 export type PauseCauseTool = {
   tool: string; tool_name: string | null; program: string | null; requests: number; cost_usd: Num; p50_call_s: Num; max_call_s: Num
+  /** The kind of `program`: the detail of the call (design/format.ts callDetail), "program" for a command. */
+  program_kind?: string
   /** Its parts per repository (requests, cost_usd), repoSplit.ts. */
   repos?: RepoSegment[]
 }
@@ -376,9 +378,13 @@ export function pauseCauseHover(row: NonNullable<PauseBody['causes']>[number], t
     (buckets.length ? ` ${buckets.join('; ')}.` : '') + ` Recorded in the pause: ${CAUSE_MEANING[row.cause]}.`
 }
 
+/** A call that ran through pauses by its tool and detail: "Bash › cargo", "Agent › code-reviewer". */
+export const pauseCallName = (row: PauseCauseTool) =>
+  row.tool_name ? toolDetailLabel(row.tool_name, row.program_kind ?? (row.program ? 'program' : ''), row.program) : 'unnamed call'
+
 /** The hover of a call that ran through pauses. */
 export function pauseCallHover(row: PauseCauseTool, label: Label) {
-  return `${row.tool_name ?? 'unnamed call'}${row.program ? ` (${row.program})` : ''} in ${label(row.tool)}: the longest-running call ` +
+  return `${pauseCallName(row)} in ${label(row.tool)}: the longest-running call ` +
     `in ${plural(row.requests, 'pause')} of 5 minutes or more with a call still running; the requests after them cost ` +
     `${money(row.cost_usd)} at list price; the call ran ${fmtDur(row.p50_call_s)} at the median, ${fmtDur(row.max_call_s)} at most.`
 }

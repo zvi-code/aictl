@@ -58,6 +58,8 @@
   color: var(--color-accent); text-decoration: none; border-radius: var(--radius-sm);
 }
 .name:hover { text-decoration: underline; }
+/* A tool's calls by program, agent, skill or host, under the tool. */
+.subName { composes: name; padding-inline-start: var(--space-4); }
 .name:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: var(--space-1); }
 .meta { color: var(--color-muted); font-size: var(--text-xs); white-space: nowrap; }
 .value { min-inline-size: 4ch; text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; cursor: help; }

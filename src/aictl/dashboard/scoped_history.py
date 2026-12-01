@@ -278,7 +278,8 @@ def route(db, scope, path, query, params, now, *, reader=None):
             if abs(filters.until - now) <= 10:
                 filters = board_filters._clock_range(filters)
             if endpoint == "tool":
-                return result(*artifact_details.tool_detail(db, name, now, filters=filters, history=history))
+                return result(*artifact_details.tool_detail(db, name, now, filters=filters, history=history,
+                                                            detail=artifact_details.requested_detail(params)))
             page = artifact_details.error_page(one("offset"), one("limit"))
             if page is None:
                 raise ScopeError("offset and limit must be whole numbers")

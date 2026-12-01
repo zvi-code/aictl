@@ -52,6 +52,7 @@ from .projection_utils import (
     _short,
     _usd,
     agent_address,
+    detail_rows,
     is_server_tool,
     known_mcp_servers,
     mask_secrets,
@@ -2300,8 +2301,28 @@ def _turns(board: _Board, skill_rows: list[tuple]) -> _Turns:
     return _Turns(len(rows), lengths, None, tokens, starts)
 
 
-def _tools_section(board: _Board) -> dict:
-    rows = board._history_series("tools.series")
+# The (tool, detail) rows the board's tool table reads at most; more are counted as cut (``details_cut``).
+MAX_DETAIL_GROUPS = 10_000
+
+
+def _tool_details(board: _Board) -> list[dict]:
+    """The window's calls per tool and detail (tools.details), for the sessions in scope."""
+    if not board.scope:
+        return []
+    return board.history.read("tools.details", since=board.f.since, until=board.f.until,
+                              session_keys=board.history.keys(board.scope), limit=MAX_DETAIL_GROUPS + 1)
+
+
+def _tools_section(board: _Board, details: bool = True) -> dict:
+    """The tool table: per tool its calls, failures, speed and trend, and with *details* its calls per detail
+    (the program a command ran, the subagent type...: tools.details), which add up to the tool's calls."""
+    reads = [lambda: board._history_series("tools.series")]
+    if details:
+        reads.append(lambda: _tool_details(board))
+    rows, detail_list = (*_gather(board.conn, reads), [])[:2]
+    by_tool: dict[str, list[dict]] = defaultdict(list)
+    for item in detail_list[:MAX_DETAIL_GROUPS]:
+        by_tool[item["tool_name"]].append({**item, "kind": item["detail_kind"]})
     fields = "tool_name g calls failures max_duration timed input_bytes input_count output_bytes output_count".split()
     n = board.f.buckets
     calls_bucket = [0] * n
@@ -2357,10 +2378,12 @@ def _tools_section(board: _Board) -> dict:
                 "avg_output_bytes": round(row["out"][0] / row["out"][1]) if row["out"][1] else None,
                 "output_bytes": row["out"][0] if row["out"][1] else None,
                 "trend": row["trend"],
+                "details": detail_rows(by_tool.get(name)),
             }
         )
     return {
         "rows": out,
+        "details_cut": len(detail_list) > MAX_DETAIL_GROUPS,
         "calls_by_name": {name: row["calls"] for name, row in stats.items()},
         "percentiles": overall,
         "timed": timed_total,
@@ -3663,7 +3686,7 @@ def compute_board(
     # The early sections come first: the board can be shown from them while the late ones run.
     early = [
         lambda: _latency(board),
-        lambda: _tools_section(board),
+        lambda: _tools_section(board, not charts_only),
         lambda: _errors_section(board),
         lambda: _tests_section(board),
         lambda: _resource_series(board),

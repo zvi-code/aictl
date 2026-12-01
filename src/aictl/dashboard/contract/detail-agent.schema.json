@@ -304,7 +304,9 @@
       "type": "array",
       "items": {
         "type": "object",
-        "properties": {"ts": {"type": "number"}, "key": {"type": "string"}, "detail": {"type": "string"}},
+        "properties": {"ts": {"type": "number"}, "key": {"type": "string"}, "detail": {"type": "string"},
+          "group": {"type": "object", "properties": {"kind": {"type": "string"}, "detail": {"type": "string"}},
+            "required": ["kind", "detail"], "additionalProperties": false}},
         "required": ["ts", "key", "detail"]
       }
     },
@@ -366,7 +368,8 @@
           "output_bytes": {"type": ["integer", "null"]},
           "avg_input_bytes": {"type": ["number", "null"]},
           "avg_output_bytes": {"type": ["number", "null"]},
-          "max_output_bytes": {"type": ["integer", "null"]}
+          "max_output_bytes": {"type": ["integer", "null"]},
+          "details": {"type": "array", "items": {"$ref": "tool-detail-row.schema.json"}}
         },
         "required": [
           "name",
@@ -381,7 +384,8 @@
           "output_bytes",
           "avg_input_bytes",
           "avg_output_bytes",
-          "max_output_bytes"
+          "max_output_bytes",
+          "details"
         ]
       }
     },

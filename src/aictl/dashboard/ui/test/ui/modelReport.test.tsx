@@ -25,7 +25,7 @@ const model = (name: string, values: Partial<ModelRow>): ModelRow => ({
 })
 const astra = model('gpt-6-astra', {
   requests: 556, priced: 130, cost_usd: 42.5, cost_per_request: 0.327, calls: 4000, failures: 116, failure_share: 0.029,
-  failing: [{ tool_name: 'bash', failures: 70, share: 0.6 }, { tool_name: 'view', failures: 46, share: 0.4 }],
+  failing: [{ tool_name: 'bash', kind: 'program', detail: 'dotnet', failures: 70, share: 0.6 }, { tool_name: 'view', kind: '', detail: '', failures: 46, share: 0.4 }],
   efforts: [
     { effort: 'high', ...figures({ requests: 300, cost_per_request: 0.076, reasoning_per_request: 300 }) },
     { effort: 'medium', ...figures({ requests: 200, cost_per_request: 0.078, reasoning_per_request: 120 }) },
@@ -150,7 +150,7 @@ describe('MOD-01 · The finding states the measured costs and failure shares and
       'price, not a bill.')
     expect(costHover(vscodeUnpriced, 'Copilot in VS Code')).toMatch(/^gpt-5.5 in Copilot in VS Code: not priced/)
     expect(rateHover(astra, 'Copilot CLI')).toBe('gpt-6-astra in Copilot CLI: 116 of 4,000 tool calls marked failed (2.9%); 2 refused, ' +
-      '10 with no exit code; calls in 9 of 10 sessions with recorded calls. Most failed: bash 70, view 46. A failure share needs ' +
+      '10 with no exit code; calls in 9 of 10 sessions with recorded calls. Most failed: bash › dotnet 70, view 46. A failure share needs ' +
       '100 calls in 3 sessions.')
     expect(rateHover(vscodeSplit, 'Copilot in VS Code')).toContain('(at least 8.9%); a floor: shell commands without an exit code')
     expect(rateHover(storeOnly, 'Copilot CLI')).toBe('claude-opus-4-8 in Copilot CLI: tool calls not recorded (calls recorded in 0 of 4 sessions).')
@@ -192,7 +192,7 @@ describe('MOD-02 · The view draws, per tool, one grid of its models\' measures'
     expect(cell(astraRow, 'thought').querySelector('[data-value]')?.textContent).toBe('250 reasoning tokens')
     expect(cell(astraRow, 'rate').querySelector('[data-value]')?.textContent).toBe('2.9% of 4,000 calls')
     expect(cell(astraRow, 'rate').querySelector('[role="tooltip"]')?.textContent).toBe(rateHover(astra, 'Copilot CLI'))
-    expect(rateHover(astra, 'Copilot CLI')).toContain('Most failed: bash 70, view 46.')
+    expect(rateHover(astra, 'Copilot CLI')).toContain('Most failed: bash › dotnet 70, view 46.')
     expect(cell(astraRow, 'requests').querySelector('[data-value]')?.textContent).toBe('556 requests · 10 sessions')
     expect(astraRow.querySelector('[role="rowheader"] small')?.textContent).toBe('Nov 14–Nov 20')
     expect(cell(astraRow, 'requests').querySelector('[role="tooltip"]')?.textContent)

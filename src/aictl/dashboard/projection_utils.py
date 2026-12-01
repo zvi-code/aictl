@@ -58,6 +58,28 @@ def _ms(value: float | None) -> float | None:
     return None if value is None else round(value, 1)
 
 
+def detail_rows(details: Any) -> list[dict]:
+    """The figures a view lists per detail of one tool (KQL ``call_detail``) as ToolDetailRow dicts, busiest first.
+
+    Each entry holds kind, detail, calls, failures, timed, timed_duration, max_duration, p50_duration and p95_duration.
+    """
+    rows = []
+    for item in details or []:
+        timed = item.get("timed") or 0
+        rows.append({
+            "kind": item.get("kind") or "",
+            "detail": item.get("detail") or "",
+            "calls": int(item.get("calls") or 0),
+            "failed": int(item.get("failures") or 0),
+            "total_ms": _ms(item.get("timed_duration")) if timed else None,
+            "p50_ms": _ms(item.get("p50_duration")) if timed else None,
+            "p95_ms": _ms(item.get("p95_duration")) if timed else None,
+            "max_ms": _ms(item.get("max_duration")) if timed else None,
+        })
+    rows.sort(key=lambda row: (-row["calls"], row["kind"], row["detail"]))
+    return rows
+
+
 def _usd(value: float | None) -> float | None:
     return None if value is None else round(value, 6)
 

@@ -2,8 +2,8 @@ import { createMemo, createSignal, lazy, Loading, Match, Show, Switch, untrack }
 import type { DetailError, DetailExcerpt, DetailFile, DetailPrompt, DetailSkill, DetailTool } from '../data/contract.gen'
 import { boardQuery, windowOf } from '../data/filters'
 import { nodeTag } from '../data/nodeNames'
-import { fmtNum, projectName } from '../design/format'
-import type { Detail, PanelContext } from '../panels/types'
+import { detailNoun, detailText, fmtNum, projectName, toolDetailLabel, toolDisplayName } from '../design/format'
+import type { Detail, PanelContext, ToolGroup } from '../panels/types'
 import type { DrawerProps } from '../shell/drawerTypes'
 import { createBoxes, HiddenBoxes } from '../ui/Box'
 import { CodeView } from '../ui/CodeView'
@@ -100,15 +100,44 @@ function Prompt(props: Props) {
   </>}</Resource>
 }
 
+/** The route of a tool's detail, kept to one group of its calls: `detail=` may be empty (no command recorded), which
+ * `path` would leave out. */
+export function toolPath(ctx: PanelContext, name: string | undefined, group?: ToolGroup) {
+  const base = path(ctx, '/api/board/tool', { ...rangeQuery(ctx), name })
+  if (!group) return base
+  const extra = new URLSearchParams(group.kind === '*' ? { detail: group.detail } : { kind: group.kind, detail: group.detail })
+  return `${base}${base.includes('?') ? '&' : '?'}${extra}`
+}
+
 function Tool(props: Props) {
   const ctx = untrack(() => props.shell.ctx)
-  const read = ctx.detail<DetailTool>(createMemo(() => path(ctx, '/api/board/tool', { ...rangeQuery(ctx), name: props.entry.name })))
-  return <Resource read={read}>{data => <Section title="Recorded tool calls">
-    <Stats items={[{ label: 'Calls', value: data().total }, { label: 'Failed calls shown', value: data().calls.filter(call => call.failed).length }]} />
-    <Rows label="Recorded tool calls" rows={data().calls} identity={['ts', 'agent_id', 'target']}
-      columns={[[ 'ts', 'Time', 'time' ], 'target', 'title', 'duration_ms', 'failed', 'confirm']}
-      action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'tools' }) }} />
-  </Section>}</Resource>
+  const read = ctx.detail<DetailTool>(createMemo(() => toolPath(ctx, props.entry.name, props.entry.group)))
+  const name = () => props.entry.name ?? ''
+  const chosen = (row: { kind: string; detail: string }) => !!props.entry.group
+    && (props.entry.group.kind === '*' || props.entry.group.kind === row.kind) && props.entry.group.detail === row.detail
+  return <Resource read={read}>{data => <>
+    <Show when={data().details.some(row => row.kind)}>
+      <Section title={`Calls of ${toolDisplayName(name())} by ${detailNoun(data().details)}`}>
+        <p class={styles.muted} data-tool-details>{fmtNum(data().details.length)} {data().details.length === 1 ? 'group' : 'groups'} adding up to{' '}
+          {fmtNum(data().details.reduce((sum, row) => sum + row.calls, 0))} calls. Open one for its calls only.</p>
+        <Rows label="Calls by detail" identity={['kind', 'detail']} actionColumn="label"
+          rows={data().details.map(row => ({ ...row, label: `${detailText(row.kind, row.detail)}${chosen(row) ? ' (shown)' : ''}` }))}
+          columns={[['label', 'Detail'], 'calls', 'failed', ['total_ms', 'Total time', 'ms'], ['p50_ms', 'P50', 'ms'], ['p95_ms', 'P95', 'ms'], ['max_ms', 'Slowest', 'ms']]}
+          hints={{ label: row => `${toolDetailLabel(name(), row.kind, row.detail)}: ${fmtNum(row.calls)} calls, ${fmtNum(row.failed)} failed` }}
+          action={{ label: row => `Open ${toolDetailLabel(name(), row.kind, row.detail)}: its calls only`,
+            run: row => props.shell.open({ type: 'tool', name: name(), group: { kind: row.kind, detail: row.detail } }) }} />
+        <Show when={props.entry.group}><button type="button" class={styles.button}
+          onClick={() => props.shell.open({ type: 'tool', name: name() })}>Show every call of {toolDisplayName(name())}</button></Show>
+      </Section>
+    </Show>
+    <Section title="Recorded tool calls">
+      <Stats items={[{ label: 'Calls', value: data().total }, { label: 'Failed calls shown', value: data().calls.filter(call => call.failed).length }]} />
+      <Rows label="Recorded tool calls" rows={data().calls.map(call => ({ ...call, detail_label: call.detail_kind ? detailText(call.detail_kind, call.detail) : '' }))}
+        identity={['ts', 'agent_id', 'target']}
+        columns={[[ 'ts', 'Time', 'time' ], ...(props.entry.group ? [] : [['detail_label', 'Detail'] as const]), 'target', 'title', 'duration_ms', 'failed', 'confirm']}
+        action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'tools' }) }} />
+    </Section>
+  </>}</Resource>
 }
 
 function Failure(props: Props) {
@@ -175,6 +204,8 @@ export default function OtherDetail(props: Props) {
   const title = () => props.entry.type === 'hidden' ? 'Hidden context' : props.entry.type === 'prompt' ? 'Prompt' :
     props.entry.type === 'mcp' ? (props.entry.name === 'builtin' ? 'Built-in tools' : props.entry.name === 'unknown'
       ? 'Unknown MCP server' : `MCP server ${props.entry.name?.replace(/^mcp:/, '')}`) :
+    props.entry.type === 'tool' ? (props.entry.group ? toolDetailLabel(props.entry.name, props.entry.group.kind, props.entry.group.detail)
+      : toolDisplayName(props.entry.name)) :
     props.entry.path ?? props.entry.name ?? props.entry.key ?? 'Detail'
   return <Drawer open id="drawer" title={title()} onClose={props.shell.close} onEscape={props.shell.back} resizable
     actions={<Show when={props.shell.stack.length > 1}><button type="button" class={styles.button} onClick={props.shell.back}>Back</button></Show>}>

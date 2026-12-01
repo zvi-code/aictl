@@ -1,6 +1,6 @@
 import { createMemo, Show } from 'solid-js'
-import type { DetailAgent } from '../../data/contract.gen'
-import { fmtBytes, fmtMs, fmtN, fmtPct, fmtTimes, mcpServerName, stampSec, toolDisplayName } from '../../design/format'
+import type { DetailAgent, ToolDetailRow } from '../../data/contract.gen'
+import { detailText, fmtBytes, fmtMs, fmtN, fmtPct, fmtTimes, mcpServerName, stampSec, toolDetailLabel, toolDisplayName } from '../../design/format'
 import { Bars, type BarRow } from '../../panels/insights/Bars'
 import { Meter } from '../../ui/Meter'
 import { PanelState } from '../../ui/PanelState'
@@ -24,8 +24,21 @@ const times = (value: string | number | boolean) => typeof value === 'number' ? 
 const spreadHover = (row: ToolRow) =>
   `${fmtN(row.calls)} calls · P50 ${fmtMs(row.p50_ms)} · P95 ${fmtMs(row.p95_ms)} · slowest ${fmtMs(row.max_ms)}`
 
+/** One group of one tool's calls: its program, subagent type, skill or host (design/format.ts callDetail). */
+export type GroupRow = ToolDetailRow & { tool: string; tool_calls: number; label: string }
+
+/** Every group of every tool, busiest first; a tool whose calls have no detail is one group of its own. */
+export function groupRows(tools: readonly ToolRow[]): GroupRow[] {
+  return tools.flatMap(tool => (tool.details?.length ? tool.details : [{ kind: '', detail: '', calls: tool.calls, failed: tool.failed,
+    total_ms: tool.total_ms, p50_ms: tool.p50_ms, p95_ms: tool.p95_ms, max_ms: tool.max_ms }])
+    .map(group => ({ ...group, tool: tool.name, tool_calls: tool.calls, label: toolDetailLabel(tool.name, group.kind, group.detail) })))
+    .sort((a, b) => b.calls - a.calls || a.label.localeCompare(b.label))
+}
+
 export default function Tools(props: TabProps) {
   const openTool = (name: string) => props.shell.open({ type: 'tool', name })
+  const openGroup = (row: GroupRow) => props.shell.open(row.kind
+    ? { type: 'tool', name: row.tool, group: { kind: row.kind, detail: row.detail } } : { type: 'tool', name: row.tool })
   // The server lists the newest 200 calls; the older ones are read page by page.
   const pages = listPages(props, 'tool_calls', createMemo(() => props.detail()?.data?.tool_calls),
     createMemo(() => props.detail()?.data?.pages?.tool_calls))
@@ -73,17 +86,34 @@ export default function Tools(props: TabProps) {
       { id: 'failed', label: 'Failed', read: row => row.failed ? '✕ Failed' : '', hint: row => row.failed ? 'The call returned an error.' : 'The call succeeded.' },
       { id: 'confirm', label: 'Confirm', read: row => row.confirm ?? undefined },
     ]
-    const callBars = createMemo((): BarRow[] => (tools() ?? []).slice(0, BARS).map(row => ({
-      key: row.name, label: toolDisplayName(row.name), title: `${fmtN(row.calls)} calls, ${fmtN(row.failed)} failed`,
-      open: { label: `Open tool ${toolDisplayName(row.name)}: its calls, failures and sessions`, run: () => openTool(row.name) },
+    // The calls by tool and detail ("Bash › git"): every group of every tool, busiest first; they add up to the tools'.
+    const groups = createMemo(() => groupRows(tools() ?? []))
+    const callBars = createMemo((): BarRow[] => groups().slice(0, BARS).map(row => ({
+      key: row.label, label: row.label, title: `${row.label}: ${fmtN(row.calls)} of the ${fmtN(row.tool_calls)} calls of ${toolDisplayName(row.tool)}, ${fmtN(row.failed)} failed`,
+      open: { label: `Open ${row.label}: its calls only`, run: () => openGroup(row) },
       total: `${fmtN(row.calls)}${row.failed ? ` · ${fmtN(row.failed)} failed` : ''}`,
       parts: [
         { key: 'ok', label: 'Succeeded', value: row.calls - row.failed, text: fmtN(row.calls - row.failed), tone: 0,
-          hover: `${toolDisplayName(row.name)}: ${fmtN(row.calls - row.failed)} of ${fmtN(row.calls)} calls succeeded` },
+          hover: `${row.label}: ${fmtN(row.calls - row.failed)} of ${fmtN(row.calls)} calls succeeded` },
         { key: 'failed', label: 'Failed', value: row.failed, text: fmtN(row.failed), tone: 8,
-          hover: `${toolDisplayName(row.name)}: ${fmtN(row.failed)} of ${fmtN(row.calls)} calls failed (${fmtPct(row.failed / Math.max(1, row.calls) * 100)})` },
+          hover: `${row.label}: ${fmtN(row.failed)} of ${fmtN(row.calls)} calls failed (${fmtPct(row.failed / Math.max(1, row.calls) * 100)})` },
       ],
     })))
+    const groupFields = (): Field<GroupRow>[] => [
+      { id: 'tool', label: 'Tool', read: row => toolDisplayName(row.tool), hint: row => `${row.tool}: ${fmtN(row.tool_calls)} calls in all`,
+        action: { label: row => `Open tool ${toolDisplayName(row.tool)}: its calls, failures and sessions`, run: row => openTool(row.tool) } },
+      { id: 'detail', label: 'Program, agent, skill or host', read: row => detailText(row.kind, row.detail),
+        hint: row => `${row.label}: ${fmtN(row.calls)} of the ${fmtN(row.tool_calls)} calls of ${toolDisplayName(row.tool)}`,
+        action: { label: row => `Open ${row.label}: its calls only`, run: openGroup } },
+      { id: 'calls', label: 'Calls', read: row => row.calls, format: count },
+      { id: 'share', label: 'Share of the tool', read: row => row.tool_calls ? row.calls / row.tool_calls * 100 : undefined,
+        format: value => typeof value === 'number' ? fmtPct(value) : String(value) },
+      { id: 'failed', label: 'Failed', read: row => row.failed, format: count },
+      { id: 'total_ms', label: 'Total time', read: row => row.total_ms, format: ms },
+      { id: 'p50_ms', label: 'P50', read: row => row.p50_ms, format: ms },
+      { id: 'p95_ms', label: 'P95', read: row => row.p95_ms, format: ms },
+      { id: 'max_ms', label: 'Slowest', read: row => row.max_ms, format: ms },
+    ]
     const timeBars = createMemo((): BarRow[] => (tools() ?? []).filter(row => row.total_ms != null)
       .sort((a, b) => (b.total_ms ?? 0) - (a.total_ms ?? 0)).slice(0, BARS).map(row => {
         const far = spread(row)
@@ -109,7 +139,8 @@ export default function Tools(props: TabProps) {
         <Meter label="Failed calls" value={counts().failed} max={Math.max(1, counts().calls ?? 0)} tone="danger"
           display={`${fmtN(counts().failed)} of ${fmtN(counts().calls)}`} />
         <Show when={data().agent?.pending}><p role="status">Confirmation pending. Answer in the tool that requested it.</p></Show>
-        <Bars name="tool-calls" title={`Calls by tool${of(callBars())}`} axis="Calls, one scale from 0 to the busiest tool" rows={callBars()}
+        <Bars name="tool-calls" title={`Calls by tool and program${groups().length > callBars().length
+          ? `, ${fmtN(callBars().length)} busiest of ${fmtN(groups().length)}` : ''}`} axis="Calls, one scale from 0 to the busiest" rows={callBars()}
           legend={[{ label: `Succeeded ${fmtN(sum('calls') - sum('failed'))}`, tone: 0 }, { label: `Failed ${fmtN(sum('failed'))}`, tone: 8 }]} />
         <Bars name="tool-time" title={`Total time by tool${of(timeBars())}`}
           axis={`Recorded run time, one scale from 0 to the longest; ▲ marks a P95 or slowest call ${fmtN(FAR_ABOVE_MEDIAN)}× the P50 or more`}
@@ -117,6 +148,9 @@ export default function Tools(props: TabProps) {
         <Show when={tools()} fallback={<PanelState state="unavailable" />}>{rows =>
           <Table label="Calls by tool" rows={rows()} fields={telling(toolFields(), rows())} rowId={row => rowId(row.mcp_server, row.name)} />
         }</Show>
+        <Show when={groups().some(row => row.kind)}>
+          <Table label="Calls by tool and program" rows={groups()} fields={groupFields()} rowId={row => rowId(row.tool, row.kind, row.detail)} />
+        </Show>
       </Section>
       <Show when={servers()?.length}>
         <Section title="MCP server totals"><Rows label="MCP server totals" rows={servers()?.map(row => ({ ...row, name: mcpServerName(row.server) }))}

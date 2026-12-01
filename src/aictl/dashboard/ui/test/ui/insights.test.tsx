@@ -811,9 +811,9 @@ describe('INS-PAUSE-CAUSE · The pause tax says what each long pause was', () =>
     // The calls that ran through a pause: one bar per call, its durations beside it.
     const calls = chart('pause-calls').querySelectorAll('[data-row]')
     expect(calls).toHaveLength(1)
-    expect(calls[0].textContent).toContain('Bash (cargo)')
+    expect(calls[0].textContent).toContain('Bash › cargo')
     expect(calls[0].textContent).toContain('claude-code · 2 pauses · ran 7 min median, 10 min at most')
-    expect(calls[0].querySelector('[role="tooltip"]')!.textContent).toBe('Bash (cargo) in claude-code: the longest-running call in ' +
+    expect(calls[0].querySelector('[role="tooltip"]')!.textContent).toBe('Bash › cargo in claude-code: the longest-running call in ' +
       '2 pauses of 5 minutes or more with a call still running; the requests after them cost $8.00 at list price; the call ran ' +
       '7 min at the median, 10 min at most.')
     // Average cost per request by bucket for the compared tool.

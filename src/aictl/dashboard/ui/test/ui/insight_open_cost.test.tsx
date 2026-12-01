@@ -86,9 +86,9 @@ describe('INS-OPEN-COST · Pause tax', () => {
     expect(box.querySelector('[data-chart="pause-projects"] [data-row="rest"]')!.textContent).toContain('Other projects')
     expect(name(box, 'pause-projects', 'rest')).toBeNull()
     const calls = [...box.querySelectorAll<HTMLElement>('[data-chart="pause-calls"] [data-open]')]
-    expect(calls.map(call => call.textContent)).toEqual(['Bash (npm)'])
+    expect(calls.map(call => call.textContent)).toEqual(['Bash › npm'])
     calls[0].click()
-    expect(went.details).toEqual([{ type: 'tool', name: 'Bash' }])
+    expect(went.details).toEqual([{ type: 'tool', name: 'Bash', group: { kind: 'program', detail: 'npm' } }])
     // A pause length is a bucket: it opens nothing.
     expect(box.querySelector('[data-chart="pause-requests-claude-code"] [data-open]')).toBeNull()
     dispose()

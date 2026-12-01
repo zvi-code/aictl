@@ -2,7 +2,7 @@
 // Per tool and model: requests, cost per priced request, tokens per request, thinking or reasoning, effort and
 // the failure share of the tool calls the model's requests asked for. It describes the work recorded here, not a
 // controlled comparison. A figure a tool does not record is null and reads "not reported" or "not recorded".
-import { dayLabel, fmtMs, fmtN, fmtNum, fmtRate, fmtShare, fmtTimes, fmtUsdEach } from '../../design/format'
+import { dayLabel, fmtMs, fmtN, fmtNum, fmtRate, fmtShare, fmtTimes, fmtUsdEach, toolDetailLabel } from '../../design/format'
 import type { BarPart } from './Bars'
 import { gridLength, type GridColumn, type GridPart, type GridRow } from './charts/BarGrid'
 import type { ScatterPoint } from './charts/Scatter'
@@ -26,7 +26,8 @@ export type ModelFigures = {
   calls: Num; failures: Num; refused: Num; exit_unknown: Num; call_sessions: Num; failure_share: Num; at_least: boolean
 }
 export type ModelEffort = ModelFigures & { effort: string }
-export type FailingName = { tool_name: string; failures: number; share: Num }
+/** A tool and the detail of its failed calls ("Bash › git": design/format.ts callDetail). */
+export type FailingName = { tool_name: string; kind: string; detail: string; failures: number; share: Num }
 export type ModelRow = ModelFigures & {
   tool: string; model: string; recorded_sessions: number; helper: boolean; failing: FailingName[]; efforts: ModelEffort[]
   /** The model's bars per repository (repoSplit.ts): requests, each per-request figure and the failure share. */
@@ -203,7 +204,7 @@ export function rateHover(row: ModelRow, tool: string) {
   const share = row.failure_share == null ? `no failure share (${rateText(row)})`
     : `${fmtNum(row.failures ?? 0)} of ${plural(row.calls, 'tool call')} marked failed (${row.at_least ? 'at least ' : ''}${fmtRate(row.failure_share)})`
   const floor = row.at_least ? '; a floor: shell commands without an exit code count as failed only when the tool said so' : ''
-  const failing = row.failing.length ? ` Most failed: ${row.failing.map(item => `${item.tool_name} ${fmtNum(item.failures)}`).join(', ')}.` : ''
+  const failing = row.failing.length ? ` Most failed: ${row.failing.map(item => `${toolDetailLabel(item.tool_name, item.kind, item.detail)} ${fmtNum(item.failures)}`).join(', ')}.` : ''
   return `${head}${share}${floor}; ${fmtNum(row.refused ?? 0)} refused, ${fmtNum(row.exit_unknown ?? 0)} with no exit code; calls in ` +
     `${fmtNum(row.call_sessions ?? 0)} of ${plural(row.recorded_sessions, 'session')} with recorded calls.${failing} A failure share ` +
     `needs ${RATE_CALLS} calls in ${RATE_SESSIONS} sessions.`

@@ -18,7 +18,8 @@
       "avg_input_bytes": {"type": ["number", "null"]},
       "avg_output_bytes": {"type": ["number", "null"]},
       "output_bytes": {"type": ["integer", "null"]},
-      "trend": {"type": "array", "items": {"type": ["integer", "null"]}}
+      "trend": {"type": "array", "items": {"type": ["integer", "null"]}},
+      "details": {"type": "array", "items": {"$ref": "tool-detail-row.schema.json"}}
     },
     "required": [
       "name",
@@ -33,7 +34,8 @@
       "avg_input_bytes",
       "avg_output_bytes",
       "output_bytes",
-      "trend"
+      "trend",
+      "details"
     ]
   }
 }

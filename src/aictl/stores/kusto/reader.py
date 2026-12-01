@@ -148,6 +148,10 @@ _VIEWS = {
     ),
     "requests.ended": ("all_nodes requested_node session_keys", "node_id session_id"),
     "tools.activity": (f"{_WINDOW} session_keys", f"{_BOARD_ID} g calls"),
+    "tools.details": (
+        f"{_TIME} restrict_sessions session_keys requested_tool_name",
+        "tool_name detail_kind detail calls failures timed timed_duration max_duration p50_duration p95_duration last_ts",
+    ),
     "tools.series": (
         f"{_WINDOW} session_keys",
         "tool_name g calls failures max_duration timed tool_pct all_pct input_bytes input_count output_bytes output_count",
@@ -204,8 +208,9 @@ _VIEWS = {
     ),
     "tools.detail": (
         f"{_TIME} requested_session requested_agent requested_tool_name query_mode restrict_sessions session_keys real_calls inclusive_end "
-        "requested_skill restrict_tools requested_tools after_row",
-        f"{_BOARD_ID} row_type total ts tool tool_name target project_path duration_ms is_error confirm input_bytes output_bytes result_summary exit_code",
+        "requested_skill restrict_tools requested_tools requested_detail after_row",
+        f"{_BOARD_ID} row_type total ts tool tool_name target project_path duration_ms is_error confirm input_bytes output_bytes result_summary exit_code "
+        "detail_kind detail",
     ),
     "requests.errors": (
         f"{_TIME} requested_session requested_agent requested_model requested_error restrict_error restrict_sessions session_keys "
@@ -214,7 +219,7 @@ _VIEWS = {
     ),
     "tools.totals": (
         "all_nodes requested_node requested_session requested_agent",
-        "tool_name calls failures timed timed_duration p50_duration p95_duration max_duration input_bytes input_count output_bytes output_count max_output_bytes total_duration last_ts",
+        "tool_name calls failures timed timed_duration p50_duration p95_duration max_duration input_bytes input_count output_bytes output_count max_output_bytes total_duration last_ts details",
     ),
     "sessions.commits": (f"{_SCOPE} requested_session after_row", "sha author_name author_email ts subject"),
     "memory.changes": (
@@ -320,7 +325,7 @@ _VIEWS = {
     "insights.pause_tax": (
         _TIME,
         "row_type tool bucket node_id session_id project_name requests input_tokens cache_read_tokens cache_creation_tokens "
-        "priced cost_usd reached cause tool_name program p50_call_s max_call_s first_ts last_ts computed_at split_key repo",
+        "priced cost_usd reached cause tool_name program program_kind p50_call_s max_call_s first_ts last_ts computed_at split_key repo",
     ),
     "insights.context_carry": (
         _TIME,
@@ -388,7 +393,7 @@ _VIEWS = {
         "cache_creation_tokens unsplit_prompt_tokens output_tokens thinking_reported p50_thinking_ms reasoning_reported "
         "reasoning_tokens sessions recorded_sessions calls failures refused exit_unknown call_sessions first_ts last_ts "
         "no_model effort_reported unattributed call_only_sessions store_calls store_sessions unsplit_calls "
-        "unsplit_sessions recorded_calls tool_name node_id session_id models computed_at split_key repo",
+        "unsplit_sessions recorded_calls tool_name detail_kind detail node_id session_id models computed_at split_key repo",
     ),
     "insights.session_names": ("all_nodes requested_node session_keys", "node_id session_id title git_branch project_path"),
     "insights.repo_rank": (_TIME, "row_type repo name rank cost_usd requests sessions repos first_ts last_ts computed_at"),
@@ -440,7 +445,7 @@ _VIEWS = {
     "tools.mcp": (
         f"{_TIME} restrict_sessions session_keys restrict_tools requested_tools",
         "row_type tool_name calls failures sessions session_set builtin_sessions timed total_ms output_bytes output_count "
-        "first_ts last_ts hist tool_names named_server",
+        "first_ts last_ts hist tool_names named_server details",
     ),
     "tools.mcp_detail": (
         f"{_WINDOW} restrict_sessions session_keys restrict_tools requested_tools requested_tool_names",
@@ -518,6 +523,7 @@ _PARAMETER_TYPES = {
     "session_keys": list,
     "requested_paths": list,
     "requested_tool_names": list,
+    "requested_detail": list,
     "moving_sessions": list,
     "live_sessions": list,
     "observed_ends": list,

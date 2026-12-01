@@ -6,6 +6,9 @@
   "properties": {
     "name": {"type": "string"},
     "total": {"type": "integer"},
+    "kind": {"type": ["string", "null"], "description": "The detail kind the calls are kept to ('*' for any), null for all calls."},
+    "detail": {"type": ["string", "null"], "description": "The detail the calls are kept to, null for all calls."},
+    "details": {"type": "array", "items": {"$ref": "tool-detail-row.schema.json"}},
     "node_scope": {"$ref": "node-scope.schema.json"},
     "calls": {
       "type": "array",
@@ -18,11 +21,13 @@
           "title": {"type": "string"},
           "duration_ms": {"type": ["number", "null"]},
           "failed": {"type": "boolean"},
-          "confirm": {"type": ["string", "null"]}
+          "confirm": {"type": ["string", "null"]},
+          "detail_kind": {"type": "string"},
+          "detail": {"type": "string"}
         },
-        "required": ["ts", "target", "agent_id", "title", "duration_ms", "failed", "confirm"]
+        "required": ["ts", "target", "agent_id", "title", "duration_ms", "failed", "confirm", "detail_kind", "detail"]
       }
     }
   },
-  "required": ["name", "total", "calls"]
+  "required": ["name", "total", "kind", "detail", "details", "calls"]
 }

@@ -1,0 +1,27 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', since:real, until:real,
+    restrict_sessions:bool = true, session_keys:dynamic = dynamic([]), requested_tool_name:string = '', row_limit:long
+);
+// The calls of each tool in the window per detail (call_detail: the program a shell command ran, the subagent type, the
+// skill, the host fetched, what an MCP call did). Every call of a tool is in exactly one row, an empty detail_kind for a
+// tool with no step below its name, so the rows of a tool add up to its calls. Permission records are no calls.
+// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
+let tool_invocations_secs = tool_invocations_current
+    | invoke current_rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
+tool_invocations_secs
+| where all_nodes or node_id == requested_node
+| where not(coalesce(column_ifexists('_deleted', false), false))
+| where ts between (since .. until) and not(tool_name startswith_cs 'permission:')
+| where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+| where isempty(requested_tool_name) or tool_name == requested_tool_name
+| invoke call_detail()
+| summarize calls=count(), failures=countif(is_error != 0), timed=countif(duration_ms > 0),
+            timed_duration=sumif(duration_ms, duration_ms > 0), max_duration=maxif(duration_ms, duration_ms > 0),
+            pct=percentiles_array(iff(duration_ms > 0, duration_ms, real(null)), 50, 95), last_ts=max(ts)
+    by tool_name, detail_kind, detail
+| project tool_name, detail_kind, detail, calls, failures, timed, timed_duration, max_duration,
+          p50_duration=iff(timed > 0, todouble(pct[0]), real(null)), p95_duration=iff(timed > 0, todouble(pct[1]), real(null)),
+          last_ts
+| order by tool_name asc, calls desc, detail_kind asc, detail asc
+| take row_limit

@@ -1,5 +1,6 @@
 import { createMemo, For, Show } from 'solid-js'
-import { fmtN, fmtUsd, stampSec } from '../../design/format'
+import { detailNoun, detailText, fmtN, fmtUsd, stampSec, toolDetailLabel } from '../../design/format'
+import { ToolName } from '../NameLink'
 import { Name } from '../../panels/insights/charts/Open'
 import { failureKinds, failureTotals, listedFailures } from '../failureKindsModel'
 import { failureRow } from '../failureModel'
@@ -7,6 +8,9 @@ import { listPages, MoreRows } from '../listPages'
 import { openAgent, Resource, Rows, Section, Stats, type TabProps } from '../shared'
 import drawer from '../drawer.module.css'
 import styles from '../failureKinds.module.css'
+
+/** The groups of a failure kind named in its line; the rest are counted. */
+const GROUPS_SHOWN = 5
 
 export default function Errors(props: TabProps) {
   // The server lists the 200 newest failures; the older ones are read page by page, in time order.
@@ -50,6 +54,13 @@ export default function Errors(props: TabProps) {
               <Show when={kind().toolCalls != null}>
                 <span data-share title={`In the whole session, ${fmtN(kind().toolFailed)} of the ${fmtN(kind().toolCalls)} calls of ${kind().tool} failed`}>
                   {`${fmtN(kind().toolFailed)} of ${fmtN(kind().toolCalls)} ${kind().tool} calls failed`}</span>
+              </Show>
+              <Show when={kind().toolName && kind().groups.length}>
+                <span data-groups>{'By '}{detailNoun(kind().groups)}{': '}<For each={kind().groups.slice(0, GROUPS_SHOWN)}>{(group, index) => <>
+                  {index() ? ' · ' : ''}<ToolName name={kind().toolName!} group={group} text={detailText(group.kind, group.detail)} open={props.shell.open}
+                    hover={`${toolDetailLabel(kind().toolName, group.kind, group.detail)}: ${fmtN(group.count)} of the ${fmtN(kind().count)} listed failures of this kind`} />
+                  {` ${fmtN(group.count)}`}</>}</For>
+                  {kind().groups.length > GROUPS_SHOWN ? ` · ${fmtN(kind().groups.length - GROUPS_SHOWN)} more` : ''}</span>
               </Show>
             </span>
           </li>}</For>

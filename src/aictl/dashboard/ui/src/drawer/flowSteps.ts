@@ -534,6 +534,20 @@ export function callTitle(tool: FlowEvent) {
   return toolName(tool)
 }
 
+/**
+ * The group of a tool's calls one call belongs to, as the store groups them (design/format.ts callDetail): for a shell
+ * tool the program its command ran, for the Skill tool its skill. Undefined when the call's input does not name it.
+ */
+export function callGroup(tool: FlowEvent): { kind: string; detail: string } | undefined {
+  const name = toolKey(tool)
+  if (isShellTool(name)) {
+    const program = programOf(commandText(tool.params, tool.target))
+    return program ? { kind: 'program', detail: program.program } : undefined
+  }
+  const skill = skillOfCall(tool)
+  return skill ? { kind: 'skill', detail: skill } : undefined
+}
+
 /** "2 calls": how many calls a grouped box stands for. */
 export const callCount = (count: number) => `${fmtN(count)} ${count === 1 ? 'call' : 'calls'}`
 

@@ -10,7 +10,7 @@ import type { PairedRow } from './charts/PairedBars'
 import type { StripRow } from './charts/MarkStrip'
 import {
   BUCKET_LABELS, bytes, CAUSE_LABELS, carryHover, carryToolHover, causeText, CONTEXT_LABELS, contextCellHover, contextPercentileHover, count,
-  leftOut, money, pauseBucketHover, pauseCallHover, pauseCauseBars, pauseCauseHover, pauseEstimate, pauseEstimateHover, pauseMeasuredHover,
+  leftOut, money, pauseBucketHover, pauseCallHover, pauseCallName, pauseCauseBars, pauseCauseHover, pauseEstimate, pauseEstimateHover, pauseMeasuredHover,
   pauseProjectHover, pauseProjects, plural, repoPartsWith, segmentValue, share, SMALL_STEP_OUTPUT, smallRepoMore, smallStepHover, tokens,
   type Bucket, type CarryBody, type ContextBody, type ContextBucket, type ContextTool, type Label, type PauseBody, type PauseCause,
   FIXED_KINDS, FIXED_LABELS, fixedFileHover, fixedKindHover, fixedListingHover, fixedRepoMore, fixedSkillHover, fixedToolHover,
@@ -164,12 +164,13 @@ export function pauseProjectRows(body: PauseBody, by: ColourMode): (BarRow & { p
 }
 
 /** The calls still running through a pause of 5 minutes or more, by the cost of the requests after those pauses. */
-export function pauseCallRows(body: PauseBody, by: ColourMode, label: Label): (BarRow & { toolName: string })[] {
+export function pauseCallRows(body: PauseBody, by: ColourMode, label: Label): (BarRow & { toolName: string; kind: string; detail: string })[] {
   // Ranked by what the bars draw: the cost after the pauses, highest first.
   return [...(body.cause_tools ?? [])].sort((a, b) => (b.cost_usd ?? 0) - (a.cost_usd ?? 0)).map((row, i) => {
-    const name = `${row.tool_name ?? 'unnamed call'}${row.program ? ` (${row.program})` : ''}`
+    const name = pauseCallName(row)
     return {
       key: `${row.tool}:${row.tool_name ?? ''}:${row.program ?? ''}:${i}`, label: name, toolName: row.tool_name ?? '',
+      kind: row.program_kind ?? (row.program ? 'program' : ''), detail: row.program ?? '',
       sub: `${label(row.tool)} · ${plural(row.requests, 'pause')} · ran ${fmtDur(row.p50_call_s)} median, ${fmtDur(row.max_call_s)} at most`,
       total: money(row.cost_usd),
       parts: by === 'repo' && row.repos?.length ? repoParts(row.repos, 'cost_usd', body.repo_order, value => money(value),

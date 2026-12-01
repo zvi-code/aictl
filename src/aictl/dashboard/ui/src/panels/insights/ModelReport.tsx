@@ -1,5 +1,5 @@
 import { For, Show, untrack } from 'solid-js'
-import { fmtN, fmtNum, fmtRate, fmtUsdEach } from '../../design/format'
+import { fmtN, fmtNum, fmtRate, fmtUsdEach, toolDetailLabel } from '../../design/format'
 import type { Field } from '../../ui/tableModel'
 import { BarGrid } from './charts/BarGrid'
 import { ColourBy, useColourBy } from './charts/ColourBy'
@@ -114,7 +114,7 @@ function tableRows(body: ModelBody, label: Label): Row[] {
       figureRow(`${tool.tool}:${model.model}`, 'model', label(tool.tool), model.model, model, {
         tool_id: tool.tool, model_id: model.model,
         with_calls: model.calls == null ? 'calls not recorded' : `${fmtNum(model.call_sessions)} / ${fmtNum(model.recorded_sessions)}`,
-        failing: model.failing.map(item => `${item.tool_name} ${fmtNum(item.failures)}`).join(', '),
+        failing: model.failing.map(item => `${toolDetailLabel(item.tool_name, item.kind, item.detail)} ${fmtNum(item.failures)}`).join(', '),
         efforts: model.efforts.map(effort => effort.effort).join(', '),
       }),
       ...model.efforts.map(effort => figureRow(`${tool.tool}:${model.model}:${effort.effort}`, 'effort', label(tool.tool),

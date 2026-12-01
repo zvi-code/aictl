@@ -3,7 +3,7 @@
 import { createContext, Show, useContext } from 'solid-js'
 import { toolsToParams } from '../../../data/urlState'
 import type { PanelContext } from '../../types'
-import { projectName } from '../../../design/format'
+import { projectName, toolDetailLabel } from '../../../design/format'
 import { detailPath, json } from '../../data'
 import styles from './Open.module.css'
 
@@ -38,6 +38,11 @@ export function opens(ctx: PanelContext) {
     skill: (name: string) => detail('skill', name, `Open skill ${name}: uses, sessions and its text`),
     /** A tool by the name agents call it (Bash, Read, view): its calls, failures and sessions. */
     tool: (name: string) => detail('tool', name, `Open tool ${name}: calls, failures and sessions`),
+    /** A tool kept to the calls of one detail ("Bash › git"); the tool alone when the calls have none. */
+    toolGroup: (name: string, kind: string, value: string): Open | undefined => !name ? undefined : !kind
+      ? detail('tool', name, `Open tool ${name}: calls, failures and sessions`)
+      : { label: `Open ${toolDetailLabel(name, kind, value)}: its calls, failures and sessions`,
+        run: () => ctx.openDetail({ type: 'tool', name, group: { kind, detail: value } }) },
     /** An MCP server: its tools, calls and sessions. `id` is the server's id as the store names it. */
     mcp: (id: string, name = id) => detail('mcp', id, `Open MCP server ${name}: tools, calls and sessions`),
     /** A file an agent read or wrote: its versions and the sessions that touched it. */

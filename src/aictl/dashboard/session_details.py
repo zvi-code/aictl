@@ -52,6 +52,7 @@ from .projection_utils import (
     _session_uuid,
     _short,
     _usd,
+    detail_rows,
     known_mcp_servers,
     mask_secrets,
     mcp_server_of,
@@ -513,7 +514,9 @@ _FAILURE_VIEWS = {"tool": "tools.detail", "request": "requests.errors"}
 def _failure(row: dict, source: str) -> dict:
     if source == "tool":
         summary = row["result_summary"]
-        return {"ts": row["ts"], "key": _tool_error_key(row["tool_name"], summary), "detail": _one_line(summary, 500)}
+        return {"ts": row["ts"], "key": _tool_error_key(row["tool_name"], summary), "detail": _one_line(summary, 500),
+                # What the failed call ran or delegated to ("Bash › git"), so a kind of failure reads by program.
+                "group": {"kind": row.get("detail_kind") or "", "detail": row.get("detail") or ""}}
     error_type, status = row["error_type"], row["http_status"]
     return {"ts": row["ts"], "key": _api_error_key(error_type, status),
             "detail": " ".join(str(p) for p in (error_type, status) if p)}
@@ -1625,6 +1628,7 @@ def _tool_totals(rows: Iterable[dict]) -> list[dict]:
             "avg_input_bytes": round(t["input_bytes"] / ni) if ni else None,
             "avg_output_bytes": round(t["output_bytes"] / no) if no else None,
             "max_output_bytes": t["max_output_bytes"] if no else None,
+            "details": detail_rows(t.get("details")),
         })
     out.sort(key=lambda t: (-t["calls"], t["name"]))
     return out

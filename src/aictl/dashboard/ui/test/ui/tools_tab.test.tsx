@@ -22,7 +22,10 @@ const detail = {
     call({ ts: base + 9, agent_id: 's/a2', agent: null, name: 'mcp__db__query' })],
   tool_totals: [
     { name: 'Bash', mcp_server: null, calls: 583, failed: 13, total_ms: 848488, p50_ms: 484, p95_ms: 19000, max_ms: 1, input_bytes: 345314,
-      output_bytes: 1698668, avg_input_bytes: 1, avg_output_bytes: 1, max_output_bytes: 1 },
+      output_bytes: 1698668, avg_input_bytes: 1, avg_output_bytes: 1, max_output_bytes: 1, details: [
+        { kind: 'program', detail: 'git', calls: 400, failed: 10, total_ms: 800000, p50_ms: 500, p95_ms: 19000, max_ms: 1 },
+        { kind: 'program', detail: 'pytest', calls: 180, failed: 3, total_ms: 48000, p50_ms: 200, p95_ms: 900, max_ms: 1 },
+        { kind: 'program', detail: '', calls: 3, failed: 0, total_ms: 488, p50_ms: 100, p95_ms: 300, max_ms: 1 }] },
     { name: 'mcp__db__query', mcp_server: 'db', calls: 2, failed: 0, total_ms: 40, p50_ms: 20, p95_ms: 20, max_ms: 20, input_bytes: 10,
       output_bytes: 20, avg_input_bytes: 5, avg_output_bytes: 10, max_output_bytes: 20 }],
 } as unknown as DetailAgent
@@ -49,7 +52,7 @@ describe('DRW-TL-01 · The Tool calls tab', () => {
 
   it('shows durations as durations and sizes as sizes', () => {
     const { host, dispose } = mount(() => <Tools {...tab} />)
-    const table = host.querySelector('table[aria-label="Calls by tool"]')?.closest('section') ?? section(host, 'Tool calls')
+    const table = host.querySelector('table[aria-label="Calls by tool"]')!
     expect(heads(table)).toEqual(['Name', 'MCP server', 'Calls', 'Failed', 'Total time', 'P50', 'P95', 'Slowest', 'Slowest ÷ P50',
       'Input', 'Output', 'Largest output'])
     const bash = bodyRows(table).map(cells).find(row => row[0] === 'Bash')!
@@ -144,7 +147,9 @@ describe('DRW-TL-05 · Calls and time as bars', () => {
   it('draws calls and total time per tool as bars, with the numbers in the legend, and marks a slow tail', () => {
     const { host, dispose } = mount(() => <Tools {...tab} />)
     const calls = host.querySelector('[data-chart="tool-calls"]')!
-    expect(Array.from(calls.querySelectorAll('li[data-row]')).map(row => row.getAttribute('data-row'))).toEqual(['Bash', 'mcp__db__query'])
+    // One bar per tool and program, busiest first: "Bash" alone says nothing of what ran.
+    expect(Array.from(calls.querySelectorAll('li[data-row]')).map(row => row.getAttribute('data-row')))
+      .toEqual(['Bash › git', 'Bash › pytest', 'Bash › no command recorded', 'db › query'])
     expect(calls.querySelector('[aria-label$="legend"]')?.textContent).toBe('Succeeded 572Failed 13')
     const time = host.querySelector('[data-chart="tool-time"]')!
     expect(time.querySelector('li[data-row="Bash"] [data-total]')?.textContent).toBe('14 min')
@@ -153,6 +158,22 @@ describe('DRW-TL-05 · Calls and time as bars', () => {
     expect(time.querySelector('li[data-row="mcp__db__query"] small')).toBeNull()
     expect(spread({ p50_ms: 484, p95_ms: 19000, max_ms: 20000 }).far).toBe(true)
     expect(spread({ p50_ms: 20, p95_ms: 20, max_ms: 20 }).far).toBe(false)
+    dispose()
+  })
+})
+
+describe('DRW-TL-06 · Calls by tool and program', () => {
+  it('lists every program of every tool, adding up to the tool, and opens the tool kept to one program', () => {
+    const opened: DrawerEntry[] = []
+    const { host, dispose } = mount(() => <Tools {...withData(detail, entry => opened.push(entry))} />)
+    const table = host.querySelector('table[aria-label="Calls by tool and program"]')!
+    const rows = bodyRows(table).map(cells)
+    expect(rows.map(row => row.slice(0, 3))).toEqual([['Bash', 'git', '400'], ['Bash', 'pytest', '180'],
+      ['Bash', 'no command recorded', '3'], ['db › query', 'other calls', '2']])
+    expect(rows.filter(row => row[0] === 'Bash').reduce((sum, row) => sum + Number(row[2]), 0)).toBe(583)
+    table.querySelector<HTMLButtonElement>('tbody tr td[data-col="detail"] button')!.click(); flush()
+    expect(opened).toEqual([{ type: 'tool', name: 'Bash', group: { kind: 'program', detail: 'git' } }])
+    expect(table.querySelector('tbody tr td[data-col="detail"]')?.getAttribute('title')).toContain('Bash › git: 400 of the 583 calls of Bash')
     dispose()
   })
 })

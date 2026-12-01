@@ -13,7 +13,7 @@ from ..utils import estimate_tokens_from_size
 from .board_filters import Filters
 from .board_projection import _tool_error_key
 from .panel_kql import query_block
-from .projection_utils import _one_line, known_mcp_servers, mcp_server_of
+from .projection_utils import _one_line, detail_rows, known_mcp_servers, mcp_server_of
 from .projections.history import HistoryScope
 
 TOOL_LIMIT = 500
@@ -133,6 +133,8 @@ def group_rows(rows: list[dict]) -> dict:
                 group[key] = row[key] if group[key] is None else pick(group[key], row[key])
         group["tools"].append({
             "name": row["tool_name"], "sessions": row.get("sessions"),
+            # The tool's calls by what each did (its program, host, repository or action), adding up to its calls.
+            "details": detail_rows(row.get("details")),
             **_figures(calls, failures, row.get("total_ms"), row.get("output_bytes"), int(row.get("output_count") or 0),
                        hist, all_ms),
             "last_ts": row.get("last_ts"),

@@ -18,6 +18,7 @@ from ..tool_scope import stored_ids_for
 from .board_filters import Filters, _detail_filters
 from .board_projection import (
     ERROR_VARIANTS,
+    MAX_DETAIL_GROUPS,
     _agent_key,
     _api_error_key,
     _Board,
@@ -25,7 +26,7 @@ from .board_projection import (
     _tool_error_key,
     error_label,
 )
-from .projection_utils import MAX_DETAIL_ROWS, _ms, _one_line, _parse_detail, _usd, mask_secrets
+from .projection_utils import MAX_DETAIL_ROWS, _ms, _one_line, _parse_detail, _usd, detail_rows, mask_secrets
 from .projections.history import (
     HistoryScope,
 )
@@ -235,6 +236,14 @@ def _history_titles(history: HistoryScope, pairs: set[tuple[str, str]], now: flo
     return board._titles(pairs)
 
 
+def requested_detail(params: dict[str, list[str]]) -> tuple[str, str] | None:
+    """The detail a tool's route keeps its calls to: ``detail=git`` (any kind), with ``kind=program`` that kind only;
+    ``kind=program&detail=`` is the shell calls whose command was not recorded. None without ``detail``."""
+    if "detail" not in params:
+        return None
+    return (params["kind"][0] if params.get("kind") else "*", (params["detail"] or [""])[0])
+
+
 def _detail_scope(history: HistoryScope, filters: Filters | None, now: float, board: _Board | None = None) -> dict:
     if filters is None:
         return {}
@@ -246,22 +255,35 @@ def _detail_scope(history: HistoryScope, filters: Filters | None, now: float, bo
 
 
 def tool_detail(db: Any, name: str, now: float | None = None, since: float | None = None, until: float | None = None,
-                *, filters: Filters | None = None, history: HistoryScope | None = None) -> tuple[int, dict]:
+                *, filters: Filters | None = None, history: HistoryScope | None = None,
+                detail: tuple[str, str] | None = None) -> tuple[int, dict]:
+    """The newest calls of one tool, how many there are, and its calls per detail (the program a command ran, the
+    subagent type...: tool_targets.call_detail). *detail*, (kind, detail) with kind "*" for any, keeps the calls with
+    that detail only; the per-detail counts stay those of the whole tool, so the chosen one reads among them."""
     now = time.time() if now is None else now
     history = history or HistoryScope.local(db)
     params = _detail_scope(history, filters, now)
     if filters is None and since is not None and until is not None:
         params = {"since": since, "until": until, "inclusive_end": False}
-    page = history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, requested_tool_name=name,
-                        real_calls=filters is not None, **params)
+    asked = {"requested_detail": list(detail)} if detail is not None else {}
+    window = {"since": params.get("since", 0.0), "until": params.get("until", now),
+              "restrict_sessions": bool(params.get("restrict_sessions")), "session_keys": params.get("session_keys", [])}
+    page, per_detail = (
+        history.read("tools.detail", limit=MAX_DETAIL_ROWS + 1, page=True, requested_tool_name=name,
+                     real_calls=filters is not None, **params, **asked),
+        history.read("tools.details", requested_tool_name=name, limit=MAX_DETAIL_GROUPS + 1, **window),
+    )
     total = next(r["total"] for r in page if r["row_type"] == "count")
-    fields = ("ts", "target", "session_id", "agent_id", "duration_ms", "is_error", "confirm")
+    fields = ("ts", "target", "session_id", "agent_id", "duration_ms", "is_error", "confirm", "detail_kind", "detail")
     rows = [tuple(r[k] for k in fields) for r in page if r["row_type"] == "item"]
     pairs = {(sid, _agent_key(sid, aid)) for _ts, _t, sid, aid, *_ in rows}
     titles = _history_titles(history, pairs, now)
     return 200, {
         "name": name,
         "total": total,
+        "kind": None if detail is None else detail[0],
+        "detail": None if detail is None else detail[1],
+        "details": detail_rows([{**row, "kind": row["detail_kind"]} for row in per_detail[:MAX_DETAIL_GROUPS]]),
         "calls": [
             {
                 "ts": ts,
@@ -271,8 +293,10 @@ def tool_detail(db: Any, name: str, now: float | None = None, since: float | Non
                 "duration_ms": duration or None,
                 "failed": bool(failed),
                 "confirm": confirm or None,
+                "detail_kind": kind or "",
+                "detail": found or "",
             }
-            for ts, target, sid, aid, duration, failed, confirm in rows
+            for ts, target, sid, aid, duration, failed, confirm, kind, found in rows
         ],
     }
 

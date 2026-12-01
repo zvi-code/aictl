@@ -1,7 +1,7 @@
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import type { DetailAgent, FlowEvent } from '../data/contract.gen'
-import { fmtN, fmtNum, mcpServerName, stamp, toolDisplayName } from '../design/format'
+import type { DetailAgent, FlowEvent, ToolDetailRow } from '../data/contract.gen'
+import { detailText, fmtN, fmtNum, mcpServerName, stamp, toolDetailLabel, toolDisplayName } from '../design/format'
 import type { Detail } from '../panels/types'
 import type { DrawerProps } from '../shell/drawerTypes'
 import { clearDrawer, drawerPatch, nextAddress } from '../shell/viewState'
@@ -41,8 +41,8 @@ const plural = (count: number, one: string, many = `${one}s`) => `${fmtNum(count
 const detailHref = (detail: Detail) => nextAddress(drawerPatch(detail))
 const modelHref = (model: string) => nextAddress({ ...clearDrawer, model })
 
-function Name(props: { href: string; title: string; children: JSX.Element }) {
-  return <a class={styles.name} href={props.href} target="_blank" rel="noopener" title={props.title}>{props.children}</a>
+function Name(props: { href: string; title: string; children: JSX.Element; class?: string }) {
+  return <a class={props.class ?? styles.name} href={props.href} target="_blank" rel="noopener" title={props.title}>{props.children}</a>
 }
 
 /** A list of one kind of loaded thing: its header carries the counts, the rows past LIST_ROWS fold behind "Show all". */
@@ -137,9 +137,18 @@ export function FlowContextPane(props: FlowContextPaneProps) {
                 {fmtN(server.calls ?? 0)}</span>
             </>} />
 
-          <List kind="tools" title="Tools" rows={facts().tools}
+          {/* Each tool, then its calls by program, subagent type, skill or host ("git 812"), which add up to its calls. */}
+          <List kind="tools" title="Tools" rows={facts().tools.flatMap(tool => [{ tool, group: undefined as ToolDetailRow | undefined }, ...(tool.groups ?? []).map(group => ({ tool, group }))])}
             counts={`${fmtN(facts().tools.filter(tool => (tool.calls ?? tool.loaded) > 0).length)} called${facts().toolsAvailable != null ? ` of ${fmtN(facts().toolsAvailable)} available` : ''}`}
-            empty="No tool call is recorded for this session." row={tool => <>
+            empty="No tool call is recorded for this session." row={({ tool, group }) => group ? <>
+              <Name class={styles.subName} href={detailHref({ type: 'tool', name: tool.name, group: { kind: group.kind, detail: group.detail } })}
+                title={`${toolDetailLabel(tool.name, group.kind, group.detail)}: ${plural(group.calls, 'call')} of the ${fmtN(tool.calls)} calls of `
+                  + `${toolDisplayName(tool.name)}${group.failed ? `, ${fmtN(group.failed)} failed` : ''}\nOpens the tool kept to these calls`}>
+                {detailText(group.kind, group.detail)}</Name>
+              <span class={styles.meta} />
+              <span class={styles.value} data-tone={group.failed ? 'danger' : undefined}
+                title={`${plural(group.calls, 'call')}${group.failed ? `, ${fmtN(group.failed)} failed` : ''}`}>{fmtN(group.calls)}</span>
+            </> : <>
               <Name href={detailHref({ type: 'tool', name: tool.name })}
                 title={`${tool.name}${tool.server ? ` (MCP server ${tool.server})` : ''}: ${tool.calls != null ? plural(tool.calls, 'call') : 'calls not read yet'}`
                   + `${tool.failed ? `, ${fmtN(tool.failed)} failed` : ''}${loadedNote(tool.loaded)}${tool.listed ? '\nListed in the context' : ''}`}>

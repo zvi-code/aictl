@@ -16,6 +16,8 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // The bars are split by the repository of the session (rows repo_split): each tool's requests and cost per pause
 // bucket (split_key bucket:<bucket>), per cause of its long pauses (cause:<cause>), each project row
 // (project:<project_name>) and each cause_tool row (call:<tool_name>:<program>).
+// A cause_tool's program is the call's detail (call_detail: the program a command ran, the subagent type, the skill, the
+// host fetched, what an MCP call did) and program_kind its kind.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let requests_secs = requests_current
     | invoke current_rows_around(since, until)
@@ -141,11 +143,12 @@ let gap_events = union
         (tool_invocations_secs
             | where all_nodes or node_id == requested_node
             | where ts >= since and ts < until and not(tool_name startswith_cs 'permission:')
+            | invoke call_detail()
             | project node_id, session_id, agent_id, ts, k=2, subagent=target_kind == 'agent',
                       call_ms=iff(duration_ms between (0.0 .. DayMs), duration_ms, real(null)),
                       asked=confirm in ('approved', 'denied') or tool_name in ('AskUserQuestion', 'ask_user')
                             or coalesce(confirm_wait_ms, 0.0) > 0,
-                      tool_name, program=iff(target_kind == 'command', command_name, '')),
+                      tool_name, program=detail, program_kind=detail_kind),
         (session_prompts_secs
             | where all_nodes or node_id == requested_node
             | where ts >= since and ts < until
@@ -156,7 +159,8 @@ let gap_events = union
     | where k != 1
     | summarize tool_ms=sumif(call_ms, k == 2 and not(subagent)), subagent_ms=sumif(call_ms, k == 2 and subagent),
                 calls=countif(k == 2), asked=countif(k == 2 and asked), prompts=countif(k == 0),
-                (longest_ms, tool_name, program)=arg_max(iff(k == 2 and not(subagent), coalesce(call_ms, 0.0), -1.0), tool_name, program)
+                (longest_ms, tool_name, program, program_kind)=arg_max(iff(k == 2 and not(subagent), coalesce(call_ms, 0.0), -1.0),
+                    tool_name, program, program_kind)
           by node_id, session_id, agent_id, gap;
 let caused = materialize(paused
     | where bucket in ('5_60m', 'over_60m')
@@ -169,7 +173,7 @@ let caused = materialize(paused
                         coalesce(prompts, 0) > 0, 'new_prompt',
                         coalesce(calls, 0) > 0, 'tool_short_or_untimed',
                         'nothing_recorded')
-    | project node_id, session_id, tool, bucket, cost_usd, cause, tool_name, program, longest_ms);
+    | project node_id, session_id, tool, bucket, cost_usd, cause, tool_name, program, program_kind, longest_ms);
 let long_projects = materialize(paused
     | where bucket in ('5_60m', 'over_60m')
     | extend project_name=extract(@'([^/\\]+)[/\\]*$', 1, project_path)
@@ -179,7 +183,8 @@ let long_projects = materialize(paused
 let cause_tools = materialize(caused
     | where cause == 'tool_running'
     | summarize requests=count(), priced=countif(isnotnull(cost_usd)), sum_cost=sum(cost_usd),
-                p50_call_s=percentile(longest_ms, 50) / 1000, max_call_s=max(longest_ms) / 1000 by tool, tool_name, program
+                p50_call_s=percentile(longest_ms, 50) / 1000, max_call_s=max(longest_ms) / 1000
+          by tool, tool_name, program, program_kind
     | top 10 by requests desc);
 // The pauses and long pauses summed per session first, with the repository of the session: one lookup per session.
 let paused_repo = materialize(paused

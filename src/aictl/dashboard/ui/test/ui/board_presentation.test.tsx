@@ -136,6 +136,31 @@ describe('F10 · Tool calls draws its trend and keeps its totals apart', () => {
     dispose()
   })
 
+  it('folds each tool\'s calls by program under the tool, adding up to it, and opens the tool kept to one program', () => {
+    const groups = [{ kind: 'program', detail: 'git', calls: 8_000, failed: 1, total_ms: null, p50_ms: 10, p95_ms: 50, max_ms: 90 },
+      { kind: 'program', detail: 'dotnet', calls: 3_670, failed: 2, total_ms: null, p50_ms: 900, p95_ms: 9_000, max_ms: 9_900 },
+      { kind: 'program', detail: '', calls: 1, failed: 0, total_ms: null, p50_ms: null, p95_ms: null, max_ms: null }]
+    const read = [{ ...tools[0], calls: 11_671, details: groups },
+      { name: 'Read', mcp_server: null, calls: 40, failed: 0, fail_rate: 0, p50_ms: 1, p95_ms: 2, max_ms: 3, avg_output_bytes: 1, trend: [],
+        details: [{ kind: '', detail: '', calls: 40, failed: 0, total_ms: null, p50_ms: 1, p95_ms: 2, max_ms: 3 }] }]
+    const opened: unknown[] = []
+    const { props } = panel('toolCalls', { reads: [{ state: 'ready', value: read }, { state: 'ready', value: 11_711 }, { state: 'ready', value: range }] })
+    const { host, dispose } = mount(() => <ToolCalls {...props} ctx={{ ...props.ctx, openDetail: (detail: unknown) => opened.push(detail) }} />)
+    const names = () => Array.from(host.querySelectorAll('tbody td[data-col="name"]')).map(cell => cell.textContent?.replace(/^[▸▾]/, ''))
+    // Folded: the tool rows only; a tool whose calls name nothing (Read) has nothing to unfold.
+    expect(names()).toEqual(['Bash', 'Read'])
+    expect(host.querySelectorAll('tbody button[aria-expanded]')).toHaveLength(1)
+    host.querySelector<HTMLButtonElement>('tbody button[aria-expanded]')!.click(); flush()
+    expect(names()).toEqual(['Bash', 'git', 'dotnet', 'no command recorded', 'Read'])
+    const calls = Array.from(host.querySelectorAll('tbody td[data-col="calls"]')).map(cell => Number(cell.textContent?.replace(/,/g, '')))
+    expect(calls[1] + calls[2] + calls[3]).toBe(calls[0])
+    const dotnet = host.querySelectorAll('tbody tr')[2]
+    expect(dotnet.querySelector('td[data-col="name"]')?.getAttribute('title')).toContain('Bash › dotnet: 3,670 of the 11,671 calls of Bash, 2 failed')
+    dotnet.querySelector<HTMLButtonElement>('td[data-col="name"] button:not([aria-expanded])')!.click(); flush()
+    expect(opened).toEqual([{ type: 'tool', name: 'Bash', group: { kind: 'program', detail: 'dotnet' } }])
+    dispose()
+  })
+
   it('names each point of a trend over the range, or by its part when the range is unknown', () => {
     expect(sparkPoints([1, 2], undefined, String)).toEqual(['Part 1 of 2: 1', 'Part 2 of 2: 2'])
   })

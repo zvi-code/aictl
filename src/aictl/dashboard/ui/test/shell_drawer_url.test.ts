@@ -28,4 +28,12 @@ describe('SHL-URL-10 · the URL is the one record of an open drawer', () => {
     expect(drawerStack(search, null)).toEqual([{ ...landing, initialPrompts: false, initialSkills: false }])
     expect(mergeSearch(search, drawerPatch(undefined))).toBe('')
   })
+
+  it('keeps a tool drawer to one group of its calls in the address, an empty detail included', () => {
+    for (const group of [{ kind: 'program', detail: 'git' }, { kind: 'program', detail: '' }, { kind: '*', detail: 'a:b' }]) {
+      const search = mergeSearch('', drawerPatch({ type: 'tool', name: 'Bash', group }))
+      expect(drawerStack(search, null)).toEqual([{ type: 'tool', name: 'Bash', group }])
+    }
+    expect(drawerStack(mergeSearch('', drawerPatch({ type: 'tool', name: 'Bash' })), null)).toEqual([{ type: 'tool', name: 'Bash' }])
+  })
 })

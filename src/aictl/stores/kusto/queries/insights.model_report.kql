@@ -57,15 +57,16 @@ let all_calls = materialize(tool_invocations_secs
         and (everything or session_id in (active) or coalesce(column_ifexists('_deleted', false), false))
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
     | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, tool_name, is_error, exit_code,
-              source, confirm
+              source, confirm, target_kind, target, command_name, url_host, mcp_server, mcp_tool
     | where not(coalesce(deleted, false)) and ts >= since and ts < until and not(tool_name startswith_cs 'permission:')
+    | invoke call_detail()
     | extend failed=coalesce(is_error, 0) == 1 or coalesce(exit_code, 0) != 0
     | project node_id, session_id, agent=iff(isempty(agent_id) or agent_id == session_id, '', agent_id), ts, tool,
               store=source == 'copilot-session-store', refused=confirm in ('denied', 'blocked'), failed,
               exit_unknown=not(failed) and isnull(exit_code)
                   and ((tool in ('copilot-cli', 'copilot-desktop') and tool_name in ('bash', 'powershell'))
                        or (tool == 'copilot-vscode' and tool_name == 'run_in_terminal')),
-              tool_name);
+              tool_name, detail_kind, detail);
 let event_calls = all_calls | where not(store);
 let event_called = toscalar(event_calls | summarize make_set(session_id));
 // The requests in the period, and every request of a session with a tool call in the period.
@@ -92,7 +93,8 @@ let called = toscalar(calls | summarize make_set(session_id));
 // One group per request with the calls after it; nothing is filtered between the sort and prev().
 let ordered = materialize(union
         (reqs | where session_id in (called) | project node_id, session_id, agent, ts, ord=0, tiebreak, model, effort),
-        (calls | project node_id, session_id, agent, ts, ord=1, tiebreak=0, tool, failed, refused, exit_unknown, tool_name)
+        (calls | project node_id, session_id, agent, ts, ord=1, tiebreak=0, tool, failed, refused, exit_unknown, tool_name,
+                         detail_kind, detail)
     | partition hint.strategy=shuffle by session_id (
         sort by node_id asc, session_id asc, agent asc, ts asc, ord asc, tiebreak asc
         | extend g0=row_cumsum(toint(ord == 0 or prev(node_id) != node_id or prev(session_id) != session_id
@@ -308,15 +310,16 @@ union
              unattributed=iff(has_calls, unattributed, long(null))
     | project-away has_calls
     | extend row_type='tool'),
-    // The three tool names with the most failed calls per model: one failing server or command can carry a share.
+    // The three tools and details (call_detail: "Bash › git") with the most failed calls per model: one failing
+    // server or command can carry a share.
     (ordered
         | where ord == 1 and failed and not(refused)
-        | project g, tool, tool_name
+        | project g, tool, tool_name, detail_kind, detail
         | lookup kind=inner (attributed | where asked > 0 | project g, model) on g
         | lookup kind=inner names on tool, model
-        | summarize failures=count() by tool, model=clean, tool_name
+        | summarize failures=count() by tool, model=clean, tool_name, detail_kind, detail
         | where isnotempty(model)
-        | sort by tool asc, model asc, failures desc, tool_name asc
+        | sort by tool asc, model asc, failures desc, tool_name asc, detail asc
         | extend place=row_number(1, prev(tool) != tool or prev(model) != model)
         | where place <= 3
         | project-away place

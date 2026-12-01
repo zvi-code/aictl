@@ -11,10 +11,19 @@ export function failureKinds(errors: DetailAgent['errors'] | null | undefined, t
   const kinds = new Map<string, {
     key: string; tool?: string; toolName?: string; message?: string; count: number; first: number; last: number
     toolCalls?: number; toolFailed?: number
+    /** The listed failures of the kind by what the call ran or delegated to ("git" 12), most first; they add up to count. */
+    groups: { kind: string; detail: string; count: number }[]
   }>()
+  const addGroup = (groups: { kind: string; detail: string; count: number }[], group: { kind: string; detail: string } | undefined) => {
+    if (!group?.kind) return
+    const found = groups.find(item => item.kind === group.kind && item.detail === group.detail)
+    if (found) found.count++
+    else groups.push({ ...group, count: 1 })
+  }
   for (const error of errors) {
     const kind = kinds.get(error.key)
     if (kind) {
+      addGroup(kind.groups, error.group)
       kind.count++
       if (error.ts < kind.first) kind.first = error.ts
       if (error.ts > kind.last) { kind.last = error.ts; kind.message = error.detail || kind.message }
@@ -23,9 +32,12 @@ export function failureKinds(errors: DetailAgent['errors'] | null | undefined, t
     const row = failureRow(error)
     const toolName = /^tool:([^:]+):/.exec(error.key)?.[1]
     const total = toolName ? byTool.get(toolName) : undefined
+    const groups: { kind: string; detail: string; count: number }[] = []
+    addGroup(groups, error.group)
     kinds.set(error.key, { key: error.key, tool: row.tool, toolName, message: row.message, count: 1, first: error.ts, last: error.ts,
-      toolCalls: total?.calls, toolFailed: total?.failed })
+      toolCalls: total?.calls, toolFailed: total?.failed, groups })
   }
+  for (const kind of kinds.values()) kind.groups.sort((a, b) => b.count - a.count || a.detail.localeCompare(b.detail))
   return [...kinds.values()].sort((a, b) => b.count - a.count || b.last - a.last)
 }
 

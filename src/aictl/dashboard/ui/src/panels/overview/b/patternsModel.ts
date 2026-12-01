@@ -1,4 +1,5 @@
-import { fmtNum } from '../../../design/format'
+import { detailText, fmtNum, toolDetailLabel } from '../../../design/format'
+import type { ToolDetailRow } from '../../../data/contract.gen'
 // Shapes for the MCP servers and Convergence panels and their drawers. The server computes
 // every figure; these helpers only turn its rows into table rows and readable text.
 import { boardQuery, windowOf } from '../../../data/filters'
@@ -9,7 +10,7 @@ type Figures = {
   calls: number; failures: number; fail_rate: number | null; total_ms: number | null; p50_ms: number | null
   p95_ms: number | null; output_bytes: number | null; est_tokens: number | null; time_share: number | null
 }
-export type McpTool = Figures & { name: string; sessions: number | null; last_ts: number | null }
+export type McpTool = Figures & { name: string; sessions: number | null; last_ts: number | null; details?: ToolDetailRow[] }
 export type McpGroup = Figures & {
   id: string; kind: 'mcp' | 'unknown' | 'builtin'; server: string; label: string; sessions: number | null
   sessions_at_least: boolean; tool_count: number; first_ts: number | null; last_ts: number | null; tools: McpTool[]
@@ -70,15 +71,28 @@ export function mcpRows(body: McpBody | undefined): KeyedRow[] {
   if (!body) return []
   if (body.groups.length === 1 && body.groups[0].kind !== 'mcp') {
     const [group] = body.groups
-    return group.tools.map(tool => ({ id: `${group.id}\u0000${tool.name}`,
-      row: { ...tool, type: 'tool', tools: undefined, sessions_text: tool.sessions == null ? undefined : String(tool.sessions) } }))
+    return group.tools.flatMap(tool => toolRows(group.id, tool))
   }
   return body.groups.flatMap(group => [
     { id: group.id, folded: true, row: { ...group, name: group.label, type: 'group', tools: group.tool_count,
       sessions_text: group.sessions == null ? undefined : `${group.sessions_at_least ? '≥ ' : ''}${group.sessions}` } },
-    ...group.tools.map(tool => ({ id: `${group.id}\u0000${tool.name}`, parent: group.id,
-      row: { ...tool, type: 'tool', tools: undefined, sessions_text: tool.sessions == null ? undefined : String(tool.sessions) } })),
+    ...group.tools.flatMap(tool => toolRows(group.id, tool, group.id)),
   ])
+}
+
+/** A tool's row, folding its calls by what each did (server › tool › program, host, repository or action) when the
+ * calls name any: the detail rows add up to the tool's calls, and each opens the tool kept to its calls. */
+function toolRows(groupId: string, tool: McpTool, parent?: string): KeyedRow[] {
+  const id = `${groupId}\u0000${tool.name}`
+  const details = (tool.details ?? []).some(item => item.detail) ? tool.details! : []
+  return [
+    { id, ...parent ? { parent } : {}, ...details.length ? { folded: true } : {},
+      row: { ...tool, type: 'tool', tools: undefined, details: undefined, sessions_text: tool.sessions == null ? undefined : String(tool.sessions) } },
+    ...details.map((item): KeyedRow => ({ id: `${id}\u0000${item.kind}\u0000${item.detail}`, parent: id,
+      row: { type: 'detail', tool: tool.name, group: { kind: item.kind, detail: item.detail }, name: detailText(item.kind, item.detail),
+        calls: item.calls, failures: item.failed, fail_rate: item.calls ? item.failed / item.calls : null, total_ms: item.total_ms,
+        hover: `${toolDetailLabel(tool.name, item.kind, item.detail)}: ${fmtNum(item.calls)} of the ${fmtNum(tool.calls)} calls of the tool` } })),
+  ]
 }
 
 export function share(value: number | null | undefined) {

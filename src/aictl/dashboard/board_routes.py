@@ -19,6 +19,7 @@ from .artifact_details import (
     file_detail,
     file_excerpt,
     prompt_detail,
+    requested_detail,
     skill_detail,
     tool_detail,
 )
@@ -117,7 +118,8 @@ def handle_get(
         elif path == "/api/board/tool":
             if one("name"):
                 filters = parse_filters(query, time.time() if now is None else now) if one("since") and one("until") else None
-                status, payload = tool_detail(db, one("name"), now, filters=filters, history=history)
+                status, payload = tool_detail(db, one("name"), now, filters=filters, history=history,
+                                              detail=requested_detail(qs))
             else:
                 status, payload = 400, {"error": "Missing name"}
         elif path == "/api/board/error":

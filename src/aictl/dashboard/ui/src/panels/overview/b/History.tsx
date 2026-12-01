@@ -1,15 +1,16 @@
 import { createMemo, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import type { BoardConfirms, BoardErrors, BoardRange, BoardTools } from '../../../data/contract.gen'
+import type { BoardConfirms, BoardErrors, BoardRange, BoardTools, ToolDetailRow } from '../../../data/contract.gen'
 import { Table } from '../../../ui/Table'
 import { Spark, sparkPoints } from '../../../ui/Spark'
 import { at } from '../../data'
 import Series from '../../kinds/Series'
-import type { FieldRef, PanelContext, PanelDef, PanelProps } from '../../types'
+import type { FieldRef, KeyedRow, PanelContext, PanelDef, PanelProps, ToolGroup } from '../../types'
+import FoldTable from '../../kinds/FoldTable'
 import { breakdown, field, metric, stamp } from '../b'
 import { Bars, FieldStats, fileName, measured, StatStrip, topRows, usable } from '../Summary'
 import { boardFields, displayField, entries, type Entry, identity, number, rowsFrom, styles, text, View } from './View'
-import { fmtN, fmtNum } from '../../../design/format'
+import { detailText, fmtN, fmtNum, toolDetailLabel, toolDisplayName } from '../../../design/format'
 
 export const OUTSIDE_PROJECTS = 'Outside any project'
 export const OUTSIDE_HINT = 'not under a known project folder, so in no row of Projects'
@@ -41,12 +42,26 @@ export function ToolCalls(props: PanelProps) {
   const total = () => number(ctx.read(def.sources[1]).value)
   const range = () => ctx.read(def.sources[2]).value as BoardRange | undefined
   // The calls of each twelfth of the range are drawn as a trend; the cell's words give the peak, each point its own value.
-  const rows = createMemo(() => entries(result(), ['name']).map(entry => {
+  // Each tool folds its calls by detail (the program a command ran, the subagent type...): the tool row keeps the
+  // tool's own totals, and its details, which add up to them, are listed under it.
+  const rows = createMemo(() => entries(result(), ['name']).flatMap(entry => {
     const trend = Array.isArray(entry.row.trend) ? entry.row.trend.map(value => number(value) ?? null) : undefined
     const known = trend?.filter((value): value is number => value != null) ?? []
-    return { ...entry, row: { ...entry.row, mcp_server: entry.row.mcp_server === '' ? 'Unknown server' : entry.row.mcp_server,
-      trend_values: trend,
+    const tool = String(entry.row.name ?? '')
+    const details = toolGroups(entry.row.details)
+    const server = entry.row.mcp_server === '' ? 'Unknown server' : entry.row.mcp_server
+    const parent: KeyedRow = { ...entry, ...details.length ? { folded: true } : {}, row: { ...entry.row, tool, name: toolDisplayName(tool),
+      mcp_server: server, trend_values: trend,
       trend: trend ? `Peak ${known.length ? fmtNum(Math.max(...known)) : 'n/a'} calls in one of ${trend.length} equal parts of the range` : undefined } }
+    const calls = number(entry.row.calls) ?? 0
+    return [parent, ...details.map((group): KeyedRow => ({
+      id: identity(tool, group.kind, group.detail), parent: entry.id,
+      row: { tool, group: { kind: group.kind, detail: group.detail }, name: detailText(group.kind, group.detail), mcp_server: server,
+        calls: group.calls, failed: group.failed, fail_rate: group.calls ? group.failed / group.calls : null,
+        p50_ms: group.p50_ms, p95_ms: group.p95_ms, max_ms: group.max_ms,
+        hover: `${toolDetailLabel(tool, group.kind, group.detail)}: ${fmtNum(group.calls)} of the ${fmtNum(calls)} calls of ${
+          toolDisplayName(tool)}, ${fmtNum(group.failed)} failed` },
+    }))]
   }))
   const trendCell = ({ row }: Entry) => {
     const values = (row.trend_values ?? []) as (number | null)[]
@@ -64,7 +79,21 @@ export function ToolCalls(props: PanelProps) {
       metric('total', 'board.kpi.tool_calls', 'Total calls'), metric('unnamed', 'board.kpi.tool_calls', 'Calls without a tool name'),
     ]} value={{ total: total(), unnamed: unnamed() }} />
     <Show when={rows().length} fallback={<p>No named tool calls in this time.</p>}>
-      <LinkTable ctx={ctx} label={def.title} columns={def.columns} rows={rows()} action={toolAction(ctx)} render={{ trend: trendCell }} />
+      <FoldTable label={def.title} rows={rows()} pageSize={PAGE} legacyKeys={{ hidden: `aictl-panel-columns-${def.title}` }}
+        fields={boardFields(ctx, def.columns, rows(), column => ({
+          ...column.path === 'trend' ? { render: trendCell, sortable: false } : {},
+          ...column.path === 'name' ? { hint: ({ row }: Entry) => text(row.hover) ?? text(row.tool) } : {},
+        }))}
+        action={({ row }) => {
+          const tool = text(row.tool)
+          if (!tool) return
+          const group = row.group as ToolGroup | undefined
+          return group
+            ? { label: `Open ${toolDetailLabel(tool, group.kind, group.detail)}: its calls only`, run: () => ctx.openDetail({ type: 'tool', name: tool, group }) }
+            : { label: `Open tool ${toolDisplayName(tool)}`, run: () => ctx.openDetail({ type: 'tool', name: tool }) }
+        }} />
+      <p class={styles.note}>Unfold a tool for its calls by program, subagent type, skill, host or MCP action; these add up to the
+        tool's calls. Open one for its calls only.</p>
     </Show>
   </View>
 }
@@ -73,6 +102,12 @@ const toolAction = (ctx: PanelContext): RowAction => ({
   label: ({ row }) => `Open tool ${row.name}`,
   run: ({ row }) => { const name = text(row.name); if (name) ctx.openDetail({ type: 'tool', name }) },
 })
+
+/** A tool's groups of calls as the board lists them under it; none for a tool whose calls have no detail at all. */
+export function toolGroups(details: unknown): readonly ToolDetailRow[] {
+  const groups = Array.isArray(details) ? details as ToolDetailRow[] : []
+  return groups.length === 1 && !groups[0].kind ? [] : groups
+}
 
 const pendingColumns = [field('name', 'Tool'), field('target', 'Target'), stamp('since_ts', 'Waiting since')]
 const confirmTotals = [

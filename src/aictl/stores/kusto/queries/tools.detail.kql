@@ -3,7 +3,8 @@ declare query_parameters(
     requested_session:string = '', requested_agent:string = '', requested_tool_name:string = '',
     query_mode:string = 'calls', restrict_sessions:bool = false, session_keys:dynamic = dynamic([]),
     real_calls:bool = true, inclusive_end:bool = true, requested_skill:string = '',
-    restrict_tools:bool = false, requested_tools:dynamic = dynamic([]), after_row:string = '', row_limit:long
+    restrict_tools:bool = false, requested_tools:dynamic = dynamic([]), after_row:string = '', row_limit:long,
+    requested_detail:dynamic = dynamic([])
 );
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 // Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
@@ -29,6 +30,11 @@ let calls = materialize(
     | where query_mode != 'errors' or is_error == 1
     | where not(restrict_tools) or tool in (requested_tools)
     | where query_mode != 'skill_reads' or tolower(tool_name) in ('read','view','read_file','readfile','view_file','open_file')
+    // requested_detail: [kind, detail] of call_detail, kind '*' for any; empty for every call.
+    | invoke call_detail()
+    | where array_length(requested_detail) == 0 or (
+        (tostring(requested_detail[0]) == '*' or detail_kind == tostring(requested_detail[0]))
+        and detail == tostring(requested_detail[1]))
 );
 let retained = union isfuzzy=true
     (datatable(['project']:string, node_id:string, dedup_key:string, _v:datetime, result_summary:string, target:string, _deleted:bool)[]),
@@ -49,7 +55,7 @@ union
         | where query_mode != 'skill_reads' or replace_string(target, @'\', '/') endswith strcat('/', requested_skill, '/SKILL.md')
         | project row_type='item', ['project'], node_id, session_id, agent_id, ts, tool, tool_name, project_path, duration_ms, is_error, confirm, exit_code,
                   input_bytes=column_ifexists('input_bytes', long(null)), output_bytes=column_ifexists('output_bytes', long(null)),
-                  target,
+                  target, detail_kind, detail,
                   result_summary=coalesce(retained_summary, column_ifexists('result_summary', '')), id, fact_key)
 | where isempty(after_row) or case(
     row_type != tostring(cursor_row[0]), strcmp(row_type,tostring(cursor_row[0])) > 0,

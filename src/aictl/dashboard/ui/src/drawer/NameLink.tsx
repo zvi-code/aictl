@@ -1,6 +1,7 @@
 import type { JSX } from '@solidjs/web'
 import type { UrlPatch } from '../data/urlState'
-import { projectName, toolDisplayName } from '../design/format'
+import { projectName, toolDetailLabel, toolDisplayName } from '../design/format'
+import type { ToolGroup } from '../panels/types'
 import { modelPatch, nodePatch, projectPatch, toolPatch } from '../shell/links'
 import { nextAddress } from '../shell/viewState'
 import styles from './drawer.module.css'
@@ -32,10 +33,19 @@ export function ProjectLink(props: { project: string; class?: string }) {
 
 /** A tool call's tool by its display name ("batch (server id 1a59c906)" for an MCP tool of a server known by its id),
  * opening the tool's detail (its calls, failures and sessions) in the drawer. */
-export function ToolName(props: { name: string; open: (detail: { type: 'tool'; name: string }) => void; class?: string }) {
+export function ToolName(props: {
+  name: string; open: (detail: { type: 'tool'; name: string; group?: ToolGroup }) => void; class?: string
+  /** One group of the tool's calls ("Bash › git"): the drawer opens kept to it. */
+  group?: ToolGroup; hover?: string
+  /** The words drawn, when the line already names the tool ("git" under Bash). */
+  text?: string
+}) {
+  const label = () => props.group ? toolDetailLabel(props.name, props.group.kind, props.group.detail) : toolDisplayName(props.name)
   return <button type="button" class={props.class ?? styles.nameLink} data-tool-name={props.name}
-    title={`${props.name}\nOpen the tool: its calls, failures and sessions`} onClick={() => props.open({ type: 'tool', name: props.name })}>
-    {toolDisplayName(props.name)}</button>
+    data-tool-detail={props.group ? `${props.group.kind}:${props.group.detail}` : undefined}
+    title={`${props.hover ?? label()}\nOpen the tool${props.group ? ', kept to these calls' : ''}: its calls, failures and sessions`}
+    onClick={() => props.open(props.group ? { type: 'tool', name: props.name, group: props.group } : { type: 'tool', name: props.name })}>
+    {props.text ?? label()}</button>
 }
 
 /** A node by its host name, linking to that node's scope; `label` reads before the name ("Node: mini"). */

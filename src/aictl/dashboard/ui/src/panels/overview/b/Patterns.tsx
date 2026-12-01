@@ -7,7 +7,7 @@ import type { Field } from '../../../ui/tableModel'
 import { detailPath, detailRead } from '../../data'
 import FoldTable from '../../kinds/FoldTable'
 import { States } from '../../kinds/States'
-import type { KeyedRow, PanelContext, PanelProps, Read } from '../../types'
+import type { KeyedRow, PanelContext, PanelProps, Read, ToolGroup } from '../../types'
 import {
   mcpRows, share, signalText, windowQuery, type ConvergenceBody, type ConvergenceRow, type McpBody, type QueryBlock,
 } from './patternsModel'
@@ -87,7 +87,8 @@ export function McpServers(props: PanelProps) {
     format: value => typeof value === 'number' ? format(value) : String(value),
   })
   const fields: Field<KeyedRow>[] = [
-    { id: 'name', label: 'Server or tool', read: entry => String(entry.row.name ?? '') },
+    { id: 'name', label: 'Server, tool or what a call did', read: entry => String(entry.row.name ?? ''),
+      hint: entry => typeof entry.row.hover === 'string' ? entry.row.hover : undefined },
     { id: 'tools', label: 'Tools', numeric: true, read: entry => typeof entry.row.tools === 'number' ? entry.row.tools : undefined },
     number('calls'),
     { id: 'sessions', label: 'Sessions', numeric: true, read: entry => entry.row.sessions_text as string | undefined },
@@ -114,7 +115,10 @@ export function McpServers(props: PanelProps) {
       </p>
       <FoldTable label={def.title} fields={fields} rows={rows()} action={entry => entry.row.type === 'group'
         ? { label: `Open server ${String(entry.row.name)}`, run: () => ctx.openDetail({ type: 'mcp', name: entry.id }) }
-        : { label: `Open tool ${String(entry.row.name)}`, run: () => ctx.openDetail({ type: 'tool', name: String(entry.row.name) }) }} />
+        : entry.row.type === 'detail'
+          ? { label: `Open ${String(entry.row.hover ?? entry.row.name)}: its calls only`,
+            run: () => ctx.openDetail({ type: 'tool', name: String(entry.row.tool), group: entry.row.group as ToolGroup }) }
+          : { label: `Open tool ${String(entry.row.name)}`, run: () => ctx.openDetail({ type: 'tool', name: String(entry.row.name) }) }} />
       <p class={styles.summary}>{rows().some(entry => entry.folded) ? 'Expand a server for its tools. ' : ''}Tokens are an
         estimate: result bytes divided by 4. Percentiles come from a log-scale histogram and are within 6 %.</p>
       <Definitions items={data()?.definitions} labels={mcpLabels} />

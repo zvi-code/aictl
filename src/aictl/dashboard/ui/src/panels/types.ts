@@ -35,7 +35,9 @@ export type DetailState<T> = {
 export type DetailOptions = { movingWindow?: boolean; settled?: boolean | (() => boolean) }
 export type DetailResource<T> =Accessor<DetailState<T> | undefined> & { retry: () => void }
 export type Command = { title: string; lead: string; command: string; action: string; args?: Row; done: string; applyLabel?: string }
-export type Detail = { type: 'file' | 'tool' | 'skill' | 'mcp' | 'prompt' | 'error' | 'hidden'; path?: string; name?: string; key?: string; session_id?: string; ts?: number; record?: string; line?: number }
+/** A drawer of one thing; a tool's `group` keeps it to the calls with one detail (kind '*' for any: design/format.ts callDetail). */
+export type Detail = { type: 'file' | 'tool' | 'skill' | 'mcp' | 'prompt' | 'error' | 'hidden'; path?: string; name?: string; key?: string; session_id?: string; ts?: number; record?: string; line?: number; group?: ToolGroup }
+export type ToolGroup = { kind: string; detail: string }
 export type PanelAction =
   | { kind: 'agent'; field: string; tab?: string; tabs?: { field: string; values: Record<string, string> }; label?: string; excludeStopped?: boolean; when?: (row: Row) => boolean }
   | { kind: 'filter'; field: string; filter: 'model' | 'project' | 'status'; label: string }

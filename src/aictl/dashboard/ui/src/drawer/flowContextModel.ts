@@ -1,4 +1,4 @@
-import type { DetailAgent, FlowEvent } from '../data/contract.gen'
+import type { DetailAgent, FlowEvent, ToolDetailRow } from '../data/contract.gen'
 import { baseName } from '../design/format'
 import { number, records, text } from './shared'
 
@@ -13,7 +13,8 @@ export type McpRead = {
 
 export type LoadedFile = { path: string; name: string; scope: string; tokens?: number; how?: string; ts?: number; observed: boolean }
 export type ServerFact = { name: string; state: string; tools?: number; calls?: number; failed?: number }
-export type ToolFact = { name: string; server?: string; calls?: number; failed?: number; loaded: number; listed: boolean }
+/** A tool the session called; `groups` its calls by program, subagent type, skill or host (they add up to `calls`). */
+export type ToolFact = { name: string; server?: string; calls?: number; failed?: number; loaded: number; listed: boolean; groups?: readonly ToolDetailRow[] }
 export type SkillFact = { name: string; uses?: number; loaded: number; available: boolean; tokens?: number }
 export type ModelFact = { model: string; calls?: number; tokens?: number; loaded: number }
 export type ContextFacts = {
@@ -143,7 +144,8 @@ export function contextFacts(detail: DetailAgent | undefined, events: readonly F
 
   const tools = new Map<string, ToolFact>()
   for (const row of detail?.tool_totals ?? []) {
-    tools.set(row.name, { name: row.name, server: row.mcp_server || undefined, calls: row.calls, failed: row.failed,
+    const groups = row.details?.length === 1 && !row.details[0].kind ? undefined : row.details
+    tools.set(row.name, { name: row.name, server: row.mcp_server || undefined, calls: row.calls, failed: row.failed, groups,
       loaded: toolsLoaded.get(row.name) ?? 0, listed: false })
   }
   for (const item of partItems(detail, 'tools_listed')) {

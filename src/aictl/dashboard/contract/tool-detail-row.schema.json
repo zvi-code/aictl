@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://aictl.invalid/contract/v1/tool-detail-row.schema.json",
+  "title": "ToolDetailRow",
+  "description": "The calls of one tool with one detail (tool_targets.call_detail): kind 'program' (the program a shell command ran), 'agent' (the subagent type), 'skill', 'host' (the host fetched) or 'mcp' (what an MCP call did); an empty detail was not recorded. The calls of a tool's details add up to the tool's calls.",
+  "type": "object",
+  "properties": {
+    "kind": {"type": "string"},
+    "detail": {"type": "string"},
+    "calls": {"type": "integer"},
+    "failed": {"type": "integer"},
+    "total_ms": {"type": ["number", "null"]},
+    "p50_ms": {"type": ["number", "null"]},
+    "p95_ms": {"type": ["number", "null"]},
+    "max_ms": {"type": ["number", "null"]}
+  },
+  "required": ["kind", "detail", "calls", "failed", "total_ms", "p50_ms", "p95_ms", "max_ms"],
+  "additionalProperties": false
+}

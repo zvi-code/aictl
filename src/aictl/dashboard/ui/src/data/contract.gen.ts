@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 0ae036bf8b2fd21d743ea9c18ecff95f440b72647a101eccebe718fcb33ed109
+// Schema digest: 569fdbc3c55576ee2da5e657b3d0c9c0754828d5cb624d574ad9dc13d71eaf6a
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -606,6 +606,7 @@ export type BoardTools = Array<{
   avg_output_bytes: number | null;
   output_bytes: number | null;
   trend: Array<number | null>;
+  details: Array<ToolDetailRow>;
 }>;
 
 export type BoardUnpriced = {
@@ -1104,6 +1105,10 @@ export type DetailAgent = {
     ts: number;
     key: string;
     detail: string;
+    group?: {
+      kind: string;
+      detail: string;
+    };
   }>;
   git: {
     branch: string | null;
@@ -1137,6 +1142,7 @@ export type DetailAgent = {
     avg_input_bytes: number | null;
     avg_output_bytes: number | null;
     max_output_bytes: number | null;
+    details: Array<ToolDetailRow>;
   }>;
   skills: Array<{
     name: string;
@@ -2520,6 +2526,9 @@ export type DetailToolConfig = {
 export type DetailTool = {
   name: string;
   total: number;
+  kind: string | null;
+  detail: string | null;
+  details: Array<ToolDetailRow>;
   node_scope?: NodeScope;
   calls: Array<{
     ts: number;
@@ -2529,6 +2538,8 @@ export type DetailTool = {
     duration_ms: number | null;
     failed: boolean;
     confirm: string | null;
+    detail_kind: string;
+    detail: string;
   }>;
 };
 
@@ -3533,6 +3544,17 @@ export type TerminalResourceProcess = {
   zombie_risk?: string;
   cleanup_cmd?: string;
   anomalies?: Array<Record<string, unknown>>;
+};
+
+export type ToolDetailRow = {
+  kind: string;
+  detail: string;
+  calls: number;
+  failed: number;
+  total_ms: number | null;
+  p50_ms: number | null;
+  p95_ms: number | null;
+  max_ms: number | null;
 };
 
 export type TopicCatalogBoard = {

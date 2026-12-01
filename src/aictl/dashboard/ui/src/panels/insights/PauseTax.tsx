@@ -27,7 +27,8 @@ const links = (open: Opens, label: Label) => ({
   product: (tool: string) => open.product(tool, label(tool)),
   tools: <T extends ToolNamed>(rows: T[]) => opening(rows, row => row.tool ? open.product(row.tool, label(row.tool)) : undefined),
   projects: <T extends { project?: string }>(rows: T[]) => opening(rows, row => row.project ? open.project(row.project) : undefined),
-  calls: <T extends { toolName: string }>(rows: T[]) => opening(rows, row => open.tool(row.toolName)),
+  calls: <T extends { toolName: string; kind?: string; detail?: string }>(rows: T[]) =>
+    opening(rows, row => open.toolGroup(row.toolName, row.kind ?? '', row.detail ?? '')),
 })
 type Links = ReturnType<typeof links>
 

@@ -321,7 +321,7 @@ def pause_tax(rows: list[dict], order: list[dict] | None = None) -> dict:
     cause_tools = [{
         "_key": (str(row.get("tool") or ""), f"call:{row.get('tool_name') or ''}:{row.get('program') or ''}"),
         "tool": row.get("tool"), "tool_name": row.get("tool_name") or None, "program": row.get("program") or None,
-        "requests": _int(row.get("requests")), "cost_usd": _cost(row.get("cost_usd")) if _int(row.get("priced")) else None,
+        "program_kind": row.get("program_kind") or "", "requests": _int(row.get("requests")), "cost_usd": _cost(row.get("cost_usd")) if _int(row.get("priced")) else None,
         "p50_call_s": _cost(row.get("p50_call_s")), "max_call_s": _cost(row.get("max_call_s")),
     } for row in _of(rows, "cause_tool")]
     cause_tools.sort(key=lambda row: (-row["requests"], -_n(row["cost_usd"])))
@@ -1324,12 +1324,13 @@ def model_report(rows: list[dict], order: list[dict] | None = None) -> dict:
     failing: dict[tuple, list[dict]] = {}
     for row in _of(rows, "failing"):
         failing.setdefault((row.get("tool"), row.get("model")), []).append(
-            {"tool_name": row.get("tool_name"), "failures": _int(row.get("failures"))})
+            {"tool_name": row.get("tool_name"), "kind": row.get("detail_kind") or "", "detail": row.get("detail") or "",
+             "failures": _int(row.get("failures"))})
     models: dict[str, list[dict]] = {}
     for row in _of(rows, "model"):
         key = (row.get("tool"), row.get("model"))
         figures = _figures(row)
-        names = sorted(failing.get(key, []), key=lambda item: (-item["failures"], str(item["tool_name"])))
+        names = sorted(failing.get(key, []), key=lambda item: (-item["failures"], str(item["tool_name"]), item["detail"]))
         models.setdefault(str(row.get("tool")), []).append({
             "tool": row.get("tool"), "model": row.get("model"), **figures,
             "recorded_sessions": _int(row.get("recorded_sessions")),

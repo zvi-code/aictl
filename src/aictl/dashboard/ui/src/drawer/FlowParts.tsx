@@ -1,14 +1,14 @@
 import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { TurnMark } from '../data/contract.gen'
-import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp } from '../design/format'
+import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, toolDetailLabel } from '../design/format'
 import { CodeView } from '../ui/CodeView'
 import { Icon, type Glyph } from '../ui/Icon'
 import { moveFocus } from '../ui/keyboard'
 import { clockTime, durationOf, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
 import type { LoadProgress } from './flowPages'
 import {
-  approvalOf, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolTarget, turnName, waitLabel,
+  approvalOf, callGroup, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolTarget, turnName, waitLabel,
   type FlowRow, type Metric, type Step, type StepKind,
 } from './flowSteps'
 import { changeTitle, linesText, memoryFiles, type MemoryMark } from './memoryMarks'
@@ -337,7 +337,7 @@ function toolFacts(tool: PlacedEvent): Fact[] {
 export function StepInspector(props: {
   step: Step; close: () => void; evidence?: (event: PlacedEvent) => void; openAgent?: (agent: string) => void
   /** Opens the detail of a skill or a tool the step names. */
-  open?: (detail: { type: 'skill' | 'tool'; name: string }) => void
+  open?: (detail: { type: 'skill' | 'tool'; name: string; group?: { kind: string; detail: string } }) => void
   /** The thinking text of the step's model call, read when the call is shown. */
   thinking?: (call: PlacedEvent) => JSX.Element
   /** The memory and instruction file changes of the step, with their diffs. */
@@ -392,6 +392,10 @@ export function StepInspector(props: {
           <Show when={toolKey(tool) && props.open}>
             <button class={styles.button} type="button" data-open-tool onClick={() => props.open?.({ type: 'tool', name: toolKey(tool) })}>
               <Icon glyph="tools" small />Open tool {toolName(tool)}</button>
+          </Show>
+          <Show when={toolKey(tool) && props.open ? callGroup(tool) : undefined}>{group =>
+            <button class={styles.button} type="button" data-open-tool-group onClick={() => props.open?.({ type: 'tool', name: toolKey(tool), group: group() })}>
+              <Icon glyph="tools" small />Open {toolDetailLabel(toolKey(tool), group().kind, group().detail)}</button>}
           </Show>
           <Show when={inputOf(tool)}>{value => <CodeView label={`${toolName(tool)} input`} text={value()} wrap />}</Show>
           <Show when={outputOf(tool)}>{value => <CodeView label={`${toolName(tool)} result`} text={value()} wrap />}</Show>
