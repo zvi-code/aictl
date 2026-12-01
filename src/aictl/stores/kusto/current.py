@@ -92,6 +92,15 @@ def create_command(table: str, node_id: str, key: str, key_columns: Iterable[str
             f"{{\n{view_query(table, quote(source), key_columns)}\n}}")
 
 
+def alter_command(table: str, node_id: str, key: str, key_columns: Iterable[str]) -> str:
+    """The view again over its source, after the source table gained columns. autoUpdateSchema takes a new column
+    only at the view's next run; until then every query of it fails as "incompatible with source table"."""
+    source = N.physical(table, key)
+    options = f"autoUpdateSchema=true, folder={json.dumps(FOLDER)}, docString={json.dumps(docstring(node_id, key, table))}"
+    return (f".alter materialized-view with ({options}) {quote(physical(table, key))} on table {quote(source)}\n"
+            f"{{\n{view_query(table, quote(source), key_columns)}\n}}")
+
+
 def partitioning_command(table: str, key: str) -> str:
     policy = {"PartitionKeys": [{"ColumnName": HOUR, "Kind": "UniformRange", "Properties": {
         "Reference": "2026-01-01T00:00:00", "RangeSize": f"{_PARTITION_DAYS}.00:00:00", "OverrideCreationTime": False}}],

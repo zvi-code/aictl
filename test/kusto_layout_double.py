@@ -135,6 +135,15 @@ class FakeKusto:
             self.views.setdefault(name, {"source": source, "query": match.group(5), "enabled": True, "policies": {},
                                          "backfill": "backfill=true" in match.group(2)})
             return response([("OperationId", "string")], [["op-1"]] if match.group(1) else [])
+        if match := re.match(rf"\.alter materialized-view with \((.*?)\) {_NAME} on table {_NAME}\n\{{\n(.*)\n\}}$",
+                             text, re.S):
+            view = self.views[match.group(2)]
+            if view["source"] != match.group(3):
+                raise RuntimeError(f"View '{match.group(2)}' is not over '{match.group(3)}'")
+            view["query"] = match.group(4)
+            view.setdefault("altered", 0)
+            view["altered"] += 1
+            return response()
         if match := re.match(rf"\.alter materialized-view {_NAME} policy (\w+) (.*)$", text, re.S):
             self.views[match.group(1)]["policies"][match.group(2)] = json.loads(_string(match.group(3))[0])
             return response()

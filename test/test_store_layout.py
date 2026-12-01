@@ -493,6 +493,28 @@ def test_a_table_that_lost_its_view_gets_it_back_built_from_its_rows():
     assert fake.commands[fake.commands.index(create) + 1] == ".show operations op-1"
 
 
+def test_a_view_over_a_widened_table_is_updated_in_the_same_start(monkeypatch):
+    """Layout 10 added session_prompts.text_bytes: until the view's next run every read of session_prompts_current
+    failed with "Materialized view ... is incompatible with source table". The start updates the view with its table."""
+    from aictl.stores.kusto import current as C
+
+    fake = started("node-a")
+    bump(monkeypatch, V + 1, L.COMPATIBLE_SINCE, L.Change(V + 1, "a column", False))
+    del fake.tables[phys("requests")]["columns"]["api_call_id"]
+    ensure(fake)
+    view = C.physical("requests", key("node-a"))
+    assert fake.views[view].get("altered") == 1
+    alter = next(i for i, c in enumerate(fake.commands) if c.startswith(f".alter materialized-view with (") and view in c)
+    widen = next(i for i, c in enumerate(fake.commands) if c.startswith(".create-merge tables ") and phys("requests") in c
+                 and i > 10)
+    assert widen < alter
+    # The other views are left alone, and a start that widens nothing alters nothing.
+    assert not any(v.get("altered") for name, v in fake.views.items() if name != view)
+    before = len([c for c in fake.commands if c.startswith(".alter materialized-view with (")])
+    ensure(fake)
+    assert len([c for c in fake.commands if c.startswith(".alter materialized-view with (")]) == before
+
+
 def test_a_disabled_view_is_enabled_again():
     from aictl.stores.kusto import current as C
 

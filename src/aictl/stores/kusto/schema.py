@@ -556,8 +556,13 @@ def create_node_tables(command: Command, node_id: str, specs: Mapping[str, tuple
 
 
 def ensure_current_views(command: Command, state: LayoutState, node_id: str, tables: Mapping[str, Table], *,
-                         created: set[str], retained: set[str], wait_s: float = 3600.0) -> list[str]:
+                         created: set[str], retained: set[str], widened: set[str] = frozenset(),
+                         wait_s: float = 3600.0) -> list[str]:
     """Create this node's current views (current.py) that do not exist, and enable a disabled one.
+
+    A view over a table that this start *widened* is altered with the same query, so it has the new columns at
+    once: autoUpdateSchema takes them only at the view's next run, and until then every read of the view failed
+    with "Materialized view ... is incompatible with source table" (layout 10 added session_prompts.text_bytes).
 
     A view over a table this start created is empty and readable at once; a view over a table
     that may hold rows is built from them (backfill), which the start waits for, because the
@@ -569,6 +574,9 @@ def ensure_current_views(command: Command, state: LayoutState, node_id: str, tab
         view = C.physical(name, key)
         row = state.views.get(view)
         if row is not None:
+            if name in widened:
+                command(C.alter_command(name, node_id, key, table.key), "Materialized View Admin or Database Admin",
+                        f"Update {view} to the new columns of its table")
             if str(row.get("IsEnabled")).lower() in ("false", "0"):
                 command(f".enable materialized-view {quote(view)}", "Materialized View Admin or Database Admin",
                         f"Enable {view}")
@@ -683,7 +691,9 @@ def ensure_schema(
                 + ", ".join(f"{quote(c)}:{t}" for c, t in TABLES[LAYOUT_TABLE].columns) + ")",
                 "Database User (create) or Table Admin (alter)", "Create or widen schema_version")
     created = create_node_tables(command, node_id, specs, have)
-    changed = bool(created) or any(not set(dict(c)) <= have.get(mapping[n], {}).keys() for n, c in specs.items())
+    # The tables that were there and gained columns: a current view over one is updated with it (ensure_current_views).
+    widened = {n for n, c in specs.items() if mapping[n] in have and not set(dict(c)) <= have[mapping[n]].keys()}
+    changed = bool(created) or bool(widened)
 
     streamed = {mapping[name] for name, table in tables.items() if name in mapping
                 and (modes.get(name, table.ingestion) if modes is not None else table.ingestion) == "streaming"}
@@ -743,7 +753,7 @@ def ensure_schema(
         log.info("Data layout %s recorded for node %s in %s (stored: %s; data epoch %s)", L.LAYOUT_VERSION, node_id,
                  database, L.describe(stored), epoch)
     ensure_current_views(command, state, node_id, {name: tables[name] for name in C.CURRENT_TABLES if name in mapping},
-                         created={logical for logical, _ in created}, retained=retained)
+                         created={logical for logical, _ in created}, retained=retained, widened=widened)
     final = sync_functions(command, query, node_id, set(tables) | {n for node in state.nodes.values()
                                                                    for n in node.tables})
     reported = verdict
