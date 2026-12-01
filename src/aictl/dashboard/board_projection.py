@@ -854,6 +854,12 @@ class _Board:
                 c.tool = self.session_tool[c.sid]
             c.project = (c.project if self._exact_projects else project_root(c.project)) or self.session_project[c.sid]
 
+    def row_project(self, sid: str, project: str | None) -> str:
+        """The project a row of *sid* counts for: the project it is filed under, as the cells name theirs
+        (the exact folder, or its repository on this node's unfiltered board), else its session's."""
+        project = project or ""
+        return (project if self._exact_projects else project_root(project)) or self.session_project.get(sid, "")
+
     @property
     def _exact_projects(self) -> bool:
         return self.history.qualified or bool(self.f.projects)
@@ -2487,13 +2493,23 @@ def _changes_section(board: _Board) -> tuple[dict, dict[str, tuple[int, int]]]:
             for r in board._history_window("files.changes", restrict_sessions=selected,
                                            session_keys=board.history.keys(board.scope) if selected else [])]
     files = []
-    by_project: dict[str, list[int]] = defaultdict(lambda: [0, 0])
     added_any = removed_any = False
     added_total = removed_total = edits_total = 0
     known = [*board.session_project.values(), *(row[1] for row in rows)]
     owner = file_projects((row[0] for row in rows), known, resolve=not board.history.qualified)
-    for path, _written_from, added, removed, edits, sessions, last_ts, sid, *nodes in rows:
+    # The Projects table counts a change under the project its row is filed under, the key the project
+    # filter keeps (stores/kusto/project_scope.py), so a project's row equals its filtered total.
+    by_row_project: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    unfiled: set[str] = set()
+    for path, written_from, added, removed, edits, sessions, last_ts, sid, *nodes in rows:
         project = owner[path]
+        filed = board.row_project(sid, written_from)
+        if not filed:
+            unfiled.add(path)
+        if added is not None:
+            by_row_project[filed][0] += int(added)
+        if removed is not None:
+            by_row_project[filed][1] += int(removed)
         files.append(
             {
                 "path": path,
@@ -2510,11 +2526,9 @@ def _changes_section(board: _Board) -> tuple[dict, dict[str, tuple[int, int]]]:
         if added is not None:
             added_any = True
             added_total += int(added)
-            by_project[project][0] += int(added)
         if removed is not None:
             removed_any = True
             removed_total += int(removed)
-            by_project[project][1] += int(removed)
     files.sort(key=lambda f: f["last_ts"], reverse=True)
     return (
         {
@@ -2524,15 +2538,15 @@ def _changes_section(board: _Board) -> tuple[dict, dict[str, tuple[int, int]]]:
                 "lines_added": added_total if added_any else None,
                 "lines_removed": removed_total if removed_any else None,
                 "edits": edits_total,
-                # Files under no known project: the Projects rows plus these make the totals above.
+                # Changes filed under no project: the Projects rows plus these make the totals above.
                 "outside_projects": {
-                    "files": sum(1 for path in owner.values() if not path),
-                    "lines_added": by_project[""][0] if "" in by_project else None,
-                    "lines_removed": by_project[""][1] if "" in by_project else None,
+                    "files": len(unfiled),
+                    "lines_added": by_row_project[""][0] if "" in by_row_project else None,
+                    "lines_removed": by_row_project[""][1] if "" in by_row_project else None,
                 },
             },
         },
-        {project: (a, r) for project, (a, r) in by_project.items() if project},
+        {project: (a, r) for project, (a, r) in by_row_project.items() if project},
     )
 
 
@@ -3327,7 +3341,12 @@ def _store_facts(memo_key: str, history: HistoryScope) -> dict[str, set[str]]:
 
     The read scans the whole store, so a stale answer is returned at once and read
     again in the background. Only the first caller of a key waits; others share its read.
+    What a tool reports does not depend on the chosen projects: the read is never restricted to
+    them, so a project's row says "not reported" in neither or both of the filtered and unfiltered board.
     """
+    from .project_filter import unrestricted
+
+    history = replace(history, reader=unrestricted(history.reader))
     key = (memo_key, history.reader, history.node, history.qualified)
     with _facts_lock:
         cached = _facts_memo.get(key)
@@ -3671,11 +3690,11 @@ def _prompt_counts(board: _Board) -> _Prompts:
     user_spark = [0] * SPARK_POINTS
     prompts_by_project: dict[str, int] = defaultdict(int)
     prompt_total = 0
-    for sid, _aid, b, s, count, _tool, _project in board.prompt_rows:
+    for sid, _aid, b, s, count, _tool, project in board.prompt_rows:
         if sid in board.scope:
             user_bucket[b] += count
             user_spark[s] += count
-            prompts_by_project[board.session_project.get(sid, "")] += count
+            prompts_by_project[board.row_project(sid, project)] += count
             prompt_total += count
     for c in board.cells:
         if c.estimated:
@@ -3703,11 +3722,20 @@ def _agent_tallies(board: _Board) -> _Tallies:
     calls_total = 0
     failures_total = 0
     agents_by_project: dict[str, set[str]] = defaultdict(set)
+    # An agent counts for each project it has rows under: its model calls, its tool calls, its prompts.
+    for c in board.cells:
+        if c.sid in board.scope:
+            agents_by_project[c.project].add(_agent_key(c.sid, c.aid))
+    for sid, aid, _b, _s, _n, _tool, project in board.prompt_rows:
+        if sid in board.scope:
+            agents_by_project[board.row_project(sid, project)].add(_agent_key(sid, aid))
     for sid in board.scope:
-        project = board.session_project.get(sid, "")
         for agent in {sid, *board.agents_by_root.get(sid, ())}:
-            agents_by_project[project].add(agent)
             agg = board.tool_agg.get((sid, agent))
+            # The agent's tool calls count for the project they are filed under, the key the filter keeps.
+            project = board.row_project(sid, agg.project if agg else "")
+            if agg:
+                agents_by_project[project].add(agent)
             own_calls = agg.n if agg else 0
             own_fails = agg.errs if agg else 0
             usage = board.by_key.get((sid, agent))
@@ -3724,10 +3752,14 @@ def _agent_tallies(board: _Board) -> _Tallies:
                 role["tokens"] += usage.tokens
                 if usage.cost is not None:
                     role["cost"] = (role["cost"] or 0.0) + usage.cost
-            calls_by_project[project] += own_calls + fallback_calls
+            calls_by_project[project] += own_calls
             fails_by_project[project] += own_fails
             calls_total += own_calls + fallback_calls
             failures_total += own_fails
+    # A tool that reports only a session's totals: its calls count for the project its usage is filed under.
+    for c in board.cells:
+        if c.estimated and c.sid in board.scope:
+            calls_by_project[c.project] += c.tools_fallback
     return _Tallies(calls_by_project, fails_by_project, role_rows, calls_total, failures_total, agents_by_project)
 
 
@@ -4241,7 +4273,15 @@ def files_part(board: _Board) -> dict:
 
 
 def _project_ids(board: _Board) -> set[str]:
-    return set(board.by_project) | {board.session_project.get(sid, "") for sid in board.scope}
+    """The projects the rows in view are filed under (the key the project filter keeps), and the project of
+    a session in view that has no row of its own in the range."""
+    ids = set(board.by_project)
+    ids.update(board.row_project(sid, agg.project) for (sid, _agent), agg in board.tool_agg.items() if sid in board.scope)
+    ids.update(board.row_project(sid, project) for sid, _a, _b, _s, _n, _t, project in board.prompt_rows
+               if sid in board.scope)
+    with_rows = {c.sid for c in board.cells} | {sid for sid, _agent in board.tool_agg} | {r[0] for r in board.prompt_rows}
+    ids.update(board.session_project.get(sid, "") for sid in board.scope - with_rows)
+    return ids
 
 
 def project_prompts_part(board: _Board) -> dict:
@@ -4328,6 +4368,10 @@ def projects_part(board: _Board, latency: dict, tests_section: tuple, errors_sec
     for loop in board.visible_loops:
         loops_by_project[board.session_project.get(loop["session_id"], "")] += 1
     billed_by_project = _billed_by_project(board)
+    fallback_user: dict[str, int] = defaultdict(int)
+    for c in board.cells:
+        if c.estimated and c.sid in board.scope:
+            fallback_user[c.project] += c.user
 
     def project_row(project: str, lines: tuple | None) -> dict:
         usage = board.by_project.get(project)
@@ -4335,9 +4379,7 @@ def projects_part(board: _Board, latency: dict, tests_section: tuple, errors_sec
         fails = tallies.fails_by_project.get(project, 0)
         test_counts = tests_by_project.get(project)
         project_msgs = (usage.calls if usage else 0) + prompts.by_project.get(project, 0) + calls
-        project_msgs += sum(
-            board.fallback_user.get(sid, 0) for sid in board.scope if board.session_project.get(sid, "") == project
-        )
+        project_msgs += fallback_user.get(project, 0)
         return {
             "project": project,
             "agents": len(tallies.agents_by_project.get(project, ())),

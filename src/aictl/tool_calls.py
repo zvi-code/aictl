@@ -53,7 +53,11 @@ def _key(row: ToolInvocationRow) -> str:
     if row.dedup_key and row.source != "otel":
         return row.dedup_key
     if row.source_event_id:
-        if row.source == "hook" and row.tool == "claude-code":
+        # Claude Code names a call by its tool_use id in its transcript, its hooks and its OTel tool_result
+        # log alike: the three records of one call are one row. An OTel row keyed apart from the transcript's
+        # stayed beside it as a second call (with no agent and no project) whenever the transcript did not
+        # cover it while the OTel row was still held here, and counted every such call twice.
+        if row.source in ("hook", "otel") and row.tool == "claude-code":
             return call_key("claude-tool", row.source_event_id)
         return call_key(row.session_id, row.tool_name, row.source_event_id, row.source)
     if row.source_ts > 0:

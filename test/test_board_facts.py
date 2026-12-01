@@ -345,6 +345,23 @@ class TestClaude:
 
 
 class TestSupersededRows:
+    @pytest.mark.parametrize("otel_first", [True, False])
+    def test_an_otel_tool_result_and_the_transcript_call_are_one_row(self, db, tmp_path, otel_first):
+        # Claude Code's OTel tool_result names the call by its tool_use id. Keyed apart from the transcript's
+        # row it stayed as a second call with no agent and no project: the store held 15,793 such rows in a
+        # week, one per call the transcript also recorded, and a project's tool calls read 3x their own.
+        otel = ToolInvocationRow(ts=NOW - 80, source_ts=NOW - 80, session_id=SESSION, tool="claude-code",
+                                 tool_name="Bash", source="otel", source_event_id="toolu_1")
+        if otel_first:
+            db.tool_calls.record([otel])
+        write_lines(claude_path(tmp_path), [c_assistant("m1", "r1", 100, blocks=[c_tool_use("toolu_1", "Bash", {"command": "ls"})]),
+                                            c_tool_result("toolu_1", 90)])
+        make_ingester(db, tmp_path).poll()
+        if not otel_first:
+            db.tool_calls.record([otel])
+        tools = rows(db, "tool_invocations")
+        assert [(t["source"], t["project_path"]) for t in tools] == [("transcript", "/work/proj")]
+
     def test_other_writers_rows_for_covered_calls_go_away(self, db, tmp_path):
         ts = NOW - 200
         db.requests([RequestRow(ts=ts, source_ts=ts, session_id=SESSION, tool="claude-code", model=MODEL, input_tokens=10, source="otel")])

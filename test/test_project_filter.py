@@ -387,3 +387,44 @@ def test_the_route_helper_resolves_a_repository_into_project_keys(kusto_store):
     # A repository the store holds no group for stands for its own folder.
     history, _ = apply_request(HistoryScope.local(kusto_store), urlencode({"repo": "/work/new"}))
     assert history.reader.projects == ("/work/new",)
+
+
+WORKTREE = f"{ALPHA}/.claude/worktrees/agent-a1"
+
+
+def test_a_projects_row_equals_its_project_filtered_figures(kusto_store):
+    """A project's row in the unfiltered fleet table equals the figures of the board filtered to it.
+
+    Found on real data: aictl read 39,434 tool calls and 7,692 added lines unfiltered and 13,073 and
+    15,769 filtered. The table counted a session's calls and prompts under the session's folder and
+    its lines by where each file is; the filter keeps the rows filed under the project. A subagent's
+    rows are filed under its worktree: they count for the worktree, in both reads.
+    """
+    start = NOW - 3000
+    kusto_store.insert("sessions", session_id="s1", tool="claude-code", project_path=ALPHA, project=ALPHA,
+                       model="claude-sonnet-4-5", started_at=start, ended_at=start + 900, last_activity_at=start + 900)
+    calls = [("", ALPHA), ("", ALPHA), ("sub1", WORKTREE), ("sub1", WORKTREE), ("sub1", WORKTREE)]
+    for i, (agent, folder) in enumerate(calls):
+        ts = start + 60 * (i + 1)
+        kusto_store.insert("requests", dedup_key=f"r{i}", session_id="s1", agent_id=agent, tool="claude-code",
+                           model="claude-sonnet-4-5", project_path=folder, project=folder, ts=ts,
+                           input_tokens=100, output_tokens=10, cost_usd=0.01, duration_ms=1500.0)
+        kusto_store.insert("tool_invocations", dedup_key=f"t{i}", session_id="s1", agent_id=agent, tool="claude-code",
+                           tool_name="Edit", project_path=folder, project=folder, ts=ts + 5, duration_ms=20.0, is_error=0)
+        kusto_store.insert("file_write_events", dedup_key=f"w{i}", session_id="s1", agent_id=agent, tool="claude-code",
+                           tool_name="Edit", operation="modify", project_path=folder, project=folder, ts=ts + 6,
+                           path=f"{folder}/src/f{i}.py", detail={"lines_added": 10 * (i + 1), "lines_removed": 1})
+    kusto_store.insert("session_prompts", session_id="s1", tool="claude-code", project_path=ALPHA, project=ALPHA,
+                       ts=start + 30, text="prompt", dedup_key="p1")
+    window = urlencode({"since": SINCE, "until": UNTIL, "buckets": 6, "scope": "fleet"})
+    keys = ("agents", "prompts", "msgs", "tokens", "tool_calls", "lines_added", "lines_removed")
+
+    def row(query, project):
+        board = json.loads(history_board.read_section(kusto_store, f"{query}&section=projects", now=NOW))
+        return next({key: r[key] for key in keys} for r in board["fields"]["projects"] if r["project"] == project)
+
+    for project in (ALPHA, WORKTREE):
+        assert row(window, project) == row(f"{window}&{urlencode({'project': project})}", project)
+    unfiltered = {project: row(window, project) for project in (ALPHA, WORKTREE)}
+    assert (unfiltered[ALPHA]["tool_calls"], unfiltered[WORKTREE]["tool_calls"]) == (2, 3)
+    assert (unfiltered[ALPHA]["lines_added"], unfiltered[WORKTREE]["lines_added"]) == (30, 120)
