@@ -11,6 +11,7 @@ declare query_parameters(
 // node_id: a node-qualified read (HistoryScope.identify) names the session and agent by it.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
+let session_commits_secs = session_commits | extend ts = (ts - datetime(1970-01-01)) / 1s;
 // Every hour of requests_current is read: not every use here keeps only the rows of the range.
 let requests_secs = requests_current
     | where session_id == requested_session
@@ -53,9 +54,7 @@ let kept = union isfuzzy=true
 let T = materialize(C
     | join kind=leftouter kept on ['project'], node_id, fact_key
     | extend target=coalesce(kept_target, inline_target), input=coalesce(kept_input, inline_input)
-    | extend is_edit=tool_name in~ (EditTools),
-             is_commit=tool_name matches regex @"(?i)bash|shell|terminal|powershell|exec_?command|run_?command|execute_?command"
-                       and coalesce(target, input) contains "git commit"
+    | extend is_edit=tool_name in~ (EditTools)
     | extend inp=iff(is_edit, parse_json(input), dynamic(null))
     | extend file=iff(is_edit, coalesce(extract(@"\*\*\* (?:Update|Add|Delete) File: ([^\r\n]+)", 1, tostring(inp.input)),
                                          tostring(inp.filePath), tostring(inp.file_path), tostring(inp.path), target), ''),
@@ -63,7 +62,7 @@ let T = materialize(C
              sig=hash(strcat(tool_name, '|', iff(isnotempty(target), target, input))),
              accepted=is_edit and not(failed) and not(confirm in ('denied', 'blocked'))
     | extend label=substring(strcat(tool_name, ' ', iff(isnotempty(target), target, input)), 0, 200)
-    | project node_id, session_id, stream, ts, fact_key, tool_name, failed, is_edit, is_commit, accepted, file, has_text, sig, label);
+    | project node_id, session_id, stream, ts, fact_key, tool_name, failed, is_edit, accepted, file, has_text, sig, label);
 let E = materialize(union (R | project stream, ts, is_req=1, fact_key), (T | project stream, ts, is_req=0, fact_key)
     | order by stream asc, ts asc, is_req desc, fact_key asc
     | extend seq=row_cumsum(is_req, stream != prev(stream)));
@@ -72,7 +71,11 @@ let RQ = materialize(R
     | join kind=inner (E | where is_req == 1 | project stream, fact_key, seq) on stream, fact_key
     | project-away stream1, fact_key1
     | order by node_id asc, session_id asc, ts asc, fact_key asc
-    | extend rn=row_number(1, node_id != prev(node_id) or session_id != prev(session_id)));
+    | extend rn=row_number(1, node_id != prev(node_id) or session_id != prev(session_id))
+    // n: the session's requests, on every row (rn plus the requests after it), so no figure needs a toscalar of its
+    // own. Each toscalar of a materialized table was planned and run apart from the query: the drawer timed out.
+    | order by node_id asc, session_id asc, rn desc
+    | extend n=rn + row_number(1, node_id != prev(node_id) or session_id != prev(session_id)) - 1);
 let TC = materialize(T
     | join kind=inner (E | where is_req == 0 | project stream, fact_key, seq) on stream, fact_key
     | project-away stream1, fact_key1
@@ -84,8 +87,25 @@ let TC = materialize(T
     | extend retry=again and prev(failed), fail_again=again and prev(failed) and failed);
 let PerRequest = TC | where rn > 0
     | summarize calls=count(), errors=countif(failed), repeats=countif(again), retries=countif(retry),
-                edits=countif(is_edit), accepted=countif(accepted), commits=countif(is_commit and not(failed))
+                edits=countif(is_edit), accepted=countif(accepted)
         by node_id, session_id, rn;
+// The session's commits as its Commits tab lists them (sessions.commits: one per node and sha), not the shell
+// calls that ran git commit (an amend, a commit that made nothing, a call that ran several). Each is placed at the
+// latest request at or before it; one before the first request is in the count only.
+let K = materialize(session_commits_secs
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
+    | where not(coalesce(column_ifexists('_deleted', false), false))
+    // A worktree's commit is recorded under two projects: it is one commit.
+    | summarize ts=min(ts) by node_id, session_id, sha
+    | where isnull(ts) or ts between (since .. until)
+    | project node_id, ts);
+let commit_count = K | summarize commits=count() by node_id;
+let PerRequestCommits = union (RQ | project node_id, ts, is_req=1), (K | where isnotnull(ts) | extend is_req=0)
+    | order by node_id asc, ts asc, is_req desc
+    | extend rn=row_cumsum(is_req, node_id != prev(node_id))
+    | where is_req == 0 and rn > 0
+    | summarize commits=count() by node_id, rn;
 let NewFiles = TC | where is_edit and isnotempty(file) and rn > 0
     | summarize rn=min(rn) by node_id, session_id, file
     | summarize new_files=count() by node_id, session_id, rn;
@@ -101,35 +121,35 @@ let context_versions = context_events_secs
 let Turns = materialize(RQ
     | lookup kind=leftouter PerRequest on node_id, session_id, rn
     | lookup kind=leftouter NewFiles on node_id, session_id, rn
-    | project node_id, rn, ts, tokens, output_tokens, calls=coalesce(calls, 0), errors=coalesce(errors, 0),
+    | lookup kind=leftouter PerRequestCommits on node_id, rn
+    | extend half=n / 2, size=max_of(1, tolong(ceiling(todouble(n) / strip_bins)))
+    | project node_id, rn, n, half, size, ts, tokens, output_tokens, calls=coalesce(calls, 0), errors=coalesce(errors, 0),
               repeats=coalesce(repeats, 0), retries=coalesce(retries, 0), edits=coalesce(edits, 0),
               accepted=coalesce(accepted, 0), commits=coalesce(commits, 0), new_files=coalesce(new_files, 0),
               changed=coalesce(accepted, 0) > 0 or coalesce(commits, 0) > 0);
-let n = toscalar(Turns | count);
-let half = n / 2;
-let size = max_of(1, tolong(ceiling(todouble(n) / strip_bins)));
 // The longest run of requests without an accepted edit or a commit: the gaps between the requests that changed
 // something, the session's start and its end; on a tie the earliest.
-let Dry = union (Turns | where changed | project rn), (print rn=long(0)), (print rn=n + 1)
-    | order by rn asc
-    | extend dry_start=prev(rn) + 1, dry_end=rn - 1
-    | where isnotnull(dry_start) and dry_end >= dry_start
+let Dry = Turns
+    // The requests that changed something, and the last request: each closes the dry run since the change before it.
+    | where changed or rn == n
+    | order by node_id asc, rn asc
+    | extend dry_start=iff(node_id == prev(node_id), prev(rn), long(0)) + 1, dry_end=iff(changed, rn - 1, rn)
+    | where dry_end >= dry_start
     | extend longest_dry=dry_end - dry_start + 1
-    | order by longest_dry desc, dry_start asc
-    | take 1
-    | project longest_dry, dry_start, dry_end;
+    | summarize arg_min(-longest_dry * 10000000000 + dry_start, longest_dry, dry_start, dry_end) by node_id
+    | project node_id, longest_dry, dry_start, dry_end;
 union
     // One row of the session's figures (convergence.summary_of reads them as the board's row).
     (Turns
     | summarize requests=count(), tokens=sum(tokens), repeats=sum(repeats), retries=sum(retries), edits=sum(edits),
-                accepted=sum(accepted), commits=sum(commits), last_change=maxif(rn, changed),
+                accepted=sum(accepted), last_change=maxif(rn, changed),
                 tokens_late=sumif(tokens, rn > half),
                 out_early=iff(countif(rn <= half) == 0, real(null), todouble(sumif(output_tokens, rn <= half)) / countif(rn <= half)),
                 out_late=iff(countif(rn > half) == 0, real(null), todouble(sumif(output_tokens, rn > half)) / countif(rn > half)),
-                files_new=sum(new_files), files_new_late=sumif(new_files, rn > half) by node_id
-    | extend _one=1
-    | join kind=leftouter (Dry | extend _one=1) on _one
-    | project row_type='summary', node_id, requests, tokens, repeats, retries, edits, accepted, commits,
+                files_new=sum(new_files), files_new_late=sumif(new_files, rn > half), size=take_any(size) by node_id
+    | lookup kind=leftouter Dry on node_id
+    | lookup kind=leftouter commit_count on node_id
+    | project row_type='summary', node_id, requests, tokens, repeats, retries, edits, accepted, commits=coalesce(commits, 0),
               tail_dry=requests - coalesce(last_change, 0), longest_dry=coalesce(longest_dry, 0), dry_start, dry_end,
               tokens_late, out_early, out_late, files_new, files_new_late, rn=size),
     // The strip: the requests folded into at most strip_bins ranges of size requests each (rn is the range's index).

@@ -379,3 +379,35 @@ def test_qualified_rows_without_node_id_take_the_scope_node_or_fail_by_view_name
     assert one_node.identify([{"node_id": "", "session_id": "s"}])[0]["session_id"] == '["legacy","s"]'
     with pytest.raises(StoreError, match="sessions.example carry no node_id"):
         HistoryScope(Reader({}), None, qualified=True).identify(rows, "sessions.example")
+
+
+def test_convergence_counts_the_commits_the_commits_tab_lists(kusto_store):
+    """Convergence said "commits 230" of a session whose Commits tab listed 328: it counted shell calls whose command
+    named git commit. It counts the session's recorded commits now, and a commit ends a run of requests without a change
+    at the request before it, on the board as in the drawer."""
+    from kusto_replay import NOW
+
+    seed = kusto_store.insert
+    sid = "conv"
+    for i in range(8):
+        seed("requests", session_id=sid, tool="claude-code", project_path="/p", ts=NOW - 100 + 10 * i, dedup_key=f"r{i}",
+             model="m", input_tokens=10, output_tokens=1, source="transcript")
+    # Three successful calls that name git commit, none of which is a recorded commit (an amend, a dry run, a grep).
+    for i, command in enumerate(("git commit --amend --no-edit", "git commit --dry-run", "grep -n 'git commit' a.sh")):
+        seed("tool_invocations", session_id=sid, tool="claude-code", project_path="/p", ts=NOW - 95 + 10 * i,
+             dedup_key=f"c{i}", tool_name="Bash", target=command)
+    # Two recorded commits: after request 3 and after request 6; the first made in a worktree, recorded under two projects.
+    for sha, ts, project in (("a" * 40, NOW - 75, "/p"), ("a" * 40, NOW - 75, "/p-wt"), ("b" * 40, NOW - 45, "/p")):
+        seed("session_commits", session_id=sid, sha=sha, ts=ts, subject="change", project=project)
+    history = HistoryScope(kusto_store.history_store.reader, None)
+
+    status, body = convergence.session_convergence(sid, NOW, history=history)
+    assert status == 200, body
+    summary = body["summary"]
+    assert body["requests"] == 8 and summary["commits"] == 2
+    # Requests 3 and 6 made a change: the longest dry run is requests 4–5 or 1–2, the tail requests 7–8.
+    assert (summary["longest_dry"], summary["dry_start"], summary["dry_end"], summary["tail_dry"]) == (2, 1, 2, 2)
+
+    board = history.read("sessions.convergence", since=NOW - 200, until=NOW + 60, limit=10)
+    row = next(r for r in board if r["session_id"] == sid)
+    assert (row["commits"], row["longest_dry"], row["tail_dry"]) == (2, 2, 2)

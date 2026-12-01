@@ -10,6 +10,7 @@ declare query_parameters(
 // within RepeatWindow requests before it. Calls whose text is no longer retained never count as repeats.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
+let session_commits_secs = session_commits | extend ts = (ts - datetime(1970-01-01)) / 1s;
 // Every hour of requests_current is read: not every use here keeps only the rows of the range.
 let requests_secs = requests_current
     | invoke current_rows()
@@ -52,9 +53,7 @@ let kept = union isfuzzy=true
 let T = materialize(C
     | join kind=leftouter kept on ['project'], node_id, fact_key
     | extend target=coalesce(kept_target, inline_target), input=coalesce(kept_input, inline_input)
-    | extend is_edit=tool_name in~ (EditTools),
-             is_commit=tool_name matches regex @"(?i)bash|shell|terminal|powershell|exec_?command|run_?command|execute_?command"
-                       and coalesce(target, input) contains "git commit"
+    | extend is_edit=tool_name in~ (EditTools)
     | extend inp=iff(is_edit, parse_json(input), dynamic(null))
     | extend file=iff(is_edit, coalesce(extract(@"\*\*\* (?:Update|Add|Delete) File: ([^\r\n]+)", 1, tostring(inp.input)),
                                          tostring(inp.filePath), tostring(inp.file_path), tostring(inp.path), target), ''),
@@ -62,7 +61,7 @@ let T = materialize(C
              sig=hash(strcat(tool_name, '|', iff(isnotempty(target), target, input))),
              accepted=is_edit and not(failed) and not(confirm in ('denied', 'blocked'))
     | extend label=substring(strcat(tool_name, ' ', iff(isnotempty(target), target, input)), 0, 200)
-    | project node_id, session_id, stream, ts, fact_key, tool_name, failed, is_edit, is_commit, accepted, file, has_text, sig, label);
+    | project node_id, session_id, stream, ts, fact_key, tool_name, failed, is_edit, accepted, file, has_text, sig, label);
 let E = materialize(union (R | project stream, ts, is_req=1, fact_key), (T | project stream, ts, is_req=0, fact_key)
     | order by stream asc, ts asc, is_req desc, fact_key asc
     | extend seq=row_cumsum(is_req, stream != prev(stream)));
@@ -81,8 +80,26 @@ let TC = materialize(T
     | order by stream asc, sig asc, ts asc, fact_key asc
     | extend again=has_text and stream == prev(stream) and sig == prev(sig) and seq - prev(seq) <= RepeatWindow
     | extend retry=again and prev(failed), fail_again=again and prev(failed) and failed);
-let PerRequest = TC | where rn > 0
-    | summarize changed=countif(accepted or (is_commit and not(failed))) by node_id, session_id, rn;
+// The sessions' commits as the Commits tab lists them (sessions.commits: one per node, session and sha), not
+// the shell calls that ran git commit. Each is placed at the latest request of its session at or before it.
+let K = materialize(session_commits_secs
+    | where all_nodes or node_id == requested_node
+    | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
+    | where not(coalesce(column_ifexists('_deleted', false), false))
+    // A worktree's commit is recorded under two projects: it is one commit.
+    | summarize ts=min(ts) by node_id, session_id, sha
+    | where ts between (since .. until)
+    | project node_id, session_id, ts);
+let CommitsAt = union (RQ | project node_id, session_id, ts, is_req=1), (K | extend is_req=0)
+    | order by node_id asc, session_id asc, ts asc, is_req desc
+    | extend rn=row_cumsum(is_req, node_id != prev(node_id) or session_id != prev(session_id))
+    | where is_req == 0;
+let SessionCommits = CommitsAt
+    | summarize commits=count(), last_commit=maxif(rn, rn > 0) by node_id, session_id;
+let PerRequest = union (TC | where rn > 0 and accepted | project node_id, session_id, rn),
+        (CommitsAt | where rn > 0 | project node_id, session_id, rn)
+    | summarize changed=count() by node_id, session_id, rn;
 let Dry = RQ
     | join kind=leftouter PerRequest on node_id, session_id, rn
     | extend changed=coalesce(changed, 0) > 0
@@ -103,9 +120,12 @@ let Halves = RQ
         by node_id, session_id;
 let Calls = TC
     | summarize calls=count(), errors=countif(failed), repeats=countif(again), retries=countif(retry), failed_retries=countif(fail_again),
-                edits=countif(is_edit), accepted=countif(accepted), commits=countif(is_commit and not(failed)),
-                last_change=maxif(rn, accepted or (is_commit and not(failed)))
-        by node_id, session_id;
+                edits=countif(is_edit), accepted=countif(accepted), last_accepted=maxif(rn, accepted)
+        by node_id, session_id
+    | join kind=fullouter SessionCommits on node_id, session_id
+    | extend node_id=coalesce(node_id, node_id1), session_id=coalesce(session_id, session_id1)
+    | extend last_change=max_of(coalesce(last_accepted, long(0)), coalesce(last_commit, long(0)))
+    | project-away node_id1, session_id1, last_accepted, last_commit;
 let Repeated = TC | where has_text
     | summarize n=count(), reps=countif(again), first_rn=min(rn), last_rn=max(rn), label=take_any(label) by node_id, session_id, sig
     | summarize arg_max(reps, n, first_rn, last_rn, label) by node_id, session_id

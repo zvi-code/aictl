@@ -31,7 +31,7 @@ export default function Commits(props: TabProps) {
           <button type="button" class={summary.name} onClick={() => openAgent(props, props.entry.id, 'changes')}>{fmtNum(changed())} files changed</button>, not committed
         </Show></Show>.</p>}>
         <Stats items={[{ label: 'Commits', value: data().commits?.length,
-          detail: 'Commits recorded for the session; Convergence counts the git commit calls it ran' }, { label: 'Branch', value: data().git?.branch },
+          detail: 'Commits recorded for the session; Convergence counts the same commits' }, { label: 'Branch', value: data().git?.branch },
           { label: 'Pull requests', value: data().commits?.reduce((count, row) => count + (records(row.prs)?.length ?? 0), 0) }]} />
         <Show when={sharedValues(data().commits ?? [], { ts: 'Time', author_name: 'Author', branch: 'Branch' },
           (key, value) => key === 'ts' && typeof value === 'number' ? stampSec(value) : String(value))}>{fixed =>
