@@ -14,4 +14,4 @@ investigation_items
 | summarize arg_max(_v, *) by ['project'], node_id, investigation_id, section, ordinal
 | order by ordinal asc
 | take row_limit
-| project ordinal, kind, ts=(ts - datetime(1970-01-01)) / 1s, name, agent_id, run, detail, _page_cursor=tostring(ordinal)
+| project node_id, ordinal, kind, ts=(ts - datetime(1970-01-01)) / 1s, name, agent_id, run, detail, _page_cursor=tostring(ordinal)

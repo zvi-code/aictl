@@ -149,8 +149,13 @@ def _views():
     return {p.name: p.read_text(encoding="utf-8") for p in root.iterdir() if p.name.endswith(".kql")}
 
 
+# Views that read no item of the table, only how many versions of it are stored and the newest: an investigation's
+# watermark of its inputs (investigations/analyzers.py). Expanding the pointers would change the count it compares.
+VERSION_COUNTS = {"investigate.inputs.kql"}
+
+
 def test_every_view_that_reads_context_items_expands_the_pointers():
-    readers = {name: text for name, text in _views().items() if "session_context_items" in text}
+    readers = {name: text for name, text in _views().items() if "session_context_items" in text and name not in VERSION_COUNTS}
     assert readers, "no view reads session_context_items"
     for name, text in readers.items():
         assert EXPANSION_KQL in text, f"{name} must carry context_lists.EXPANSION_KQL as it is"

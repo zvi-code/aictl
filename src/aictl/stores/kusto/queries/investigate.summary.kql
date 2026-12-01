@@ -4,7 +4,7 @@ declare query_parameters(
 );
 // The session an investigation is about and its firsts (investigations/analyzers.py), one row (row_type 'session'):
 // - the session as stored: tool, project_path, model, git_branch, started_ts, ended_ts, last_activity_ts, end_reason,
-//   resumed (it continues an earlier session), and name (its title) while keep_text;
+//   resumed (it continues an earlier session), and name (its stored name) while keep_text;
 // - the first and last of what happened, epoch seconds: first_prompt_ts and last_prompt_ts (prompts to the main
 //   agent), first_request_ts, last_request_ts, first_call_ts, last_call_ts, first_write_ts (the first file write),
 //   first_test_ts, first_passed_test_ts (the first test run that did not fail), first_commit_ts;

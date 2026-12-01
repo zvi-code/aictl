@@ -64,7 +64,7 @@ _INVESTIGATION_VIEWS = {
     ),
     "investigations.items": (
         "all_nodes requested_node requested_investigation requested_section after_row",
-        "ordinal kind ts name agent_id run detail",
+        "node_id ordinal kind ts name agent_id run detail",
     ),
 }
 _VIEWS = {

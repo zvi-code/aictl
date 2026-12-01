@@ -101,6 +101,7 @@ def _dashboard_requests(root):
         "/api/board/settings": "/api/board/settings?scope=fleet",
         "/api/board/thinking": "/api/board/thinking?session_id=no-sqlite-probe",
         "/api/board/thinking/search": "/api/board/thinking/search?sort=no-sqlite-probe",
+        "/api/board/investigation": "/api/board/investigation?session_id=no-sqlite-probe",
         **{route: recorded[route] for route in (
             "/api/api-calls", "/api/board/agent", "/api/board/agent/flow", "/api/board/agent/transcript",
             "/api/board/context", "/api/board/error", "/api/board/excerpt", "/api/board/file",
@@ -113,7 +114,8 @@ def _dashboard_requests(root):
             "/api/settings/tools", "/api/tool-config/{tool}",
         )},
     }
-    posts = {"/api/hooks", "/api/session-kill", "/api/board/action", "/v1/metrics", "/v1/logs", "/v1/traces"}
+    posts = {"/api/hooks", "/api/session-kill", "/api/board/action", "/v1/metrics", "/v1/logs", "/v1/traces",
+             "/api/board/investigations/start"}
     puts = {"/api/tool-config/{tool}": "/api/tool-config/copilot-cli", "/api/settings/file": "/api/settings/file"}
     assert reads.keys() == GET_ROUTES.keys()
     assert posts == POST_ROUTES.keys()
