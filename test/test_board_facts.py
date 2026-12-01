@@ -334,6 +334,24 @@ class TestClaude:
         edit = rows(db, "tool_invocations", source_event_id="e1")[0]
         assert json.loads(edit["input"])["new_string"] == "new\nmore"
 
+    def test_an_edit_without_a_patch_counts_the_lines_a_diff_changes(self, db, tmp_path):
+        """A subagent's Edit result carries no structuredPatch: the counts come from its strings, by a line diff."""
+        old, new = "def f():\n    a = 1\n    keep()\n    b = 2\n    return a\n", "def f():\n    a = 10\n    keep()\n    b = 20\n    return a\n"
+        write_lines(
+            claude_path(tmp_path),
+            [
+                c_assistant("m1", "r1", 100, blocks=[c_tool_use("e1", "Edit", {"file_path": "/work/proj/a.py", "old_string": old, "new_string": new})]),
+                c_tool_result("e1", 99, result={"filePath": "/work/proj/a.py", "oldString": old, "newString": new}),
+                c_assistant("m2", "r2", 90, blocks=[c_tool_use("e2", "MultiEdit", {"file_path": "/work/proj/b.py", "edits": [
+                    {"old_string": "x\ny\nz", "new_string": "X\ny\nZ"}, {"old_string": "p", "new_string": "p\nq"}]})]),
+                c_tool_result("e2", 89, result={"filePath": "/work/proj/b.py"}),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        got = {r["path"].replace("\\", "/"): json.loads(r["detail"]) for r in rows(db, "file_write_events")}
+        assert (got["/work/proj/a.py"]["lines_added"], got["/work/proj/a.py"]["lines_removed"]) == (2, 2)
+        assert (got["/work/proj/b.py"]["lines_added"], got["/work/proj/b.py"]["lines_removed"]) == (3, 2)
+
     def test_api_error_is_a_failed_request_with_no_tokens(self, db, tmp_path):
         line = c_assistant("m9", "r9", 100, inp=0, out=0, read=0, write=0, isApiErrorMessage=True, error="rate_limit")
         line["message"]["model"] = "<synthetic>"
@@ -1359,6 +1377,16 @@ class TestTextHelpers:
         assert edit_line_counts("a\nb\nc", "a\nx\ny\nc") == (2, 1)
         assert edit_line_counts("", "a\nb") == (2, 0)
         assert edit_line_counts("same", "same") == (0, 0)
+
+    def test_line_counts_keep_unchanged_lines_between_changes(self):
+        # Two lines changed, three kept, one of them between the changes: +2 -2, not +3 -3.
+        assert edit_line_counts("a\nb\nc\nd\ne", "a\nB\nc\nD\ne") == (2, 2)
+        # A block moved down past kept lines, and lines inserted in the middle of kept ones.
+        assert edit_line_counts("x\n1\n2\n3\n4\ny", "x\n1\n2\nnew\n3\n4\ny") == (1, 0)
+        assert edit_line_counts("1\n2\n3\n4\n5\n6", "1\nA\n3\n4\nB\n6") == (2, 2)
+        # Repeated lines (blank lines, closing braces) are matched too: no line is junk.
+        old = "\n".join(["}", ""] * 150 + ["old"])
+        assert edit_line_counts(old, old.replace("old", "new")) == (1, 1)
 
     def test_patch_files(self):
         patch = "*** Begin Patch\n*** Update File: a.py\n@@\n-x\n+y\n+z\n*** Add File: b.py\n+1\n*** End Patch\n"

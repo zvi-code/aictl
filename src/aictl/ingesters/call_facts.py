@@ -19,6 +19,7 @@ part of the prompt: see data.provenance.CACHE_NOT_REPORTED.
 
 from __future__ import annotations
 
+import difflib
 import json
 import logging
 import os
@@ -236,7 +237,10 @@ def _lines(text: str) -> list[str]:
 
 
 def edit_line_counts(old: str, new: str) -> tuple[int, int]:
-    """(added, removed) for replacing *old* by *new*, ignoring the lines they share at each end."""
+    """(added, removed) for replacing *old* by *new*: the lines a line diff adds and removes.
+
+    Lines the two share keep their place wherever they are, at the ends or between changed
+    lines, as a ``git diff`` of the edit counts them."""
     a, b = _lines(old), _lines(new)
     start = 0
     while start < len(a) and start < len(b) and a[start] == b[start]:
@@ -244,7 +248,11 @@ def edit_line_counts(old: str, new: str) -> tuple[int, int]:
     end = 0
     while end < len(a) - start and end < len(b) - start and a[-1 - end] == b[-1 - end]:
         end += 1
-    return len(b) - start - end, len(a) - start - end
+    a, b = a[start:len(a) - end], b[start:len(b) - end]
+    if not a or not b:
+        return len(b), len(a)
+    kept = sum(block.size for block in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks())
+    return len(b) - kept, len(a) - kept
 
 
 def patch_line_counts(hunks: Any) -> tuple[int, int] | None:

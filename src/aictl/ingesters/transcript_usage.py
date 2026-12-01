@@ -131,7 +131,7 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 5,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "claude-transcript": 6,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 3,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
     "copilot-events": 8,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
@@ -139,8 +139,8 @@ READER_VERSIONS: dict[str, int] = {
     "copilot-store-content": 5,
     # Version 2 of both VS Code kinds: a request whose source does not report the cached part of the
     # prompt is stored with no cost (cost_usd null), not priced as all uncached input.
-    "vscode-debug-log": 5,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
-    "vscode-chat-session": 6,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
+    "vscode-debug-log": 6,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
+    "vscode-chat-session": 7,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
     # Claude workflows/wf_*.json, Copilot session.db todos and session-store.db checkpoints:
     # session_outcomes.MetadataReaders. Small files, read again at once, not paced.
     "session-metadata": 1,
@@ -171,6 +171,9 @@ READER_VERSIONS: dict[str, int] = {
     # Version 8 of copilot-events: a successful edit, create or str_replace_editor write whose completion has no
     # fileEdits (Copilot CLI 1.0.79 and earlier) stores its file write from the path in its arguments. With 5 of
     # copilot-store-content, a call to a background agent or shell (write_agent, write_bash) is no edit (is_edit).
+    # Version 6 of claude-transcript and vscode-debug-log, 7 of vscode-chat-session: the lines an edit adds and
+    # removes, counted from its old and new text, come from a line diff (edit_line_counts): a line the edit keeps
+    # between two changed lines is no longer counted as removed and added.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.

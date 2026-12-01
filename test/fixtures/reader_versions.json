@@ -1,7 +1,7 @@
 {
   "claude-transcript": {
     "hash": "3571a85d6f04aa48",
-    "version": 5
+    "version": 6
   },
   "codex-rollout": {
     "hash": "fef0a87db0ace2d5",
@@ -25,10 +25,10 @@
   },
   "vscode-chat-session": {
     "hash": "2eec19d520ef93bf",
-    "version": 6
+    "version": 7
   },
   "vscode-debug-log": {
     "hash": "434417ff2c2b48ae",
-    "version": 5
+    "version": 6
   }
 }
