@@ -60,7 +60,8 @@ export default function Turns(props: TabProps) {
   const memoryRead = untrack(() => props.shell.ctx).detail<DetailAgent>(createMemo(() => props.detail()?.data != null
     ? agentPath(props, '', { part: 'memory' }) : undefined), undefined, { settled: () => props.ended?.() ?? false })
   return <Resource read={props.detail}>{data => {
-    const end = () => props.agent()?.ended_at ?? props.agent()?.last_activity_at
+    // The session's end as the header gives it (its last recorded activity); a process exit time stops earlier.
+    const end = () => sessionSpan(props.agent()).end ?? props.agent()?.ended_at
     const turns = createMemo(() => olderTurns(data().turns, older()))
     // The turns of the whole session, as the Turns tab's number counts them (sessions.detail_counts).
     const total = () => data().totals?.turns ?? props.agent()?.msgs?.user ?? undefined
@@ -88,14 +89,19 @@ export default function Turns(props: TabProps) {
       }
     }
     const largest = createMemo(() => Math.max(1, ...rows().map(tokensOf)))
+    const span = () => sessionSpan(props.agent())
     const shown = () => all() ? rows() : rows().slice(0, FIRST)
     const cost = () => rows().reduce((sum, row) => sum + (row.cost_usd ?? 0), 0)
-    const wall = () => rows().reduce((sum, row) => sum + (row.wall_ms ?? 0), 0)
+    // From the first listed prompt to the session's end as the header gives it: it read 10 h 3 min of a session whose
+    // first prompt was 10 h 5 min before its end, for the newest turn was measured to the process exit.
+    const wall = () => {
+      const first = rows().at(-1)?.ts, last = end()
+      return first != null && last != null && last >= first ? (last - first) * 1000 : 0
+    }
     const opened = () => props.entry.turnId ? Number(props.entry.turnId) : open()
     const memory = createMemo(() => turnMemory(rows(), memoryRead()?.data?.memory_changes))
     const memoryCount = () => [...memory().byTurn.values()].reduce((total, list) => total + list.length, 0)
     const listed = () => more() ? 'listed ' : ''
-    const span = () => sessionSpan(props.agent())
     const sessionCost = () => props.agent()?.cost_usd
     return <Section title="Turns">
       <Show when={rows().length} fallback={<p class={css.note}>No prompt is recorded for this session.</p>}>

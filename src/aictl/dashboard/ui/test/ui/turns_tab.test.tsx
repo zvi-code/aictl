@@ -79,6 +79,17 @@ describe('DRW-TN-02 · A turn takes its wall time', () => {
     dispose()
   })
 
+  // f2cf44a6: "10 h 3 min from the first prompt to the end" of a session whose header said its first prompt was 10 h 5 min
+  // before its end: the newest turn was measured to the process exit, not to the last recorded activity.
+  it('measures from the first prompt to the end the header gives', () => {
+    const turns = [turn({ ts: base + 3600 }), turn({ ts: base })]
+    const data = { agent: { id: 's', msgs: { user: 2 }, started_at: base - 60, ended_at: base + 36_180,
+      last_activity_at: base + 36_310 }, turns } as unknown as DetailAgent
+    const { host, dispose } = mount(() => <Turns {...props(data)} />)
+    expect(host.querySelector('[data-turns-lead]')?.textContent).toContain('10 h 5 min from the first prompt to the end')
+    dispose()
+  })
+
   it('gives the token kinds a legend with their totals, on one scale for every turn', () => {
     const { host, dispose } = mount(() => <Turns {...props(detail)} />)
     const legend = host.querySelector('[aria-label="Tokens by kind, all turns"]')!.textContent!
