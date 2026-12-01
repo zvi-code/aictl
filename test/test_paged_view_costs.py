@@ -60,6 +60,7 @@ CURSOR_ON_RESULT = {
     "sessions.commits": "a session's commits, one read",
     "sessions.config": "a session's settings timeline, one read",
     "skills.detail": "typed rows of one skill",
+    "thinking.session": "a session's thinking blocks ordered by the time of the call they join to, for an offline copy",
     "tools.activity_rows": "loop rows are streamed per agent (prev()), so earlier rows decide later ones",
 }
 
