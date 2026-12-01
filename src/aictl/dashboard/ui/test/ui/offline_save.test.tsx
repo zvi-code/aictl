@@ -395,7 +395,9 @@ describe('OFFLINE SAVE · the layers', () => {
     expect(first.layers).toEqual(['flow', 'thinking'])
     expect(first.estimate).toBe(estimate(['flow', 'thinking'], first.counts))
     expect(first.estimate).toBeGreaterThan(PAGE_BYTES)
+    // Solid 2 applies the dialog's state on flush; in the app each checkbox click is its own event.
     chooseLayer('tools', true)
+    flush()
     const second = exportJob() as typeof first
     expect(second.layers).toEqual(['flow', 'thinking', 'tools'])
     // 13,000 tool calls add their rows' size.
@@ -403,6 +405,7 @@ describe('OFFLINE SAVE · the layers', () => {
     expect(second.estimate).toBeGreaterThan(first.estimate)
     // Flow cannot be unchecked.
     chooseLayer('flow', false)
+    flush()
     expect((exportJob() as typeof first).layers).toContain('flow')
   })
 

@@ -24,6 +24,8 @@ function server(answer: (path: string, query: URLSearchParams) => unknown) {
   const fetcher = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input), 'http://node.invalid')
     asked.push(url.pathname + url.search)
+    // An older server: no bundle route, so the page reads the tabs itself.
+    if (url.pathname === '/api/board/agent/bundle') return new Response(JSON.stringify({ error: 'No such route' }), { status: 404 })
     inflight++
     most = Math.max(most, inflight)
     try {
@@ -78,7 +80,7 @@ describe('OFFLINE · reading the tabs without opening them', () => {
       .map(([id, label]) => ({ id, label }))
     expect(tabs.every(tab => PREFETCHED.has(tab.id))).toBe(true)
     const at: ExportTarget = { session: 'sess-1', sessionId: 'sess-1', title: 'A session', node: null, scope: 'local', startedAt: 0,
-      tabs, tab: 'flow', ctx: shell.ctx }
+      tabs, tab: 'flow', ctx: shell.ctx, layers: ['timeline', 'tools', 'errors', 'turns'] }
     const walked = await walk(at, recorder, controller.signal, Date.now())
 
     // No tab was opened: each was read through the pool, several reads at once and never more than six.

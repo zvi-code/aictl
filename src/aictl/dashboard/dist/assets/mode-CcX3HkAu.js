@@ -1,1 +1,0 @@
-import{$ as e,J as t,at as n}from"./format-BE-BF0Je.js";var r,i=()=>r,a=t(!1);function o(){let e=n(a);return()=>e||!1}var[s,c]=e(),l=s,u=c;export{o as a,u as i,i as n,l as r,a as t};
