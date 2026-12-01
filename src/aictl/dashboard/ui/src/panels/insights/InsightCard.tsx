@@ -33,12 +33,12 @@ export function KqlDisclosure(props: { query: QueryBlock; copy: (text: string) =
   </details>}</Show>
 }
 
-/** The period a card covers, as the server stated it, and when the view ran. */
+/** The period a card covers, as the server stated it (when the answer was read follows it, as its age). */
 export function periodText(body: InsightBody) {
   const since = body.range.since <= 0 ? 'all stored history' : `${stamp(body.range.since, true)} to ${stamp(body.range.until, true)}`
   const data = body.data_range.first_ts != null && body.data_range.last_ts != null
     ? `, data from ${stamp(body.data_range.first_ts, true)} to ${stamp(body.data_range.last_ts, true)}` : ', no data'
-  return `Period: ${since}${data} · computed at ${stamp(body.computed_at, true)}`
+  return `Period: ${since}${data}`
 }
 
 /** One analysis as a view of its own: its request, its loading and error state, its chart and its details. */
