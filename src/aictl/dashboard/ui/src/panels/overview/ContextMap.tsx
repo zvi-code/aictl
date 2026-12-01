@@ -9,6 +9,7 @@ import { Choice } from './aControls'
 import { missing, tokens } from './aFields'
 import { useContext } from './contextData'
 import { logWidth, mapRows, type MapDimension } from './overviewMath'
+import { colorFor, legendTotals } from './categoryColours'
 import css from './overviewA.module.css'
 
 const dimensions = [['kind', 'Category'], ['scope', 'Scope'], ['project', 'Project'], ['policy', 'When loaded']] as const
@@ -25,10 +26,19 @@ export default function ContextMap(props: PanelProps) {
   const projects = createMemo(() => mapRows(named(), 'project'))
   const maximum = () => groups().reduce((max, row) => Math.max(max, row.tokens ?? 0), 0)
   const format = (value: number | null) => value === null ? missing : presentation(ctx, tokens('', 'Tokens')).format(value)
+  // The parts of a bar are scopes, or categories when the rows are scopes: one colour for each, in every row.
+  const parts = () => by() === 'scope' ? 'category' as const : 'scope' as const
+  const legend = createMemo(() => legendTotals(parts(), groups().flatMap(row => row.segs.map(seg => ({ key: seg.key, tokens: seg.tokens, files: seg.files })))))
   return <>
     <Choice label="Map by" items={dimensions} value={by} change={setBy} />
     <States result={source} retry={context.retry} empty={def.empty} reserveStaleSpace>
       <p class={css.note}>Estimated tokens in the files tools can load into the model, not observed session load. Bar length uses a log scale.</p>
+      <ul class={css.legend} aria-label={`Colours: ${parts() === 'scope' ? 'scopes' : 'categories'}, all rows`}>
+        <For each={legend()} keyed={item => item.key}>{item => <li data-legend={item().key}>
+          <span class={css.swatch} style={{ background: item().colour }} aria-hidden="true" />
+          {item().key} · {format(item().tokens)} tokens · {item().files == null ? missing : fmtNum(item().files)} files
+        </li>}</For>
+      </ul>
       <For each={groups()} keyed={row => row.key}>{row =>
         <div class={css.group}>
           <div>{row().key} · {format(row().tokens)} tokens · {row().files == null ? missing : fmtNum(row().files)} files</div>
@@ -36,7 +46,8 @@ export default function ContextMap(props: PanelProps) {
             <div class={css.mapTrack} aria-hidden="true">
               <span class={css.mapBar} style={{ 'inline-size': `${logWidth(row().tokens!, maximum())}%` }}>
                 <For each={row().segs.filter(seg => (seg.tokens ?? 0) > 0)} keyed={seg => seg.key}>{seg =>
-                  <span style={{ 'flex-grow': seg().tokens! }} title={`${seg().key}: ${format(seg().tokens)} tokens`} />}</For>
+                  <span data-part={seg().key} style={{ 'flex-grow': seg().tokens!, background: colorFor(parts(), seg().key) }}
+                    title={`${row().key} · ${seg().key}: ${format(seg().tokens)} tokens in ${seg().files == null ? missing : fmtNum(seg().files)} files`} />}</For>
               </span>
             </div>
           </Show>

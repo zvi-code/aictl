@@ -1,13 +1,14 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { ContextLocal } from '../../data/contract.gen'
 import { fmtNum } from '../../design/format'
-import { nodeNoun, nodeTitle } from '../../data/nodeNames'
+import { nodeName, nodeTitle } from '../../data/nodeNames'
 import { keyedRows, presentation } from '../kinds/model'
 import { RowTable } from '../kinds/Rows'
 import { States } from '../kinds/States'
 import type { PanelProps } from '../types'
 import { missing, tokens } from './aFields'
 import { loadLabel, loadSplit, openFile, useContext } from './contextData'
+import { colorFor, legendTotals } from './categoryColours'
 import css from './overviewA.module.css'
 
 type Category = ContextLocal['categories'][number] & { node_id?: string }
@@ -31,17 +32,29 @@ export default function TokenSplit(props: PanelProps) {
   const format = (value: unknown) => typeof value === 'number' ? presentation(ctx, tokens('', 'Tokens')).format(value) : missing
   const choose = (row: Category, category: string) =>
     setPicked(old => old?.group === idOf(row) && old.category === category ? undefined : { group: idOf(row), category })
+  // A row names its node only when the rows come from two nodes or more.
+  const severalNodes = createMemo(() => new Set((read().value ?? []).flatMap(row => row.node_id ? [row.node_id] : [])).size > 1)
+  const legend = createMemo(() => legendTotals('category', (read().value ?? []).flatMap(row =>
+    Array.isArray(row.kinds) ? row.kinds.map(entry => ({ key: entry.kind, tokens: entry.tokens, files: entry.files })) : [])))
   return <States result={read} empty={def.empty} retry={context.retry} reserveStaleSpace>
     <p class={css.note}>Estimated tokens in the files each tool can load into the model. Select a category to see its files.</p>
+    <ul class={css.legend} aria-label="Categories, all tools">
+      <For each={legend()} keyed={item => item.key}>{item => <li data-legend={item().key}>
+        <span class={css.swatch} style={{ background: item().colour }} aria-hidden="true" />
+        {item().key} · {format(item().tokens)} tokens · {item().files == null ? missing : fmtNum(item().files)} files
+      </li>}</For>
+    </ul>
     <For each={read().value} keyed={idOf}>{value => {
       const categories = () => Array.isArray(value().kinds) ? value().kinds : []
       const selected = (category: string) => picked()?.group === idOf(value()) && picked()?.category === category
       return <div class={css.group}>
-        <strong title={value().node_id ? nodeTitle(value().node_id) : undefined}>{value().label || value().tool}{value().node_id ? ` · ${nodeNoun(value().node_id)}` : ''}</strong>
+        <strong title={value().node_id ? `Node ${nodeTitle(value().node_id)}` : undefined}>{value().label || value().tool}{value().node_id && severalNodes() ? ` · ${nodeName(value().node_id)}` : ''}</strong>
         <p class={css.note}>{format(value().tokens)} tokens in {fmtNum(value().files)} files · {loadSplit(value(), format)}</p>
         <div class={css.bar}>
           <For each={categories().filter(category => category.tokens > 0)} keyed={entry => entry.kind}>
-            {entry => <button type="button" class={css.button} style={{ 'flex-grow': entry().tokens }}
+            {entry => <button type="button" class={css.button} data-kind={entry().kind}
+              style={{ 'flex-grow': entry().tokens, background: colorFor('category', entry().kind) }}
+              title={`${entry().kind}: ${format(entry().tokens)} tokens in ${fmtNum(entry().files)} files · ${loadSplit(entry(), format)}`}
               aria-pressed={selected(entry().kind) ? 'true' : 'false'} aria-label={`${value().tool}: ${entry().kind}, ${format(entry().tokens)} tokens`}
               onClick={() => choose(value(), entry().kind)} />}
           </For>
@@ -49,7 +62,8 @@ export default function TokenSplit(props: PanelProps) {
         <div class={css.controls}><For each={categories()} keyed={entry => entry.kind}>{entry =>
           <button type="button" class={css.button} aria-pressed={selected(entry().kind) ? 'true' : 'false'}
             title={loadSplit(entry(), format)}
-            onClick={() => choose(value(), entry().kind)}>{entry().kind} · {format(entry().tokens)}</button>}</For>
+            onClick={() => choose(value(), entry().kind)}><span class={css.swatch} style={{ background: colorFor('category', entry().kind) }}
+              aria-hidden="true" />{entry().kind} · {format(entry().tokens)}</button>}</For>
         </div>
       </div>
     }}</For>
