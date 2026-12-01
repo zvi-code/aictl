@@ -260,6 +260,161 @@ def first_program(command: str | None) -> tuple[str, tuple[str, ...]] | None:
 _ASSIGN_FROM_COMMAND = re.compile(r"(?<![\w$])[A-Za-z_][A-Za-z0-9_]*=\$\([^()]*\)")
 
 
+# ─── Every program of a chain, and its subcommand ────────────────────
+# A command line is a chain: every part split at ``;``, ``&&``, ``||``, ``|``, ``&`` and new lines, the
+# commands inside ``$( )`` and backticks, the blocks of ``{ }`` (``try { X }``, ``foreach (...) { X }``) and the
+# conditions joined by PowerShell's ``-and`` / ``-or``. Setup parts (folder changes, assignments, ``export``, cmd's
+# ``set``) and loop and condition headers that run nothing plainly are passed over; ``do X``, ``then X``, ``else X``,
+# ``while ! X`` read X. ui/src/drawer/shellCommand.ts ``chainOf`` is the same rule; test/tool_detail_cases.json the cases.
+
+CHAIN_MAX = 8
+_BLOCK = {"{", "}", "-and", "-or", "-not"}
+_KEYWORDS = {"try", "catch", "finally", "else", "elseif", "then", "do", "export", "declare", "local", "readonly",
+             "typeset", "trap"}
+_SUBSTITUTION = re.compile(r"\$\(|`")
+# The helpers a chain feeds or waits with: the main program of a chain is its first program that is none of them,
+# else its first program (``grep x f | head`` is grep; ``sleep 5; curl`` is curl; ``cat x | python y.py`` is python).
+HELPERS = frozenset({
+    "cat", "echo", "printf", "sleep", "grep", "egrep", "rg", "head", "tail", "ls", "pwd", "true", "false", "wc", "which",
+    "date", "sort", "uniq", "tee", "cut", "tr", "nl", "less", "more", "clear", "test", "[", "type", "where",
+    "write-host", "write-output", "out-null", "out-string", "select-object", "format-table", "format-list",
+    "start-sleep", "get-date", "measure-object", "sort-object", "where-object", "test-path",
+})
+# Programs whose first word names what they do; two words where the first only names a group.
+_SUB_ONE = frozenset({
+    "git", "gh", "npm", "pnpm", "yarn", "bun", "cargo", "dotnet", "docker", "podman", "kubectl", "helm", "go", "pip",
+    "pip3", "uv", "poetry", "pipx", "conda", "brew", "apt", "apt-get", "winget", "choco", "scoop", "terraform", "ruff",
+    "deno", "rustup", "systemctl", "launchctl", "copilot", "claude", "codex", "aictl", "mvn", "gradle", "gradlew",
+    "swift", "flutter", "pulumi", "vercel", "firebase", "wrangler", "kind", "minikube", "nix", "port", "snap", "tsc",
+})
+_SUB_TWO = {
+    "git": {"worktree", "stash", "remote", "submodule", "notes", "bisect", "lfs", "sparse-checkout"},
+    "gh": {"pr", "issue", "run", "repo", "release", "workflow", "gist", "auth", "secret", "label", "project", "cache",
+           "codespace", "ruleset", "variable", "extension", "search", "org", "ssh-key", "gpg-key", "attestation"},
+    "docker": {"compose", "container", "image", "network", "volume", "buildx", "system", "context", "builder"},
+    "podman": {"compose", "container", "image", "network", "volume", "system", "machine"},
+    "uv": {"pip", "tool", "python", "cache", "self"},
+    "go": {"mod", "work", "tool"},
+    "dotnet": {"tool", "new", "nuget", "workload", "sln", "dev-certs"},
+    "npm": {"run", "run-script", "exec", "cache", "config"},
+    "pnpm": {"run", "exec", "store"},
+    "yarn": {"run", "workspace", "cache", "config"},
+    "bun": {"run", "x", "pm"},
+    "cargo": {"run"},
+    "poetry": {"run", "env", "self", "source", "cache"},
+    "kubectl": {"config", "rollout", "create", "set", "auth"},
+    "helm": {"repo", "plugin"},
+    "conda": {"env"},
+    "pipx": {"run"},
+    "terraform": {"state", "workspace"},
+}
+# Programs named by group and command words up to the first flag: ``az account show``, ``gcloud compute instances list``.
+_SUB_WORDS = {"az": 3, "gcloud": 4, "aws": 2}
+_LAUNCH = frozenset({"npx", "bunx", "pnpx"})
+_VALUE_FLAGS = {"git": {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}, "make": {"-C", "-f", "-j", "-l", "-o"},
+                "gmake": {"-C", "-f", "-j", "-l", "-o"}, "docker": {"-H", "--context", "-c", "--host"},
+                "kubectl": {"-n", "--namespace", "--context", "-l"}, "cargo": {"-C", "-Z"}, "dotnet": set(),
+                "npm": {"--prefix", "-w", "--workspace"}, "pnpm": {"-C", "--dir", "--filter", "-F"},
+                "yarn": {"--cwd"}, "uv": {"--directory", "--project"}}
+_SUB_WORD = re.compile(r"^[A-Za-z][\w:.@/+-]{0,63}$")
+
+
+def _args(program: str, args: list[str]) -> list[str]:
+    """The words of *args* that are not flags or the values of flags."""
+    value = _VALUE_FLAGS.get(program, set())
+    words, skip = [], False
+    for word in args:
+        if skip:
+            skip = False
+            continue
+        if word in value:
+            skip = True
+            continue
+        if word.startswith("-") or word.startswith(">") or word.startswith("<") or re.match(r"^\d*[<>]", word):
+            continue
+        words.append(word)
+    return words
+
+
+def subcommand(program: str, args: list[str] | tuple[str, ...]) -> str:
+    """What *program* was asked to do, as identifiers only: ``commit`` (git), ``pr create`` (gh), ``account show`` (az),
+    ``run build`` (npm), the target of make, the package of npx; "" for a program with none (grep, sed, a cmdlet)."""
+    key = _base(program).lower()
+    words = [w.rstrip(");") for w in _args(key, list(args))]
+    if not words:
+        return ""
+    if key in _SUB_WORDS:
+        out = []
+        for word in args:
+            if word.startswith("-") or not _SUB_WORD.match(word) or len(out) >= _SUB_WORDS[key]:
+                break
+            out.append(word)
+        return " ".join(out)
+    if key in ("make", "gmake", "nmake", "just", "task", "rake"):
+        target = next((w for w in words if "=" not in w), "")
+        return target if _SUB_WORD.match(target) else ""
+    if key in _LAUNCH:
+        return _base(words[0]) if _SUB_WORD.match(_base(words[0])) else ""
+    if key not in _SUB_ONE:
+        return ""
+    first = words[0]
+    if not _SUB_WORD.match(first) or "/" in first or "." in first and key not in ("npm", "pnpm", "yarn", "bun"):
+        return ""
+    if first in _SUB_TWO.get(key, ()) and len(words) > 1 and _SUB_WORD.match(words[1]) and "/" not in words[1]:
+        return f"{first} {words[1]}"
+    return first
+
+
+def _segments(words: list[_Word]) -> list[list[_Word]]:
+    """The words of one part split at blocks and PowerShell's -and/-or; parentheses and keywords removed."""
+    out: list[list[_Word]] = [[]]
+    for word in words:
+        if not word.quoted and word.text.lower() in _BLOCK:
+            out.append([])
+            continue
+        text = word.text if word.quoted else word.text.strip("()")
+        if text or word.quoted:
+            out[-1].append(_Word(text, word.quoted))
+    return [seg for seg in out if seg]
+
+
+def _chain(command: str, depth: int) -> list[tuple[str, str]]:
+    text = _SUBSTITUTION.sub(" ; ", command)
+    found: list[tuple[str, str]] = []
+    for words, call in _parts(_tokenize(text)):
+        for seg in _segments(words):
+            while seg and not seg[0].quoted and seg[0].text.lower() in _KEYWORDS:
+                seg = seg[1:]
+            if not seg:
+                continue
+            read = _read(seg, call, depth)
+            if _setup_part(read) or read == "unknown":
+                continue
+            if read[0] == "inner":
+                inner = read[1].strip()
+                if len(inner) > 1 and inner[0] == inner[-1] and inner[0] in "'\"":
+                    inner = inner[1:-1]
+                if depth < 3:
+                    found.extend(_chain(inner, depth + 1))
+                continue
+            name = re.sub(r"[^\w.+-]", "", read[1])[:64]
+            if name:
+                found.append((name, subcommand(name, list(read[2]))))
+    return found
+
+
+@functools.lru_cache(maxsize=65536)
+def program_chain(command: str | None) -> tuple[tuple[str, str], ...]:
+    """Every program the command line runs, in order, with its subcommand: (("git", "commit"), ("npm", "test"))."""
+    text = (command or "").strip()
+    return tuple(_chain(text, 0)[:CHAIN_MAX * 4]) if text else ()
+
+
+def main_program(chain: tuple[tuple[str, str], ...]) -> tuple[str, str] | None:
+    """The main program of a chain: its first program that is not a helper (HELPERS), else its first."""
+    return next((item for item in chain if item[0].lower() not in HELPERS), chain[0]) if chain else None
+
+
 # The test runners, by an explicit list. A command is a test run when the program it runs first
 # is one of them; ``sed ... && pytest`` first runs sed and is not counted.
 TEST_RUNNERS = frozenset({"pytest", "vitest", "jest", "tox", "ctest", "unittest", "mocha", "playwright", "nox"})

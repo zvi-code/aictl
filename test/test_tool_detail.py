@@ -136,3 +136,11 @@ def test_the_tools_route_keeps_to_one_detail(kusto_store, scope):
     assert {call["detail"] for call in git["calls"]} == {"git"} and git["detail"] == "git" and git["kind"] == "*"
     # The tool's details are listed whole beside the chosen one, so it reads among them.
     assert git["details"] == whole["details"] and sum(item["calls"] for item in whole["details"]) == whole["total"]
+
+
+@pytest.mark.parametrize("case", CASES["chains"], ids=lambda case: case["command"][:40])
+def test_a_command_line_is_read_as_a_chain_with_its_main_program_and_subcommand(case):
+    from aictl.tool_targets import command_detail
+
+    assert command_detail(case["command"]) == (case["main"], case["sub"], "|".join(case["chain"]))
+    assert program_name(case["command"]) == case["main"]

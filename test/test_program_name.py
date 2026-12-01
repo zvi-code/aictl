@@ -32,6 +32,8 @@ _SHELL = re.compile(r"^[^A-Za-z0-9_]|^[A-Z_][A-Z0-9_]*$")  # the time card's "sh
     ("PYTHONPATH=src python3 -m pytest -q", "pytest"),
     ("cd /work && ./node_modules/.bin/vitest run", "vitest"),
     ("sudo env FOO=1 make test", "make"),
+    # A loop header is read through to the program its body runs.
+    ("for f in a b; do echo $f; done", "echo"),
 ])
 def test_the_program_is_the_command_actually_run(command, program):
     assert program_name(command) == program
@@ -39,7 +41,6 @@ def test_the_program_is_the_command_actually_run(command, program):
 
 
 @pytest.mark.parametrize("command", [
-    "for f in a b; do echo $f; done",
     "$PY scripts/x.py",
     '$env:PATH -split ";"',
     "[System.IO.File]::ReadAllText('x')",

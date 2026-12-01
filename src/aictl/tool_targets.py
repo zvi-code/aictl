@@ -71,14 +71,27 @@ def program_name(command: str) -> str:
     ``bash -c``/``cmd /c``/``pwsh -Command`` are read through, and ``python -m X`` names X. When the command names
     no plain program (a loop header, a variable), the first word is kept, so a view can group it as a shell construct.
     """
-    from .dashboard.shell_program import first_program
+    return command_detail(command)[0]
+
+
+def command_detail(command: str) -> tuple[str, str, str]:
+    """(main program, its subcommand, the chain) of a command line, identifiers only.
+
+    The chain is every program the line runs with its subcommand, in order, joined by ``|`` (``git commit|npm test``),
+    at most CHAIN_MAX (shell_program.program_chain). The main program is the first of the chain that is not a helper
+    (``cat x | python y.py`` is python; shell_program.main_program); a polling loop stays its waiting word
+    (``while``, ``until``); a line that names no plain program keeps its first word, with no subcommand.
+    """
+    from .dashboard.shell_program import CHAIN_MAX, main_program, program_chain
 
     word = _first_word(command)
+    chain = program_chain(command)
+    joined = "|".join(f"{program} {sub}".strip() for program, sub in chain[:CHAIN_MAX])
     # A polling loop stays a waiting command, though its condition runs a program (``while ! curl ...``).
     if word.lower() in _WAITING_WORDS:
-        return word
-    found = first_program(command)
-    return re.sub(r"[^\w.+-]", "", found[0])[:64] if found is not None else word
+        return word, "", joined
+    main = main_program(chain)
+    return (main[0], main[1], joined) if main is not None else (word, "", joined)
 
 
 _WAITING_WORDS = frozenset({"while", "until"})
