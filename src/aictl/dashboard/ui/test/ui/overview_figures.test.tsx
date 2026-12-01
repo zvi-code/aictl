@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { NO_MODEL } from '../../src/design/format'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DetailAgent } from '../../src/data/contract.gen'
 import { modelCalls, TOKENS_IO, TOKENS_WITH_CACHE, tokensInOut, tokensWithCache } from '../../src/drawer/figures'
@@ -62,6 +63,16 @@ describe('DRW-OV-03 · The Overview tab', () => {
     expect(text).toContain('18 by the main agent')
     // The span is first to last recorded activity (4 h 34 min), not the process exit time.
     expect(text).toContain('4 h 35 min')
+    dispose()
+  })
+
+  it('names the calls with no model id in Usage by model, never a blank model cell', () => {
+    const blank = { ...detail, by_model: [...(detail.by_model ?? []), { model: '', msgs: 17, input: 0, output: 0, cache_read: 0, cache_write: 0, cost_usd: null }] }
+    const props = { ...tab, detail: Object.assign(() => ({ data: blank, status: 'ready', error: null }), { retry() {} }) } as unknown as TabProps
+    const { host, dispose } = mount(() => <Overview {...props} />)
+    const usage = Array.from(host.querySelectorAll('section')).find(section => section.querySelector('h3')?.textContent === 'Usage by model')!
+    expect(bodyRows(usage).map(cells).map(row => row[0])).toContain(NO_MODEL)
+    expect(bodyRows(usage).map(cells).map(row => row[0])).not.toContain('')
     dispose()
   })
 })

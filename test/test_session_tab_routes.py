@@ -28,7 +28,8 @@ class FakeReader:
     def read(self, view, params):
         self.asked.append((view, dict(params)))
         rows = self.views.get(view, [])
-        return ReadResult(rows(params) if callable(rows) else rows)
+        answer = rows(params) if callable(rows) else rows
+        return answer if isinstance(answer, ReadResult) else ReadResult(answer)
 
 
 class Handler(SessionRoutes):
@@ -53,17 +54,21 @@ class Handler(SessionRoutes):
         self.messages.append((status, {"error": message}))
 
 
+def _call(n, duration):
+    return {"node_id": "", "ts": 100.0 + n, "session_id": SID, "model": "m1", "input_tokens": 5, "output_tokens": 2,
+            "duration_ms": duration, "is_error": 0, "error_type": None, "http_status": None, "finish_reason": "stop"}
+
+
 def _stored_requests(*durations):
-    rows = [{"row_type": "example", "ts": 100.0 + n, "session_id": SID, "model": "m1", "input_tokens": 5, "output_tokens": 2,
-             "duration_ms": duration, "is_error": 0, "error_type": None, "http_status": None, "finish_reason": "stop"}
-            for n, duration in enumerate(durations)]
+    """The views of a session's stored requests: its calls (requests.calls) and their totals (requests.records)."""
     timed = [d for d in durations if d]
-    return [*rows, {"row_type": "model", "model": "m1", "calls": len(durations), "errors": 0},
-            {"row_type": "latency", "times": timed, "timed": len(timed)}]
+    return {"requests.calls": [_call(n, d) for n, d in enumerate(durations)],
+            "requests.records": [{"row_type": "model", "model": "m1", "calls": len(durations), "errors": 0},
+                                 {"row_type": "latency", "times": timed, "timed": len(timed)}]}
 
 
 def test_a_session_without_otel_events_still_shows_the_requests_the_store_holds_and_names_that_source():
-    reader = FakeReader(**{"requests.records": _stored_requests(100.0, 300.0)})
+    reader = FakeReader(**_stored_requests(100.0, 300.0))
     handler = Handler(reader, since="0", limit="200")
     handler._serve_api_calls()
     (status, body), = handler.messages
@@ -74,7 +79,7 @@ def test_a_session_without_otel_events_still_shows_the_requests_the_store_holds_
 
 
 def test_requests_without_a_recorded_duration_have_no_latency_not_zero():
-    handler = Handler(FakeReader(**{"requests.records": _stored_requests(None, None, None)}), since="0")
+    handler = Handler(FakeReader(**_stored_requests(None, None, None)), since="0")
     handler._serve_api_calls()
     summary = handler.messages[0][1]["summary"]
     assert summary["total_calls"] == 3
@@ -88,6 +93,40 @@ def test_a_session_with_no_events_and_no_requests_has_no_latency_not_zero():
     summary = handler.messages[0][1]["summary"]
     assert summary["total_calls"] == 0 and summary["source"] is None
     assert summary["avg_latency_ms"] is None and summary["p95_latency_ms"] is None
+
+
+def test_the_stored_calls_of_a_long_session_are_read_page_after_page_to_the_end():
+    """Integrations listed "200 newest of 34,537 calls" and could not show the rest: the first answer now gives the
+    continuation after its last call, and a read with ``after`` gives the next page, never the OTel events again."""
+    calls = [_call(-n, 10.0) for n in range(5)]
+
+    def page(params):
+        after = params.get("after_row")
+        start = int(after.split(",")[0].strip("[")) + 1 if after else 0
+        rows = calls[start:start + params["limit"]]
+        return ReadResult(rows, truncated=start + len(rows) < len(calls),
+                          cursors=tuple(f'[{start + i},"n",1,"k","p"]' for i in range(len(rows))))
+
+    reader = FakeReader(**{"requests.calls": page, "requests.records": _stored_requests()["requests.records"]})
+    first = Handler(reader, since="0", limit="2")
+    first._serve_api_calls()
+    (status, body), = first.messages
+    assert status == 200 and len(body["calls"]) == 2 and body["next"] == '[1,"n",1,"k","p"]'
+    seen, cursor = [c["ts"] for c in body["calls"]], body["next"]
+    while cursor:
+        reader.asked.clear()
+        handler = Handler(reader, since="0", limit="2", after=cursor)
+        handler._serve_api_calls()
+        (status, body), = handler.messages
+        assert status == 200 and "summary" not in body
+        assert [view for view, _ in reader.asked] == ["requests.calls"]
+        seen += [c["ts"] for c in body["calls"]]
+        cursor = body["next"]
+    assert seen == [c["ts"] for c in calls]
+
+    wrong = Handler(reader, since="0", after="not a continuation")
+    wrong._serve_api_calls()
+    assert wrong.messages[0][0] == 400
 
 
 def _tool_row(tool_name, calls, failures=0, total_duration=None, last_ts=50.0):

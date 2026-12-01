@@ -104,6 +104,15 @@ def _request_errors(seed):
     return {None: 8}
 
 
+def _request_calls(seed):
+    for project in ("p", "q"):
+        for node in ("test-node", "n2"):
+            for i in range(2):
+                seed("requests", project=project, node_id=node, session_id=SID, ts=TIE, dedup_key=f"c{i}", id=7,
+                     model="m", input_tokens=3, output_tokens=1)
+    return {None: 8}
+
+
 def _prompts(seed):
     for project in ("p", "q"):
         for node in ("test-node", "n2"):
@@ -217,6 +226,7 @@ KEYS = [f"{len(node)}:{node}{SID}" for node in ("test-node", "n2")]
     ("tools.detail", {"sid": SID, "query_mode": "tests", "real_calls": False}, _tests),
     ("files.changes", {"sid": SID}, _file_changes),
     ("requests.errors", {"sid": SID}, _request_errors),
+    ("requests.calls", {"sid": SID}, _request_calls),
     ("prompts.page", {"session_keys": KEYS}, _prompts),
     ("skills.detail", {"requested_skill": "review", "query_mode": "starts", "session_keys": KEYS}, _skill_uses),
     ("skills.window", {"since": 0.0, "until": 1e10, "session_keys": KEYS}, _skill_window),

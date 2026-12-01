@@ -833,8 +833,9 @@ def test_a_telemetry_call_paired_with_its_transcript_row_is_counted_once(kusto_t
     seeded = Facts()
     for row in rows:
         seeded.insert("requests", **row)
-    result = kusto_tape.reader(seeded).read("requests.records", {"requested_session": SESSION, "limit": 100})
-    examples = [r for r in result.rows if r["row_type"] == "example"]
+    reader = kusto_tape.reader(seeded)
+    result = reader.read("requests.records", {"requested_session": SESSION, "limit": 100})
+    calls = reader.read("requests.calls", {"requested_session": SESSION, "limit": 100}).rows
     models = [r for r in result.rows if r["row_type"] == "model"]
-    assert len(examples) == 1 and examples[0]["ts"] == 1000.5
+    assert len(calls) == 1 and calls[0]["ts"] == 1000.5
     assert [(m["model"], m["calls"]) for m in models] == [("m", 1)]

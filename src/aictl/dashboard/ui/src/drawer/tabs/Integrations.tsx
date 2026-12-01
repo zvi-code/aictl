@@ -1,8 +1,10 @@
 import { createMemo, For, Show, untrack } from 'solid-js'
 import type { DetailAgent, DetailApiCalls, DetailSessionMcpUsage, DetailSessionRecords } from '../../data/contract.gen'
-import { fmtMs, fmtN, fmtNum, fmtShare, fmtUsd, mcpServerName } from '../../design/format'
+import { fmtMs, fmtN, fmtNum, fmtShare, fmtUsd, mcpServerName, NO_MODEL } from '../../design/format'
 import { modelPatch } from '../../shell/links'
 import { clearDrawer, nextAddress } from '../../shell/viewState'
+import { MoreRows, pagesAfter } from '../listPages'
+import { json } from '../../panels/data'
 import { Meter } from '../../ui/Meter'
 import { PanelState } from '../../ui/PanelState'
 import { number, records, Resource, Rows, Section, sessionPath, Stats, text, type TabProps } from '../shared'
@@ -12,6 +14,10 @@ import own from './Integrations.module.css'
 /** Which tool a panel can show data of: the others have no source for it, so the panel is not shown for them. */
 export const rateLimitTools = (tool: string) => tool.startsWith('claude')
 export const languageModelTools = (tool: string) => tool.startsWith('copilot-vscode')
+
+/** The model calls a page lists (the server's CALLS_PAGE). */
+const CALLS_PAGE = 200
+type ModelCall = DetailApiCalls['calls'][number]
 
 const plural = (n: number, noun: string) => `${fmtNum(n)} ${n === 1 ? noun : `${noun}s`}`
 
@@ -61,9 +67,11 @@ function ModelList(props: { rows: readonly ModelShare[]; total: number }) {
     <p class={styles.muted}>Bar: the model's share of the session's {plural(props.total, 'message')}.</p>
     <ul class={own.models} aria-label="Messages by model">
       <For each={props.rows} keyed={row => row.model}>{row => <li>
-        <Meter compact label={row().model} value={row().msgs} max={props.total || 1}
-          labelContent={<a class={own.name} href={nextAddress({ ...clearDrawer, model: row().model })} target="_blank" rel="noopener"
-            title={`Opens the board filtered to ${row().model} in a new browser tab`}>{row().model}</a>}
+        <Meter compact label={row().model || NO_MODEL} value={row().msgs} max={props.total || 1}
+          labelContent={<Show when={row().model} fallback={<span class={own.name}
+            title={`${plural(row().msgs, 'message')} of this session carry no model id in their record`}>{NO_MODEL}</span>}>
+            <a class={own.name} href={nextAddress({ ...clearDrawer, model: row().model })} target="_blank" rel="noopener"
+              title={`Opens the board filtered to ${row().model} in a new browser tab`}>{row().model}</a></Show>}
           display={`${fmtN(row().msgs)} · ${fmtShare(row().share)}`} exactDisplay={`${fmtNum(row().msgs)} messages · ${fmtShare(row().share)}`} />
         <Show when={figures(row())}>{line => <small class={own.figures} title={exact(row())}>{line()}</small>}</Show>
       </li>}</For>
@@ -77,8 +85,14 @@ export default function Integrations(props: TabProps) {
   const tool = () => props.agent()?.tool ?? ''
   const mcp = ctx.detail<DetailSessionMcpUsage | Extract<DetailSessionRecords, { servers: unknown }>>(createMemo(() =>
     local() ? sessionPath(props, '/api/session-mcp-usage') : sessionPath(props, '/api/board/session/records', { part: 'mcp' })))
-  const calls = ctx.detail<DetailApiCalls | Extract<DetailSessionRecords, { calls: unknown }>>(createMemo(() =>
-    local() ? sessionPath(props, '/api/api-calls', { since: 0, limit: 200 }) : sessionPath(props, '/api/board/session/records', { part: 'calls', limit: 200 })))
+  const callsPath = (after?: string) => local() ? sessionPath(props, '/api/api-calls', { since: 0, limit: CALLS_PAGE, after })
+    : sessionPath(props, '/api/board/session/records', { part: 'calls', limit: CALLS_PAGE, after })
+  const calls = ctx.detail<DetailApiCalls | Extract<DetailSessionRecords, { calls: unknown }>>(createMemo(() => callsPath()))
+  // The stored calls of a long session, past the first page: each page continues after the one before.
+  const callPages = pagesAfter<ModelCall>(createMemo(() => calls()?.data?.calls), createMemo(() => calls()?.data?.next), async after => {
+    const page = await json<{ calls: ModelCall[]; next?: string | null }>(callsPath(after)!)
+    return { rows: page.calls, next: page.next ?? null }
+  })
   const resources = () => props.detail()?.data?.resources
   const windows = () => records(resources()?.rate_limit?.windows)
   const extensions = () => resources()?.lm_by_extension
@@ -107,22 +121,23 @@ export default function Integrations(props: TabProps) {
     <Section title="Model calls">
       <Resource read={calls}>{data => {
         const models = () => modelShares(props.detail()?.data?.by_model, data().summary?.by_model)
-        return <Show when={data().calls.length || data().summary.total_calls}
+        return <Show when={data().calls.length || data().summary?.total_calls}
           fallback={<PanelState state="empty" message="No model calls recorded for this session." />}>
           <Stats items={[
-            { label: 'Calls', value: data().summary?.total_calls, detail: 'source' in data().summary ? (data().summary as { source?: string | null }).source ?? undefined : undefined },
+            { label: 'Calls', value: data().summary?.total_calls, detail: (data().summary as { source?: string | null } | undefined)?.source ?? undefined },
             { label: 'Errors', value: data().summary?.total_errors },
-            { label: 'Mean latency', value: data().summary?.avg_latency_ms == null ? null : fmtMs(data().summary.avg_latency_ms) },
-            { label: 'P95 latency', value: data().summary?.p95_latency_ms == null ? null : fmtMs(data().summary.p95_latency_ms) }]} />
+            { label: 'Mean latency', value: data().summary?.avg_latency_ms == null ? null : fmtMs(data().summary!.avg_latency_ms!) },
+            { label: 'P95 latency', value: data().summary?.p95_latency_ms == null ? null : fmtMs(data().summary!.p95_latency_ms!) }]} />
           <h4 class={own.subhead}>Messages by model</h4>
           <Show when={models().length} fallback={<PanelState state="empty" message="No model is recorded for this session." />}>
             <ModelList rows={models()} total={models().reduce((sum, row) => sum + row.msgs, 0)} />
           </Show>
-          <h4 class={own.subhead}>Model calls · {listedCalls(data().calls.length, data().summary?.total_calls)}</h4>
-          <Rows label="Model calls" rows={data().calls} identity={['session_id', 'ts', 'model']}
+          <h4 class={own.subhead}>Model calls · {listedCalls(callPages.rows().length, data().summary?.total_calls)}</h4>
+          <Rows label="Model calls" rows={callPages.rows()} identity={['session_id', 'ts', 'model']}
             columnActions={{ model: { label: row => row.model ? `Model ${row.model}: open the board filtered to it in a new browser tab` : '',
               run: row => { if (row.model) window.open(nextAddress(modelPatch(row.model)), '_blank', 'noopener') } } }} columns={[
             ['ts', 'Time', 'time'], 'model', 'input_tokens', 'output_tokens', ['duration_ms', 'Duration', 'ms'], 'status']} />
+          <MoreRows pages={callPages} noun="model calls" total={data().summary?.total_calls} />
         </Show>
       }}</Resource>
     </Section>

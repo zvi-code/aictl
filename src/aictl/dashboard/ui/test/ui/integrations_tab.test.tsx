@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
-import { fmtMs, fmtN, fmtUsd } from '../../src/design/format'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { fmtMs, fmtN, fmtUsd, NO_MODEL } from '../../src/design/format'
 import Integrations, { listedCalls, modelShares, toolsUsed } from '../../src/drawer/tabs/Integrations'
 import { harness } from './drawer_harness'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
@@ -112,6 +112,47 @@ describe('INT-UI · Integrations tab', () => {
     expect(list.textContent).toContain(fmtUsd(12.5))
     expect(list.querySelector('small')?.getAttribute('title')).toContain('30 messages of 40 (75%)')
     expect(host.textContent).toContain("Bar: the model's share of the session's 40 messages.")
+    dispose()
+  })
+
+  it('names the messages that carry no model id and links them nowhere, never a blank row', () => {
+    const by_model = [
+      { model: 'claude-opus-5-5', msgs: 30, input: 1, output: 1, cache_read: null, cache_write: null, cost_usd: null, tokens: 0, cached_share: null },
+      { model: '', msgs: 17, input: null, output: null, cache_read: null, cache_write: null, cost_usd: null, tokens: 0, cached_share: null },
+    ]
+    const { tab } = harness(routes({ calls: [], summary: summary() }, mcp()), { agent: { tool: 'claude-code' }, detail: { by_model } as never })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    const list = host.querySelector('[aria-label="Messages by model"]')!
+    const items = Array.from(list.querySelectorAll('li'))
+    expect(items[1].textContent).toContain(NO_MODEL)
+    expect(items[1].querySelector('a')).toBeNull()
+    expect(items[1].querySelector(`[title="17 messages of this session carry no model id in their record"]`)).not.toBeNull()
+    expect(Array.from(list.querySelectorAll('a')).map(link => link.textContent)).toEqual(['claude-opus-5-5'])
+    dispose()
+  })
+
+  it('reads the stored calls of a long session past the first page, each call once, to the end', async () => {
+    const all = Array.from({ length: 5 }, (_, i) => ({ session_id: 's', ts: 100 - i, model: 'm1', input_tokens: 1, output_tokens: 1,
+      duration_ms: 5, status: 'ok' }))
+    const asked: string[] = []
+    vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async path => {
+      const after = new URL(String(path), 'http://x').searchParams.get('after')
+      asked.push(after ?? '')
+      const start = Number(after) + 1
+      const rows = all.slice(start, start + 2)
+      return new Response(JSON.stringify({ calls: rows, next: start + 2 < all.length ? String(start + 1) : null }))
+    }))
+    const { tab } = harness(routes({ calls: all.slice(0, 2), next: '1', summary: summary({ total_calls: 5, source: 'stored requests' }) }, mcp()),
+      { agent: { tool: 'copilot-cli' } })
+    const { host, dispose } = mount(() => <Integrations {...tab} />)
+    expect(host.textContent).toContain('2 newest of 5 calls')
+    const readAll = Array.from(host.querySelectorAll('[data-more-rows] button')).find(button => button.textContent?.startsWith('Read all'))!
+    expect(readAll.textContent).toBe('Read all 3 more model calls')
+    readAll.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.waitFor(() => expect(host.textContent).toContain('All 5 calls'))
+    expect(asked).toEqual(['1', '3'])
+    expect(host.querySelector('[data-more-rows]')).toBeNull()
+    vi.unstubAllGlobals()
     dispose()
   })
 

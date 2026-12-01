@@ -12,7 +12,7 @@ from ..stores import UnresolvedObservationsError, has_history
 from ..stores.base import StoreError
 from ..tool_scope import is_selected, normalize_selection, stored_ids_for
 from .history_scope import Scope, ScopeError, identity, label, parse_identity
-from .projections.history import HistoryScope, complete_rows, configured_reader, node_scope, scoped_records
+from .projections.history import CALLS_PAGE, HistoryScope, complete_rows, configured_reader, node_scope, scoped_records
 from .reused_answers import ReusedAnswers
 from .session_evidence import EvidenceInputError, session_evidence
 
@@ -249,7 +249,11 @@ def route(db, scope, path, query, params, now, *, reader=None):
             part = one("part")
             if part not in {"events", "processes", "mcp", "calls"}:
                 raise ScopeError("Unknown session record type")
-            records = scoped_records(HistoryScope(reader, node), raw, part, until=number("until"), kind=one("kind"))
+            try:
+                records = scoped_records(HistoryScope(reader, node), raw, part, until=number("until"), kind=one("kind"),
+                                         after=one("after") or None, limit=integer("limit", CALLS_PAGE, 2000) or CALLS_PAGE)
+            except ValueError as exc:
+                raise ScopeError(str(exc)) from None
             if part == "calls":
                 for call in records["calls"]:
                     call["session_id"] = identity(node, raw)

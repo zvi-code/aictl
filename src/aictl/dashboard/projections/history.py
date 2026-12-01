@@ -264,7 +264,31 @@ def session_event_page(history: HistoryScope, sid: str, *, until: float | None =
             "rows": rows, "more": bool(result.truncated), "page_rows": EVENT_PAGE_ROWS}
 
 
-def scoped_records(history: HistoryScope, sid: str, part: str, *, until: float | None = None, kind: str = "") -> dict:
+# The model calls of a session listed at a time (the Integrations tab's page).
+CALLS_PAGE = 200
+
+
+def _calls_page(history: HistoryScope, sid: str, limit: int, after: str | None) -> tuple[list[dict], str | None]:
+    """A page of the session's model calls, newest first, and the continuation after it (None at the end).
+
+    *after*: a continuation a page gave (five values); anything else is a ValueError."""
+    if after:
+        try:
+            values = json.loads(after)
+        except ValueError:
+            values = None
+        if not isinstance(values, list) or len(values) != 5:
+            raise ValueError("Invalid continuation")
+    rows, cursors, more = HistoryScope(history.require_reader(), history.node).read_page(
+        "requests.calls", sid=sid, limit=limit, after=after)
+    columns = ("ts", "session_id", "model", "input_tokens", "output_tokens", "duration_ms", "is_error", "error_type",
+               "http_status", "finish_reason")
+    calls = [_fields(r, columns) | {"session_id": sid, "status": "error" if r["is_error"] else "ok"} for r in rows]
+    return calls, cursors[-1] if more and cursors else None
+
+
+def scoped_records(history: HistoryScope, sid: str, part: str, *, until: float | None = None, kind: str = "",
+                   after: str | None = None, limit: int = CALLS_PAGE) -> dict:
     from .. import projection_utils
 
     reader = history.require_reader()
@@ -295,15 +319,17 @@ def scoped_records(history: HistoryScope, sid: str, part: str, *, until: float |
             observed.setdefault(row["server_name"], row)
         return {"servers": list(observed.values()), "total_calls": sum(r["call_count"] for r in observed.values())}
     if part == "calls":
+        calls, following = _calls_page(history, sid, limit, after)
+        if after:
+            # A page after the first: the session's totals came with the first page.
+            return {"calls": calls, "next": following}
         rows = complete_rows(reader.read("requests.records", {**scope, "requested_session": sid, "limit": 20_000}))
         totals = [r for r in rows if r["row_type"] == "model"]
         latency, = (r for r in rows if r["row_type"] == "latency")
         times = sorted(exact_values(latency, "times", "timed"))
-        columns = ("ts", "session_id", "model", "input_tokens", "output_tokens", "duration_ms", "is_error", "error_type",
-                   "http_status", "finish_reason")
         return {
-            "calls": [_fields(r, columns) | {"session_id": sid, "status": "error" if r["is_error"] else "ok"}
-                      for r in rows if r["row_type"] == "example"],
+            "calls": calls,
+            "next": following,
             "summary": {
                 "total_calls": sum(r["calls"] for r in totals),
                 "total_errors": sum(r["errors"] for r in totals),

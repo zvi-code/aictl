@@ -270,10 +270,13 @@ _VIEWS = {
     "index.snapshot": ("all_nodes requested_node", "node_id computed_at text"),
     "nodes.status": ("all_nodes requested_node", "node_id reported_at text"),
     "prompts.files": (f"{_TIME} restrict_sessions session_keys", "node_id session_id path project_path uses last_ts"),
+    "requests.calls": (
+        f"{_SCOPE} requested_session after_row",
+        "node_id session_id ts model input_tokens output_tokens duration_ms is_error error_type http_status finish_reason",
+    ),
     "requests.records": (
-        f"{_SCOPE} requested_session example_limit",
-        "row_type ts session_id model input_tokens output_tokens duration_ms is_error error_type http_status finish_reason "
-        "calls errors times timed",
+        f"{_SCOPE} requested_session",
+        "row_type model calls errors times timed",
     ),
     "sequence.flow": (f"{_TIME} requested_session keep_text text_floor after_row", "row_type values"),
     "sequence.flow_bounds": (f"{_TIME} requested_session segment_bounds page_rows", "stamps page_lo page_stamp older last_turn"),
@@ -502,7 +505,6 @@ _PARAMETER_TYPES = {
     "session_limit": int,
     "grid": int,
     "min_tokens": int,
-    "example_limit": int,
     "growth_points": int,
     "edit_limit": int,
     "page_size": int,
@@ -595,7 +597,7 @@ _CACHE_SIZE = 64
 # These views had lower measured peaks with reduced fanout; other reads keep the service default.
 _LOW_FANOUT_VIEWS = {"health.totals", "nodes.reports", "tools.activity_rows"}
 _PAGED_VIEWS = {
-    "files.artifacts", "files.changes", "files.inventory", "prompts.page", "requests.errors", "requests.long", "sequence.context",
+    "files.artifacts", "files.changes", "files.inventory", "prompts.page", "requests.calls", "requests.errors", "requests.long", "sequence.context",
     "sequence.flow", "sequence.otel",
     "sequence.skills", "sessions.commits", "skills.detail", "skills.window", "tools.activity_rows", "tools.detail",
     "memory.changes", "memory.versions", "memory.recalls", "checkpoints.session", "checkpoints.files", "sessions.config",

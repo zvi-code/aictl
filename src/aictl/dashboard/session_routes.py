@@ -289,6 +289,13 @@ class SessionRoutes:
                     except (TypeError, ValueError):
                         pass
 
+        if session_id and (after := self._qs_get("after")):
+            # A page after the first of the stored requests: only that list gives a continuation.
+            page = self._stored_calls(session_id, after, limit)
+            if page is not None:
+                self._json_response(page)
+            return
+
         def category(names):
             return [
                 ev
@@ -392,14 +399,11 @@ class SessionRoutes:
         ok_calls = [c for c in calls if c["status"] == "ok"]
         if session_id and filter_session_id and not calls:
             # The tool sent no OTel events for this session; the requests its files recorded are the same calls.
-            try:
-                stored = scoped_records(HistoryScope.local(self.server.store), session_id, "calls")
-            except StoreError as exc:
-                self._json_response({"error": str(exc)}, status=503)
+            stored = self._stored_calls(session_id, None, limit)
+            if stored is None:
                 return
             if stored["calls"] or stored["summary"]["total_calls"]:
-                self._json_response({**stored, "calls": stored["calls"][:limit],
-                                     "summary": {**stored["summary"], "source": "stored requests"}})
+                self._json_response({**stored, "summary": {**stored["summary"], "source": "stored requests"}})
                 return
         durations = [c["duration_ms"] for c in ok_calls if c.get("duration_ms")]
         models = Counter(c.get("model", "unknown") for c in ok_calls)
@@ -415,6 +419,16 @@ class SessionRoutes:
         }
 
         self._json_response({"calls": calls[:limit], "summary": summary})
+
+    def _stored_calls(self, session_id: str, after: str | None, limit: int) -> dict | None:
+        """The session's stored model calls, a page at a time from *after*; None when an error was sent instead."""
+        try:
+            return scoped_records(HistoryScope.local(self.server.store), session_id, "calls", after=after, limit=limit)
+        except ValueError as exc:
+            self._json_response({"error": str(exc)}, status=400)
+        except StoreError as exc:
+            self._json_response({"error": str(exc)}, status=503)
+        return None
 
     def _serve_session_processes(self) -> None:
         """Serve the persisted process genealogy for a session.

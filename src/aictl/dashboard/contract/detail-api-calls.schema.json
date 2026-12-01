@@ -34,7 +34,11 @@
         "source": {"anyOf": [{"type": "string"}, {"type": "null"}]}
       },
       "required": ["total_calls", "total_errors", "avg_latency_ms", "p95_latency_ms", "by_model"]
+    },
+    "next": {
+      "type": ["string", "null"],
+      "description": "Stored requests only: the continuation after the last call, read with after; null at the end. A page read with after has no summary."
     }
   },
-  "required": ["calls", "summary"]
+  "required": ["calls"]
 }

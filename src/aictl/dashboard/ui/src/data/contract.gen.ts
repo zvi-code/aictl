@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: cca79268cb81f7194fc5bfea64759f0c0f0e9dbc1cc87eba14a10b525ad1ede2
+// Schema digest: 0ae036bf8b2fd21d743ea9c18ecff95f440b72647a101eccebe718fcb33ed109
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1235,7 +1235,7 @@ export type DetailApiCalls = {
     error_type?: string | null;
     status?: string;
   }>;
-  summary: {
+  summary?: {
     total_calls: number;
     total_errors: number;
     avg_latency_ms: number | null;
@@ -1243,6 +1243,7 @@ export type DetailApiCalls = {
     by_model: Record<string, number>;
     source?: string | null;
   };
+  next?: string | null;
 };
 
 export type DetailBoardHistory = {
@@ -2102,13 +2103,14 @@ export type DetailSessionRecords = {
     finish_reason: string | null;
     status: "ok" | "error";
   }>;
-  summary: {
+  summary?: {
     avg_latency_ms: number | null;
     p95_latency_ms: number | null;
     total_calls: number;
     total_errors: number;
     by_model: Record<string, number>;
   };
+  next?: string | null;
 };
 
 export type DetailSessionTeam = {

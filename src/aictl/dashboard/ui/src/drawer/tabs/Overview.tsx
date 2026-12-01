@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from 'solid-js'
-import { fmtDur, fmtN, fmtUsd, stamp } from '../../design/format'
+import { fmtDur, fmtN, fmtNum, fmtUsd, NO_MODEL, stamp } from '../../design/format'
 import { Meter } from '../../ui/Meter'
 import { OtelSections } from '../OtelSections'
 import { ContextCards, GitCard, InstructionsCard, OutputsCard } from '../OverviewCards'
@@ -65,9 +65,10 @@ export default function Overview(props: TabProps) {
       <OutputsCard data={data()} tab={props} />
       <Show when={!agent()?.parent_id}><InstructionsCard data={data()} tab={props} /></Show>
       <GitCard data={data()} tab={props} />
-      <Section title="Usage by model"><Rows label="Usage by model" rows={data().by_model} identity={['model']}
+      <Section title="Usage by model"><Rows label="Usage by model" rows={data().by_model?.map(row => row.model ? row : { ...row, model: NO_MODEL })} identity={['model']}
         columns={['model', ['msgs', 'Calls'], 'input', 'output', 'cache_read', 'cache_write', 'cost_usd']}
-        hints={{ cost_usd: row => row.cost_reason ? `Cost not known: ${row.cost_reason}` : undefined }} /></Section>
+        hints={{ cost_usd: row => row.cost_reason ? `Cost not known: ${row.cost_reason}` : undefined,
+          model: row => row.model === NO_MODEL ? `${fmtNum(row.msgs)} calls of this session carry no model id in their record` : undefined }} /></Section>
       <Section title="Session resources">
         <Stats items={[
           { label: 'CPU', value: live()?.cpu_percent ?? data().process?.cpu_percent, unit: '%' },

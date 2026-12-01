@@ -45,6 +45,15 @@ type Read<T> = { of: readonly T[] | undefined; rows: T[]; next: string | null }
  */
 export function listPages<T>(props: TabProps, name: PagedList, first: Accessor<readonly T[] | null | undefined>,
                              cursor: Accessor<string | null | undefined>): Pages<T> {
+  return pagesAfter(first, cursor, from => json<ListPage<T>>(agentPath(props, '', { list: name, after: from })))
+}
+
+/**
+ * Any list read past its first rows: *first* and *cursor* are the first answer's rows and continuation, *page* reads
+ * the page after a continuation. The pages read belong to the first rows they continue (see listPages).
+ */
+export function pagesAfter<T>(first: Accessor<readonly T[] | null | undefined>, cursor: Accessor<string | null | undefined>,
+                              page: (after: string) => Promise<ListPage<T>>): Pages<T> {
   const [read, setRead] = createSignal<Read<T>>()
   const [reading, setReading] = createSignal(false)
   const [problem, setProblem] = createSignal('')
@@ -57,11 +66,11 @@ export function listPages<T>(props: TabProps, name: PagedList, first: Accessor<r
     try {
       const base = first() ?? undefined
       await readOn(after(), every, async from => {
-        const page = await json<ListPage<T>>(agentPath(props, '', { list: name, after: from }))
-        // The detail was read again while the page was read: its continuation is of the rows that are gone.
+        const answer = await page(from)
+        // The first rows were read again while the page was read: its continuation is of the rows that are gone.
         if ((first() ?? undefined) !== base) return null
-        setRead(old => ({ of: base, rows: [...(old && old.of === base ? old.rows : []), ...page.rows], next: page.next }))
-        return page.next
+        setRead(old => ({ of: base, rows: [...(old && old.of === base ? old.rows : []), ...answer.rows], next: answer.next }))
+        return answer.next
       })
     } catch (error) {
       setProblem(error instanceof Error ? error.message : String(error))

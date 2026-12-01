@@ -38,6 +38,7 @@ def main():
             ("usage.sessions", dict(without_requests=True)),
             ("events.page", dict(**FIXED_WINDOW, limit=1)),
             ("events.count", FIXED_WINDOW),
+            ("requests.calls", dict(requested_session="example", limit=200)),
             ("requests.records", dict(requested_session="example")),
             ("skills.detail", dict(requested_skill="example")),
         ):
