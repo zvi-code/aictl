@@ -22,6 +22,28 @@ export function statusRows(value: unknown): StatusRow[] | undefined {
   return body?.view === 'status' && Array.isArray(body.rows) ? body.rows as StatusRow[] : undefined
 }
 
+export type NodeStatusRead = { rows?: StatusRow[]; error: string | null; loading: boolean }
+type Answer = { data?: unknown; error?: unknown } | undefined
+type Report = { node_status?: StatusRow[] | null; node_status_error?: string | null } | undefined
+
+export const errorText = (error: unknown) => error instanceof Error ? error.message : String(error)
+
+/** The node status of a scope, from its own read (view=status: every node's record, one cheap read) in every scope,
+    so a health report that times out does not take the node table with it. The health report, when it came, adds
+    the nodes it knows that publish no record ("none"). The error is the status read's own, else the report's. */
+export function nodeStatusRead(answer: Answer, report?: Report): NodeStatusRead {
+  const own = statusRows(answer?.data)
+  const body = answer?.data as { error?: string | null } | undefined
+  const extra = report?.node_status ?? []
+  let rows = own ?? report?.node_status ?? undefined
+  if (own && extra.length) {
+    const known = new Set(own.map(row => row.node_id))
+    rows = [...own, ...extra.filter(row => !known.has(row.node_id))].sort((a, b) => a.node_id.localeCompare(b.node_id))
+  }
+  const error = answer?.error != null ? errorText(answer.error) : body?.error ?? (own ? null : report?.node_status_error ?? null)
+  return { rows, error, loading: !rows && !error && !answer }
+}
+
 const reading = (row: StatusRow) => row.status !== 'none' && row.record?.history?.state === 'reading'
 
 /** Files within the history window: those read, being read and waiting. */

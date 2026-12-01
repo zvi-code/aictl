@@ -130,7 +130,8 @@ export default function Nodes(props: PanelProps) {
   return <HealthBox def={props.def}>
     <div class={styles.flow}>
       <Show when={status().error}>{error => <PanelState state="error" inline message={`Could not read node status: ${error()}`} />}</Show>
-      <Show when={status().rows} fallback={<PanelState state={status().loading ? 'loading' : 'unavailable'} inline />}>{rows =>
+      <Show when={status().rows} fallback={<Show when={!status().error}>
+        <PanelState state={status().loading ? 'loading' : 'unavailable'} inline /></Show>}>{rows =>
         <Show when={rows().length} fallback={<PanelState state="empty" inline message="No node reported a status." />}>
           <NodeStatusTable ctx={ctx} rows={rows()} now={health.now} />
         </Show>}

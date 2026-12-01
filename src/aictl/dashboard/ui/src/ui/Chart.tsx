@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, createUniqueId, For, lazy, Load
 import type { JSX } from '@solidjs/web'
 import type uPlot from 'uplot'
 import { alignChartData, bucketAt, categoryLabels, flatRange, isolatedIndices, nearestSeries, segmentAt, stepOf, tickLabels, type ChartPoint } from './chartData'
+import { Icon } from './Icon'
 import { PanelState } from './PanelState'
 import { seriesToken, type SeriesColour } from './seriesColours'
 import styles from './Chart.module.css'
@@ -14,7 +15,9 @@ const BAR_SHARE = 0.84, BAR_MAX_PX = 96
 const LINE_REACH = 0.08
 // The gap between the pointer and its tooltip, in pixels.
 const TIP_GAP = 14
-type ChartSeries = { label: string; color?: SeriesColour; paths?: uPlot.Series.PathBuilder; visible?: boolean }
+// `open`: what the series names (a node, a model) opens from the legend, beside the name that hides and shows it.
+type ChartSeries = { label: string; color?: SeriesColour; paths?: uPlot.Series.PathBuilder; visible?: boolean
+  open?: { label: string; run: () => void } }
 type YRange = readonly [number, number]
 /** What is under the pointer: the bucket, the series (null between or above them) and where the pointer is on the page. */
 type Hit = { index: number; series: number | null; x: number; y: number }
@@ -262,6 +265,8 @@ export function Chart(props: {
   sync?: string
   // A formatted value per series, shown in the legend.
   readout?: readonly (string | undefined)[]
+  // When the legend values are: the bucket under the pointer, or the newest one ("At 14:00 – 14:06").
+  readoutAt?: string
   onBrush?: (start: number, end: number) => void
   onHover?: (index: number) => void
   onToggleSeries?: (index: number) => void
@@ -297,6 +302,7 @@ export function Chart(props: {
         </div>
       </Show>
       <ul class={styles.legend} aria-label="Chart series">
+        <Show when={props.readout && props.readoutAt}><li class={styles.readoutAt}>{props.readoutAt}</li></Show>
         <For each={props.series}>{(item, index) =>
           <li><span class={props.bars ? `${styles.mark} ${styles.block}` : styles.mark} aria-hidden="true"
             style={{ background: `var(${seriesToken(item.color, index())})` }} />
@@ -305,6 +311,8 @@ export function Chart(props: {
                 onClick={() => props.onToggleSeries?.(index())}>{item.label}</button>
             </Show>
             <Show when={props.readout}>{readout => <strong class={styles.reading}>{readout()[index()] ?? 'n/a'}</strong>}</Show>
+            <Show when={item.open}>{open => <button type="button" class={styles.open} aria-label={open().label} title={open().label}
+              onClick={() => open().run()}><Icon glyph="chev" small /></button>}</Show>
           </li>
         }</For>
       </ul>

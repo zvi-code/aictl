@@ -15,6 +15,10 @@
   opacity: .45; transition: opacity var(--duration-fast) var(--ease-out);
 }
 .controls[data-corner] { position: absolute; inset-block-start: var(--space-2); inset-inline-end: var(--space-2); z-index: 4; }
+/* A state notice in the box (an error, loading) keeps clear of the corner controls; one that fills the box keeps the
+   same room on its start side too, so it stays centred. */
+.controls[data-corner] ~ [data-status], .controls[data-corner] ~ * > [data-status]:first-child { padding-inline-end: calc(var(--control-size-sm) * 4 + var(--space-2)); }
+.controls[data-corner] ~ [data-status]:not([data-inline]) { padding-inline-start: calc(var(--control-size-sm) * 4 + var(--space-2)); }
 .box:hover > .controls, .box:hover .controls, .controls:focus-within, .box[data-box-full="true"] .controls { opacity: 1; }
 @media (hover: none) { .controls { opacity: 1; } }
 .control {

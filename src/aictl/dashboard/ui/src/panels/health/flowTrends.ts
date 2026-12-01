@@ -1,6 +1,6 @@
 import type { DetailNodes } from '../../data/contract.gen'
 import { MAX_LINES, type Plot, type SeriesRow } from './trendModel'
-import { nodeTag } from '../../data/nodeNames'
+import { nodeTitle } from '../../data/nodeNames'
 
 export type FlowsView = Extract<DetailNodes, { view: 'flows' }>
 export type BackendView = Extract<DetailNodes, { view: 'backend' }>
@@ -35,6 +35,8 @@ const finite = (value: number | null | undefined): value is number => value != n
  */
 export function groupPlot(entries: Iterable<Entry>, times: readonly number[], options: {
   order?: readonly string[]; present?: (t: number) => boolean; noun?: string
+  // The groups are node ids: each series is named by the node's number and host, and leads to the node.
+  nodes?: boolean
 } = {}): Plot {
   const totals = new Map<string, number>(), cells = new Map<string, Map<number, number>>(), seen = new Set<number>()
   for (const { group, t, value } of entries) {
@@ -56,9 +58,10 @@ export function groupPlot(entries: Iterable<Entry>, times: readonly number[], op
     if (rest.length) values.push(rest.reduce((total, group) => total + (cells.get(group)?.get(t) ?? 0), 0))
     return { x: t, values }
   })
-  const labels = rest.length ? [...shown, `Other ${rest.length}`] : shown
+  const named = (group: string, i: number) => options.nodes
+    ? { label: nodeTitle(group), color: i as 0 | 1 | 2 | 3, node: group } : { label: group, color: i as 0 | 1 | 2 | 3 }
   return {
-    series: labels.map((label, i) => ({ label, color: i as 0 | 1 | 2 | 3 })),
+    series: [...shown.map(named), ...rest.length ? [{ label: `Other ${rest.length}`, color: shown.length as 0 | 1 | 2 | 3 }] : []],
     points,
     note: rest.length ? `${shown.length} largest of ${ranked.length} ${options.noun ?? 'groups'}; the others are summed as Other` : undefined,
   }
@@ -83,8 +86,8 @@ export const otelPlot = (view: FlowsView, times: readonly number[], present?: Pr
 /** Rows each node submitted per second, from the node snapshots in the series view. */
 export const nodeRowsPlot = (rows: readonly SeriesRow[], times: readonly number[]) => groupPlot(rows.map(row => {
   const parts = [row.streaming_rows_per_s, row.queued_rows_per_s, row.inline_rows_per_s].filter(finite)
-  return { group: nodeTag(row.node_id), t: row.t, value: parts.length ? parts.reduce((a, b) => a + b, 0) : null }
-}), times, { noun: 'nodes' })
+  return { group: row.node_id, t: row.t, value: parts.length ? parts.reduce((a, b) => a + b, 0) : null }
+}), times, { noun: 'nodes', nodes: true })
 
 export function flowLossPlot(view: FlowsView, times: readonly number[], present?: Present): Plot {
   const byTime = new Map<number, [number, number]>()

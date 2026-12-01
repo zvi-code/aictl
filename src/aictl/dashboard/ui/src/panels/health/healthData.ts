@@ -7,7 +7,7 @@ import { createBoxes } from '../../ui/Box'
 import { confirmedBackend, confirmedFlows, type BackendView, type FlowsView } from './flowTrends'
 import { confirmedSeries, seriesPath, seriesWindow, type SeriesView, type TrendView } from './trendModel'
 import type { HealthWindow } from './windowFacts'
-import { statusPath, statusRows, type StatusRow } from './nodeStatus'
+import { errorText, nodeStatusRead, statusPath, type NodeStatusRead } from './nodeStatus'
 
 const WINDOW_S = 86400
 const WINDOW_LABEL = 'last 24 h'
@@ -72,25 +72,17 @@ export function healthData(ctx: PanelContext) {
     document.addEventListener('visibilitychange', refresh)
     return () => { clearInterval(timer); document.removeEventListener('visibilitychange', refresh) }
   })
-  // Every node's status record: in node and fleet scope part of the health answer (one read for all nodes),
-  // in local scope the serving daemon's own record.
-  const localStatusPath = createMemo(() => ctx.scope() === 'local' ? statusPath('local') : undefined)
-  const localStatus = untrack(() => ctx.detail<DetailNodes>(localStatusPath))
-  createEffect(localStatusPath, key => {
+  // Every node's status record in scope, read on its own in every scope (the same read as the top row's status
+  // mark, so it is shared): the health report reads the slower node reports and may time out without it.
+  const ownStatusPath = createMemo(() => statusPath(ctx.scope(), ctx.nodeId()))
+  const ownStatus = untrack(() => ctx.detail<DetailNodes>(ownStatusPath))
+  createEffect(ownStatusPath, key => {
     if (!key) return
-    const timer = setInterval(() => { if (!document.hidden) localStatus.retry() }, 30000)
+    const timer = setInterval(() => { if (!document.hidden) ownStatus.retry() }, 30000)
     return () => clearInterval(timer)
   })
-  const nodeStatus = createMemo<{ rows?: StatusRow[]; error?: string | null; loading: boolean }>(() => {
-    if (ctx.scope() === 'local') {
-      const response = localStatus()
-      const body = response?.data as { error?: string | null } | undefined
-      return { rows: statusRows(response?.data), error: response?.error ? String(response.error) : body?.error ?? null,
-        loading: !response }
-    }
-    const value = report()
-    return { rows: value?.node_status, error: value?.node_status_error ?? null, loading: !value && !remote()?.error }
-  })
+  const nodeStatus = createMemo<NodeStatusRead>(() =>
+    nodeStatusRead(ownStatus(), ctx.scope() === 'local' ? undefined : report()))
   const projection = createMemo(() => {
     const scoped = report()
     if (!scoped) return
@@ -119,13 +111,13 @@ export function healthData(ctx: PanelContext) {
     if (!value) {
       if (response?.error || response?.data) return {
         state: 'error', message: response?.error
-          ? `Could not read node health. History is not used as a substitute. ${String(response.error)}`
+          ? `Could not read node health. History is not used as a substitute. ${errorText(response.error)}`
           : 'The server did not return the requested node view.',
       }
       return { state: 'loading' }
     }
     const stale = response?.status === 'refreshing' || response?.status === 'stale' || now() - value.generated_at > STALE_AFTER_S
-    return { state: stale ? 'stale' : 'ready', value, message: response?.error ? String(response.error) : undefined }
+    return { state: stale ? 'stale' : 'ready', value, message: response?.error ? errorText(response.error) : undefined }
   })
   // The same 24 h windows as the default range of the trends, so the status and the charts count the same rows.
   const range = createMemo(() => seriesWindow(now(), WINDOW_S))

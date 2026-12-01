@@ -1,7 +1,8 @@
-import { createEffect, createSignal, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Activity, CircleAlert, Clock, Inbox, Info } from 'lucide'
 import { Icon } from './Icon'
+import { errorParts } from './errorParts'
 import styles from './PanelState.module.css'
 
 const states = {
@@ -60,12 +61,24 @@ export function PanelState(props: {
   inline?: boolean
   updatedAt?: number | null
 }) {
+  // A long error, or one with a client request ID, shows its summary; the full text is on hover and in the expand.
+  const parts = createMemo(() => {
+    if (props.state !== 'error' || !props.message) return undefined
+    const value = errorParts(props.message)
+    return value.summary !== value.full || value.requestId ? value : undefined
+  })
   return <div class={styles.box} data-status={props.state} data-inline={props.inline ? '' : undefined}>
     <div class={styles.notice}>
       <Icon data={states[props.state].icon} />
-      <span role={props.state === 'error' ? 'alert' : 'status'}>{props.message ?? states[props.state].label}</span>
+      <span role={props.state === 'error' ? 'alert' : 'status'} title={parts()?.full}>
+        {parts()?.summary ?? props.message ?? states[props.state].label}</span>
       <Show when={props.state === 'stale' && props.updatedAt != null}><Freshness compact updatedAt={props.updatedAt} /></Show>
     </div>
+    <Show when={parts()}>{value => <details class={styles.more}>
+      <summary>Full error{value().requestId ? ' and request ID' : ''}</summary>
+      <Show when={value().requestId}>{id => <p>Client request ID: <code>{id()}</code></p>}</Show>
+      <p class={styles.full}>{value().full}</p>
+    </details>}</Show>
     <Show when={props.onRetry}>
       <button type="button" class={styles.retry} onClick={() => props.onRetry?.()}>Retry</button>
     </Show>

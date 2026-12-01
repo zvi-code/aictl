@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { flush } from 'solid-js'
 import type { PanelContext } from '../../src/panels/types'
 import { NodeStatusTable } from '../../src/panels/health/Nodes'
-import { noticeText, readingSummary, scopeBadge, statusPath, type StatusRow } from '../../src/panels/health/nodeStatus'
+import { nodeStatusRead, noticeText, readingSummary, scopeBadge, statusPath, type StatusRow } from '../../src/panels/health/nodeStatus'
 import { ScopeStatus } from '../../src/shell/ScopeStatus'
 import { setNodes } from '../../src/data/nodeNames'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
@@ -129,5 +129,23 @@ describe('node status', () => {
     const done = mount(() => <ScopeStatus ctx={context([row('mac', 'reported', false)]).ctx} />)
     expect(done.host.querySelector('[data-scope-status]')!.hasAttribute('data-reading')).toBe(false)
     done.dispose()
+  })
+
+  // The node table of fleet scope came only from the health report, which reads the slow node reports: when that
+  // read timed out the table said "Not available" although the status read had answered.
+  it('takes the node table from the status read, whatever the health report does', () => {
+    const status = { data: { view: 'status', rows: [row('mac', 'reported', false), row('win', 'reported', true)] }, error: null }
+    // The health report timed out: no report at all.
+    expect(nodeStatusRead(status, undefined)).toEqual({ rows: status.data.rows, error: null, loading: false })
+    // The report adds the nodes it knows that publish no record.
+    const merged = nodeStatusRead(status, { node_status: [row('old', 'none', false), row('mac', 'reported', true)] })
+    expect(merged.rows!.map(r => [r.node_id, r.status])).toEqual([['mac', 'reported'], ['old', 'none'], ['win', 'reported']])
+    expect(merged.rows![0].record!.history!.state).toBe('done')
+    // A failed status read says why instead of "Not available"; the report's rows still show.
+    expect(nodeStatusRead({ data: undefined, error: new Error('Kusto view nodes.status failed: timed out') }, undefined))
+      .toEqual({ rows: undefined, error: 'Kusto view nodes.status failed: timed out', loading: false })
+    expect(nodeStatusRead({ data: { view: 'status', rows: [], error: 'store down' }, error: null }, undefined).error).toBe('store down')
+    expect(nodeStatusRead(undefined, { node_status: [row('mac', 'reported', false)], node_status_error: null }).rows!.length).toBe(1)
+    expect(nodeStatusRead(undefined, undefined)).toEqual({ rows: undefined, error: null, loading: true })
   })
 })

@@ -22,7 +22,7 @@ import {
   droppedEvents, droppedRows, failedCommands, failedIngestion, failedRequests, receivingTables, restartCount, restartList, restartText,
 } from './windowFacts'
 import styles from './Health.module.css'
-import { nodeNoun, nodeTag, nodeTitle } from '../../data/nodeNames'
+import { nodeNoun, nodeTitle } from '../../data/nodeNames'
 
 const REFRESH_MS = 30_000
 const NO_STORE = 'Health history needs a Kusto store.'
@@ -89,7 +89,7 @@ const card = (item: Metric, plot: Plot): Card =>
 function seriesCard(item: Metric, rows: readonly SeriesRow[], times: readonly number[]): Card {
   // Query CPU adds up across nodes, so many nodes are stacked with an Other band instead of showing only the busiest few.
   if (item.id === 'query-cpu' && nodeIds(rows).length > 1) {
-    return { ...card(item, groupPlot(rows.map(row => ({ group: nodeTag(row.node_id), t: row.t, value: row.query_cpu })), times, { noun: 'nodes' })),
+    return { ...card(item, groupPlot(rows.map(row => ({ group: row.node_id, t: row.t, value: row.query_cpu })), times, { noun: 'nodes', nodes: true })),
       stack: true }
   }
   return card(item, metricPlot(item, rows, times))
@@ -257,8 +257,11 @@ export default function Trends(props: PanelProps) {
     run: (row: { node_id: string }) => ctx.navigate({ scope: 'node', node_id: row.node_id }),
   }
   const viewNode = () => fleet() ? viewNodeAction : undefined
+  // A node series leads to the node's scope, as the node tables do; in node scope the chart is of that node already.
+  const openNode = (id: string) => fleet() && id !== 'legacy'
+    ? { label: `View ${nodeNoun(id)} (${nodeTitle(id)})`, run: () => ctx.navigate({ scope: 'node', node_id: id }) } : undefined
   const grid = (cards: Accessor<readonly Card[]>) =>
-    <CardGrid cards={cards()} index={index()} onHover={setPinned} />
+    <CardGrid cards={cards()} index={index()} at={`At ${bucketLabel()}`} onHover={setPinned} openNode={openNode} />
 
   return <HealthBox def={props.def}><div class={styles.flow}>
     <div class={styles.trendControls}>
@@ -356,7 +359,10 @@ export default function Trends(props: PanelProps) {
         <Show when={restarts()?.length}>
           <Detail label={`Daemon restarts (${restarts()!.length} buckets)`}>
             <ul><For each={restarts()} keyed={item => `${item.node_id}:${item.at}`}>{item =>
-              <li title={nodeTitle(item().node_id)}>{restartText(item(), fleet() || summaries().length > 1)}</li>}</For></ul>
+              <li title={nodeTitle(item().node_id)}>{restartText(item(), fleet() || summaries().length > 1)}
+                <Show when={openNode(item().node_id)}>{open =>
+                  <>{' '}<button type="button" class={styles.bucket} onClick={() => open().run()}>{open().label}</button></>}</Show>
+              </li>}</For></ul>
           </Detail>
         </Show>
         <Show when={view() === 'chart'} fallback={
@@ -389,20 +395,27 @@ function TrendSection(props: { id: string; title: string; children: JSX.Element 
   </section>
 }
 
-function CardGrid(props: { cards: readonly Card[]; index: number; onHover: (index: number) => void }) {
+type NodeLink = (id: string) => { label: string; run: () => void } | undefined
+type CardProps = { index: number; at: string; onHover: (index: number) => void; openNode: NodeLink }
+
+function CardGrid(props: CardProps & { cards: readonly Card[] }) {
   return <div class={styles.trendGrid}>
     <For each={props.cards} keyed={item => item.id}>{item =>
-      <TrendCard card={item()} index={props.index} onHover={props.onHover} />
+      <TrendCard card={item()} index={props.index} at={props.at} onHover={props.onHover} openNode={props.openNode} />
     }</For>
   </div>
 }
 
-function TrendCard(props: { card: Card; index: number; onHover: (index: number) => void }) {
+/** One chart. The legend reads the values of one bucket, the hovered or the newest, and says which. */
+function TrendCard(props: CardProps & { card: Card }) {
   const [hidden, setHidden] = createSignal(new Set<number>())
   const plot = () => props.card.plot
   const hasData = createMemo(() => lastIndex(plot().points) >= 0)
-  const series = createMemo(() => plot().series.map((item, i) => ({ ...item, visible: !hidden().has(i) })), {
-    equals: (a, b) => a.length === b.length && a.every((item, i) => item.label === b[i].label && item.visible === b[i].visible),
+  const series = createMemo(() => plot().series.map((item, i) => ({
+    ...item, visible: !hidden().has(i), open: item.node ? props.openNode(item.node) : undefined,
+  })), {
+    equals: (a, b) => a.length === b.length && a.every((item, i) => item.label === b[i].label && item.visible === b[i].visible
+      && item.open?.label === b[i].open?.label),
   })
   const points = createMemo(() => props.card.stack ? plot().points.map(point => {
     let total = 0
@@ -422,7 +435,7 @@ function TrendCard(props: { card: Card; index: number; onHover: (index: number) 
         <Chart label={props.card.title} description={plot().note ? `${props.card.description} · ${plot().note}` : props.card.description}
           series={series()} points={points()} xAxis="time" unit={axisUnit[props.card.unit]} ticks={axisTicks(props.card.unit)}
           stack={props.card.stack}
-          sync="health-trends" readout={readout()} onHover={props.onHover} onToggleSeries={toggle} />
+          sync="health-trends" readout={readout()} readoutAt={props.at} onHover={props.onHover} onToggleSeries={toggle} />
       </div>
     </Show>
   </section>

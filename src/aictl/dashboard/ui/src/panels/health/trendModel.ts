@@ -1,7 +1,7 @@
 import type { DetailNodes } from '../../data/contract.gen'
-import { fmtBps, fmtCpu, fmtMs } from '../../design/format'
+import { fmtBps, fmtBytes, fmtCpu, fmtMs } from '../../design/format'
 import type { ChartPoint } from '../../ui/chartData'
-import { nodeTag } from '../../data/nodeNames'
+import { nodeTitle } from '../../data/nodeNames'
 
 export type SeriesView = Extract<DetailNodes, { view: 'series' }>
 export type SeriesRow = SeriesView['rows'][number]
@@ -43,7 +43,7 @@ export function confirmedSeries(value: DetailNodes | undefined, scope: Scope, no
       && (scope !== 'node' || row.node_id === nodeId))
 }
 
-export type Unit = 'percent' | 'gib' | 'mib' | 'per_s' | 'ms' | 'count' | 'bytes_per_s' | 'cpu_s'
+export type Unit = 'percent' | 'bytes' | 'per_s' | 'ms' | 'count' | 'bytes_per_s' | 'cpu_s'
 type Combine = 'sum' | 'max' | 'mean'
 type Line = { label: string; field: SeriesField; combine: Combine }
 export type Metric = {
@@ -64,11 +64,11 @@ export const METRICS: readonly Metric[] = [
     unit: 'cpu_s', section: 'backend', lines: [line('Query CPU', 'query_cpu')], byNode: 'query_cpu' },
   { id: 'host-cpu', title: 'Host CPU', description: 'Mean and peak of host samples in each bucket', unit: 'percent', section: 'hosts',
     lines: [line('Mean', 'host_cpu', 'mean'), line('Peak', 'host_cpu_max', 'max')], byNode: 'host_cpu' },
-  { id: 'host-memory', title: 'Host memory', description: 'Mean memory in use and installed memory', unit: 'gib', section: 'hosts',
+  { id: 'host-memory', title: 'Host memory', description: 'Mean memory in use and installed memory', unit: 'bytes', section: 'hosts',
     lines: [line('In use', 'host_mem_mb'), line('Installed', 'host_mem_total_mb')], byNode: 'host_mem_mb' },
   { id: 'daemon-cpu', title: 'Daemon CPU', description: 'aictl daemon process, mean and peak', unit: 'percent', section: 'hosts',
     lines: [line('Mean', 'daemon_cpu', 'mean'), line('Peak', 'daemon_cpu_max', 'max')], byNode: 'daemon_cpu' },
-  { id: 'daemon-memory', title: 'Daemon memory', description: 'Mean resident memory of the aictl daemon', unit: 'mib', section: 'hosts',
+  { id: 'daemon-memory', title: 'Daemon memory', description: 'Mean resident memory of the aictl daemon', unit: 'bytes', section: 'hosts',
     lines: [line('Resident', 'daemon_rss_mb')], byNode: 'daemon_rss_mb' },
   { id: 'store-requests', title: 'Store requests', description: 'Completed client requests per second', unit: 'per_s', section: 'hosts',
     lines: [line('Reads', 'reads_per_s'), line('Writes', 'writes_per_s'), line('Commands', 'commands_per_s')] },
@@ -89,9 +89,10 @@ export const METRICS: readonly Metric[] = [
     section: 'hosts', lines: [line('Inbound', 'in_rate'), line('Outbound', 'out_rate')] },
 ]
 
-const scale: Partial<Record<Unit, number>> = { gib: 1 / 1024 }
+// Memory is reported in MiB; it is charted in bytes, so the axis, the legend and the tables read the same sizes.
+const scale: Partial<Record<Unit, number>> = { bytes: 1048576 }
 export const axisUnit: Record<Unit, string> = {
-  percent: '%', gib: ' GiB', mib: ' MiB', per_s: '/s', ms: ' ms', count: '', bytes_per_s: ' B/s', cpu_s: ' s/s',
+  percent: '%', bytes: ' B', per_s: '/s', ms: ' ms', count: '', bytes_per_s: ' B/s', cpu_s: ' s/s',
 }
 const decimal = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 })
 const whole = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 })
@@ -105,9 +106,9 @@ export function axisTicks(unit: Unit): ((ticks: readonly number[]) => string[]) 
     const seconds = largest(ticks) >= 1000
     return ticks.map(value => seconds ? `${tick.format(value / 1000)} s` : `${tick.format(value)} ms`)
   }
-  if (unit === 'bytes_per_s') return ticks => {
+  if (unit === 'bytes_per_s' || unit === 'bytes') return ticks => {
     const [size, name] = byteUnits.find(([size]) => largest(ticks) >= size) ?? byteUnits[3]
-    return ticks.map(value => `${tick.format(value / size)} ${name}/s`)
+    return ticks.map(value => `${tick.format(value / size)} ${name}${unit === 'bytes' ? '' : '/s'}`)
   }
 }
 
@@ -117,6 +118,7 @@ export function formatValue(value: number | null | undefined, unit: Unit) {
   if (unit === 'percent') return fmtCpu(value)
   if (unit === 'ms') return fmtMs(value)
   if (unit === 'bytes_per_s') return fmtBps(value)
+  if (unit === 'bytes') return fmtBytes(value)
   if (unit === 'count') return whole.format(value)
   return decimal.format(value) + axisUnit[unit]
 }
@@ -140,7 +142,8 @@ export function nodeIds(rows: readonly SeriesRow[]) {
   return [...new Set(rows.map(row => row.node_id))].sort()
 }
 
-export type Plot = { series: { label: string; color: 0 | 1 | 2 | 3 }[]; points: ChartPoint[]; note?: string }
+// `node`: the node a series is, so its name leads to the node's scope.
+export type Plot = { series: { label: string; color: 0 | 1 | 2 | 3; node?: string }[]; points: ChartPoint[]; note?: string }
 export const MAX_LINES = 4
 
 export function metricPlot(metric: Metric, rows: readonly SeriesRow[], times: readonly number[]): Plot {
@@ -159,7 +162,7 @@ export function metricPlot(metric: Metric, rows: readonly SeriesRow[], times: re
       .map(row => row[field]).filter((value): value is number => value != null && Number.isFinite(value)))
     const shown = [...nodes].sort((a, b) => peak(b) - peak(a) || a.localeCompare(b)).slice(0, MAX_LINES)
     return {
-      series: shown.map((node, i) => ({ label: nodeTag(node), color: i as 0 | 1 | 2 | 3 })),
+      series: shown.map((node, i) => ({ label: nodeTitle(node), color: i as 0 | 1 | 2 | 3, node })),
       points: times.map(t => ({ x: t, values: shown.map(node => at(byTime.get(t)?.find(row => row.node_id === node)?.[field])) })),
       note: nodes.length > shown.length ? `${shown.length} of ${nodes.length} nodes with the highest peak` : undefined,
     }

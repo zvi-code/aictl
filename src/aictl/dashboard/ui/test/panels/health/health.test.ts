@@ -3,7 +3,10 @@ import type { TableInventory } from '../../../src/data/contract.gen'
 import { inventoryRead } from '../../../src/panels/health/healthData'
 import { healthSources } from '../../../src/panels/health/healthModel'
 import { confirmedHealth, scopedHealth, writerRows, type HealthNodeView } from '../../../src/panels/health/scopedHealth'
-import { axisTicks, bucketTimes, METRICS, metricPlot, nodeSummaries, seriesWindow, type SeriesRow } from '../../../src/panels/health/trendModel'
+import { axisTicks, bucketTimes, formatValue, METRICS, metricPlot, nodeSummaries, seriesWindow, type SeriesRow } from '../../../src/panels/health/trendModel'
+import { nodeRowsPlot } from '../../../src/panels/health/flowTrends'
+import { setNodes } from '../../../src/data/nodeNames'
+import { fmtBytes } from '../../../src/design/format'
 import {
   backendPlot, backendTotals, flowTotals, groupPlot, nodeFlowSummaries, tablePlot, tableSummaries, type BackendView, type FlowsView,
 } from '../../../src/panels/health/flowTrends'
@@ -122,6 +125,29 @@ describe('Health trends', () => {
     expect(axisTicks('ms')!([0, 250, 500])).toEqual(['0 ms', '250 ms', '500 ms'])
     expect(axisTicks('bytes_per_s')!([0, 50_000, 150_000])).toEqual(['0 KB/s', '50 KB/s', '150 KB/s'])
     expect(axisTicks('percent')).toBeUndefined()
+  })
+
+  // The Daemon memory axis read "2K MiB" beside a tile of "2.79 GB": memory is charted in bytes and read through the
+  // shared byte formatter on the axis, in the legend and in the tables alike.
+  it('charts memory in bytes, read with the shared byte formatter', () => {
+    for (const id of ['daemon-memory', 'host-memory']) expect(metric(id).unit).toBe('bytes')
+    const plot = metricPlot(metric('daemon-memory'), [seriesRow('a', 0, { daemon_rss_mb: 2662 })], [0])
+    const bytes = 2662 * 1048576
+    expect(plot.points[0].values[0]).toBe(bytes)
+    expect(formatValue(bytes, 'bytes')).toBe(fmtBytes(bytes))
+    expect(formatValue(bytes, 'bytes')).toBe('2.79 GB')
+    expect(axisTicks('bytes')!([0, 1e9, 2e9, 3e9])).toEqual(['0 GB', '1 GB', '2 GB', '3 GB'])
+  })
+
+  // A node series was drawn as "[0]": it is named by its number and host, and carries the node it leads to.
+  it('names each node series by its number and host and keeps its node id', () => {
+    setNodes('mac', ['mac', 'win'])
+    const rows = [seriesRow('mac', 0, { host_cpu: 10, streaming_rows_per_s: 1 }), seriesRow('win', 0, { host_cpu: 30, streaming_rows_per_s: 2 })]
+    expect(metricPlot(metric('host-cpu'), rows, [0]).series).toEqual([
+      { label: '[1] win', color: 0, node: 'win' }, { label: '[0] mac', color: 1, node: 'mac' }])
+    expect(nodeRowsPlot(rows, [0]).series).toEqual([
+      { label: '[1] win', color: 0, node: 'win' }, { label: '[0] mac', color: 1, node: 'mac' }])
+    setNodes(null, [])
   })
 })
 

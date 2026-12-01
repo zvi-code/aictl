@@ -36,3 +36,5 @@
 .toggle { composes: button small focus from "./control.module.css"; padding-inline: var(--space-2); font-size: inherit; font-weight: inherit; }
 .toggle[aria-pressed="false"] { color: var(--color-muted); text-decoration: line-through; }
 .reading { font-weight: var(--weight-strong); font-variant-numeric: tabular-nums; }
+.readoutAt { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.open { composes: button small focus from "./control.module.css"; padding-inline: var(--space-1); color: var(--color-accent); }
