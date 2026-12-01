@@ -92,20 +92,17 @@ FUNCTIONS: dict[str, str] = {
         "};"
     ),
     "session_hours": (
-        "// The rows of the hours of one session's life, from its sessions row: from the hour it started, and up to the"
-        " time it ended\n"
-        f"// when it has ended, with {CURRENT_READ_MARGIN} either side. Open where the row does not say (no row, no start,"
-        " not ended).\n"
+        "// The rows of the hours of one session's life, from its sessions row: from the hour it started, with"
+        f" {CURRENT_READ_MARGIN} before it.\n"
+        "// Open where the row does not say (no row, no start). No end bound: a call can be stamped after the session's\n"
+        "// recorded end (a node whose clock runs ahead, a late result), and such a call must still be read.\n"
         f"let session_hours = (rows:({HOUR}:datetime), all_nodes:bool, requested_node:string, requested_session:string) {{\n"
         "    let lives = sessions\n"
         "        | where isnotempty(requested_session) and session_id == requested_session and (all_nodes or node_id == requested_node)\n"
-        "        | summarize arg_max(_v, started_at, ended_at, last_activity_at) by ['project'], node_id;\n"
+        "        | summarize arg_max(_v, started_at) by ['project'], node_id;\n"
         "    let first_at = toscalar(lives | summarize iff(countif(isnull(started_at)) > 0, datetime(null), min(started_at)));\n"
-        "    let last_at = toscalar(lives | summarize iff(countif(isnull(ended_at)) > 0, datetime(null),\n"
-        "        max(max_of(ended_at, coalesce(last_activity_at, ended_at)))));\n"
         "    rows\n"
         f"    | where isnull(first_at) or {HOUR} >= bin(first_at, 1h) - {CURRENT_READ_MARGIN}\n"
-        f"    | where isnull(last_at) or {HOUR} <= last_at + {CURRENT_READ_MARGIN}\n"
         "};"
     ),
 
