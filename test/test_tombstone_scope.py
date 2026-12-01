@@ -475,7 +475,6 @@ UNPRUNED: dict[tuple[str, str], tuple[str, str]] = {
     ("insights.work_per_instruction", "session_prompts"): ("ALL_HOURS", ALL_HOURS),
     ("insights.work_per_instruction", "session_steps"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("nodes.reports", "sessions"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
-    ("nodes.reports", "system_snapshots"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("nodes.sessions", "sessions"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("runtime.resources", "process_snapshots"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),
     ("samples.page", "metrics"): ("NO_CURRENT_VIEW", NO_CURRENT_VIEW),

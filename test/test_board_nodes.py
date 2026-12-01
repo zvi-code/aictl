@@ -30,6 +30,28 @@ def query(view, scope="local", **p):
     return {k: [v] for k, v in {"view": view, "scope": scope, **p}.items()}
 
 
+@pytest.mark.parametrize("view", ["health", "settings", "runtime"])
+def test_every_node_report_read_covers_a_bounded_period_on_a_whole_minute(view):
+    """nodes.reports read every stored report of the fleet and ran the cluster out of memory (Machine >
+    "Network, tokens and files", "aictl resources and history"): each read now names its period, and the
+    period starts on a whole minute so the reads of one minute share the reader's cached answer."""
+    from aictl.dashboard.node_views import REPORT_WINDOW_S, STALE_AFTER
+
+    seen = []
+
+    def read(name, params):
+        seen.append((name, dict(params)))
+        return SimpleNamespace(rows=[], truncated=False, stale=False)
+
+    reader = SimpleNamespace(read=read)
+    for now in (1_800_000_000.0, 1_800_000_030.0):
+        node_view(project(), query(view, "fleet"), reader=reader, now=now)
+    (first_view, first), (_, second) = [entry for entry in seen if entry[0] == "nodes.reports"]
+    window = STALE_AFTER if view == "runtime" else REPORT_WINDOW_S
+    assert first_view == "nodes.reports" and first["since"] == second["since"] == 1_800_000_000.0 - window
+    assert first["since"] % 60 == 0
+
+
 def test_cold_node_report_does_not_retry_low_memory_or_return_empty_success():
     from aictl.stores.kusto.reader import KustoReader
 
@@ -44,7 +66,7 @@ def test_cold_node_report_does_not_retry_low_memory_or_return_empty_success():
     reader = KustoReader(SimpleNamespace(execute_query=execute), "aictl_perf_test")
     for _ in range(2):
         with pytest.raises(NodeViewError, match="E_LOW_MEMORY_CONDITION") as err:
-            node_view(project(), query("health", "fleet"), reader=reader)
+            node_view(project(), query("health", "fleet"), reader=reader, now=1_800_000_000.0)
     props, = requests
     assert err.value.status == 503 and props.client_request_id in str(err.value)
     assert props.get_option("query_fanout_threads_percent", None) == 1

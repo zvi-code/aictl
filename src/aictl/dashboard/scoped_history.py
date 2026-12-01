@@ -52,10 +52,11 @@ def _reported_context(history, tools, now):
 
 
 def _reported_machine(history, tools, now):
-    from .node_views import _status
+    from .node_views import REPORT_WINDOW_S, _status, report_since
 
     reports = history.require_reader().read("nodes.reports", {
         **node_scope(history.node), "report_mode": "machine", "limit": 20_000,
+        "since": report_since(now, REPORT_WINDOW_S),
     })
     hosts = [
         {"node_id": label(r["node_id"]), "status": _status(r["ts"], now, stale=reports.stale), "ts": r["ts"],

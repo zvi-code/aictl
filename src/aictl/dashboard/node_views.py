@@ -18,6 +18,16 @@ MAX_NODES = 256
 MAX_SESSIONS = 100
 MAX_RUNTIME_AGENTS = 128
 STALE_AFTER = 300
+# A node's latest report is read from this period (nodes.reports): one read of every stored report ran the
+# cluster out of memory in the fleet scope. A node silent for longer is listed from its sessions, as unreported.
+REPORT_WINDOW_S = 86_400
+# The start of a report period is a whole minute, so the reads of one minute share the reader's cached answer.
+REPORT_GRID_S = 60
+
+
+def report_since(now: float, window: float) -> float:
+    """The start of the period a nodes.reports read covers: *window* before *now*, down to a whole minute."""
+    return math.floor((now - window) / REPORT_GRID_S) * REPORT_GRID_S
 SERIES_BUCKETS = 240
 SERIES_MIN_STEP = 30
 SERIES_MAX_ROWS = 20_000
@@ -191,7 +201,7 @@ def runtime_snapshot(reader, node, session_id, now, key=None):
     """
     try:
         answer = reader.read("nodes.reports", node_scope(node) | {
-            "report_mode": "runtime", "include_unreported": False, "limit": 1, "since": now - STALE_AFTER})
+            "report_mode": "runtime", "include_unreported": False, "limit": 1, "since": report_since(now, STALE_AFTER)})
     except StoreError:
         return None
     for report in answer.rows:
@@ -465,8 +475,7 @@ def node_view(db, query, *, reader: Reader | None = None, now=None, local_health
             "report_mode": view, "include_unreported": scope == "fleet" and view in ("health", "settings"),
             "limit": MAX_NODES,
         }
-        if view == "runtime":
-            params["since"] = now - STALE_AFTER
+        params["since"] = report_since(now, STALE_AFTER if view == "runtime" else REPORT_WINDOW_S)
         try:
             answer = reader.read("nodes.reports", params)
         except StoreError as exc:
