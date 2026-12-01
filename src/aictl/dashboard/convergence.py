@@ -70,7 +70,8 @@ def _n(value: Any) -> float:
 
 
 def _range(first: Any, last: Any) -> str:
-    return f"request {int(first)}" if first == last else f"requests {int(first)}-{int(last)}"
+    # Request numbers are exact, with thousands separators, as the drawer writes them.
+    return f"request {int(first):,}" if first == last else f"requests {int(first):,}–{int(last):,}"
 
 
 def _tool_of(label: str) -> tuple[str, str]:

@@ -1,5 +1,5 @@
 import { createMemo, For, Show, untrack } from 'solid-js'
-import { fmtN, toolDisplayName } from '../../design/format'
+import { fmtN, fmtNum, toolDisplayName } from '../../design/format'
 import { Definitions, QueryDetails } from '../../panels/overview/b/Patterns'
 import { binsOf, requestRange, scaled, type SessionConvergence, type StripCell } from '../../panels/overview/b/patternsModel'
 import { PanelState } from '../../ui/PanelState'
@@ -42,7 +42,7 @@ function Strip(props: { data: SessionConvergence }) {
     for (const mark of singleMarks(cells(), { repeat: covered('repeat'), retry: covered('retry') }))
       out.push({ css: mark.kind === 'repeat' ? styles.repeatMark : styles.retryMark, bins: [mark.bin], y: mark.kind === 'repeat' ? 0 : 3.4, text: mark.text })
     for (const rn of props.data.compactions) out.push({ css: styles.compactMark, bins: binsOf(cells(), rn, rn), y: 6.8,
-      text: `Context compacted at request ${rn}` })
+      text: `Context compacted at ${requestRange(rn, rn)}` })
     return out
   })
   // The legend of the marked runs: each colour's meaning and how many marks of it the lane draws.
@@ -70,7 +70,9 @@ function Strip(props: { data: SessionConvergence }) {
       </svg>
     </div>
     <p class={styles.legend} aria-label="Marked runs legend" data-marks-legend>
-      <For each={legend()}>{item => <span><i class={`${styles.swatch} ${item.css}`} />{item.label} {fmtN(item.count)}</span>}</For>
+      {/* The lane marks runs and bars, not calls: its counts are of marks, which the figures above do not count. */}
+      <For each={legend()}>{item => <span title={`${fmtNum(item.count)} ${item.count === 1 ? 'mark' : 'marks'} in the lane: one for each run, and one for each bar with a smaller ${item.label.toLowerCase()} outside a run`}>
+        <i class={`${styles.swatch} ${item.css}`} />{item.label} · {fmtN(item.count)} {item.count === 1 ? 'mark' : 'marks'}</span>}</For>
     </p>
   </div>
 }
@@ -97,7 +99,8 @@ export default function Convergence(props: TabProps) {
           detail: 'Shell calls that ran git commit and did not fail; the Commits tab lists the commits recorded for the session' },
         { label: 'Longest run without a change', value: data().summary.longest_dry, unit: 'requests' },
         { label: 'Requests since the last change', value: data().summary.tail_dry },
-        { label: 'Compactions', value: data().summary.compactions },
+        { label: 'Compactions', value: data().summary.compactions,
+          detail: 'Of every agent of the session; the Overview counts the main agent’s' },
       ]} />
     </Section>
     <Section title="Per request">
@@ -109,17 +112,17 @@ export default function Convergence(props: TabProps) {
       <Rows label="Repeated identical calls" rows={data().clusters} identity={['label', 'first']} empty={figures().noRepeatRun}
         actionColumn="label" action={{ label: row => row.tool ? `Open tool ${toolDisplayName(row.tool)}: its calls, failures and sessions` : '',
           run: row => { if (row.tool) props.shell.open({ type: 'tool', name: row.tool }) } }}
-        columns={['label', 'calls', 'failed', ['first', 'First request', 'number'], ['last', 'Last request', 'number']]} />
+        columns={['label', 'calls', 'failed', ['first', 'First request', 'ordinal'], ['last', 'Last request', 'ordinal']]} />
     </Section>
     <Section title={`Retry runs · ${listed(data().retry_runs.length, data().retry_runs_total)}`}>
       <Rows label="Retry runs" rows={data().retry_runs} identity={['first']} empty={figures().noRetryRun}
-        columns={[['first', 'First request', 'number'], ['last', 'Last request', 'number'], 'retries']} />
+        columns={[['first', 'First request', 'ordinal'], ['last', 'Last request', 'ordinal'], 'retries']} />
     </Section>
     <Section title="Most edited files">
       <Rows label="Most edited files" rows={data().files} identity={['file']} empty="No edits recorded."
         actionColumn="file" action={{ label: row => row.file ? `Open ${row.file}` : '',
           run: row => { if (row.file) props.shell.open(fileDetail(ctx, row.file, props.entry.id)) } }}
-        columns={[['file', 'File', 'path'], 'edits', 'failed', ['first', 'First request', 'number'], ['last', 'Last request', 'number']]} />
+        columns={[['file', 'File', 'path'], 'edits', 'failed', ['first', 'First request', 'ordinal'], ['last', 'Last request', 'ordinal']]} />
     </Section>
     <Definitions items={data().definitions} title="How each signal is defined (heuristics)" />
     <QueryDetails query={data().query} copy={ctx.copy} />

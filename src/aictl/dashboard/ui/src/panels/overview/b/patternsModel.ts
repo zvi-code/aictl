@@ -1,3 +1,4 @@
+import { fmtNum } from '../../../design/format'
 // Shapes for the MCP servers and Convergence panels and their drawers. The server computes
 // every figure; these helpers only turn its rows into table rows and readable text.
 import { boardQuery, windowOf } from '../../../data/filters'
@@ -99,6 +100,7 @@ export function binsOf(cells: readonly StripCell[], first: number, last: number)
   return cells.flatMap((cell, index) => cell.last >= first && cell.first <= last ? [index] : [])
 }
 
+/** Requests by their number in the session, exact (a request number is a place, not an amount). */
 export function requestRange(first: number, last: number) {
-  return first === last ? `request ${first}` : `requests ${first}-${last}`
+  return first === last ? `request ${fmtNum(first)}` : `requests ${fmtNum(first)}–${fmtNum(last)}`
 }

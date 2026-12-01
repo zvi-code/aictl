@@ -48,7 +48,7 @@ describe('DRW-CV-01 · The totals and the lists of Convergence read the same req
     expect(text).not.toContain('(0 of 0)')
     expect(text).not.toContain('Hover a bar')
     // Each colour of the marked-runs lane in the legend, with how many marks it draws.
-    expect(host.querySelector('[data-marks-legend]')?.textContent).toBe('Repeated calls 2Retries after errors 1Compactions 0')
+    expect(host.querySelector('[data-marks-legend]')?.textContent).toBe('Repeated calls · 2 marksRetries after errors · 1 markCompactions · 0 marks')
     // What is measured, never a verdict.
     expect(host.querySelector('[data-measured]')?.textContent).toBe('4 requests measured · 0 thresholds crossed')
     expect(text).not.toMatch(/heuristic\)|not converging/)

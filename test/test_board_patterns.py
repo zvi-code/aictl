@@ -187,12 +187,12 @@ def _row(**values):
 
 @pytest.mark.parametrize(("values", "signal", "evidence"), [
     ({"top_rep": 13, "top_rep_calls": 14, "top_rep_first": 22, "top_rep_last": 31, "top_rep_label": "Bash npm test"},
-     "repeated_calls", "14 identical Bash npm test calls in requests 22-31"),
+     "repeated_calls", "14 identical Bash npm test calls in requests 22–31"),
     ({"retries": 4, "failed_retries": 3}, "retries", "4 retries after a failure, 3 failed again"),
     ({"top_file_edits": 12, "top_file": "src/a.py"}, "file_churn", "src/a.py edited 12 times"),
     ({"requests": 50, "tail_dry": 18, "longest_dry": 18}, "tail_dry", "no file change in the last 18 requests"),
     ({"requests": 50, "longest_dry": 25, "dry_start": 5, "dry_end": 29, "tail_dry": 2}, "dry_stretch",
-     "no file change in requests 5-29 (25 requests)"),
+     "no file change in requests 5–29 (25 requests)"),
     ({"requests": 40, "tokens": 100, "tokens_late": 60, "files_new": 10, "files_new_late": 1}, "falling_yield",
      "second half: 60% of tokens, 10% of new files (1 of 10)"),
     ({"requests": 40, "out_early": 900, "out_late": 300}, "falling_output", "output per request fell from 900 to 300 tokens"),
@@ -269,7 +269,7 @@ def test_session_drawer_marks_runs_and_states_its_evidence():
     assert body["summary"]["tail_dry"] == 28
     ids = [s["id"] for s in body["signals"]]
     assert ids[:2] == ["repeated_calls", "retries"] and "tail_dry" in ids and "compactions" in ids
-    assert "13 identical Bash npm test calls in requests 22-31" in body["verdict"]
+    assert "13 identical Bash npm test calls in requests 22–31" in body["verdict"]
     assert any(s["evidence"] == "no file change in the last 28 requests" for s in body["signals"])
     assert sum(cell["calls"] for cell in body["strip"]) == 30
 

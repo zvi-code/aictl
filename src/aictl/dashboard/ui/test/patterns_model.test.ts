@@ -63,6 +63,8 @@ describe('Convergence', () => {
     expect(scaled(cells, 'tokens')).toEqual([0, 0, 0])
     expect(binsOf(cells, 9, 12)).toEqual([0, 1])
     expect(binsOf(cells, 25, 25)).toEqual([2])
-    expect([requestRange(3, 3), requestRange(3, 9)]).toEqual(['request 3', 'requests 3-9'])
+    expect([requestRange(3, 3), requestRange(3, 9)]).toEqual(['request 3', 'requests 3–9'])
+    // A request number is exact: "First request 33 k" named none of the 33,357 to 33,374.
+    expect(requestRange(33_357, 33_374)).toBe('requests 33,357–33,374')
   })
 })
