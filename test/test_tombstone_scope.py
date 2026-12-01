@@ -256,6 +256,13 @@ def test_the_reads_of_one_session_read_together_filter_only_on_columns_a_tombsto
 # The views that read a current view (stores/kusto/current.py) instead of reducing the whole table.
 CONVERTED = tuple(sorted(CURRENT_TABLES))
 # The views that read a converted table itself, and why.
+# A view that reads the rows a current view keeps of a key in each hour it was in, not only the key's newest row.
+READS_KEY_HOURS = {
+    ("totals.keep", "requests_current"): "finds the hours that hold an earlier version of a changed key, to recompute them",
+    ("totals.keep", "tool_invocations_current"): "finds the hours that hold an earlier version of a changed key, to recompute them",
+    ("totals.keep", "session_prompts_current"): "finds the hours that hold an earlier version of a changed key, to recompute them",
+}
+
 READS_VERSIONS = {
     ("board.revision", "requests"): "counts the stored rows of every version: its change token",
     ("board.revision", "tool_invocations"): "counts the stored rows of every version: its change token",
@@ -363,7 +370,10 @@ def reduced_again(text: str) -> list[str]:
 @pytest.mark.parametrize("path", sorted(QUERIES.glob("*.kql")), ids=lambda path: path.name)
 def test_a_view_reads_a_current_view_or_reduces_versions_itself(path):
     text = path.read_text()
-    assert current_view_problems(text) == [], path.name
+    problems = [problem for problem in current_view_problems(text)
+                if not (problem.endswith(" is read other than `" + problem.split()[0] + " | where ... | invoke current_rows()`")
+                        and (path.stem, problem.split()[0]) in READS_KEY_HOURS)]
+    assert problems == [], path.name
     assert reduced_again(text) == [], f"{path.name}: rows read through current_rows() are one per key already"
     for table in CONVERTED:
         if (path.stem, table) in READS_VERSIONS:

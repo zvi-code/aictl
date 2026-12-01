@@ -1533,7 +1533,7 @@ The text of each tool call: arguments and result excerpt. Text, kept 24 hours by
 |---|---|---|
 | `dedup_key` | string | Joins `tool_invocations.dedup_key` |
 | `session_id` | string | The call's session, as its `tool_invocations` row. Empty in rows written before layout 14 |
-| `ts` | datetime | The call's time, as its `tool_invocations` row. Null in rows written before layout 14 |
+| `ts` | datetime | The call's time, UTC, as its `tool_invocations` row. Null in rows written before layout 14 |
 | `input` | string | The arguments as JSON |
 | `result_summary` | string | An excerpt of the result |
 | `target` | string | Short display text of the call: command, file path or query |
