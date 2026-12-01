@@ -87,10 +87,12 @@ def test_reads_read_together_define_each_function_once():
 
 
 # The views that still reduce, by its key again, rows that current_rows reduced: current_rows leaves one row per key
-# and no tombstone, so a second `arg_max(_v, *)` by the key is a pass over every row that changes none. None of them
-# is read by the session drawer; sessions.first_activity (each part of the drawer that shows the session's board)
-# and prompts.turns (its Turns tab) took a third of their cluster time for it on a 36,000-call session.
-REDUCED_AGAIN = {"board.search_hits", "insights.problem_sessions", "prompts.detail", "sessions.first_activities"}
+# and no tombstone, so a second `arg_max(_v, *)` by the key is a pass over every row that changes none.
+# sessions.first_activity (read by each part of the drawer that shows the session's board) took a quarter of its
+# cluster time for it on a 36,000-call session. prompts.turns keeps its own: measured on that session, the turns
+# take 25 % more cluster time without it (Kusto plans their numbering over the reduced rows more cheaply).
+REDUCED_AGAIN = {"board.search_hits", "insights.problem_sessions", "prompts.detail", "prompts.turns",
+                 "sessions.first_activities"}
 
 
 def test_rows_current_rows_reduced_are_not_reduced_again_by_their_key():
