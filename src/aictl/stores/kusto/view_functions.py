@@ -57,7 +57,51 @@ FUNCTIONS: dict[str, str] = {
         "    | invoke current_rows()\n"
         "};"
     ),
+
+    "session_totals_of": (
+        "// The totals of the given session hours (session_totals.py): per agent, model and fact the current rows'"
+        " count, errors, tokens,\n"
+        "// stored cost and first and last time, and an `hour` row for each hour. A key is read in the hour either side.\n"
+        "let session_totals_of = (hours:(node_id:string, session_id:string, event_hour:datetime)) {\n"
+        "    let nodes = toscalar(hours | summarize make_set(node_id));\n"
+        "    let sessions = toscalar(hours | summarize make_set(session_id));\n"
+        "    let first_hour = toscalar(hours | summarize min(event_hour));\n"
+        "    let last_hour = toscalar(hours | summarize max(event_hour));\n"
+        "    let requests_rows = requests_current\n"
+        "        | where node_id in (nodes) and session_id in (sessions)\n"
+        f"            and {HOUR} >= first_hour - {CURRENT_READ_MARGIN} and {HOUR} <= last_hour + {CURRENT_READ_MARGIN}\n"
+        "        | invoke current_rows();\n"
+        "    let tool_invocations_rows = tool_invocations_current\n"
+        "        | where node_id in (nodes) and session_id in (sessions)\n"
+        f"            and {HOUR} >= first_hour - {CURRENT_READ_MARGIN} and {HOUR} <= last_hour + {CURRENT_READ_MARGIN}\n"
+        "        | invoke current_rows();\n"
+        "    let session_prompts_rows = session_prompts_current\n"
+        "        | where node_id in (nodes) and session_id in (sessions)\n"
+        f"            and {HOUR} >= first_hour - {CURRENT_READ_MARGIN} and {HOUR} <= last_hour + {CURRENT_READ_MARGIN}\n"
+        "        | invoke current_rows();\n"
+        "    union\n"
+        "        (requests_rows\n"
+        "            | summarize calls=count(), errors=countif(is_error), input_tokens=sum(coalesce(input_tokens, long(0))),\n"
+        "                output_tokens=sum(coalesce(output_tokens, long(0))), cache_read_tokens=sum(coalesce(cache_read_tokens, long(0))),\n"
+        "                cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))), cost_usd=sum(cost_usd),\n"
+        "                first_ts=min(ts), last_ts=max(ts)\n"
+        "                by node_id, session_id, agent_id, model, cost_known=isnotnull(cost_usd), event_hour=bin(ts, 1h)\n"
+        "            // A sum of no stored cost is 0 in Kusto: the calls without one have none.\n"
+        "            | extend fact='requests', cost_usd=iff(cost_known, cost_usd, real(null))),\n"
+        "        (tool_invocations_rows\n"
+        "            | summarize calls=count(), errors=countif(is_error), first_ts=min(ts), last_ts=max(ts)\n"
+        "                by node_id, session_id, agent_id, event_hour=bin(ts, 1h)\n"
+        "            | extend fact='tools', model='', cost_known=false),\n"
+        "        (session_prompts_rows\n"
+        "            | summarize calls=count(), first_ts=min(ts), last_ts=max(ts) by node_id, session_id, agent_id, event_hour=bin(ts, 1h)\n"
+        "            | extend fact='prompts', model='', cost_known=false, errors=long(0))\n"
+        "    | join kind=leftsemi hours on node_id, session_id, event_hour\n"
+        "    // An hour whose rows were all deleted is still recomputed: to nothing but its `hour` row.\n"
+        "    | union (hours | extend fact='hour', agent_id='', model='', cost_known=false, calls=long(0), errors=long(0))\n"
+        "};"
+    ),
 }
+
 
 _COMMENT_OR_STRING = re.compile(r"""//[^\n]*|@?"(?:\\.|[^"\\\n])*"|@?'(?:\\.|[^'\\\n])*'""")
 _DECLARE = re.compile(r"declare\s+query_parameters\s*\(.*?\)\s*;", re.S)

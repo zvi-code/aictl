@@ -25,43 +25,7 @@ let newest = toscalar(ingested | summarize max(newest));
 let hours = materialize(ingested
     | extend d=dynamic([-1, 0, 1]) | mv-expand d to typeof(int)
     | distinct session_id, event_hour=h + d * 1h);
-// Lists, not tables: a list reaches the stored rows of the current views, a table does not (measured 1.5 s and 2.4 s).
-let changed_sessions = toscalar(hours | summarize make_set(session_id));
-let first_hour = toscalar(hours | summarize min(event_hour));
-let last_hour = toscalar(hours | summarize max(event_hour));
-// Their keys are read in every hour they can sit in: one more either side. A filter on session_id and event_hour
-// keeps each tombstone with its row: both are in every tombstone's scope (session_prompts takes none).
-let requests_rows = requests_current
-    | where node_id == requested_node and session_id in (changed_sessions)
-        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h
-    | invoke current_rows();
-let tool_invocations_rows = tool_invocations_current
-    | where node_id == requested_node and session_id in (changed_sessions)
-        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h
-    | invoke current_rows();
-let session_prompts_rows = session_prompts_current
-    | where node_id == requested_node and session_id in (changed_sessions)
-        and event_hour >= first_hour - 1h and event_hour <= last_hour + 1h
-    | invoke current_rows();
-let groups = union
-    (requests_rows
-        | summarize calls=count(), errors=countif(is_error), input_tokens=sum(coalesce(input_tokens, long(0))),
-            output_tokens=sum(coalesce(output_tokens, long(0))), cache_read_tokens=sum(coalesce(cache_read_tokens, long(0))),
-            cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))), cost_usd=sum(cost_usd),
-            first_ts=min(ts), last_ts=max(ts)
-            by session_id, agent_id, model, cost_known=isnotnull(cost_usd), event_hour=bin(ts, 1h)
-        // A sum of no stored cost is 0 in Kusto: the calls without one have none.
-        | extend fact='requests', cost_usd=iff(cost_known, cost_usd, real(null))),
-    (tool_invocations_rows
-        | summarize calls=count(), errors=countif(is_error), first_ts=min(ts), last_ts=max(ts)
-            by session_id, agent_id, event_hour=bin(ts, 1h)
-        | extend fact='tools', model='', cost_known=false),
-    (session_prompts_rows
-        | summarize calls=count(), first_ts=min(ts), last_ts=max(ts) by session_id, agent_id, event_hour=bin(ts, 1h)
-        | extend fact='prompts', model='', cost_known=false, errors=long(0))
-    | join kind=leftsemi hours on session_id, event_hour
-    // Each recomputed hour gets a row of its own, so an hour whose rows were all deleted is recomputed to nothing.
-    | union (hours | extend fact='hour', agent_id='', model='', cost_known=false, calls=long(0), errors=long(0));
+let groups = session_totals_of((hours | extend node_id=requested_node));
 union
     (groups | extend dedup_key=strcat_delim('|', session_id, format_datetime(event_hour, 'yyyy-MM-dd HH'), fact, agent_id, model,
         iff(cost_known, 'cost', 'no cost'))),
