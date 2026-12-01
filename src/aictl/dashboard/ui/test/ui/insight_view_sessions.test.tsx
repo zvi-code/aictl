@@ -129,11 +129,13 @@ describe('Flows view', () => {
     const grid = transitionGrid(flows)
     expect(grid.columns.map(column => column.key)).toEqual(['read', 'edit', 'test', 'rest'])
     expect(grid.rows[0].cells.map(cell => cell?.text ?? null)).toEqual(['50%', '30%', null, '20%'])
-    expect(grid.rows[0].cells[3]!.hover).toBe('After read: the next call was another step kind (not among the 4 listed) 20 times, ' +
-      '20% of 100 calls of read.')
+    // The summed column names the row's own listed next steps it leaves out.
+    expect(grid.columns[3].name).toBe('all other steps')
+    expect(grid.rows[0].cells[3]!.hover).toBe('After read: the next call was a step kind other than read, edit (all other steps, summed) ' +
+      '20 times, 20% of 100 calls of read.')
     const { host, dispose } = mount(() => <Flows {...props(context(flows))} />)
     const blank = host.querySelector('[data-heat="transitions"] [data-row="read"] [data-blank]')!
-    expect(blank.getAttribute('title')).toBe('After read: test run is not among its 4 most frequent next steps.')
+    expect(blank.querySelector('[role="tooltip"]')!.textContent).toBe('After read: test run is not among its 4 most frequent next steps.')
     dispose()
   })
 
@@ -141,7 +143,7 @@ describe('Flows view', () => {
     const navigated: unknown[] = []
     const { host, dispose } = mount(() => <Flows {...props(context(flows, navigated))} />)
     const box = host.querySelector('#insight-flows')!
-    expect([...box.querySelectorAll('[data-chart="projects"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['c3', 'c1', 'c4'])
+    expect([...box.querySelectorAll('[data-chart="projects"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['committed', 'changed', 'none'])
     option(box, 'Repository').click()
     flush()
     expect(box.querySelector('[data-chart="projects"]')).toBeNull()
@@ -192,7 +194,8 @@ describe('Problem sessions view', () => {
     expect(box.querySelector('[data-hero]')!.textContent).toBe('33%of 80 sessions recorded one or more signals (26; 5 two or more) · $49.00 at list price')
     const rows = box.querySelectorAll('[data-chart="problem-counts"] [data-row]')
     expect([...rows].map(row => row.getAttribute('data-row'))).toEqual(['claude-code', 'copilot-cli'])
-    expect(texts(rows[0].querySelectorAll('[data-part] button'))).toEqual(['5', '15', '30'])
+    // 5 of 50 is under the 12% a written value needs: its hover carries it.
+    expect(texts(rows[0].querySelectorAll('[data-part] button'))).toEqual(['', '15', '30'])
     expect(texts(rows[1].querySelectorAll('[data-part] button'))).toEqual(['6', '24'])
     expect(texts(box.querySelectorAll('[data-chart="problem-counts"] [data-total]'))).toEqual(['50 sessions', '30 sessions'])
     dispose()

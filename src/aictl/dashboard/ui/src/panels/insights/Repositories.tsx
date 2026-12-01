@@ -1,14 +1,14 @@
 import { For, Show, untrack } from 'solid-js'
 import { fmtNum, fmtShare, fmtUsd } from '../../design/format'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
-import { count, share, toolLabel } from './insightsModel'
+import { plural, share, toolLabel } from './insightsModel'
 import { BarGrid } from './charts/BarGrid'
 import { Name, opens, type Opens } from './charts/Open'
 import { repoColumns, repoFill, repoGridFoot, repoGridRows, repoRowColour, REPOS_LINE } from './reposModel'
 import { Bars, Columns } from './WorkCharts'
 import { sessionBranch, sessionHover, sessionName } from './sessionName'
 import {
-  agentTime, repoBinChart, repoHero, repoLines, repoModelChart, repoName, SHOWN, smallText, startedText, type Repo, type RepoBody,
+  distinctRepos, agentTime, repoBinChart, repoHero, repoLines, repoModelChart, repoName, SHOWN, smallText, startedText, type Repo, type RepoBody,
 } from './workModel'
 import styles from './Insights.module.css'
 import mine from './Repositories.module.css'
@@ -31,7 +31,7 @@ function RepoDetail(props: { repo: Repo; range: RepoBody['range']; open: Opens }
     ['Test runs', fmtNum(repo().test_runs)],
     ['Files changed', `${fmtNum(repo().files)} (${fmtNum(repo().writes)} writes)`],
     ['Lines', repoLines(repo()) + (repo().lines_unknown ? ` (${fmtNum(repo().lines_unknown)} writes without a count)` : '')],
-    ['Commits', `${fmtNum(repo().commits)} in ${fmtNum(repo().commit_sessions)} sessions`],
+    ['Commits', `${fmtNum(repo().commits)} in ${plural(repo().commit_sessions, 'session')}`],
     ['Spend per commit', repo().cost_per_commit == null ? 'fewer than 3 commits' : fmtUsd(repo().cost_per_commit)],
     ['Spend per changed file', repo().cost_per_file == null ? 'fewer than 5 files' : fmtUsd(repo().cost_per_file)],
   ]
@@ -53,8 +53,8 @@ function RepoDetail(props: { repo: Repo; range: RepoBody['range']; open: Opens }
           <button type="button" title={sessionHover(session)} onClick={() => props.open.session(session.session_id, sessionName(session))?.run()}>
             {sessionName(session)}<Show when={sessionBranch(session)}> · on {sessionBranch(session)}</Show></button>
           <span><Name text={toolLabel(String(session.tool ?? ''))} open={props.open.product(String(session.tool ?? ''), toolLabel(String(session.tool ?? '')))} /></span>
-          <span>{money(session.cost_usd)} · {fmtNum(session.requests)} requests</span>
-          <span>{fmtNum(session.commits)} commits · {fmtNum(session.files)} files · {agentTime(session.agent_ms)} working</span>
+          <span>{money(session.cost_usd)} · {plural(session.requests, 'request')}</span>
+          <span>{plural(session.commits, 'commit')} · {plural(session.files, 'file')} · {agentTime(session.agent_ms)} working</span>
           <span>{fmtNum(session.failed)} of {fmtNum(session.calls)} calls failed</span>
           <Show when={session.scripted != null}><span>{session.scripted ? 'started by a script' : 'started by a person'}</span></Show>
         </li>}</For>
@@ -86,7 +86,7 @@ function Visual(props: { body: RepoBody; open: Opens }) {
             <span class={mine.swatch} style={{ background: repoFill(repoRowColour(props.body.repo_order, repo.repo)) }} />
           </Show>
           <span class={own.name}><Name text={repo.name} open={props.open.repo(repo.repo)} /></span><span class={own.kind}>{repo.kind}</span>
-          <span class={own.rowText}>{money(repo.cost_usd)} · {count(repo.sessions)} sessions · {fmtNum(repo.commits)} commits</span>
+          <span class={own.rowText}>{money(repo.cost_usd)} · {plural(repo.sessions, 'session')} · {plural(repo.commits, 'commit')}</span>
         </summary>
         <RepoDetail repo={repo} range={props.body.range} open={props.open} />
       </details></li>}</For>
@@ -125,12 +125,12 @@ export default function Repositories(props: CardProps) {
     hero={repoHero}
     finding={body => body.summary.sessions ? REPOS_LINE : 'No agent session made a model request or a tool call in this period.'}
     visual={body => <Show when={body.repos.length} fallback={<p class={styles.note}>No session in this period.</p>}>
-      <Visual body={body} open={open} />
+      <Visual body={distinctRepos(body)} open={open} />
     </Show>}
     note={NOTE}
     table={{
       label: 'Work by repository',
-      rows: body => body.repos.map((repo): Row => ({
+      rows: body => distinctRepos(body).repos.map((repo): Row => ({
         id: repo.repo, name: repoName(repo), path: repo.repo, sessions: repo.sessions, scripted: repo.scripted, person: repo.person,
         cost_usd: repo.cost_usd ?? undefined, cost_share: repo.cost_share ?? undefined, requests: repo.requests,
         agent_ms: repo.agent_ms ?? undefined, files: repo.files, lines_added: repo.lines_added, lines_removed: repo.lines_removed,
@@ -145,7 +145,7 @@ export default function Repositories(props: CardProps) {
         numberField('files', 'Files changed', fmtNum), numberField('lines_added', 'Lines added', fmtNum),
         numberField('lines_removed', 'Lines removed', fmtNum), numberField('commits', 'Commits', fmtNum),
         numberField('idle_sessions', 'Changed nothing', fmtNum), numberField('failed_share', 'Failed calls', fmtShare),
-        numberField('test_runs', 'Test runs', count), numberField('cost_per_commit', 'Spend per commit', fmtUsd),
+        numberField('test_runs', 'Test runs', fmtNum), numberField('cost_per_commit', 'Spend per commit', fmtUsd),
         textField('models', 'Models'), textField('small', 'Evidence')],
     }}
     sessionFields={[textField('tool', 'Tool', row => toolLabel(String(row.tool ?? ''))),

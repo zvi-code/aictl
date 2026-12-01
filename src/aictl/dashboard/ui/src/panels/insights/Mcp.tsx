@@ -8,7 +8,7 @@ import { InsightCard, numberField, textField, type CardProps } from './InsightCa
 import { bytes, hours, millis, share, toolLabel, type Label } from './insightsModel'
 import {
   callLegend, listedLegend, listedRows, mcpCoverage, mcpFinding, mcpHero, mcpMeasured, mcpProjectRows, mcpServerId, mcpSplit, mcpToolName,
-  serverBytesRows, serverCallRows, serverSumRows, serverTimeRows, toolCallRows, type McpBody, type McpServer, type McpToolRow,
+  serverBytesRows, serverCallRows, serverName, serverSumRows, serverTimeRows, toolCallRows, type McpBody, type McpServer, type McpToolRow,
 } from './mcpModel'
 import { RepoLegend } from './RepoLegend'
 import styles from './CallsViews.module.css'
@@ -37,7 +37,7 @@ function Visual(props: { body: McpBody; label: Label; by: ColourMode; setBy: (va
     <ColourBy parts="Succeeded / failed" split={split()} value={props.by} onChange={props.setBy} />
     {repo() ? <RepoLegend split={props.body} other={other()} /> : null}
     <div class={styles.columns}>
-      <BarChart data="calls" title="Calls per server" rows={props.link.server(serverCallRows(props.body, repo()))} legend={legend(callLegend)}
+      <BarChart data="calls" title="Calls per server" rows={props.link.server(serverCallRows(props.body, repo()))} legend={legend(callLegend(serverCallRows(props.body)))}
         axis={calls(serverCallRows(props.body)) + along()} empty={empty} />
       <BarChart data="time" title="Time per call: median (bar), 95th percentile (mark)" rows={props.link.server(serverTimeRows(props.body))}
         axis={axisText('time per call', millis(barTop(serverTimeRows(props.body)))) + ' Beside: median · 95th percentile.' +
@@ -49,14 +49,14 @@ function Visual(props: { body: McpBody; label: Label; by: ColourMode; setBy: (va
       <BarChart data="carried" title="Bytes carried with later requests (upper bound)" rows={props.link.server(serverBytesRows(props.body, 'carried_bytes', repo()))}
         axis={axisText('bytes', bytes(barTop(serverBytesRows(props.body, 'carried_bytes')))) + along()} empty={empty} />
     </div>
-    <BarChart data="server-tools" title="Calls per server tool" rows={props.link.tool(toolCallRows(props.body, repo()))} legend={legend(callLegend)}
+    <BarChart data="server-tools" title="Calls per server tool" rows={props.link.tool(toolCallRows(props.body, repo()))} legend={legend(callLegend(toolCallRows(props.body)))}
       axis={calls(toolCallRows(props.body)) + along() + ' Beside: median and 95th percentile time per call.'}
       empty="No server tool with 20 calls in 3 sessions." />
     <div class={styles.columns}>
       <BarChart data="listed" title="Sessions that listed a server's tools" rows={props.link.listed(listedRows(props.body, props.label, repo()))}
-        legend={legend(listedLegend)} axis={axisText('sessions', fmtNum(barTop(listedRows(props.body, props.label)))) + along()}
+        legend={legend(listedLegend(props.body, props.label))} axis={axisText('sessions', fmtNum(barTop(listedRows(props.body, props.label)))) + along()}
         empty="No MCP tool listing recorded in this period." />
-      <BarChart data="projects" title="MCP calls per project" rows={props.link.project(mcpProjectRows(props.body, repo()))} legend={legend(callLegend)}
+      <BarChart data="projects" title="MCP calls per project" rows={props.link.project(mcpProjectRows(props.body, repo()))} legend={legend(callLegend(mcpProjectRows(props.body)))}
         axis={calls(mcpProjectRows(props.body)) + along()} empty="No project with 20 MCP calls." />
     </div>
     <p class={styles.note} data-coverage>{mcpCoverage(props.body, props.label)}</p>
@@ -65,11 +65,12 @@ function Visual(props: { body: McpBody; label: Label; by: ColourMode; setBy: (va
 }
 
 type Row = Record<string, unknown>
-const serverRows = (item: McpServer, small: boolean): Row[] => [item, ...item.calls_by_tool.map(tool => ({ ...tool, server: item.server }))]
+const serverRows = (body: McpBody, item: McpServer, small: boolean): Row[] => [item, ...item.calls_by_tool.map(tool => ({ ...tool, server: item.server }))]
   .map(row => {
     const figures = row as McpServer & { tool_name?: string }
     return {
-      id: `${figures.server}:${figures.tool_name ?? ''}`, server: figures.server, tool_name: figures.tool_name ?? '(all tools)',
+      id: `${figures.server}:${figures.tool_name ?? ''}`, server: figures.server, server_name: serverName(body, figures.server),
+      tool_name: figures.tool_name ?? '(all tools)',
       tool_key: mcpToolName(figures.server, figures.tool_name ?? ''),
       calls: figures.calls, sessions: figures.sessions, failures: figures.failures, failure_share: figures.failure_share ?? undefined,
       p50: figures.p50_ms ?? undefined, p95: figures.p95_ms ?? undefined, sum: figures.sum_ms ?? undefined,
@@ -83,7 +84,7 @@ export default function Mcp(props: CardProps) {
   const [by, setBy] = useColourBy()
   const open = opens(ctx)
   const link = links(open)
-  return <InsightCard<McpBody> {...props} card="mcp" tab="tools"
+  return <InsightCard<McpBody> {...props} sessionsBy="by MCP calls" card="mcp" tab="tools"
     hero={mcpHero}
     finding={() => mcpMeasured}
     visual={body => <Visual body={body} label={label} by={by()} setBy={setBy} link={link} />}
@@ -98,9 +99,9 @@ export default function Mcp(props: CardProps) {
       'percentile are of all a server\'s calls and are not split by repository.'}
     table={{
       label: 'MCP servers and their tools',
-      rows: body => [...body.servers.flatMap(item => serverRows(item, false)), ...body.small_servers.flatMap(item => serverRows(item, true))],
-      fields: [{ ...textField('server', 'Server'), action: { label: row => `Open MCP server ${String(row.server)}`,
-        run: row => open.mcp(mcpServerId(String(row.server)), String(row.server))?.run() } },
+      rows: body => [...body.servers.flatMap(item => serverRows(body, item, false)), ...body.small_servers.flatMap(item => serverRows(body, item, true))],
+      fields: [{ ...textField('server_name', 'Server'), action: { label: row => `Open MCP server ${String(row.server_name)}`,
+        run: row => open.mcp(mcpServerId(String(row.server)), String(row.server_name))?.run() } },
         { ...textField('tool_name', 'Tool'), action: { label: row => row.tool_key ? `Open tool ${String(row.tool_key)}` : '',
           run: row => open.tool(String(row.tool_key ?? ''))?.run() } },
         numberField('calls', 'Calls', fmtNum),

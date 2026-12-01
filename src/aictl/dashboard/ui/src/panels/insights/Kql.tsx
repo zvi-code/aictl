@@ -59,16 +59,16 @@ function Visual(props: { body: KqlBody; label: Label; by: ColourMode; setBy: (va
         empty="No recognised Kusto run in this period." />
       <BarChart data="failures" title="Failed runs by kind of failure" rows={failureRows(props.body, repo())}
         axis={runs(failureRows(props.body)) + along()} empty="No run failed." />
-      <BarChart data="kinds" title="Runs by kind and management verb" rows={kindRows(props.body, repo())} legend={legend(kindLegend)}
+      <BarChart data="kinds" title="Runs by kind and management verb" rows={kindRows(props.body, repo())} legend={legend(kindLegend(props.body))}
         axis={runs(kindRows(props.body)) + along()} empty="No recognised Kusto run in this period." />
     </div>
     <div class={styles.columns}>
-      <BarChart data="targets" title="Runs per cluster and database" rows={targetRows(props.body, repo())} legend={legend(runLegend)}
+      <BarChart data="targets" title="Runs per cluster and database" rows={targetRows(props.body, repo())} legend={legend(runLegend(targetRows(props.body)))}
         axis={runs(targetRows(props.body)) + along()} empty="No run named its cluster." />
-      <BarChart data="projects" title="Runs per project" rows={props.link.project(kqlProjectRows(props.body, repo()))} legend={legend(runLegend)}
+      <BarChart data="projects" title="Runs per project" rows={props.link.project(kqlProjectRows(props.body, repo()))} legend={legend(runLegend(kqlProjectRows(props.body)))}
         axis={runs(kqlProjectRows(props.body)) + along()} empty="No project with 5 runs." />
     </div>
-    <BarChart data="shapes" title="Query shapes run most (literals as ?)" rows={shapeRows(props.body, repo())} legend={legend(shapeLegend)}
+    <BarChart data="shapes" title="Query shapes run most (literals as ?)" rows={shapeRows(props.body, repo())} legend={legend(shapeLegend(props.body))}
       axis={runs(shapeRows(props.body)) + along()} empty="No run kept its query text." />
     <Large body={props.body} label={props.label} repo={repo()} along={along()} link={props.link} />
     <p class={styles.note} data-coverage>{kqlCoverage(props.body, props.label)}</p>
@@ -83,7 +83,7 @@ export default function Kql(props: CardProps) {
   const label: Label = tool => ctx.board('tool_labels')?.[tool] ?? toolLabel(tool)
   const [by, setBy] = useColourBy()
   const link = links(opens(ctx))
-  return <InsightCard<KqlBody> {...props} card="kql" tab="tools"
+  return <InsightCard<KqlBody> {...props} sessionsBy="by Kusto runs" card="kql" tab="tools"
     hero={kqlHero}
     finding={() => kqlMeasured}
     visual={body => <Visual body={body} label={label} by={by()} setBy={setBy} link={link} />}

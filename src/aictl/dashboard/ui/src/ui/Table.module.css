@@ -92,8 +92,13 @@
   font-size: var(--text-sm);
   font-weight: var(--weight-strong);
 }
+/* A column name wraps between its words only, never inside one ("Instructi ons"): its longest word is the least width
+   of its column, so a short name such as Tool is never cut. */
+.paged th, .paged th .sort { overflow-wrap: normal; word-break: normal; hyphens: manual; }
+/* The first column (the name) takes up to 42% of a narrow table, and no more than a long line's width of a wide one, so
+   the other columns keep their room. */
 .paged th:first-child {
-  inline-size: 42%;
+  inline-size: min(42%, 24rem);
   min-inline-size: calc(var(--space-8) * 3);
 }
 /* One line per text cell: the column keeps its width from the text, the row keeps one line, the cell title has the rest. */

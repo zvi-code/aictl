@@ -1,6 +1,5 @@
 import { For, Show, untrack } from 'solid-js'
 import { fmtNum } from '../../design/format'
-import { toneClass } from './charts/Columns'
 import { ColourBy, useColourBy, type ColourMode } from './charts/ColourBy'
 import { Name, opening, opens, type Opens } from './charts/Open'
 import { PairedBars, type Lane } from './charts/PairedBars'
@@ -8,11 +7,17 @@ import charts from './charts/Charts.module.css'
 import { carryLine, carryNameRows, carrySplit, carryToolRows, toolAction, type ToolNamed } from './costModel'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
 import { bytes, carryHero, count, type CarryBody, toolLabel, type Label } from './insightsModel'
+import { Legend } from './Legend'
 import { RepoLegend } from './RepoLegend'
+import type { LegendItem } from './tones'
 import { hasOther } from './repoSplit'
 
 const LANES: [Lane, Lane] = [{ title: 'Result bytes' }, { title: 'Sent again, estimate (upper bound)', estimate: true }]
-const LEGEND = [{ label: 'Result bytes, recorded', tone: 2 }, { label: 'Sent again, estimate (upper bound)', tone: 0 }]
+/** The two measures, each with its bytes over every tool of the period. */
+const legend = (body: CarryBody): LegendItem[] => [
+  { label: 'Result bytes, recorded', tone: 'measure', value: bytes(body.summary.output_bytes), hover: 'Bytes of tool results as recorded, every tool' },
+  { label: 'Sent again, estimate (upper bound)', tone: 'measureLight', value: `up to ${bytes(body.summary.carried_bytes)}`,
+    hover: 'Result bytes × the later requests of the same session and agent, every tool; an upper bound' }]
 
 /** What the names open: a tool name opens the tool, a coding tool narrows the page to it. */
 const links = (open: Opens, label: Label) => ({
@@ -28,9 +33,7 @@ function CarryBars(props: { body: CarryBody; label: Label; link: Links; by: Colo
   const axis = (what: string) => `${what}; each lane on its own scale from 0${by() === 'repo' ? '; a segment per repository' : ''}.`
   return <>
     <ColourBy parts="Measure" value={by()} onChange={props.setBy} split={split()} />
-    <Show when={by() === 'repo'} fallback={<ul class={charts.legend} aria-label="Measures: colours of the bars" data-parts-legend>
-      <For each={LEGEND}>{item => <li><span class={`${charts.swatch} ${toneClass(item.tone)}`} />{item.label}</li>}</For>
-    </ul>}>
+    <Show when={by() === 'repo'} fallback={<Legend label="Measures: colours of the bars" data="parts" items={legend(props.body)} />}>
       <RepoLegend split={props.body} other={hasOther([...props.body.tool_names, ...props.body.tools])} />
     </Show>
     <PairedBars name="carry-names" title="Per tool name, the 10 with the largest estimate" lanes={LANES} scale="each"
@@ -53,7 +56,7 @@ export default function ContextCarry(props: CardProps) {
   const [by, setBy] = useColourBy()
   const open = opens(ctx)
   const link = links(open, label)
-  return <InsightCard<CarryBody> {...props} card="carry" tab="context"
+  return <InsightCard<CarryBody> {...props} sessionsBy="by bytes sent again" card="carry" tab="context"
     hero={carryHero}
     finding={carryLine}
     visual={body => <CarryBars body={body} label={label} link={link} by={by()} setBy={setBy} />}

@@ -245,7 +245,7 @@ describe('MOD-02 · The view draws, per tool, one grid of its models\' measures'
     const opened: string[] = []
     const { host, dispose } = mount(() => <ModelReport {...props(context({ data: body, status: 'ready', error: null }, opened))} />)
     const sessions = host.querySelector<HTMLDetailsElement>('[data-sessions]')!
-    expect(sessions.querySelector('summary')?.textContent).toBe('Open sessions (2)')
+    expect(sessions.querySelector('summary')?.textContent).toBe('Open sessions: 2 sessions')
     sessions.open = true
     flush()
     expect(sessions.textContent).toContain('not priced')

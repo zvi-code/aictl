@@ -3,7 +3,7 @@
 // separate bar lists hide. A bar may be split into parts (a composition, or one part per repository); every part has
 // its own hover. A CSS grid with table roles (data tables proper use the shared Table); folds to one block per item
 // when narrow.
-import { For, Show } from 'solid-js'
+import { createSignal, For, Show } from 'solid-js'
 import { Tooltip } from '../../../ui/Tooltip'
 import { Name, type Open } from './Open'
 import styles from './BarGrid.module.css'
@@ -80,19 +80,55 @@ function Row(props: { row: GridRow; columns: GridColumn[]; foot?: boolean }) {
   </div>
 }
 
-/** The grid. `name` marks it for tests (`data-grid`); `head` names the row column; `foot`, a totals row in text. */
+/** How the grid is sorted: by a column's id (or `name`, the row names), largest first or smallest first. */
+export type GridSort = { by: string; descending: boolean } | null
+
+/**
+ * The rows in the order of `sort`: by a bar column, the length of its bars (each column has one linear scale, so the
+ * length orders its values); by a text column, its text; by `name`, the rows' names. A row with no figure in the column
+ * goes last either way. No sort keeps the answer's order.
+ */
+export function sortRows(rows: readonly GridRow[], columns: readonly GridColumn[], sort: GridSort): GridRow[] {
+  if (!sort) return [...rows]
+  const column = columns.find(item => item.id === sort.by)
+  const key = (row: GridRow): string | number | null => {
+    if (sort.by === 'name') return row.label
+    const cell = row.cells[sort.by]
+    if (!cell) return null
+    return column?.text ? cell.text : cell.length
+  }
+  const sign = sort.descending ? -1 : 1
+  return [...rows].sort((a, b) => {
+    const x = key(a), y = key(b)
+    if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1
+    return sign * (typeof x === 'number' && typeof y === 'number' ? x - y : String(x).localeCompare(String(y), undefined, { numeric: true }))
+  })
+}
+
+/** The next sort after a click on a column's header: largest first, then smallest first, then the answer's order. */
+export const nextSort = (sort: GridSort, by: string): GridSort =>
+  sort?.by !== by ? { by, descending: by !== 'name' } : sort.descending === (by !== 'name') ? { by, descending: !sort.descending } : null
+
+/** The grid. `name` marks it for tests (`data-grid`); `head` names the row column; `foot`, a totals row in text. A
+ * column's header sorts the rows by it. */
 export function BarGrid(props: { name: string; label: string; head: string; columns: GridColumn[]; rows: GridRow[]; foot?: GridRow }) {
+  const [sort, setSort] = createSignal<GridSort>(null)
+  const sorted = () => sortRows(props.rows, props.columns, sort())
+  const order = (by: string) => sort()?.by === by ? (sort()!.descending ? 'descending' : 'ascending') : undefined
+  const SortHead = (head: { by: string; text: string }) => <button type="button" class={styles.sort} data-sort={head.by}
+    onClick={() => setSort(current => nextSort(current, head.by))}
+    aria-label={`Sort by ${head.text}${order(head.by) ? `, now ${order(head.by)}` : ''}`}>{head.text}</button>
   return <Show when={props.rows.length}>
     <div class={styles.wrap} data-grid={props.name}>
       <div role="table" class={styles.grid} aria-label={props.label}
         style={{ '--grid-columns': `minmax(7rem, 13rem) ${props.columns
           .map(column => column.text ? 'minmax(8rem, 1.4fr)' : 'minmax(6rem, 1fr)').join(' ')}` }}>
         <div role="row" class={`${styles.row} ${styles.head}`} data-head>
-          <div role="columnheader" class={styles.name}>{props.head}</div>
-          <For each={props.columns}>{column => <div role="columnheader" class={styles.cell} data-col={column.id}>
-            {column.label}<small>{column.scale}</small></div>}</For>
+          <div role="columnheader" class={styles.name} aria-sort={order('name')}><SortHead by="name" text={props.head} /></div>
+          <For each={props.columns}>{column => <div role="columnheader" class={styles.cell} data-col={column.id} aria-sort={order(column.id)}>
+            <SortHead by={column.id} text={column.label} /><small>{column.scale}</small></div>}</For>
         </div>
-        <For each={props.rows}>{row => <Row row={row} columns={props.columns} />}</For>
+        <For each={sorted()}>{row => <Row row={row} columns={props.columns} />}</For>
         <Show when={props.foot}>{foot => <Row row={foot()} columns={props.columns} foot />}</Show>
       </div>
     </div>

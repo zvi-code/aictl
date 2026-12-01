@@ -95,7 +95,7 @@ function ctxOf(state: DetailState<unknown>) {
 }
 const props = (data: unknown) => ({ ctx: ctxOf({ data, status: 'ready', error: null }), boxes: createBoxes('test-repo-context'),
   since: base.range.since, until: base.range.until })
-const legend = (box: Element) => [...box.querySelectorAll('[data-repo-legend] li')].map(item => item.textContent)
+const legend = (box: Element) => [...box.querySelectorAll('[data-repo-legend] li')].map(item => item.querySelector("[data-legend-name]")!.textContent)
 const repoAttrs = (row: Element) => [...row.querySelectorAll('[data-part]')].map(part => part.getAttribute('data-repo'))
 const texts = (row: Element) => [...row.querySelectorAll('[data-part] button')].map(part => part.textContent)
 const hover = (row: Element, part: string) => row.querySelector(`[data-part="${part}"] [role="tooltip"]`)!.textContent

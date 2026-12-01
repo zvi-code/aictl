@@ -5,10 +5,10 @@ import styles from './Bars.module.css'
 import { repoLegend, type RepoSplit } from './repoSplit'
 
 /**
- * The colours of the repositories on a card, placed once above its charts: each of the 8 repositories with the highest
- * list-price cost in the period, in rank order, then "Other repositories" (`other`: a bar of the card has an "other"
- * segment). The same repository has the same colour on every card of the screen. A repository's name narrows the
- * whole page to it.
+ * The colours of the repositories on a card, placed once above its charts: each of the repositories with the highest
+ * list-price cost in the period that has a colour, in rank order, its cost written after its name and its cost,
+ * requests and sessions in its hover; then "Other repositories" (`other`: a bar of the card has an "other" segment).
+ * The same repository has the same colour on every card of the screen. A repository's name narrows the whole page to it.
  */
 export function RepoLegend(props: { split: RepoSplit; other?: boolean }) {
   const items = () => repoLegend(props.split, props.other)
@@ -16,7 +16,8 @@ export function RepoLegend(props: { split: RepoSplit; other?: boolean }) {
   return <Show when={items().length}>
     <ul class={styles.legend} aria-label="Repositories: colours of the bar segments" data-repo-legend>
       <For each={items()}>{item => <li title={item.title} data-repo={item.key}>
-        <span class={`${styles.swatch} ${repoClass(item.colour)}`} /><Name text={item.label} open={open?.repo(item.key)} />
+        <span class={`${styles.swatch} ${repoClass(item.colour)}`} /><span data-legend-name><Name text={item.label} open={open?.repo(item.key)} title={item.title} /></span>
+        <Show when={item.value}>{value => <span class={styles.legendValue} data-legend-value>{value()}</span>}</Show>
       </li>}</For>
     </ul>
   </Show>

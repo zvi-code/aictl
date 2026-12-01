@@ -60,8 +60,8 @@ export function PercentileStrip(props: { chart: StripChart }) {
           <span class={styles.text} data-text>{row.text}</span>
         </li>
       }}</For>
+      <li class={styles.scale} aria-hidden="true" data-scale><span /><span class={styles.ends}><span>{props.chart.start}</span>
+        <span>{props.chart.end}</span></span><span /></li>
     </ol>
-    <div class={styles.scale} aria-hidden="true" data-scale><span /><span class={styles.ends}><span>{props.chart.start}</span>
-      <span>{props.chart.end}</span></span><span /></div>
   </figure></Show>
 }

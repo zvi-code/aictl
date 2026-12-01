@@ -124,7 +124,7 @@ describe('INS-VIEW · Spend in subagents', () => {
     expect(box.querySelector<HTMLElement>('[data-chart="subagent-requests"] [data-row="tool-b"] [role="group"]')!.style.inlineSize).toBe('100.00%')
     expect(tip(a, '[data-part="subagents"]')).toBe('tool-a, subagents (12 subagents): 600 requests (60% of 1,000; 600 priced), $60.00 at ' +
       'list price (60% of $100).')
-    expect([...box.querySelectorAll('[data-side-legend] li')].map(item => item.textContent)).toEqual(['Main agent', 'Subagents'])
+    expect([...box.querySelectorAll('[data-legend="side"] [data-legend-name]')].map(item => item.textContent)).toEqual(['Main agent', 'Subagents'])
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
     // Sessions ranked by subagent cost, named by title and branch, coloured as subagents.
     const sessions = box.querySelector('[data-chart="subagent-sessions"]')
@@ -139,8 +139,8 @@ describe('INS-VIEW · Spend in subagents', () => {
     const { host, dispose } = mount(() => <Subagents {...props(subagents)} />)
     const box = host.querySelector('#insight-subagents')!
     expect(colourBy(box, 'repo')).toContain('by=repo')
-    expect(box.querySelector('[data-side-legend]')).toBeNull()
-    expect([...box.querySelectorAll('[data-repo-legend] li')].map(item => item.textContent)).toEqual(['alpha', 'beta', 'Other repositories'])
+    expect(box.querySelector('[data-legend="side"]')).toBeNull()
+    expect([...box.querySelectorAll('[data-repo-legend] li')].map(item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['alpha', 'beta', 'Other repositories'])
     const cost = box.querySelector('[data-chart="subagent-cost"]')
     expect(rows(cost)).toEqual(['tool-a:main', 'tool-a:subagents', 'tool-b:main', 'tool-b:subagents'])
     const sub = cost!.querySelector('[data-row="tool-a:subagents"]')!
@@ -156,7 +156,7 @@ describe('INS-VIEW · Spend in subagents', () => {
   it('draws a side the answer did not split as one grey part, and draws without repos at all', () => {
     const half = { ...subagents, tools: [{ ...subagents.tools[0], main: { ...subagents.tools[0].main, repos: undefined } }] } as SubagentBody
     const main = sideRepoRows(half, label, 'cost')[0]
-    expect(main.parts.map(part => [part.key, part.tone, part.text])).toEqual([['whole', 7, '$40.00']])
+    expect(main.parts.map(part => [part.key, part.tone, part.text])).toEqual([['whole', 'none', '$40.00']])
     expect(main.parts[0].hover).toMatch(/Not split by repository in this answer\.$/)
     expect(sideRows(half, label, 'requests')[0].total).toBe('1,000 requests')
     expect(sessionRows(half, label, 'repo').map(row => row.key)).toEqual(['s-two', 's-one'])
@@ -237,9 +237,9 @@ describe('INS-VIEW · Where the time goes', () => {
   it('switches the tool and program bars to the repositories, with the repository legend only', () => {
     const { host, dispose } = mount(() => <TimeSplit {...props(time)} />)
     const box = host.querySelector('#insight-time')!
-    expect(box.querySelector('[data-kind-legend]')).not.toBeNull()
+    expect(box.querySelector('[data-legend="kind"]')).not.toBeNull()
     colourBy(box, 'repo')
-    expect(box.querySelector('[data-kind-legend]')).toBeNull()
+    expect(box.querySelector('[data-legend="kind"]')).toBeNull()
     expect(box.querySelectorAll('[data-repo-legend]').length).toBe(1)
     const a = box.querySelector('[data-chart="time-tools"] [data-row="tool-a"]')!
     expect([...a.querySelectorAll('[data-part]')].map(part => part.getAttribute('data-repo'))).toEqual(['0', '1'])
@@ -309,7 +309,7 @@ describe('INS-VIEW · Where session time goes', () => {
     expect(tip(alpha, '[data-part="waiting"]')).toBe('alpha, waiting for a person between turns: 5 h over 40 waits; from the end ' +
       'of a turn to the next turn a person started.')
     // Too few sessions: the bar is grey and its hover says why.
-    expect(sessionTimeRows(durations, 'parts')[1].parts.map(part => part.tone)).toEqual([7, 7])
+    expect(sessionTimeRows(durations, 'parts')[1].parts.map(part => part.tone)).toEqual(['none', 'none'])
     expect(rows(box.querySelector('[data-chart="model-tool"]'))).toEqual(['alpha', 'notes'])
     const strip = box.querySelector('[data-chart="session-range"] [data-row="alpha"]')!
     expect([...strip.querySelectorAll('[data-mark]')].map(mark => mark.getAttribute('data-mark'))).toEqual(['p50', 'p90', 'max'])
@@ -428,7 +428,7 @@ describe('INS-VIEW · Work per instruction', () => {
 
   it('draws without repos, and keeps a tool the answer did not split as one grey part', () => {
     const half = { ...autonomy, tools: [autonomy.tools[0], { ...autonomy.tools[1], repos: undefined }] } as AutonomyBody
-    expect(waitRows(half, label, 'repo')[1].parts.map(part => [part.key, part.tone])).toEqual([['whole', 7]])
+    expect(waitRows(half, label, 'repo')[1].parts.map(part => [part.key, part.tone])).toEqual([['whole', 'none']])
     history.replaceState(null, '', '/?screen=insights&view=autonomy&by=repo')
     const { host, dispose } = mount(() => <WorkPerInstruction {...props(unsplit(autonomy))} />)
     const box = host.querySelector('#insight-autonomy')!

@@ -100,7 +100,7 @@ describe('INS-OPEN · every chart piece draws a name that opens something as a b
     const { host, dispose } = mount(() => <>
       <Bars name="a" title="A" axis="x" rows={[{ key: 'r', label: 'bars', parts: [part], total: '2', open: open('bars') },
         { key: 'q', label: 'plain', parts: [part], total: '2' }]} />
-      <BarChart data="b" title="B" axis="x" rows={[{ key: 'r', name: 'chart', parts: [{ value: 1, tone: 'c1', hover: 'h' }], text: '1', hover: 'h',
+      <BarChart data="b" title="B" axis="x" rows={[{ key: 'r', name: 'chart', parts: [{ value: 1, tone: 'measure', hover: 'h' }], text: '1', hover: 'h',
         open: open('chart') }]} />
       <DotRows name="c" title="C" axis="x" measures={[{ key: 'm', name: 'M', top: 2, topText: '2' }]}
         rows={[{ key: 'r', name: 'dots', values: [{ value: 1, text: '1', hover: 'h' }], open: open('dots') }]} />
@@ -127,7 +127,7 @@ describe('INS-OPEN · every chart piece draws a name that opens something as a b
   })
 
   it('a row of the work charts opens on a click anywhere on it', () => {
-    const track = { parts: [{ value: 1, tone: 'c1' as const, label: 'p' }], text: '1' }
+    const track = { parts: [{ value: 1, tone: 'measure' as const, label: 'p' }], text: '1' }
     const { host, dispose } = mount(() => <>
       <WorkBars chart={{ id: 'w', title: 'W', axis: 'x', legend: [], tops: [1],
         rows: [{ key: 'r', name: 'work', sub: '', tracks: [track], hover: 'h', small: false, open: open('work') },

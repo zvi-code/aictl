@@ -11,6 +11,7 @@ Use the [token definitions](/src/aictl/dashboard/ui/src/design/tokens.css) in ev
 - Use the fixed scales: **8 spacing steps** (`--space-1` through `--space-8`), **7 font sizes** (`--text-xs` through `--text-3xl`), and **4 radii** (`--radius-sm`, `--radius-md`, `--radius-lg`, `--radius-pill`).
 - Use `--font-ui` (Inter) for UI text and `--font-mono` (JetBrains Mono) for code. Use tokens for borders, focus, elevation, stacking order and motion. The duration tokens drop to zero when the user requests reduced motion.
 - Light is the `:root` default. Set `data-theme="dark"` on the document element for dark mode. Use the same semantic token in both themes; do not branch on theme in a component stylesheet. For canvas colors, read the computed token value.
+- On the Insights screen, colour a chart part by what it is, from the [tone map](/src/aictl/dashboard/ui/src/panels/insights/tones.ts): one tone per meaning, the same on every view, and the neutral ink for a bar of one measure. Repositories keep their own colours (`repoSplit.ts`). A legend writes each tone's figure after its name. `test/ui/insight_tones.test.ts` keeps tones of one view at least `TONE_DISTANCE` apart in both themes.
 
 ## Choose a primitive
 

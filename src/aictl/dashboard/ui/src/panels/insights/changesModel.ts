@@ -60,7 +60,7 @@ export function inRepoColour(chart: BarChart, items: readonly ChangeRepo[], orde
     if (repo == null) return row
     return { ...row, repo, hover: row.hover + rowRepoNote(items[i], order),
       tracks: row.tracks.map(track => ({ ...track, parts: [{ value: track.parts.reduce((sum, part) => sum + Math.max(0, part.value), 0),
-        tone: 'c1', label: track.parts.map(part => part.label).join(' + '), repo }] })) }
+        tone: 'measure', label: track.parts.map(part => part.label).join(' + '), repo }] })) }
   }) }
 }
 

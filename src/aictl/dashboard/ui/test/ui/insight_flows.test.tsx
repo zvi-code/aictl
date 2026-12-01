@@ -81,8 +81,8 @@ describe('INS-20 · Flows', () => {
     expect(matrix.columns).toEqual(['edit', 'test', 'rest'])
     expect(matrix.rows[0].cells.map(cell => cell?.calls)).toEqual([15, 30, 5])
     expect(matrix.rows[0].cells[1]!.hover).toBe('After edit: the next call was test run 30 times, 60% of 50 calls of edit')
-    expect(matrix.rows[0].cells[2]!.hover).toBe('After edit: the next call was another step kind (not among the 4 listed) 5 times, ' +
-      '10% of 50 calls of edit')
+    expect(matrix.rows[0].cells[2]!.hover).toBe('After edit: the next call was a step kind other than test run, edit (all other steps, summed) ' +
+      '5 times, 10% of 50 calls of edit')
     expect(cycleRows(flows)[0].hover).toBe('edit ⇄ test run: 9 cycles in 6 sessions, 40 rounds and 120 calls in all; working time ' +
       '1 h, 20% of the working time of all tool calls (5 h). All cycles together: 1 h (20%). A cycle is two steps taking turns ' +
       '3 rounds or more.')
@@ -104,8 +104,8 @@ describe('INS-20 · Flows', () => {
       .toBe('Changed no file: 12 of 40 sessions (30%), $50.00 at list price (25% of $200).')
     expect(box.querySelector('[data-chart^="last-"]:not([data-chart="last-paths"])')).toBeNull()
     const cell = box.querySelector('[data-heat="transitions"] [data-cell="edit:test"]')!
-    expect([...cell.children].map(node => node.textContent)).toEqual(['60%', '30'])
-    expect(cell.getAttribute('title')).toContain('60% of 50 calls of edit')
+    expect([...cell.querySelector('button')!.children].map(node => node.textContent)).toEqual(['60%', '30'])
+    expect(cell.querySelector('[role="tooltip"]')!.textContent).toContain('60% of 50 calls of edit')
     expect(value('cycles')).toEqual(['1 h (20%)'])
     expect(box.querySelector('[data-chart="cycles"] [data-row]')!.textContent).toContain('edit ⇄ test run40 rounds · 6 sessions')
     expect(value('first-paths')).toEqual(['20 sessions (50%)'])
@@ -171,7 +171,7 @@ describe('INS-21 · Skills', () => {
     expect(box.querySelector('[data-chart="uses"] [data-row="kql"]')!.textContent).toContain('142 sessions · 6 projects')
     expect(box.querySelector('[data-chart="uses"] [data-row="rare"]')).toBeNull()
     expect(value('cost')).toEqual(['$1,316 (31%)'])
-    expect(box.querySelector('[data-chart="cost"] rect title')!.textContent).toContain('608.0 M tokens')
+    expect(box.querySelector('[data-chart="cost"] [data-part] [role="tooltip"]')!.textContent).toContain('608.0 M tokens')
     expect(value('after_edit')).toEqual(['97%'])
     expect(value('after_test')).toEqual(['0%'])
     expect(value('after_commit')).toEqual(['1%'])
@@ -226,10 +226,10 @@ describe('INS-22 · MCP servers', () => {
     const value = (chart: string) => [...box.querySelectorAll(`[data-chart="${chart}"] [data-value]`)].map(node => node.textContent)
     expect(value('calls')).toEqual(['650 calls · 29 failed (4%)'])
     expect(box.querySelector('[data-chart="calls"] [data-row="kusto"]')!.textContent).toContain('13 sessions · 48 projects')
-    expect(box.querySelector('[data-chart="calls"] rect[data-part="bad"] title')!.textContent).toBe('kusto: 29 of 650 calls failed (4%)')
+    expect(box.querySelector('[data-chart="calls"] [data-part="failed"] [role="tooltip"]')!.textContent).toBe('kusto: 29 of 650 calls failed (4%)')
     expect(box.querySelector('[data-row="rare"]')).toBeNull()
     expect(value('time')).toEqual(['27 ms · 4.7 s'])
-    expect(box.querySelector('[data-chart="time"] [data-tick] title')!.textContent).toBe('kusto: 95th percentile 4.7 s')
+    expect(box.querySelector('[data-chart="time"] [data-tick] [role="tooltip"]')!.textContent).toBe('kusto: 95th percentile 4.7 s')
     expect(value('sum')).toEqual(['35 min'])
     expect(value('returned')).toEqual(['67.6 KB'])
     expect(value('carried')).toEqual(['25.9 MB'])
@@ -301,8 +301,8 @@ describe('INS-23 · Kusto queries', () => {
     expect(value('kinds')).toEqual(['30 runs · 1 failed', '6 runs · 1 failed', '4 runs · 1 failed'])
     const create = box.querySelector('[data-chart="kinds"] [data-row=".create"]')!
     expect(create.textContent).toContain('changes schema or data')
-    expect(create.querySelector('rect[data-part="c4"]')).not.toBeNull()
-    expect(create.querySelector('rect[data-part="bad"] title')!.textContent).toBe('.create: 1 of 6 runs failed (17%)')
+    expect(create.querySelector('[data-part="changed"]')).not.toBeNull()
+    expect(create.querySelector('[data-part="failed"] [role="tooltip"]')!.textContent).toBe('.create: 1 of 6 runs failed (17%)')
     expect(box.querySelector('[data-chart="targets"]')!.textContent).toContain('help.kusto.windows.net · Samples')
     expect(value('targets')).toEqual(['35 runs · 1 failed'])
     expect(value('shapes')).toEqual(['3 runs'])

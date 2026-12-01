@@ -79,17 +79,17 @@ describe('INS-RS · Bars split by repository, one colour per repository for the 
     expect(repoColour(order, '/elsewhere')).toBe(OTHER)
     expect(repoColour(order, '')).toBe(OTHER)
     expect(repoColour(undefined, '/src/app')).toBe(OTHER)
-    // A ninth repository has no colour of its own.
+    // A seventh repository has no colour of its own.
     const nine = Array.from({ length: 9 }, (_, i) => ({ repo: `/r${i}`, name: `r${i}` }))
-    expect(repoColour(nine, '/r8')).toBe(OTHER)
-    expect([repoColourVar(0), repoColourVar(7), repoColourVar(OTHER)]).toEqual(['var(--color-chart-1)', 'var(--color-chart-8)', 'var(--color-border)'])
+    expect(repoColour(nine, '/r6')).toBe(OTHER)
+    expect([repoColourVar(0), repoColourVar(5), repoColourVar(OTHER)]).toEqual(['var(--color-chart-1)', 'var(--color-chart-8)', 'var(--color-border)'])
     expect([repoName(order, '/src/docs'), repoName(order, '/x/y/'), repoName(order, '')]).toEqual(['docs', 'y', OTHER_REPOS])
   })
 
   it('lists the legend in rank order with "Other repositories" last, only when there is another one', () => {
     expect(repoLegend({ repo_order: order, repo_others: others }).map(item => [item.label, item.colour])).toEqual([
       ['app', 0], ['docs', 1], [OTHER_REPOS, OTHER]])
-    expect(repoLegend({ repo_order: order, repo_others: others }).at(-1)!.title)
+    expect(repoLegend({ repo_order: order, repo_others: others }).at(-1)!.title.split('\n')[0])
       .toBe('3 repositories outside the 2 with the highest list-price cost, summed; sessions with no folder are counted here too')
     expect(repoLegend({ repo_order: order, repo_others: null }).map(item => item.label)).toEqual(['app', 'docs'])
     expect(repoLegend({ repo_order: order, repo_others: null }, true).map(item => item.label)).toEqual(['app', 'docs', OTHER_REPOS])
@@ -120,7 +120,7 @@ describe('INS-RS · Bars split by repository, one colour per repository for the 
     const { host, dispose } = mount(() => <ContextCarry {...props(ctx)} />)
     const box = host.querySelector('#insight-carry')!
     expect(box.querySelectorAll('[data-repo-legend]').length).toBe(1)
-    expect([...box.querySelectorAll('[data-repo-legend] li')].map(item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect([...box.querySelectorAll('[data-repo-legend] li')].map(item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     for (const chart of ['carry-names', 'carry-tools']) for (const lane of ['0', '1']) {
       const parts = [...box.querySelectorAll(`[data-chart="${chart}"] [data-row] [data-lane="${lane}"] [data-part]`)]
       expect(parts.map(part => part.getAttribute('data-repo')), `${chart} ${lane}`).toEqual(['0', '1', String(OTHER)])
@@ -157,8 +157,8 @@ describe('INS-RS · Bars split by repository, one colour per repository for the 
     history.replaceState(null, '', '/?screen=insights&view=time&by=repo')
     const { host, dispose } = mount(() => <TimeSplit {...props(context({ data: time, status: 'ready', error: null }))} />)
     const box = host.querySelector('#insight-time')!
-    expect([...box.querySelectorAll('[data-repo-legend] li')].map(item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
-    expect(box.querySelector('[data-kind-legend]')).toBeNull()
+    expect([...box.querySelectorAll('[data-repo-legend] li')].map(item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(box.querySelector('[data-legend="kind"]')).toBeNull()
     const repos = box.querySelector('[data-chart="time-tools"] [data-row="claude-code"]')!
     expect(repos.querySelector('[data-total]')!.textContent).toBe('10 h')
     expect([...repos.querySelectorAll('[data-part]')].map(part => part.getAttribute('data-repo'))).toEqual(['0', '1', String(OTHER)])

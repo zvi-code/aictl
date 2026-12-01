@@ -2,6 +2,7 @@
 // A period with fewer than 20 recognised runs in 3 sessions gives counts only: no failure share in its sentence.
 import { fmtNum, projectName, stamp } from '../../design/format'
 import { type BarLegend, type BarPart, type BarRow } from './flowBarModel'
+import { summedLegend } from './tones'
 import { bytes, hours, plural, segmentValue, share, type Base, type Hero, type Label } from './insightsModel'
 import { hasSplit, repoBarParts } from './repoBarParts'
 import type { RepoRef, RepoSegment } from './repoSplit'
@@ -82,14 +83,17 @@ export function routeRows(body: KqlBody, repo = false): BarRow[] {
     const split = body.routes?.find(item => item.route === route)?.repos
     return { key: route, name: ROUTE_LABELS[route], hover,
       parts: repo && split?.length ? repoBarParts(body.repo_order, split, 'runs', runsText, ROUTE_LABELS[route], 'runs', hover)
-        : [{ value: s.routes[route], tone: 'c1', hover }],
+        : [{ value: s.routes[route], tone: 'measure', hover }],
       text: `${plural(s.routes[route], 'run')} (${share(ratio(s.routes[route], total))})` }
   })
 }
 
-export const kindLegend: BarLegend = [{ tone: 'c1', label: 'Reads and queries' }, { tone: 'c4', label: 'Changes schema or data' },
-  { tone: 'bad', label: 'Failed' }]
-export const runLegend: BarLegend = [{ tone: 'c1', label: 'Did not fail' }, { tone: 'bad', label: 'Failed' }]
+/** Reads, changes and failed runs, each with its runs over every kind drawn. */
+export const kindLegend = (body: KqlBody): BarLegend => summedLegend([{ tone: 'measure', label: 'Reads and queries' },
+  { tone: 'changed', label: 'Changes schema or data' }, { tone: 'failed', label: 'Failed' }], kindRows(body).flatMap(row => row.parts), runsText)
+/** Runs that did not fail and failed runs, summed over the bars of `rows`. */
+export const runLegend = (rows: readonly BarRow[]): BarLegend => summedLegend([{ tone: 'measure', label: 'Did not fail' }, { tone: 'failed', label: 'Failed' }],
+  rows.flatMap(row => row.parts), runsText)
 
 /** Hover text of a run group: runs, sessions, failures, run time and bytes returned. */
 export function runHover(name: string, item: Figures) {
@@ -101,8 +105,8 @@ export function runHover(name: string, item: Figures) {
 /** The parts of a bar of runs: did not fail and failed, or a segment per repository. */
 function runParts(order: readonly RepoRef[] | undefined, name: string, item: Figures, repo: boolean, change: boolean): BarPart[] {
   if (repo && item.repos?.length) return repoBarParts(order, item.repos, 'runs', runsText, name, 'runs', runHover(name, item), failedMore)
-  return [{ value: item.runs - item.failures, tone: change ? 'c4' : 'c1', hover: `${name}: ${fmtNum(item.runs - item.failures)} of ${plural(item.runs, 'run')} did not fail` },
-    { value: item.failures, tone: 'bad', hover: `${name}: ${fmtNum(item.failures)} of ${plural(item.runs, 'run')} failed (${share(ratio(item.failures, item.runs))})` }]
+  return [{ value: item.runs - item.failures, tone: change ? 'changed' : 'measure', hover: `${name}: ${fmtNum(item.runs - item.failures)} of ${plural(item.runs, 'run')} did not fail` },
+    { value: item.failures, tone: 'failed', hover: `${name}: ${fmtNum(item.failures)} of ${plural(item.runs, 'run')} failed (${share(ratio(item.failures, item.runs))})` }]
 }
 
 const runRow = (order: readonly RepoRef[] | undefined, key: string, name: string, item: Figures, sub: string, repo: boolean, change = false): BarRow => ({
@@ -124,7 +128,7 @@ export const failureRows = (body: KqlBody, repo = false): BarRow[] => {
     const hover = `${name}: ${fmtNum(item.runs)} of ${plural(total, 'failed run')} (${share(ratio(item.runs, total))}), read from the stored error summary`
     return { key: item.failure, name, hover, text: plural(item.runs, 'run'),
       parts: repo && item.repos?.length ? repoBarParts(body.repo_order, item.repos, 'runs', runsText, name, 'failed runs', hover)
-        : [{ value: item.runs, tone: 'bad', hover }] }
+        : [{ value: item.runs, tone: 'failed', hover }] }
   })
 }
 
@@ -135,7 +139,9 @@ export const targetRows = (body: KqlBody, repo = false): BarRow[] => body.target
     `${plural(row.changes, 'change')} · ${plural(row.sessions, 'session')}`, repo)
 })
 
-export const shapeLegend: BarLegend = [{ tone: 'c2', label: 'Runs in sessions that ran the shape 3 times or more' }, { tone: 'c1', label: 'Other runs' }]
+/** Runs in sessions that ran a shape again and the other runs, summed over the shapes drawn. */
+export const shapeLegend = (body: KqlBody): BarLegend => summedLegend([{ tone: 'repeat', label: 'Runs in sessions that ran the shape 3 times or more' },
+  { tone: 'measure', label: 'Other runs' }], shapeRows(body).flatMap(row => row.parts), runsText)
 
 /** Hover text of a query shape: runs, sessions, and the runs in sessions that ran it 3 times or more. */
 export function shapeHover(shape: KqlShape) {
@@ -153,7 +159,7 @@ export const shapeRows = (body: KqlBody, repo = false): BarRow[] => body.shapes.
       (shape.most_in_session ? ` · up to ${fmtNum(shape.most_in_session)} in one session` : ''),
     parts: repo && shape.repos?.length
       ? repoBarParts(body.repo_order, shape.repos, 'runs', runsText, name, 'runs', `${hover}. ${notSplit}`, failedMore)
-      : [{ value: shape.repeat_runs, tone: 'c2', hover }, { value: shape.runs - shape.repeat_runs, tone: 'c1', hover }],
+      : [{ value: shape.repeat_runs, tone: 'repeat', hover }, { value: shape.runs - shape.repeat_runs, tone: 'measure', hover }],
     text: plural(shape.runs, 'run') }
 })
 
@@ -170,7 +176,7 @@ export const largeRows = (body: KqlBody, label: Label, repo = false): (BarRow & 
   const name = run.snippet || 'text not kept'
   return { key: `${run.session_id}:${index}`, run, name, sub: kindName(run.kind, run.verb), hover, text: bytes(run.output_bytes),
     parts: repo && run.repos?.length ? repoBarParts(body.repo_order, run.repos, 'output_bytes', value => bytes(value), name, 'bytes returned', hover)
-      : [{ value: run.output_bytes, tone: 'c3', hover }] }
+      : [{ value: run.output_bytes, tone: 'measure', hover }] }
 })
 
 /** Runs per project with 5 or more runs. */

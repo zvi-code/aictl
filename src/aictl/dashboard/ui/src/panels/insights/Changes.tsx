@@ -11,7 +11,7 @@ import { RepoLegend } from './RepoLegend'
 import { hasOther, type RepoSegment } from './repoSplit'
 import { Bars, Columns } from './WorkCharts'
 import {
-  CHANGE_SMALL, changeBinChart, changeFilesChart, changeHero, changeKindChart, changeSessionsChart, changeWritesChart, FILE_KINDS,
+  distinctRepos, CHANGE_SMALL, changeBinChart, changeFilesChart, changeHero, changeKindChart, changeSessionsChart, changeWritesChart, FILE_KINDS,
   reworkedChart, SHOWN, smallText, splitRows, type BarChart, type ChangeBody,
 } from './workModel'
 import styles from './Insights.module.css'
@@ -110,16 +110,16 @@ export default function Changes(props: CardProps) {
   const open = opens(untrack(() => props.ctx))
   const link: Links = { repo: open.repo, file: open.file }
   const [mode, setMode] = useColourBy()
-  return <InsightCard<ChangeBody> {...props} card="changes" tab="flow"
+  return <InsightCard<ChangeBody> {...props} sessionsBy="by file writes" card="changes" tab="flow"
     hero={changeHero}
     finding={changeLine}
     visual={body => <Show when={body.repos.length} fallback={<p class={styles.note}>No session in this period.</p>}>
-      <Visual body={body} mode={mode()} setMode={setMode} link={link} />
+      <Visual body={distinctRepos(body)} mode={mode()} setMode={setMode} link={link} />
     </Show>}
     note={NOTE}
     table={{
       label: 'What the agents changed by repository',
-      rows: body => body.repos.map((repo): Row => ({
+      rows: body => distinctRepos(body).repos.map((repo): Row => ({
         id: repo.repo, name: repo.name, files: repo.files, writes: repo.writes, committed_share: repo.committed_share ?? undefined,
         lines_added: repo.lines_added, lines_removed: repo.lines_removed, reworked: repo.reworked, commits: repo.commits,
         commit_days: repo.commit_days, source: repo.kinds.source, tests: repo.kinds.tests, docs: repo.kinds.docs,

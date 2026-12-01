@@ -6,14 +6,14 @@ import { Name, opening, opens, type Opens } from './charts/Open'
 import { ColourBy, useColourBy, type ColourMode } from './charts/ColourBy'
 import { PercentileStrip, type StripChart } from './charts/PercentileStrip'
 import {
-  durationLine, durationSplit, firstChangeStrip, MODEL_TOOL_LEGEND, modelRankRows, modelStrip, modelToolRows, SESSION_LEGEND,
+  durationLine, durationSplit, firstChangeStrip, modelToolLegend, modelRankRows, modelStrip, modelToolRows, sessionLegend,
   sessionStrip, sessionTimeRows, toolRankRows, toolStrip, type RootRow, type ToolRow,
 } from './durationsModel'
-import { share, toolLabel } from './insightsModel'
+import { plural, share, toolLabel } from './insightsModel'
 import { RepoLegend } from './RepoLegend'
 import { hasOther } from './repoSplit'
 import {
-  durationHero, MIN_TIMED_SESSIONS, SHOWN, smallText, span, TOOLS_SHOWN, type DurationBody, type DurationRepo,
+  distinctRepos, durationHero, MIN_TIMED_SESSIONS, SHOWN, smallText, span, TOOLS_SHOWN, type DurationBody, type DurationRepo,
 } from './workModel'
 import styles from './Insights.module.css'
 import own from './Work.module.css'
@@ -29,12 +29,12 @@ function RepoFacts(props: { repo: DurationRepo }) {
     ['Working time per session', repo.small ? `fewer than ${MIN_TIMED_SESSIONS} sessions with turn times`
       : `median ${span(repo.p50_agent_ms)}, 90th percentile ${span(repo.p90_agent_ms)}`],
     ['Longest session at work', span(repo.max_agent_ms)],
-    ['Waiting for a person', `${hours(repo.wait_ms)} over ${fmtNum(repo.waits)} waits`],
-    ['Model request time (summed)', `${hours(repo.model_ms)} over ${fmtNum(repo.requests)} requests`],
-    ['Tool-call time (summed)', `${hours(repo.tool_ms)} over ${fmtNum(repo.calls)} calls`],
-    ['Time to the first file change', repo.changed < MIN_TIMED_SESSIONS ? `${fmtNum(repo.changed)} sessions changed a file`
+    ['Waiting for a person', `${hours(repo.wait_ms)} over ${plural(repo.waits, 'wait')}`],
+    ['Model request time (summed)', `${hours(repo.model_ms)} over ${plural(repo.requests, 'request')}`],
+    ['Tool-call time (summed)', `${hours(repo.tool_ms)} over ${plural(repo.calls, 'call')}`],
+    ['Time to the first file change', repo.changed < MIN_TIMED_SESSIONS ? `${plural(repo.changed, 'session')} changed a file`
       : `median ${span(repo.p50_first_change_ms)}, 90th percentile ${span(repo.p90_first_change_ms)}`],
-    ['Wall-clock length (open time, not work)', repo.walled < MIN_TIMED_SESSIONS ? `${fmtNum(repo.walled)} sessions started in the period`
+    ['Wall-clock length (open time, not work)', repo.walled < MIN_TIMED_SESSIONS ? `${plural(repo.walled, 'session')} started in the period`
       : `median ${span(repo.p50_wall_ms)}, 90th percentile ${span(repo.p90_wall_ms)}, longest ${span(repo.max_wall_ms)}`],
   ]
   return <div class={own.detail} data-repo-detail>
@@ -65,10 +65,10 @@ function Visual(props: { body: DurationBody; mode: ColourMode; setMode: (mode: C
       <RepoLegend split={props.body} other={hasOther([...props.body.repos, ...props.body.tools, ...props.body.models])} />
     </Show>
     <div class={view.grid}>
-      <Bars name="work" title="Working and waiting time per repository (hours)" legend={repo() ? undefined : SESSION_LEGEND}
+      <Bars name="work" title="Working and waiting time per repository (hours)" legend={repo() ? undefined : sessionLegend(props.body)}
         axis={`Length: hours, one linear scale from 0 for every bar.${repo() ? `${shade} First: working; second: waiting.` : ''}`}
         rows={props.link.repo(sessionTimeRows(props.body, mode()))} />
-      <Bars name="model-tool" title="Model and tool-call time per repository (hours)" legend={repo() ? undefined : MODEL_TOOL_LEGEND}
+      <Bars name="model-tool" title="Model and tool-call time per repository (hours)" legend={repo() ? undefined : modelToolLegend(props.body)}
         axis={`Length: summed hours, one linear scale from 0.${repo() ? `${shade} First: model requests; second: tool calls.` : ''}`}
         rows={props.link.repo(modelToolRows(props.body, mode()))} />
       <PercentileStrip chart={strip(sessionStrip(props.body, mode()), props.link.repo)} />
@@ -95,7 +95,7 @@ function Visual(props: { body: DurationBody; mode: ColourMode; setMode: (mode: C
         data-small={repo.small ? '' : undefined}>
         <summary>
           <span class={own.name}><Name text={repo.name} open={props.link.root(repo.repo)} /></span><span class={own.kind}>{repo.kind}</span>
-          <span class={own.rowText}>worked {hours(repo.agent_ms)} · waited {hours(repo.wait_ms)} · {fmtNum(repo.sessions)} sessions</span>
+          <span class={own.rowText}>worked {hours(repo.agent_ms)} · waited {hours(repo.wait_ms)} · {plural(repo.sessions, 'session')}</span>
         </summary>
         <RepoFacts repo={repo} />
       </details></li>}</For>
@@ -133,12 +133,12 @@ export default function Durations(props: CardProps) {
     hero={durationHero}
     finding={durationLine}
     visual={body => <Show when={body.repos.length} fallback={<p class={styles.note}>No session in this period.</p>}>
-      <Visual body={body} mode={mode()} setMode={setMode} link={link} />
+      <Visual body={distinctRepos(body)} mode={mode()} setMode={setMode} link={link} />
     </Show>}
     note={NOTE}
     table={{
       label: 'Where session time goes by repository',
-      rows: body => body.repos.map((repo): Row => ({
+      rows: body => distinctRepos(body).repos.map((repo): Row => ({
         id: repo.repo, root: repo.repo, name: repo.name, sessions: repo.sessions, agent_ms: repo.agent_ms ?? undefined,
         agent_share: repo.agent_share ?? undefined, wait_ms: repo.wait_ms ?? undefined, model_ms: repo.model_ms ?? undefined,
         tool_ms: repo.tool_ms ?? undefined, p50_agent_ms: repo.p50_agent_ms ?? undefined, p90_agent_ms: repo.p90_agent_ms ?? undefined,

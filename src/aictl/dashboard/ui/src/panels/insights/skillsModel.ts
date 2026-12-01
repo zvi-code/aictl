@@ -61,7 +61,7 @@ export function skillUseRows(body: SkillsBody, label: Label): BarRow[] {
       (item.tools.length ? `, from ${item.tools.map(label).join(', ')}` : '') + `; ${fmtNum(item.with_turn)} of the uses belong to a recorded turn`
     return { key: item.name, name: item.name, sub: `${plural(item.sessions, 'session')} · ${plural(item.projects, 'project')}`,
       parts: item.repos?.length ? repoBarParts(body.repo_order, item.repos, 'uses', value => plural(value, 'use'), item.name, 'skill uses', hover)
-        : [{ value: item.uses, tone: 'c1', hover }], text: plural(item.uses, 'use'), hover }
+        : [{ value: item.uses, tone: 'measure', hover }], text: plural(item.uses, 'use'), hover }
   })
 }
 
@@ -79,7 +79,7 @@ export function skillCostRows(body: SkillsBody): BarRow[] {
     return { key: item.name, name: item.name, sub: plural(item.turns, 'turn'),
       parts: item.repos?.length ? repoBarParts(body.repo_order, item.repos, 'cost_usd', value => money(value), `${item.name}, turn cost`,
         'turn cost', hover, segment => `${plural(segmentValue(segment, 'uses') ?? 0, 'use')} in this repository.`)
-        : [{ value: item.cost_usd ?? 0, tone: 'c2', hover }],
+        : [{ value: item.cost_usd ?? 0, tone: 'measure', hover }],
       text: `${money(item.cost_usd)} (${share(item.cost_share)})`, hover }
   })
 }
@@ -88,7 +88,6 @@ export type After = 'after_edit' | 'after_test' | 'after_commit'
 export const AFTER: After[] = ['after_edit', 'after_test', 'after_commit']
 export const AFTER_LABELS: Record<After, string> = { after_edit: 'Then edited a file', after_test: 'Then ran tests', after_commit: 'Then committed' }
 const AFTER_VERB: Record<After, string> = { after_edit: 'an edit', after_test: 'a test run', after_commit: 'a commit' }
-const AFTER_TONE = { after_edit: 'c1', after_test: 'c3', after_commit: 'c4' } as const
 
 /** Hover text of what followed a skill's uses: the count, its share and the uses with a recorded turn. */
 export function afterHover(item: SkillRow, after: After) {
@@ -105,12 +104,17 @@ export function afterRows(body: SkillsBody, after: After): BarRow[] {
     return { key: item.name, name: item.name, sub: plural(item.with_turn, 'use') + ' with a turn',
       parts: item.repos?.length ? repoBarParts(body.repo_order, item.repos, after, value => share(value), `${item.name}, ${AFTER_LABELS[after].toLowerCase()}`,
         `share of uses followed by ${AFTER_VERB[after]}`, hover, segment => `${plural(segmentValue(segment, 'uses') ?? 0, 'use')} in this repository.`)
-        : [{ value: item[after] ?? 0, tone: AFTER_TONE[after], hover }], text: share(item[after]), hover }
+        : [{ value: item[after] ?? 0, tone: 'measure', hover }], text: share(item[after]), hover }
   })
 }
 
-/** Neutral tones: the listings are not split by repository, and are drawn beside bars in repository colours. */
-export const listingLegend: BarLegend = [{ tone: 'ink', label: 'Used in the period' }, { tone: 'muted', label: 'Listed, not used' }]
+/** Neutral tones: the listings are not split by repository, and are drawn beside bars in repository colours. Each with
+ * its skills summed over the tools. */
+export const listingLegend = (body: SkillsBody): BarLegend => {
+  const listed = body.listings.reduce((sum, item) => sum + item.listed, 0), unused = body.listings.reduce((sum, item) => sum + item.unused, 0)
+  return [{ tone: 'measure', label: 'Used in the period', value: plural(Math.max(0, listed - unused), 'skill'), hover: 'Listed skills used in the period, every tool' },
+    { tone: 'none', label: 'Listed, not used', value: plural(unused, 'skill'), hover: 'Listed skills not used in the period, every tool' }]
+}
 
 /** Per tool that reports listings: the skills listed to the model, split into used and not used. */
 export function listingRows(body: SkillsBody, label: Label): BarRow[] {
@@ -120,8 +124,8 @@ export function listingRows(body: SkillsBody, label: Label): BarRow[] {
       `${fmtNum(used)} used, ${fmtNum(item.unused)} not used in the period. Listing tokens ${fmtN(item.list_tokens)}, of which ` +
       `${fmtN(item.unused_tokens)} for the skills not used (estimated from size, once per session that listed the skill)`
     return { key: item.tool, name: label(item.tool), sub: plural(item.sessions, 'session'),
-      parts: [{ value: used, tone: 'ink', hover: `${label(item.tool)}: ${fmtNum(used)} of ${plural(item.listed, 'listed skill')} used (${share(ratio(used, item.listed))})` },
-        { value: item.unused, tone: 'muted', hover: `${label(item.tool)}: ${fmtNum(item.unused)} of ${plural(item.listed, 'listed skill')} not used ` +
+      parts: [{ value: used, tone: 'measure', hover: `${label(item.tool)}: ${fmtNum(used)} of ${plural(item.listed, 'listed skill')} used (${share(ratio(used, item.listed))})` },
+        { value: item.unused, tone: 'none', hover: `${label(item.tool)}: ${fmtNum(item.unused)} of ${plural(item.listed, 'listed skill')} not used ` +
           `(${share(ratio(item.unused, item.listed))}), ${fmtN(item.unused_tokens)} listing tokens` }],
       text: `${fmtNum(used)} used · ${fmtNum(item.unused)} not used`, hover }
   })
@@ -134,7 +138,7 @@ export function unusedRows(body: SkillsBody, label: Label): BarRow[] {
       `${fmtN(item.list_tokens)} (estimated from size, once per session)`
     return { key: `${item.tool}:${item.name}`, name: item.name, sub: plural(item.sessions, 'session'),
       parts: item.repos?.length ? repoBarParts(body.repo_order, item.repos, 'list_tokens', value => `${fmtN(value)} tokens`, item.name,
-        'listing tokens', hover) : [{ value: item.list_tokens, tone: 'muted', hover }], text: `${fmtN(item.list_tokens)} tokens`, hover }
+        'listing tokens', hover) : [{ value: item.list_tokens, tone: 'measure', hover }], text: `${fmtN(item.list_tokens)} tokens`, hover }
   })
 }
 
@@ -145,7 +149,7 @@ export function skillProjectRows(body: SkillsBody): BarRow[] {
     const hover = `${name}: ${plural(row.uses, 'skill use')} of ${plural(row.skills, 'skill')} in ${plural(row.sessions, 'session')}`
     return { key: row.project, name, sub: `${plural(row.skills, 'skill')} · ${plural(row.sessions, 'session')}`,
       parts: row.repos?.length ? repoBarParts(body.repo_order, row.repos, 'uses', value => plural(value, 'use'), name, 'skill uses', hover)
-        : [{ value: row.uses, tone: 'c1', hover }], text: plural(row.uses, 'use'), hover }
+        : [{ value: row.uses, tone: 'measure', hover }], text: plural(row.uses, 'use'), hover }
   })
 }
 export function skillToolRows(body: SkillsBody, label: Label): BarRow[] {
@@ -154,7 +158,7 @@ export function skillToolRows(body: SkillsBody, label: Label): BarRow[] {
       `${fmtNum(row.with_turn)} with a recorded turn`
     return { key: row.tool, name: label(row.tool), sub: `${plural(row.skills, 'skill')} · ${plural(row.sessions, 'session')}`,
       parts: row.repos?.length ? repoBarParts(body.repo_order, row.repos, 'uses', value => plural(value, 'use'), label(row.tool), 'skill uses', hover)
-        : [{ value: row.uses, tone: 'c1', hover }], text: plural(row.uses, 'use'), hover }
+        : [{ value: row.uses, tone: 'measure', hover }], text: plural(row.uses, 'use'), hover }
   })
 }
 export const countAxis = (rows: BarRow[], unit: string) => axisText(unit, fmtNum(barTop(rows)))
@@ -162,8 +166,10 @@ export const countAxis = (rows: BarRow[], unit: string) => axisText(unit, fmtNum
 /** Which tools report skill uses and listings, and the groups too small to compare, in one line. */
 export function skillsCoverage(body: SkillsBody, label: Label) {
   const s = body.summary
-  const listing = `${s.listing_tools.map(label).join(', ')} reports which skills are listed to the model; for other tools, ` +
-    'listed and not used is not measured.'
+  const listing = s.listing_tools.length
+    ? `${s.listing_tools.map(label).join(', ')} ${s.listing_tools.length === 1 ? 'reports' : 'report'} which skills are listed to the model; ` +
+      'for other tools, listed and not used is not measured.'
+    : 'No tool reported which skills are listed to the model in this period; listed and not used is not measured.'
   const uses = s.use_tools.length ? ` Skill uses come from ${s.use_tools.map(label).join(', ')}.` : ''
   const small = [
     s.small_skills ? `${plural(s.small_skills, 'skill')} with fewer than 5 uses or 3 sessions` : '',

@@ -7,6 +7,7 @@ import type { BarRow as SplitRow } from './Bars'
 import type { Base, Hero } from './insightsModel'
 import { notSplitNote, OTHER, repoColour, repoName as repoLabel, repoParts, type RepoRef, type RepoSegment } from './repoSplit'
 import type { Open } from './charts/Open'
+import type { LegendItem, Tone } from './tones'
 
 type Num = number | null
 export type WorkCardId = 'repos' | 'durations' | 'changes'
@@ -44,9 +45,22 @@ const places = (n: number) => plural(n, 'repository or folder', 'repositories or
 /** A repository's name with what it is: "aictl" or "the folder scratch". */
 export const repoName = (repo: { name: string; kind: string }) => repo.kind === 'folder' ? `the folder ${repo.name}` : repo.name
 
+/** The last two folders of a root ("work/design-session"). */
+const lastTwo = (root: string) => root.split(/[/\\]/).filter(Boolean).slice(-2).join('/') || root
+/**
+ * The answer with every repository named apart: when two repositories share a name (two clones both named
+ * design-session), each is named by its parent folder and its own ("work/design-session", "scratch/design-session"),
+ * so no view draws one name for two repositories, and every row key stays unique.
+ */
+export function distinctRepos<T extends { repos: { repo: string; name: string }[] }>(body: T): T {
+  const count = new Map<string, number>()
+  for (const repo of body.repos) count.set(repo.name, (count.get(repo.name) ?? 0) + 1)
+  if (![...count.values()].some(n => n > 1)) return body
+  return { ...body, repos: body.repos.map(repo => (count.get(repo.name) ?? 0) > 1 && repo.repo ? { ...repo, name: lastTwo(repo.repo) } : repo) }
+}
+
 // ─── Chart rows: what each mark draws, the value written on it, and its hover text ────────────────────────────
-/** A colour of a mark: the chart tokens, a lighter first token, and grey for too little data. */
-export type Tone = 'c1' | 'c2' | 'c3' | 'c4' | 'c1soft' | 'muted'
+/** A colour of a mark: what it is (tones.ts); `none` for too little data. */
 /** `repo`: the colour index of the repository the part is (repoSplit.ts), drawn instead of `tone`. */
 export type Part = { value: number; tone: Tone; label: string; repo?: number }
 /** One bar of a row: its stacked parts and the value written beside it. */
@@ -55,7 +69,7 @@ export type Track = { parts: Part[]; text: string }
 /** `open`: what a click on the row opens (a session, a repository filter). */
 export type BarRow = { key: string; name: string; sub: string; tracks: Track[]; hover: string; small: boolean; repo?: number; open?: Open }
 /** Horizontal bars, linear; `tops[i]` is the scale end of the i-th bar of every row. */
-export type BarChart = { id: string; title: string; axis: string; legend: { tone: Tone; label: string }[]; tops: number[]; rows: BarRow[] }
+export type BarChart = { id: string; title: string; axis: string; legend: LegendItem[]; tops: number[]; rows: BarRow[] }
 /** A distribution per row: a bar to the median, a line on to the upper percentile, a tick at the longest. */
 export type RangeRow = {
   key: string; name: string; sub: string; mid: Num; high: Num; max: Num; text: string; hover: string; small: boolean; repo?: number; open?: Open
@@ -132,7 +146,7 @@ export function repoSpendChart(body: RepoBody): BarChart {
   const total = body.summary.cost_usd
   const rows = body.repos.slice(0, SHOWN).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: `${repo.kind} · ${plural(repo.sessions, 'session')}`, small: repo.small,
-    tracks: [{ parts: [{ value: repo.cost_usd ?? 0, tone: repo.small ? 'muted' : 'c1', label: 'spend' }],
+    tracks: [{ parts: [{ value: repo.cost_usd ?? 0, tone: repo.small ? 'none' : 'measure', label: 'spend' }],
       text: `${usd(repo.cost_usd)} · ${pct(repo.cost_share)}` }],
     hover: `${repoName(repo)}: ${usd(repo.cost_usd)} at list price, ${pct(repo.cost_share)} of ${usd(total)}; ` +
       `${plural(repo.priced, 'priced request')} of ${fmtNum(repo.requests)}` +
@@ -148,8 +162,8 @@ export function repoOutputChart(body: RepoBody): BarChart {
   const rows = body.repos.slice(0, SHOWN).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: `${plural(repo.sessions, 'session')}`, small: repo.small,
     tracks: [
-      { parts: [{ value: repo.commits, tone: repo.small ? 'muted' : 'c3', label: 'commits' }], text: plural(repo.commits, 'commit') },
-      { parts: [{ value: repo.files, tone: repo.small ? 'muted' : 'c4', label: 'changed files' }], text: plural(repo.files, 'file') },
+      { parts: [{ value: repo.commits, tone: repo.small ? 'none' : 'committed', label: 'commits' }], text: plural(repo.commits, 'commit') },
+      { parts: [{ value: repo.files, tone: repo.small ? 'none' : 'measure', label: 'changed files' }], text: plural(repo.files, 'file') },
     ],
     hover: `${repoName(repo)}: ${plural(repo.commits, 'commit')} in ${plural(repo.commit_sessions, 'session')}; ` +
       `${plural(repo.files, 'changed file')} in ${plural(repo.writes, 'write')}, lines ${repoLines(repo)}` +
@@ -158,7 +172,7 @@ export function repoOutputChart(body: RepoBody): BarChart {
       tooFew(repo.small, 'fewer than 50 model requests'),
   }))
   const top = tops(rows)
-  return { id: 'output', title: 'Commits and changed files per repository', legend: [{ tone: 'c3', label: 'Commits' }, { tone: 'c4', label: 'Changed files' }],
+  return { id: 'output', title: 'Commits and changed files per repository', legend: [{ tone: 'committed', label: 'Commits' }, { tone: 'measure', label: 'Changed files' }],
     axis: `Each bar on its own linear scale: commits 0 to ${fmtNum(top[0] ?? 0)}, files 0 to ${fmtNum(top[1] ?? 0)}.`, tops: top, rows }
 }
 
@@ -167,7 +181,7 @@ export function repoPerCommitChart(body: RepoBody): BarChart & { left: string[] 
   const shown = body.repos.slice(0, SHOWN)
   const rows = shown.filter(repo => repo.cost_per_commit != null).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: plural(repo.commits, 'commit'), small: repo.small,
-    tracks: [{ parts: [{ value: repo.cost_per_commit!, tone: repo.small ? 'muted' : 'c2', label: 'spend per commit' }],
+    tracks: [{ parts: [{ value: repo.cost_per_commit!, tone: repo.small ? 'none' : 'measure', label: 'spend per commit' }],
       text: `${usd(repo.cost_per_commit)} per commit` }],
     hover: `${repoName(repo)}: ${usd(repo.cost_usd)} ÷ ${plural(repo.commits, 'commit')} = ${usd(repo.cost_per_commit)} per commit; ` +
       (repo.cost_per_file == null ? 'per changed file: fewer than 5 files.' : `${usd(repo.cost_per_file)} per changed file (${plural(repo.files, 'file')}).`) +
@@ -183,15 +197,15 @@ export function repoStartChart(body: RepoBody): BarChart {
   const rows = body.repos.slice(0, SHOWN).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: `${fmtNum(repo.idle_sessions)} changed nothing`, small: repo.small,
     tracks: [{ parts: [
-      { value: repo.scripted, tone: 'c2', label: 'by a script' }, { value: repo.person, tone: 'c1', label: 'by a person' },
-      { value: repo.unclassified, tone: 'muted', label: 'not known' },
+      { value: repo.scripted, tone: 'measure', label: 'by a script' }, { value: repo.person, tone: 'waiting', label: 'by a person' },
+      { value: repo.unclassified, tone: 'none', label: 'not known' },
     ], text: `${fmtNum(repo.scripted)} script · ${fmtNum(repo.person)} person` + (repo.unclassified ? ` · ${fmtNum(repo.unclassified)} not known` : '') }],
     hover: `${repoName(repo)}: ${plural(repo.sessions, 'session')}, ${startedText(repo)}; ` +
       `${fmtNum(repo.idle_sessions)} changed no file and made no commit; ${plural(repo.nodes, 'machine')}, ${plural(repo.projects, 'folder')}.`,
   }))
   const top = tops(rows)
   return { id: 'started', title: 'Sessions per repository by how they started',
-    legend: [{ tone: 'c2', label: 'Started by a script' }, { tone: 'c1', label: 'Started by a person' }, { tone: 'muted', label: 'Not known' }],
+    legend: [{ tone: 'measure', label: 'Started by a script' }, { tone: 'waiting', label: 'Started by a person' }, { tone: 'none', label: 'Not known' }],
     axis: linear(plural(top[0] ?? 0, 'session')), tops: top, rows }
 }
 
@@ -201,7 +215,7 @@ export function repoModelChart(repo: Repo): BarChart {
     const name = model.model ?? 'model not reported'
     return {
       key: name, name, sub: '', small: false,
-      tracks: [{ parts: [{ value: model.requests, tone: 'c1', label: 'requests' }], text: `${plural(model.requests, 'request')} · ${usd(model.cost_usd)}` }],
+      tracks: [{ parts: [{ value: model.requests, tone: 'measure', label: 'requests' }], text: `${plural(model.requests, 'request')} · ${usd(model.cost_usd)}` }],
       hover: `${name} in ${repoName(repo)}: ${plural(model.requests, 'request')} of ${fmtNum(repo.requests)}, ${usd(model.cost_usd)} at list price` +
         (model.cost_usd != null && repo.cost_usd ? ` (${fmtShare(model.cost_usd / repo.cost_usd)} of the repository's ${fmtUsd(repo.cost_usd)})` : '') + '.',
     }
@@ -252,7 +266,7 @@ export function splitRows(chart: BarChart, items: readonly Split[], key: string,
     return {
       key: row.key, label: row.name, sub: row.sub || undefined, total: track?.text ?? '',
       parts: items[i]?.repos?.length ? repoParts(items[i].repos, key, order, format, row.name, measure, detail)
-        : [{ key: 'whole', label: measure, value: track ? sumParts(track) : 0, text: track?.text ?? '', tone: 7, hover: detail }],
+        : [{ key: 'whole', label: measure, value: track ? sumParts(track) : 0, text: track?.text ?? '', tone: 'none', hover: detail }],
     }
   })
 }
@@ -329,8 +343,8 @@ export function durationWorkChart(body: DurationBody): BarChart {
   const rows = body.repos.slice(0, SHOWN).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: `${repo.kind} · ${fmtNum(repo.timed)} of ${plural(repo.sessions, 'session')} timed`, small: repo.small,
     tracks: [
-      { parts: [{ value: repo.agent_ms ?? 0, tone: repo.small ? 'muted' : 'c3', label: 'working' }], text: `worked ${hours(repo.agent_ms)} · ${pct(repo.agent_share)}` },
-      { parts: [{ value: repo.wait_ms ?? 0, tone: repo.small ? 'muted' : 'c2', label: 'waiting' }], text: `waited ${hours(repo.wait_ms)}` },
+      { parts: [{ value: repo.agent_ms ?? 0, tone: repo.small ? 'none' : 'measure', label: 'working' }], text: `worked ${hours(repo.agent_ms)} · ${pct(repo.agent_share)}` },
+      { parts: [{ value: repo.wait_ms ?? 0, tone: repo.small ? 'none' : 'waiting', label: 'waiting' }], text: `waited ${hours(repo.wait_ms)}` },
     ],
     hover: `${repoName(repo)}: agent working time ${hours(repo.agent_ms)}, ${pct(repo.agent_share)} of ${fmtHours(total)}, ` +
       `in ${plural(repo.timed, 'session')} with turn times (of ${fmtNum(repo.sessions)}); waiting for a person ${hours(repo.wait_ms)} ` +
@@ -338,7 +352,7 @@ export function durationWorkChart(body: DurationBody): BarChart {
   }))
   const top = tops(rows, true)
   return { id: 'work', title: 'Agent working time and waiting time per repository (hours)',
-    legend: [{ tone: 'c3', label: 'Agent working time' }, { tone: 'c2', label: 'Waiting for a person between turns' }],
+    legend: [{ tone: 'measure', label: 'Agent working time' }, { tone: 'waiting', label: 'Waiting for a person between turns' }],
     axis: linear(fmtHours(top[0] ?? 0)) + ' Both bars on the same scale.', tops: top, rows }
 }
 
@@ -347,15 +361,15 @@ export function durationModelToolChart(body: DurationBody): BarChart {
   const rows = body.repos.slice(0, SHOWN).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: `${plural(repo.requests, 'request')} · ${plural(repo.calls, 'call')}`, small: repo.small,
     tracks: [
-      { parts: [{ value: repo.model_ms ?? 0, tone: repo.small ? 'muted' : 'c1', label: 'model' }], text: `model ${hours(repo.model_ms)}` },
-      { parts: [{ value: repo.tool_ms ?? 0, tone: repo.small ? 'muted' : 'c4', label: 'tools' }], text: `tools ${hours(repo.tool_ms)}` },
+      { parts: [{ value: repo.model_ms ?? 0, tone: repo.small ? 'none' : 'model', label: 'model' }], text: `model ${hours(repo.model_ms)}` },
+      { parts: [{ value: repo.tool_ms ?? 0, tone: repo.small ? 'none' : 'tools', label: 'tools' }], text: `tools ${hours(repo.tool_ms)}` },
     ],
     hover: `${repoName(repo)}: model request time ${hours(repo.model_ms)} summed over ${plural(repo.requests, 'request')}; ` +
       `tool-call time ${hours(repo.tool_ms)} summed over ${plural(repo.calls, 'call')}. Parallel calls overlap, so sums can exceed elapsed time.`,
   }))
   const top = tops(rows, true)
   return { id: 'model-tool', title: 'Summed model request time and tool-call time per repository (hours)',
-    legend: [{ tone: 'c1', label: 'Model requests' }, { tone: 'c4', label: 'Tool calls' }],
+    legend: [{ tone: 'model', label: 'Model requests' }, { tone: 'tools', label: 'Tool calls' }],
     axis: linear(fmtHours(top[0] ?? 0)) + ' Both bars on the same scale.', tops: top, rows }
 }
 
@@ -404,7 +418,7 @@ export function toolTimeChart(body: DurationBody): BarChart {
   const all = body.summary.tool_ms
   const rows = body.tools.slice(0, TOOLS_SHOWN).map((tool): BarRow => ({
     key: tool.name ?? '', name: toolName(tool), sub: `${plural(tool.calls, 'call')} · ${pct(tool.failed_share)} failed`, small: tool.small,
-    tracks: [{ parts: [{ value: tool.total_ms ?? 0, tone: tool.small ? 'muted' : 'c4', label: 'call time' }],
+    tracks: [{ parts: [{ value: tool.total_ms ?? 0, tone: tool.small ? 'none' : 'measure', label: 'call time' }],
       text: `${hours(tool.total_ms)}` + (tool.total_ms != null && all ? ` · ${fmtShare(tool.total_ms / all)}` : '') }],
     hover: toolHover(tool, all),
   }))
@@ -445,7 +459,7 @@ export function modelTimeChart(body: DurationBody): BarChart {
   const all = body.summary.model_ms
   const rows = body.models.map((model): BarRow => ({
     key: model.model ?? '', name: modelName(model), sub: plural(model.requests, 'request'), small: model.small,
-    tracks: [{ parts: [{ value: model.total_ms ?? 0, tone: model.small ? 'muted' : 'c1', label: 'request time' }],
+    tracks: [{ parts: [{ value: model.total_ms ?? 0, tone: model.small ? 'none' : 'measure', label: 'request time' }],
       text: `${hours(model.total_ms)}` + (model.total_ms != null && all ? ` · ${fmtShare(model.total_ms / all)}` : '') }],
     hover: modelHover(model, all),
   }))
@@ -468,12 +482,12 @@ export function modelRange(body: DurationBody): RangeChart {
 
 // ─── Changes and commits ───────────────────────────────────────────────────────────────────────────────────────
 export const FILE_KINDS = [
-  { id: 'source', label: 'source', tone: 'c1', rule: 'code, query, style and markup files by extension' },
-  { id: 'tests', label: 'tests', tone: 'c3', rule: 'a tests, test, __tests__ or spec folder, or a test_, _test., .test. or .spec. name' },
-  { id: 'docs', label: 'docs', tone: 'c4', rule: '.md, .mdx, .rst, .txt, .adoc or a docs folder' },
-  { id: 'config', label: 'config and data', tone: 'c2', rule: '.json, .yaml, .toml, .ini, .cfg, .conf, .lock, .env, .xml, dotfiles, Dockerfile, Makefile' },
-  { id: 'memory', label: 'memory and instructions', tone: 'c1soft', rule: 'an instruction or memory file the store recognizes' },
-  { id: 'other', label: 'other', tone: 'muted', rule: 'any other path' },
+  { id: 'source', label: 'source', tone: 'codeFiles', rule: 'code, query, style and markup files by extension' },
+  { id: 'tests', label: 'tests', tone: 'testFiles', rule: 'a tests, test, __tests__ or spec folder, or a test_, _test., .test. or .spec. name' },
+  { id: 'docs', label: 'docs', tone: 'docFiles', rule: '.md, .mdx, .rst, .txt, .adoc or a docs folder' },
+  { id: 'config', label: 'config and data', tone: 'configFiles', rule: '.json, .yaml, .toml, .ini, .cfg, .conf, .lock, .env, .xml, dotfiles, Dockerfile, Makefile' },
+  { id: 'memory', label: 'memory and instructions', tone: 'memory', rule: 'an instruction or memory file the store recognizes' },
+  { id: 'other', label: 'other', tone: 'none', rule: 'any other path' },
 ] as const satisfies readonly { id: string; label: string; tone: Tone; rule: string }[]
 export type FileKind = typeof FILE_KINDS[number]['id']
 export type ChangeRepo = {
@@ -517,7 +531,7 @@ export function changeHero(body: ChangeBody): Hero | undefined {
 export function changeFilesChart(body: ChangeBody): BarChart {
   const rows = active(body).map((repo): BarRow => ({
     key: repo.name, name: repo.name, sub: `${repo.kind} · ${plural(repo.change_sessions, 'session')}`, small: repo.small,
-    tracks: [{ parts: [{ value: repo.files, tone: repo.small ? 'muted' : 'c1', label: 'files', repo: rowRepo(repo, body.repo_order) }],
+    tracks: [{ parts: [{ value: repo.files, tone: repo.small ? 'none' : 'measure', label: 'files', repo: rowRepo(repo, body.repo_order) }],
       text: `${fmtNum(repo.files)} · ${pct(repo.files_share)}` }],
     hover: `${repoName(repo)}: ${plural(repo.files, 'distinct file')} changed, ${pct(repo.files_share)} of ${fmtNum(body.summary.files)}; ` +
       `${plural(repo.writes, 'write')}, lines ${fmtLines(repo.lines_added, repo.lines_removed)}` +
@@ -564,8 +578,8 @@ export function changeWritesChart(body: ChangeBody): BarChart {
     const open = repo.writes - repo.committed_writes
     return {
       key: repo.name, name: repo.name, sub: plural(repo.writes, 'write'), small: repo.small,
-      tracks: [{ parts: [{ value: repo.committed_writes, tone: repo.small ? 'muted' : 'c3', label: 'followed by a commit' },
-        { value: open, tone: repo.small ? 'muted' : 'c2', label: 'no commit followed' }],
+      tracks: [{ parts: [{ value: repo.committed_writes, tone: repo.small ? 'none' : 'committed', label: 'followed by a commit' },
+        { value: open, tone: repo.small ? 'none' : 'changed', label: 'no commit followed' }],
       text: `${fmtNum(repo.committed_writes)} committed · ${fmtNum(open)} not` }],
       hover: `${repoName(repo)}: ${plural(repo.writes, 'write')}; a commit of the same session followed ${fmtNum(repo.committed_writes)} ` +
         `(${pct(repo.committed_share)}), none followed ${fmtNum(open)}; ${plural(repo.commits, 'commit')} on ${plural(repo.commit_days, 'day')} ` +
@@ -574,7 +588,7 @@ export function changeWritesChart(body: ChangeBody): BarChart {
   })
   const top = tops(rows)
   return { id: 'writes', title: 'File writes per repository, by whether a commit of the same session followed',
-    legend: [{ tone: 'c3', label: 'A commit followed' }, { tone: 'c2', label: 'No commit of the session followed' }],
+    legend: [{ tone: 'committed', label: 'A commit followed' }, { tone: 'changed', label: 'No commit of the session followed' }],
     axis: linear(plural(top[0] ?? 0, 'write')), tops: top, rows }
 }
 
@@ -585,8 +599,8 @@ export function changeSessionsChart(body: ChangeBody): BarChart {
     const none = Math.max(0, repo.sessions - repo.change_sessions)
     return {
       key: repo.name, name: repo.name, sub: plural(repo.sessions, 'session'), small: repo.small,
-      tracks: [{ parts: [{ value: committed, tone: 'c3', label: 'changed files, committed' },
-        { value: repo.uncommitted_sessions, tone: 'c2', label: 'changed files, no commit' }, { value: none, tone: 'muted', label: 'changed no file' }],
+      tracks: [{ parts: [{ value: committed, tone: 'committed', label: 'changed files, committed' },
+        { value: repo.uncommitted_sessions, tone: 'changed', label: 'changed files, no commit' }, { value: none, tone: 'none', label: 'changed no file' }],
       text: `${fmtNum(committed)} · ${fmtNum(repo.uncommitted_sessions)} · ${fmtNum(none)}` }],
       hover: `${repoName(repo)}: ${plural(repo.sessions, 'session')}; ${fmtNum(repo.change_sessions)} changed files, ` +
         `${fmtNum(repo.uncommitted_sessions)} of them made no commit; ${fmtNum(none)} changed no file; ` +
@@ -595,7 +609,7 @@ export function changeSessionsChart(body: ChangeBody): BarChart {
   })
   const top = tops(rows)
   return { id: 'sessions', title: 'Sessions per repository by what they changed and committed',
-    legend: [{ tone: 'c3', label: 'Changed files and committed' }, { tone: 'c2', label: 'Changed files, no commit' }, { tone: 'muted', label: 'Changed no file' }],
+    legend: [{ tone: 'committed', label: 'Committed' }, { tone: 'changed', label: 'Changed files, no commit' }, { tone: 'none', label: 'Changed no file' }],
     axis: linear(plural(top[0] ?? 0, 'session')), tops: top, rows }
 }
 
@@ -621,7 +635,7 @@ export function changeBinChart(body: ChangeBody, what: 'commits' | 'writes'): Co
 export function reworkedChart(body: ChangeBody): BarChart {
   const rows = body.files.slice(0, SHOWN).map((file): BarRow => ({
     key: fileName(file.path), name: fileName(file.path), sub: `${file.kind} · ${file.repo_name}`, small: false,
-    tracks: [{ parts: [{ value: file.writes, tone: 'c4', label: 'writes' }], text: `${plural(file.writes, 'write')} · ${plural(file.sessions, 'session')}` }],
+    tracks: [{ parts: [{ value: file.writes, tone: 'measure', label: 'writes' }], text: `${plural(file.writes, 'write')} · ${plural(file.sessions, 'session')}` }],
     hover: `${file.path} (${file.kind}, ${file.repo_name}): ${plural(file.writes, 'write')} in ${plural(file.sessions, 'session')}, ` +
       `at most ${fmtNum(file.most_in_session)} in one session.`,
   }))

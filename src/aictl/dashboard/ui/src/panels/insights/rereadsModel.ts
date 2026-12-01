@@ -8,10 +8,16 @@ import {
   type Hero, type Label, type RereadBody, type RereadTool,
 } from './insightsModel'
 import { notSplitNote, type RepoSegment } from './repoSplit'
+import type { LegendItem, Tone } from './tones'
 
-export const READ_TONE = { first: 2, again: 1 }
-export const readLegend = [{ label: 'First read of a file by its agent', tone: READ_TONE.first },
-  { label: 'Read again by the same agent', tone: READ_TONE.again }]
+/** A first read in the lighter ink; a read of a file the same agent had already read in the tone of a repeat. */
+export const READ_TONE: Record<'first' | 'again', Tone> = { first: 'measureLight', again: 'repeat' }
+/** First reads and reads again, each with its reads over every tool of the period. */
+export const readLegend = (body: RereadBody): LegendItem[] => [
+  { label: 'First read of a file by its agent', tone: READ_TONE.first, value: plural(body.summary.reads - body.summary.repeat_reads, 'read'),
+    hover: 'First reads of a file by its agent, every tool' },
+  { label: 'Read again by the same agent', tone: READ_TONE.again, value: plural(body.summary.repeat_reads, 'read'),
+    hover: `Reads of a file the same agent had already read, every tool: ${share(body.summary.repeat_share)} of the reads with a path` }]
 
 const ratio = (part: number, whole: number) => whole > 0 ? part / whole : null
 /** A bar of one coding tool: `tool` is its id (what narrowing the page to it takes); absent on the bar of all tools. */
@@ -80,7 +86,7 @@ export function bytesRows(body: RereadBody, label: Label, repo: boolean): ToolBa
     parts: repo && tool.repos?.length
       ? repoPartsWith(tool.repos, 'repeat_bytes', body.repo_order, value => bytes(value), `${label(tool.tool)}, bytes returned again`,
         'bytes returned again', rereadBytesHover(tool, label), bytesRepoMore)
-      : [{ key: 'bytes', label: 'bytes returned again', value: tool.repeat_bytes, tone: READ_TONE.again, text: bytes(tool.repeat_bytes),
+      : [{ key: 'bytes', label: 'bytes returned again', value: tool.repeat_bytes, tone: 'measure', text: bytes(tool.repeat_bytes),
         hover: rereadBytesHover(tool, label) }],
   }))
 }
@@ -93,9 +99,24 @@ export function filesRows(body: RereadBody, label: Label, repo: boolean): ToolBa
     parts: repo && tool.repos?.length
       ? repoPartsWith(tool.repos, 'files_5plus', body.repo_order, value => plural(value, 'file'), `${label(tool.tool)}, files read 5 times or more`,
         'files read 5 times or more', `${rereadFilesHover(tool, label)} ${notSplitNote('maximum')}`, rereadFilesRepoMore)
-      : [{ key: 'files', label: 'files read 5 times or more', value: tool.files_5plus, tone: READ_TONE.again, text: fmtNum(tool.files_5plus),
+      : [{ key: 'files', label: 'files read 5 times or more', value: tool.files_5plus, tone: 'measure', text: fmtNum(tool.files_5plus),
         hover: rereadFilesHover(tool, label) }],
   }))
+}
+
+/** A file's name for a chart: its last folder and name ("src/app.ts"), the whole path in its hover. */
+const fileName = (path: string) => path.split(/[/\\]/).filter(Boolean).slice(-2).join('/') || path
+
+/** The files read again the most, each a bar of its reads again; its name opens the file's detail (`path`). */
+export function fileRows(body: RereadBody, label: Label): (BarRow & { path: string })[] {
+  return (body.files ?? []).map(file => {
+    const hover = `${file.path}: read again ${plural(file.repeat_reads, 'time')} by the same agent (${plural(file.reads, 'read')} in all) in ` +
+      `${plural(file.sessions, 'session')}${file.tool ? `, ${label(file.tool)}` : ''}${file.nodes > 1 ? `, on ${plural(file.nodes, 'node')}` : ''}.`
+    return { key: file.path, label: fileName(file.path), title: file.path, path: file.path,
+      sub: `${plural(file.sessions, 'session')}${file.nodes > 1 ? ` · ${plural(file.nodes, 'node')}` : ''}`,
+      total: `${fmtNum(file.repeat_reads)} again · ${plural(file.reads, 'read')}`,
+      parts: [{ key: 'again', label: 'reads again', value: file.repeat_reads, tone: 'measure', text: fmtNum(file.repeat_reads), hover }] }
+  })
 }
 
 /** Whether the answer carries a repository split for any tool. */

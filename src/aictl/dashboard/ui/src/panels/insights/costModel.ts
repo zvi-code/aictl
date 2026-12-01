@@ -1,7 +1,8 @@
 // ─── The marks of the cost views (Pause tax, Context carry, Context weight, Fixed context overhead) ─
 // Pure functions: each builds the columns, rows or marks of one chart and the hover of every mark, in one of two
 // encodings: coloured by the view's own parts, or a segment per repository (repoSplit.ts). Tests read them directly.
-import { fmtDur, fmtN, fmtNum, fmtShare, fmtTimes, projectName, toolDisplayName } from '../../design/format'
+import { fmtDur, fmtN, fmtNum, fmtShare, fmtTimes, projectName } from '../../design/format'
+import { mcpToolLabel } from './mcpModel'
 import type { BarPart, BarRow } from './Bars'
 import type { Column } from './charts/Columns'
 import type { Opens } from './charts/Open'
@@ -13,9 +14,10 @@ import {
   pauseProjectHover, pauseProjects, plural, repoPartsWith, segmentValue, share, SMALL_STEP_OUTPUT, smallRepoMore, smallStepHover, tokens,
   type Bucket, type CarryBody, type ContextBody, type ContextBucket, type ContextTool, type Label, type PauseBody, type PauseCause,
   FIXED_KINDS, FIXED_LABELS, fixedFileHover, fixedKindHover, fixedListingHover, fixedRepoMore, fixedSkillHover, fixedToolHover,
-  NOT_REPORTED, NOT_SPLIT, type FixedBody,
+  NOT_REPORTED, NOT_SPLIT, type FixedBody, type FixedKind,
 } from './insightsModel'
 import { notSplitNote, repoParts, type RepoSegment } from './repoSplit'
+import type { LegendItem, Tone } from './tones'
 import type { ColourMode } from './charts/ColourBy'
 
 const ratio = (part: number | null, whole: number | null) => part != null && whole != null && whole > 0 ? part / whole : null
@@ -44,11 +46,19 @@ export function pauseLine(body: PauseBody) {
     `of the same session and agent.${leftOut(body.summary.unpriced_requests)}`
 }
 
-/** Pauses under 5 minutes in one tone, 5 minutes or more (past the prompt cache's 5 minutes) in another. */
-export const PAUSE_TONE: Record<Bucket, number> = { under_1m: 6, '1_5m': 6, '5_60m': 1, over_60m: 1 }
-export const PAUSE_LEGEND = [{ label: 'Pause under 5 min', tone: 6 }, { label: 'Pause of 5 min or more', tone: 1 }]
-export const CAUSE_TONE: Record<PauseCause, number> = {
-  tool_running: 1, other_agent_working: 5, person_asked: 4, new_prompt: 0, tool_short_or_untimed: 3, nothing_recorded: 7,
+/** Pauses under 5 minutes in the lighter ink, 5 minutes or more (past the prompt cache's 5 minutes) in the ink. */
+export const PAUSE_TONE: Record<Bucket, Tone> = { under_1m: 'measureLight', '1_5m': 'measureLight', '5_60m': 'measure', over_60m: 'measure' }
+/** The pause lengths, each with the requests after such pauses over every tool. */
+export function pauseLegend(body: PauseBody): LegendItem[] {
+  const requests = (long: boolean) => body.tools.reduce((sum, tool) => sum + tool.buckets
+    .filter(cell => (PAUSE_TONE[cell.bucket] === 'measure') === long).reduce((all, cell) => all + cell.requests, 0), 0)
+  return [{ label: 'Pause under 5 min', tone: 'measureLight', value: plural(requests(false), 'request'), hover: 'Requests after a pause under 5 minutes, every tool' },
+    { label: 'Pause of 5 min or more', tone: 'measure', value: plural(requests(true), 'request'), hover: 'Requests after a pause of 5 minutes or more, every tool' }]
+}
+/** What the session recorded in a pause: a call running is a tool call, an approval or answer a person, the rest neutral. */
+export const CAUSE_TONE: Record<PauseCause, Tone> = {
+  tool_running: 'tools', other_agent_working: 'measure', person_asked: 'waiting', new_prompt: 'waitingLight', tool_short_or_untimed: 'measureLight',
+  nothing_recorded: 'none',
 }
 
 /** Whether any mark of the view has a split by repository: the switch is drawn only then. */
@@ -76,7 +86,7 @@ export function pauseColumns(body: PauseBody, tool: PauseTool, measure: PauseMea
         measure === 'requests' ? 'requests after any pause' : 'cost after any pause', hover)
       // Coloured by repository, a mark that is not split is grey: a pause-length colour would read as a repository's.
       : [{ key: cell.bucket, label: measure === 'average' ? 'average cost per request' : measure, value, text,
-        tone: by === 'repo' ? 7 : PAUSE_TONE[cell.bucket],
+        tone: by === 'repo' ? 'none' : PAUSE_TONE[cell.bucket],
         hover: hover + (by === 'repo' && measure === 'average' ? ` ${notSplitNote('average')}` : '') }]
     return { key: cell.bucket, label: BUCKET_LABELS[cell.bucket], sub, total: text, parts }
   })
@@ -125,11 +135,11 @@ export function pauseEstimateRows(body: PauseBody, by: ColourMode, label: Label)
         { total: money(e.cost), parts: repos?.length
           ? repoParts(repos, 'cost_usd', body.repo_order, value => money(value), `${name}, measured cost`,
             'measured cost after pauses of 5 minutes or more', measured)
-          : [{ key: 'measured', label: 'measured cost', value: e.cost, tone: 1, text: money(e.cost), hover: measured }] },
+          : [{ key: 'measured', label: 'measured cost', value: e.cost, tone: 'measure', text: money(e.cost), hover: measured }] },
         { total: `${money(e.estimate)} (estimate)`, parts: repos?.length
           ? repoParts(repos, 'estimate_usd', body.repo_order, value => money(value),
             `${name}, estimate (not measured: the repository's priced requests × ${money(e.average)})`, 'estimate', estimate)
-          : [{ key: 'estimate', label: 'estimate (not measured)', value: e.estimate, tone: 6, text: money(e.estimate), hover: estimate }] },
+          : [{ key: 'estimate', label: 'estimate (not measured)', value: e.estimate, tone: 'measureLight', text: money(e.estimate), hover: estimate }] },
       ],
     }
   })
@@ -144,10 +154,10 @@ export function pauseProjectRows(body: PauseBody, by: ColourMode): (BarRow & { p
       key: row.project, label: projectName(row.project), title: row.project, project: row.project, sub: `${plural(row.sessions, 'session')} · ${plural(row.requests, 'request')}`,
       total: money(row.extra), parts: repo && row.repos.length ? repoParts(row.repos, 'extra_usd', body.repo_order, value => money(value),
         `${projectName(row.project)}, measured cost minus the estimate`, 'measured cost minus the estimate', pauseProjectHover(row, 0))
-        : [{ key: 'difference', label: 'measured minus estimate', value: row.extra, tone: 1, text: money(row.extra), hover: pauseProjectHover(row, 0) }],
+        : [{ key: 'difference', label: 'measured minus estimate', value: row.extra, tone: 'measure', text: money(row.extra), hover: pauseProjectHover(row, 0) }],
     })),
     ...(split.rest ? [{ key: 'rest', label: 'Other projects', sub: 'summed', total: money(split.rest),
-      parts: [{ key: 'difference', label: 'measured minus estimate', value: split.rest, tone: 7, text: money(split.rest),
+      parts: [{ key: 'difference', label: 'measured minus estimate', value: split.rest, tone: 'none' as const, text: money(split.rest),
         hover: pauseProjectHover(null, split.rest) + (repo ? ' Not split by repository: this bar is the view\'s total difference ' +
           'less the projects drawn above.' : '') }] }] : []),
   ]
@@ -155,7 +165,8 @@ export function pauseProjectRows(body: PauseBody, by: ColourMode): (BarRow & { p
 
 /** The calls still running through a pause of 5 minutes or more, by the cost of the requests after those pauses. */
 export function pauseCallRows(body: PauseBody, by: ColourMode, label: Label): (BarRow & { toolName: string })[] {
-  return (body.cause_tools ?? []).map((row, i) => {
+  // Ranked by what the bars draw: the cost after the pauses, highest first.
+  return [...(body.cause_tools ?? [])].sort((a, b) => (b.cost_usd ?? 0) - (a.cost_usd ?? 0)).map((row, i) => {
     const name = `${row.tool_name ?? 'unnamed call'}${row.program ? ` (${row.program})` : ''}`
     return {
       key: `${row.tool}:${row.tool_name ?? ''}:${row.program ?? ''}:${i}`, label: name, toolName: row.tool_name ?? '',
@@ -164,7 +175,7 @@ export function pauseCallRows(body: PauseBody, by: ColourMode, label: Label): (B
       parts: by === 'repo' && row.repos?.length ? repoParts(row.repos, 'cost_usd', body.repo_order, value => money(value),
         `${name}, cost after the pauses`, 'cost after these pauses',
         `${pauseCallHover(row, label)} The median and longest call durations are of all the row's calls, not split by repository.`)
-        : [{ key: 'cost', label: 'cost after the pauses', value: row.cost_usd, tone: CAUSE_TONE.tool_running, text: money(row.cost_usd),
+        : [{ key: 'cost', label: 'cost after the pauses', value: row.cost_usd, tone: 'measure', text: money(row.cost_usd),
           hover: pauseCallHover(row, label) }],
     }
   })
@@ -200,7 +211,7 @@ function carryCell(body: CarryBody, row: CarrySizes, of: 'output' | 'carried', b
     total: of === 'output' ? bytes(value) : `up to ${bytes(value)}`,
     parts: by === 'repo' && row.repos?.length
       ? repoParts(row.repos, key, body.repo_order, value => bytes(value), `${name}, ${MEASURE[of]}`, MEASURE[of], hover)
-      : [{ key: of, label: MEASURE[of], tone: of === 'output' ? 2 : 0, value, text: bytes(value), hover }],
+      : [{ key: of, label: MEASURE[of], tone: (of === 'output' ? 'measure' : 'measureLight') as Tone, value, text: bytes(value), hover }],
   }
 }
 
@@ -208,9 +219,9 @@ function carryCell(body: CarryBody, row: CarrySizes, of: 'output' | 'carried', b
 export function carryNameRows(body: CarryBody, by: ColourMode, label: Label): (PairedRow & { toolName: string })[] {
   const totals = carryTotalsText(body)
   return body.tool_names.map(row => {
-    const name = `${toolDisplayName(row.tool_name)} (${label(row.tool)})`
+    const name = `${mcpToolLabel(row.tool_name)} (${label(row.tool)})`
     return {
-      key: `${row.tool}:${row.tool_name}`, label: toolDisplayName(row.tool_name), toolName: row.tool_name,
+      key: `${row.tool}:${row.tool_name}`, label: mcpToolLabel(row.tool_name), title: row.tool_name, toolName: row.tool_name,
       sub: `${label(row.tool)} · ${plural(row.calls, 'call')} · ≈ ${count(row.avg_later_requests)} later requests`,
       cells: [carryCell(body, row, 'output', by, name, carryHover(row, label)),
         carryCell(body, row, 'carried', by, name, `${carryHover(row, label)} ${totals}`)],
@@ -236,8 +247,15 @@ export function contextLine(body: ContextBody) {
 }
 
 const HEAVY: readonly ContextBucket[] = ['200_500k', 'over_500k']
-export const CONTEXT_TONE = (bucket: ContextBucket) => HEAVY.includes(bucket) ? 1 : 6
-export const CONTEXT_LEGEND = [{ label: 'Context under 200k tokens', tone: 6 }, { label: 'Context of 200k tokens or more', tone: 1 }]
+export const CONTEXT_TONE = (bucket: ContextBucket): Tone => HEAVY.includes(bucket) ? 'measure' : 'measureLight'
+/** The context sizes, each with its requests over every tool. */
+export function contextLegend(body: ContextBody): LegendItem[] {
+  const s = body.summary
+  return [{ label: 'Context under 200k tokens', tone: 'measureLight', value: plural(Math.max(0, s.reported - s.heavy_requests), 'request'),
+    hover: 'Requests that read a context under 200k tokens, every tool' },
+  { label: 'Context of 200k tokens or more', tone: 'measure', value: plural(s.heavy_requests, 'request'),
+    hover: `Requests that read 200k tokens or more, every tool: ${share(s.heavy_share)} of the requests, ${money(s.heavy_cost_usd)} at list price` }]
+}
 /** The reference lines of the percentile strip: the bucket boundaries. */
 export const CONTEXT_REFS = [{ value: 50_000, label: '50k' }, { value: 100_000, label: '100k' }, { value: 200_000, label: '200k' },
   { value: 500_000, label: '500k' }]
@@ -280,7 +298,7 @@ export function contextColumns(body: ContextBody, tool: ContextTool, of: 'reques
           of === 'requests' ? value => plural(value, 'request') : value => money(value),
           `${label(tool.tool)}, context ${CONTEXT_LABELS[cell.bucket]} tokens, ${measure}`, measure, hover, contextRepoMore(tool, of))
         : [{ key: cell.bucket, label: `${CONTEXT_LABELS[cell.bucket]} tokens`, value, text, hover,
-          tone: by === 'repo' ? 7 : CONTEXT_TONE(cell.bucket) }],
+          tone: by === 'repo' ? 'none' : CONTEXT_TONE(cell.bucket) }],
     }
   })
 }
@@ -310,7 +328,7 @@ export function contextSmallRows(body: ContextBody, by: ColourMode, label: Label
       parts: tool.small_requests == null ? [] : by === 'repo' && tool.small_repos?.length
         ? repoPartsWith(tool.small_repos, 'small_requests', body.repo_order, value => plural(value, 'request'),
           `${label(tool.tool)}, small steps`, 'small-step requests', hover, smallRepoMore)
-        : [{ key: 'small', label: 'requests', value: tool.small_requests, tone: 3, text: fmtNum(tool.small_requests), hover }],
+        : [{ key: 'small', label: 'requests', value: tool.small_requests, tone: 'measure', text: fmtNum(tool.small_requests), hover }],
     }
   })
 }
@@ -323,8 +341,28 @@ export function fixedLine() {
     'per session over the tool\'s sessions.'
 }
 
-export const FIXED_TONE = [0, 2, 4, 1, 3, 6, 5]
-export const FIXED_LEGEND = FIXED_KINDS.map((kind, i) => ({ label: FIXED_LABELS[kind], tone: FIXED_TONE[i] }))
+/** Each kind of fixed context by what it is: instruction and memory files, skills, MCP servers, tools, the rest in ink. */
+export const FIXED_TONE: Record<FixedKind, Tone> = {
+  instruction_file: 'instruction', memory_file: 'memory', system_prompt_other: 'measure', skills: 'skills', mcp_instructions: 'mcp',
+  custom_agents: 'measureLight', tools_listed: 'tools',
+}
+/** The kinds, each with its average tokens per session summed over the tools that report it. */
+export function fixedLegend(body: FixedBody): LegendItem[] {
+  return FIXED_KINDS.map(kind => {
+    const cells = body.tools.flatMap(tool => tool.kinds.filter(cell => cell.kind === kind && cell.reported))
+    const sum = cells.reduce((total, cell) => total + (cell.avg_tokens ?? 0), 0)
+    return { label: FIXED_LABELS[kind], tone: FIXED_TONE[kind], value: cells.length ? tokens(sum) : NOT_REPORTED,
+      hover: `${FIXED_LABELS[kind]}: average tokens per session, summed over the ${plural(cells.length, 'tool')} that report it` }
+  })
+}
+/** The listing tokens of the skills used and not used, summed over the tools that report their listing. */
+export function fixedListingLegend(body: FixedBody): LegendItem[] {
+  const rows = body.skills.filter(row => row.listing_tokens != null)
+  const unused = rows.reduce((sum, row) => sum + (row.unused_tokens ?? 0), 0)
+  const all = rows.reduce((sum, row) => sum + (row.listing_tokens ?? 0), 0)
+  return [{ label: 'Skills used', tone: 'measure', value: tokens(all - unused), hover: 'Listing tokens of the skills used in the period, every tool' },
+    { label: 'Skills not used', tone: 'none', value: tokens(unused), hover: 'Listing tokens of the skills not used in the period, every tool' }]
+}
 const short = (value: number | null) => value == null ? '' : fmtN(value)
 
 export const fixedSplit = (body: FixedBody) => anyRepos([...body.tools, ...body.tools.flatMap(tool => tool.kinds)])
@@ -355,7 +393,7 @@ export function fixedKindRows(body: FixedBody, by: ColourMode, label: Label): (B
         (missing.length ? ` · ${NOT_REPORTED}: ${missing.join(', ')}` : ''),
       total: `average ${tokens(tool.avg_tokens)}`,
       parts: tool.kinds.filter(cell => cell.reported).map(cell => ({
-        key: cell.kind, label: FIXED_LABELS[cell.kind], value: cell.avg_tokens, tone: FIXED_TONE[FIXED_KINDS.indexOf(cell.kind)],
+        key: cell.kind, label: FIXED_LABELS[cell.kind], value: cell.avg_tokens, tone: FIXED_TONE[cell.kind],
         text: short(cell.avg_tokens), hover: fixedKindHover(tool, cell, label),
       })),
     }
@@ -389,29 +427,45 @@ export function fixedListingRows(body: FixedBody, by: ColourMode, label: Label):
   return body.skills.filter(row => row.listing_tokens != null).map(row => ({
     key: row.tool, label: label(row.tool), tool: row.tool, sub: `${count(row.used)} of ${count(row.listed)} skills used`, total: tokens(row.listing_tokens),
     parts: [
-      { key: 'used', label: 'skills used', value: row.listing_tokens! - (row.unused_tokens ?? 0), tone: 2,
+      { key: 'used', label: 'skills used', value: row.listing_tokens! - (row.unused_tokens ?? 0), tone: 'measure',
         text: short(row.listing_tokens! - (row.unused_tokens ?? 0)), hover: unsplit(repo, fixedListingHover(row, 'used', label)) },
-      { key: 'unused', label: 'skills not used', value: row.unused_tokens, tone: 7, text: short(row.unused_tokens),
+      { key: 'unused', label: 'skills not used', value: row.unused_tokens, tone: 'none', text: short(row.unused_tokens),
         hover: unsplit(repo, fixedListingHover(row, 'unused', label)) },
     ],
   }))
 }
 
-export function fixedFileRows(body: FixedBody, by: ColourMode, label: Label): BarRow[] {
+/** What a file of the fixed context is: a memory file, or an instruction file (the kind the store recorded it as). */
+export const fixedFileTone = (row: FixedBody['files'][number]): Tone => row.kind === 'memory_file' ? 'memory' : 'instruction'
+/** A file's name, with its parent folder when another file drawn has the same name (two CLAUDE.md files). */
+function fileLabel(files: FixedBody['files'], row: FixedBody['files'][number]) {
+  const twins = files.filter(other => other.file === row.file && (other.path ?? '') !== (row.path ?? ''))
+  return twins.length && row.path ? row.path.split(/[/\\]/).filter(Boolean).slice(-2).join('/') : row.file
+}
+/** The instruction and memory files with the most tokens; each name opens its file detail (`path`). */
+export function fixedFileRows(body: FixedBody, by: ColourMode, label: Label): (BarRow & { path: string })[] {
   return body.files.map(row => ({
-    key: `${row.tool}:${row.file}`, label: row.file, sub: `${label(row.tool)} · largest ${tokens(row.max_tokens)} · ${plural(row.sessions, 'session')}`,
+    key: `${row.tool}:${row.path ?? row.file}`, label: fileLabel(body.files, row), title: row.path ?? undefined, path: row.path ?? '',
+    sub: `${label(row.tool)} · ${row.kind === 'memory_file' ? 'memory file' : 'instruction file'} · largest ${tokens(row.max_tokens)} · ` +
+      plural(row.sessions, 'session'),
     total: `${tokens(row.avg_tokens)} per load`,
     // Coloured by repository, a bar that is not split is grey: a chart colour would read as a repository's.
-    parts: [{ key: 'avg', label: 'tokens per load', value: row.avg_tokens, tone: by === 'repo' ? 7 : 0, text: short(row.avg_tokens),
-      hover: unsplit(by === 'repo', fixedFileHover(row, label)) }],
+    parts: [{ key: 'avg', label: 'tokens per load', value: row.avg_tokens, tone: by === 'repo' ? 'none' : fixedFileTone(row),
+      text: short(row.avg_tokens), hover: unsplit(by === 'repo', fixedFileHover(row, label)) }],
   }))
+}
+/** The two kinds of file in the files chart, each with its tokens per load summed over the files drawn. */
+export function fixedFileLegend(body: FixedBody): LegendItem[] {
+  const sum = (tone: Tone) => body.files.filter(row => fixedFileTone(row) === tone).reduce((total, row) => total + (row.tokens ?? 0), 0)
+  return [{ label: FIXED_LABELS.instruction_file, tone: 'instruction', value: tokens(sum('instruction')), hover: 'Tokens of the instruction files drawn, every load' },
+    { label: FIXED_LABELS.memory_file, tone: 'memory', value: tokens(sum('memory')), hover: 'Tokens of the memory files drawn, every load' }]
 }
 
 export function fixedSkillRows(body: FixedBody, by: ColourMode, label: Label): (BarRow & { skill: string })[] {
   return body.top_skills.map(row => ({
     key: `${row.tool}:${row.name}`, label: row.name, skill: row.name, sub: `${label(row.tool)} · ${plural(row.sessions, 'session')}`,
     total: `${tokens(row.tokens)} · ${row.uses ? plural(row.uses, 'use') : 'no use in the period'}`,
-    parts: [{ key: 'tokens', label: 'listing tokens', value: row.tokens, tone: row.uses && by !== 'repo' ? 1 : 7, text: short(row.tokens),
+    parts: [{ key: 'tokens', label: 'listing tokens', value: row.tokens, tone: row.uses && by !== 'repo' ? 'measure' : 'none', text: short(row.tokens),
       hover: unsplit(by === 'repo', fixedSkillHover(row, label)) }],
   }))
 }

@@ -1,7 +1,8 @@
 // ─── MCP servers — the payload of /api/board/insights/mcp, the sentence it states and the rows of its charts ─
 // A server or server tool with fewer than 20 calls or 3 sessions is too small to compare: it gets no bar and no failure share.
-import { fmtN, fmtNum, projectName } from '../../design/format'
+import { fmtN, fmtNum, projectName, toolDisplayName } from '../../design/format'
 import { type BarLegend, type BarPart, type BarRow } from './flowBarModel'
+import { summedLegend } from './tones'
 import { bytes, hours, millis, plural, segmentValue, share, type Base, type Hero, type Label } from './insightsModel'
 import { hasSplit, repoBarParts } from './repoBarParts'
 import type { RepoRef, RepoSegment } from './repoSplit'
@@ -33,6 +34,27 @@ export type McpBody = Base<'mcp'> & {
 
 const SHOWN = 8
 const SHOWN_TOOLS = 12
+
+/** A server the store knows only by an id: a desktop app connector's UUID. */
+const SERVER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+/** The name of a server known only by its id, as the board's MCP panel writes it: "server id 1a2b3c4d". */
+export const serverIdName = (server: string) => SERVER_ID.test(server) ? `server id ${server.slice(0, 8)}` : server
+/**
+ * The name a server is drawn by: its own name; a server known only by an id (the store has no other name for it) is
+ * "server id 1a2b3c4d" with its two most-called tools beside it, so the reader can tell which connector it is. The full
+ * id stays in the hover.
+ */
+export function serverName(body: McpBody, server: string): string {
+  if (!SERVER_ID.test(server)) return server
+  const found = [...body.servers, ...body.small_servers].find(item => item.server === server)
+  const tools = [...(found?.calls_by_tool ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 2).map(tool => tool.tool_name).filter(Boolean)
+  return `${serverIdName(server)}${tools.length ? ` (${tools.join(', ')})` : ''}`
+}
+/** An MCP tool's stored name for people: "server › tool", a server known only by an id named as above. */
+export function mcpToolLabel(name: string): string {
+  const match = /^mcp__([^_].*?)__(.+)$/.exec(name)
+  return match ? `${serverIdName(match[1])} › ${match[2]}` : toolDisplayName(name)
+}
 const ratio = (part: number, whole: number) => whole ? part / whole : null
 const fN = (value: Num) => value == null ? 'not reported' : fmtN(value)
 
@@ -70,11 +92,13 @@ const failedMore = (segment: RepoSegment) => `${fmtNum(segmentValue(segment, 'fa
 function callParts(order: readonly RepoRef[] | undefined, name: string, item: { calls: number; failures: number; repos?: RepoSegment[] },
   repo: boolean, detail: string): BarPart[] {
   if (repo && item.repos?.length) return repoBarParts(order, item.repos, 'calls', value => plural(value, 'call'), name, 'calls', detail, failedMore)
-  return [{ value: item.calls - item.failures, tone: 'c1', hover: `${name}: ${fmtNum(item.calls - item.failures)} of ${plural(item.calls, 'call')} succeeded` },
-    { value: item.failures, tone: 'bad', hover: `${name}: ${fmtNum(item.failures)} of ${plural(item.calls, 'call')} failed (${share(ratio(item.failures, item.calls))})` }]
+  return [{ value: item.calls - item.failures, tone: 'measure', hover: `${name}: ${fmtNum(item.calls - item.failures)} of ${plural(item.calls, 'call')} succeeded` },
+    { value: item.failures, tone: 'failed', hover: `${name}: ${fmtNum(item.failures)} of ${plural(item.calls, 'call')} failed (${share(ratio(item.failures, item.calls))})` }]
 }
 
-export const callLegend: BarLegend = [{ tone: 'c1', label: 'Succeeded' }, { tone: 'bad', label: 'Failed (stored failure flag)' }]
+/** Calls that succeeded and failed, summed over the bars of `rows`. */
+export const callLegend = (rows: readonly BarRow[]): BarLegend => summedLegend([{ tone: 'measure', label: 'Succeeded' },
+  { tone: 'failed', label: 'Failed (stored failure flag)' }], rows.flatMap(row => row.parts), value => plural(value, 'call'))
 
 /** Hover text of one server's or server tool's calls: calls, sessions, projects, failures and their share. */
 export function callHover(name: string, item: McpFigures) {
@@ -88,7 +112,7 @@ const callRow = (order: readonly RepoRef[] | undefined, key: string, name: strin
 
 /** Per server with enough calls: its calls split into succeeded and failed, or by repository. */
 export const serverCallRows = (body: McpBody, repo = false): BarRow[] => body.servers.slice(0, SHOWN).map(item =>
-  callRow(body.repo_order, item.server, item.server, item, `${plural(item.sessions, 'session')} · ${plural(item.projects, 'project')}`, repo))
+  callRow(body.repo_order, item.server, serverName(body, item.server), item, `${plural(item.sessions, 'session')} · ${plural(item.projects, 'project')}`, repo))
 
 /** Hover text of one server's call time: median, 95th percentile and the summed tool time. */
 const timeText = (item: McpFigures) => `median ${millis(item.p50_ms)}, 95th percentile ${millis(item.p95_ms)} over the calls with a ` +
@@ -99,7 +123,7 @@ export const timeHover = (name: string, item: McpFigures) => `${name}: ${timeTex
 export const serverTimeRows = (body: McpBody): BarRow[] => body.servers.slice(0, SHOWN).map(item => {
   const hover = timeHover(item.server, item)
   // Neutral: a median is not a sum and is never split by repository.
-  return { key: item.server, name: item.server, parts: [{ value: item.p50_ms ?? 0, tone: 'muted', hover }], hover,
+  return { key: item.server, name: serverName(body, item.server), parts: [{ value: item.p50_ms ?? 0, tone: 'measure', hover }], hover,
     tick: item.p95_ms == null ? undefined : { value: item.p95_ms, hover: `${item.server}: 95th percentile ${millis(item.p95_ms)}` },
     text: `${millis(item.p50_ms)} · ${millis(item.p95_ms)}` }
 })
@@ -110,9 +134,9 @@ const callsMore = (segment: RepoSegment) => `${plural(segmentValue(segment, 'cal
 export const serverSumRows = (body: McpBody, repo = false): BarRow[] => body.servers.slice(0, SHOWN).map(item => {
   const hover = `${item.server}: tool time ${hours(item.sum_ms)} in ${plural(item.calls, 'call')}, ` +
     `${share(ratio(item.sum_ms ?? 0, body.summary.sum_ms ?? 0))} of all MCP tool time (${hours(body.summary.sum_ms)})`
-  return { key: item.server, name: item.server, hover, text: hours(item.sum_ms),
+  return { key: item.server, name: serverName(body, item.server), hover, text: hours(item.sum_ms),
     parts: repo && item.repos?.length ? repoBarParts(body.repo_order, item.repos, 'sum_ms', value => hours(value), `${item.server}, tool time`,
-      'tool time', hover, callsMore) : [{ value: item.sum_ms ?? 0, tone: 'c2', hover }] }
+      'tool time', hover, callsMore) : [{ value: item.sum_ms ?? 0, tone: 'measure', hover }] }
 })
 
 /** Per server: the result bytes returned, or the bytes carried with later requests (an upper bound). */
@@ -121,10 +145,10 @@ export const serverBytesRows = (body: McpBody, which: 'output_bytes' | 'carried_
     ? `${item.server}: results of ${plural(item.calls, 'call')} took ${bytes(item.output_bytes)}`
     : `${item.server}: ${bytes(item.carried_bytes)} carried, result bytes × the later requests of the same session and agent ` +
       `(${bytes(item.output_bytes)} returned); an upper bound, compaction and truncation not counted`
-  return { key: item.server, name: item.server, hover, text: bytes(item[which]),
+  return { key: item.server, name: serverName(body, item.server), hover, text: bytes(item[which]),
     parts: repo && item.repos?.length ? repoBarParts(body.repo_order, item.repos, which, value => bytes(value),
       `${item.server}, ${which === 'output_bytes' ? 'bytes returned' : 'bytes carried'}`, which === 'output_bytes' ? 'bytes returned' : 'bytes carried',
-      hover, callsMore) : [{ value: item[which] ?? 0, tone: which === 'output_bytes' ? 'c3' : 'c4', hover }] }
+      hover, callsMore) : [{ value: item[which] ?? 0, tone: 'measure', hover }] }
 })
 
 /** The server tools with enough calls, by calls; the rest are counted apart. */
@@ -139,13 +163,15 @@ export type McpToolRow = BarRow & { server: string; tool_name: string }
 
 /** Per server tool: its calls split into succeeded and failed, with its median and 95th percentile time in the hover. */
 export const toolCallRows = (body: McpBody, repo = false): McpToolRow[] => serverTools(body).kept.map(tool => {
-  const name = `${tool.server} · ${tool.tool_name}`
+  const name = `${serverIdName(tool.server)} · ${tool.tool_name}`
   const hover = `${callHover(name, tool)}; ${timeText(tool)}; results ${bytes(tool.output_bytes)}, carried up to ${bytes(tool.carried_bytes)}`
   const row = callRow(body.repo_order, `${tool.server}:${tool.tool_name}`, name, tool, `${plural(tool.sessions, 'session')}`, repo, hover)
   return { ...row, text: `${row.text} · median ${millis(tool.p50_ms)} · p95 ${millis(tool.p95_ms)}`, server: tool.server, tool_name: tool.tool_name }
 })
 
-export const listedLegend: BarLegend = [{ tone: 'c1', label: 'Sessions that called the server' }, { tone: 'muted', label: 'Sessions that did not' }]
+/** Sessions that listed a server and called it or not, summed over the servers drawn. */
+export const listedLegend = (body: McpBody, label: Label): BarLegend => summedLegend([{ tone: 'measure', label: 'Sessions that called the server' },
+  { tone: 'none', label: 'Sessions that did not' }], listedRows(body, label).flatMap(row => row.parts), value => plural(value, 'session'))
 
 /** Per listed server: the sessions that listed it, split into those that called it and those that did not. */
 export const listedRows = (body: McpBody, label: Label, repo = false): (BarRow & { server: string })[] => body.listed.slice(0, SHOWN).map(item => {
@@ -153,12 +179,12 @@ export const listedRows = (body: McpBody, label: Label, repo = false): (BarRow &
   const hover = `${item.server} (${label(item.tool)}): ${plural(item.listed_tools, 'tool')} listed in ${plural(item.sessions, 'session')}, ` +
     `called in ${fmtNum(item.called_sessions)}; listing tokens ${fmtN(item.list_tokens)}, of which ${fmtN(item.unused_tokens)} in ` +
     'sessions that did not call it (estimated from size)'
-  return { key: `${item.tool}:${item.server}`, server: item.server, name: item.server, sub: `${plural(item.listed_tools, 'tool')} · ${label(item.tool)}`, hover,
+  return { key: `${item.tool}:${item.server}`, server: item.server, name: serverName(body, item.server), sub: `${plural(item.listed_tools, 'tool')} · ${label(item.tool)}`, hover,
     parts: repo && item.repos?.length ? repoBarParts(body.repo_order, item.repos, 'sessions', value => plural(value, 'session'),
       `${item.server}, sessions that listed it`, 'sessions that listed it', hover, segment => `Called in ` +
         `${fmtNum(segmentValue(segment, 'called_sessions') ?? 0)} of them; ${fN(segmentValue(segment, 'unused_tokens'))} listing tokens in those that did not.`)
-    : [{ value: item.called_sessions, tone: 'c1', hover: `${item.server}: called in ${fmtNum(item.called_sessions)} of ${plural(item.sessions, 'session')} that listed it` },
-      { value: not, tone: 'muted', hover: `${item.server}: not called in ${fmtNum(not)} of ${plural(item.sessions, 'session')} that listed it, ` +
+    : [{ value: item.called_sessions, tone: 'measure', hover: `${item.server}: called in ${fmtNum(item.called_sessions)} of ${plural(item.sessions, 'session')} that listed it` },
+      { value: not, tone: 'none', hover: `${item.server}: not called in ${fmtNum(not)} of ${plural(item.sessions, 'session')} that listed it, ` +
         `${fmtN(item.unused_tokens)} listing tokens there` }],
     text: `called in ${fmtNum(item.called_sessions)} of ${plural(item.sessions, 'session')} · ${fmtN(item.unused_tokens)} tokens unused` }
 })
@@ -181,8 +207,10 @@ export const mcpToolName = (server: string, tool: string) => server && tool ? `m
 /** Which tools report MCP listings, and the groups too small to compare, in one line. */
 export function mcpCoverage(body: McpBody, label: Label) {
   const s = body.summary
-  const listing = `${s.listing_tools.map(label).join(', ')} reports which MCP tools are listed to the model; for other ` +
-    'tools, listed and not called is not measured.'
+  const listing = s.listing_tools.length
+    ? `${s.listing_tools.map(label).join(', ')} ${s.listing_tools.length === 1 ? 'reports' : 'report'} which MCP tools are listed to the model; ` +
+      'for other tools, listed and not called is not measured.'
+    : 'No tool reported which MCP tools are listed to the model in this period; listed and not called is not measured.'
   const tools = serverTools(body)
   const small = [
     s.small_servers ? `${plural(s.small_servers, 'server')} with fewer than 20 calls or 3 sessions` : '',

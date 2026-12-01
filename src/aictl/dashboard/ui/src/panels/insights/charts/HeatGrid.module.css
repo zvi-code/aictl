@@ -9,9 +9,17 @@
 .head small { display: block; color: var(--color-muted); font-weight: normal; }
 .corner { color: var(--color-muted); font-weight: normal; }
 .rowHead { align-self: center; }
-.cell, .blank { display: grid; align-content: center; justify-items: center; min-block-size: 2.75rem; padding: var(--space-1); border-radius: var(--radius-sm); }
+.cell, .blank { display: grid; min-block-size: 2.75rem; border-radius: var(--radius-sm); }
+.cell > span, .blank > span { display: flex; }
+/* The whole cell is the hover and focus target of its tooltip. */
+.hit {
+  all: unset; box-sizing: border-box; display: grid; align-content: center; justify-items: center; inline-size: 100%;
+  padding: var(--space-1); border-radius: var(--radius-sm); cursor: default;
+}
+.hit:hover { outline: var(--border-size) solid var(--color-text); outline-offset: -1px; }
+.hit:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: -2px; }
 .cell { color: var(--color-text); border: var(--border-size) solid var(--color-border-subtle); }
-.cell strong { font-size: var(--text-sm); font-weight: var(--weight-medium); }
+.cell strong, .hit strong { font-size: var(--text-sm); font-weight: var(--weight-medium); }
 .cell small { color: var(--color-text); }
 .blank { border: var(--border-size) dashed var(--color-border-subtle); }
 .hatched { color: var(--color-muted); font-style: italic; background: repeating-linear-gradient(45deg, transparent 0 4px, var(--color-border-subtle) 4px 5px); }

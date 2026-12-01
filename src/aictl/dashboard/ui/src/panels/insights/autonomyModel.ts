@@ -7,6 +7,7 @@ import { EVIDENCE } from './evidence'
 import type { BarRow } from './Bars'
 import type { StripChart, StripMark, StripRow } from './charts/PercentileStrip'
 import { count, NOT_REPORTED, plural, type Hero, type InsightBase, type Label } from './insightsModel'
+import type { Tone } from './tones'
 import { notSplitNote, repoParts, type RepoSegment } from './repoSplit'
 
 type Num = number | null
@@ -284,21 +285,21 @@ export function waitRows(body: AutonomyBody, label: Label, mode: 'parts' | 'repo
   if (mode === 'repo') {
     const split = waitRepoRows(body, label)
     return measuredTools(body).filter(tool => tool.waits > 0).map(tool => split.find(row => row.key === tool.tool) ?? {
-      key: tool.tool, label: label(tool.tool), sub: plural(tool.waits, 'answered wait'), total: `${fmtNum(tool.waits)} waits`,
-      parts: [{ key: 'whole', label: 'answered waits', value: tool.waits, tone: 7, text: plural(tool.waits, 'wait'),
+      key: tool.tool, label: label(tool.tool), sub: plural(tool.waits, 'answered wait'), total: plural(tool.waits, 'wait'),
+      parts: [{ key: 'whole', label: 'answered waits', value: tool.waits, tone: 'none', text: plural(tool.waits, 'wait'),
         hover: `${label(tool.tool)}: ${plural(tool.waits, 'answered wait')}. Not split by repository in this answer.` }],
     })
   }
   return measuredTools(body).map(tool => {
     const split = waitSplit(tool)
-    const part = (key: 'under' | 'over', value: number, tone: number) => ({ key, value, tone,
+    const part = (key: 'under' | 'over', value: number, tone: Tone) => ({ key, value, tone,
       label: key === 'under' ? 'within 5 minutes' : 'after more than 5 minutes',
       text: `${fmtNum(value)} · ${fmtShare(value / tool.waits)}`, hover: waitHover(tool, key, label) })
     return {
       key: tool.tool, label: label(tool.tool),
       sub: `${plural(tool.waits, 'answered wait')} · ${fmtNum(tool.queued)} queued`,
       total: !split ? waitText(tool) : `median wait ${fmtDur(tool.p50_wait_s)}`,
-      parts: split ? [part('under', split.under, 2), part('over', split.over, 1)] : [],
+      parts: split ? [part('under', split.under, 'measureLight'), part('over', split.over, 'measure')] : [],
     }
   })
 }

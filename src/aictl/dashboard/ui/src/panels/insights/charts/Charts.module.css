@@ -46,14 +46,17 @@
 .columnLabel small { display: block; color: var(--color-muted); font-variant-numeric: tabular-nums; }
 
 /* Two measures of the same rows, one lane each. */
-.paired { display: grid; gap: var(--space-2); min-inline-size: 0; }
-.pairedRow {
-  display: grid; grid-template-columns: minmax(7rem, 12rem) minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-1) var(--space-4);
-  align-items: center; min-inline-size: 0;
+/* The columns are set once on the table and every row takes them (subgrid): each lane starts and ends at the same place
+   whatever the rows' names and values. */
+.paired {
+  display: grid; gap: var(--space-2) var(--space-2); min-inline-size: 0;
+  grid-template-columns: minmax(7rem, 12rem) minmax(0, 1fr) max-content minmax(0, 1fr) max-content;
 }
+.pairedRow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-inline-size: 0; }
+.pairedRow > .laneHead { grid-column: span 2; }
 .laneHead { font-size: var(--text-xs); color: var(--color-muted); }
 .laneHead[data-estimate] { font-style: italic; }
-.pairedCell { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; min-inline-size: 0; }
+.pairedCell { display: contents; }
 .pairedLane { display: block; min-inline-size: 0; border-radius: var(--radius-sm); background: var(--color-raised); }
 .stack { display: flex; block-size: calc(var(--space-5) + var(--space-1)); border-radius: var(--radius-sm); overflow: hidden; }
 .rowPart { display: block; flex-basis: 0; min-inline-size: 2px; min-block-size: 100%; }
@@ -65,12 +68,17 @@
 }
 .pairedCell[data-estimate] .total { font-style: italic; }
 @media (max-width: 40rem) {
-  .pairedRow { grid-template-columns: minmax(0, 1fr); }
+  .paired { grid-template-columns: minmax(0, 1fr) max-content; }
+  .pairedRow > [role="rowheader"], .pairedRow > [role="columnheader"]:first-child { grid-column: 1 / -1; }
+  .pairedRow > .laneHead { grid-column: auto; }
 }
 
 /* Percentile strip: marks on one axis per row. */
-.strip { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.stripRow { display: grid; grid-template-columns: minmax(7rem, 12rem) minmax(0, 1fr) minmax(4.5rem, auto); gap: var(--space-1) var(--space-3); align-items: center; }
+.strip {
+  display: grid; grid-template-columns: minmax(7rem, 12rem) minmax(0, 1fr) minmax(4.5rem, max-content); gap: var(--space-2) var(--space-3);
+  margin: 0; padding: 0; list-style: none;
+}
+.stripRow { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
 .stripLane { position: relative; block-size: calc(var(--space-5) + var(--space-1)); border-radius: var(--radius-sm); background: var(--color-raised); }
 .refLine { position: absolute; inset-block: 0; inline-size: 0; border-inline-start: var(--border-size) dashed var(--color-border); }
 /* Marks in the text colour, not a chart colour: the strip sits beside charts coloured by repository. */
@@ -86,6 +94,6 @@
 .stripScale > span { position: absolute; white-space: nowrap; }
 .stripScale > span:not(:first-child):not(:last-child) { translate: -50% 0; }
 @media (max-width: 40rem) {
-  .stripRow { grid-template-columns: minmax(0, 1fr) auto; }
+  .strip { grid-template-columns: minmax(0, 1fr) auto; }
   .stripLane, .stripScale { grid-column: 1 / -1; grid-row: 2; }
 }

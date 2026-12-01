@@ -121,7 +121,7 @@ describe('INS-V-C · After a failure', () => {
     expect(rows(box, 'failure-next')).toEqual(['all', 'claude-code', 'codex'])
     const all = box.querySelector('[data-chart="failure-next"] [data-row="all"]')!
     expect(parts(all)).toEqual(['identical_failed', 'identical_succeeded', 'changed_failed', 'changed_succeeded', 'other_tool', 'last'])
-    expect(written(all)).toEqual(['14', '20', '6', '28', '20', '22'])
+    expect(written(all)).toEqual(['14', '20', '', '28', '20', '22'])
     expect(all.querySelector('[data-total]')!.textContent).toBe('110 failed')
     expect(tip(all, 'identical_failed')).toBe('All tools, identical call, failed: 14 calls, 16% of the 88 failed calls with a next call, ' +
       '13% of all 110 failed calls.')
@@ -131,7 +131,7 @@ describe('INS-V-C · After a failure', () => {
     expect(parts(codex)).toEqual(['identical_failed', 'changed_failed', 'changed_succeeded', 'last'])
     expect(tip(codex, 'changed_succeeded')).toContain('Next call: same tool name with another target, and it succeeded.')
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
-    expect(texts(box.querySelectorAll('[data-chart="failure-next"] li'), item => item.textContent)).toContain('No next call (last call of its agent)')
+    expect(texts(box.querySelectorAll('[data-chart="failure-next"] li [data-legend-name]'), item => item.textContent)).toContain('No next call (last call of its agent)')
     dispose()
   })
 
@@ -154,7 +154,7 @@ describe('INS-V-C · After a failure', () => {
     colourBy(box, 'Repository')
     expect(new URLSearchParams(location.search).get('by')).toBe('repo')
     expect(box.querySelector('[data-chart="failure-next"]')).toBeNull()
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     expect(rows(box, 'failure-next-repos')).toEqual(['claude-code:identical_failed', 'claude-code:identical_succeeded',
       'claude-code:changed_failed', 'claude-code:changed_succeeded', 'claude-code:other_tool', 'claude-code:last'])
     const last = box.querySelector('[data-chart="failure-next-repos"] [data-row="claude-code:last"]')!
@@ -245,10 +245,10 @@ describe('INS-V-C · Repeated file reads', () => {
     colourBy(box, 'Repository')
     expect(new URLSearchParams(location.search).get('by')).toBe('repo')
     expect(box.querySelector('[data-chart="reread-reads"]')).toBeNull()
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     expect(rows(box, 'reread-reads-repos')).toEqual(['claude-code:reads', 'claude-code:again'])
     const reads = box.querySelector('[data-chart="reread-reads-repos"] [data-row="claude-code:reads"]')!
-    expect([repos(reads), written(reads)]).toEqual([['0', '1', OTHER_TEXT], ['700 reads', '200 reads', '']])
+    expect([repos(reads), written(reads)]).toEqual([['0', '1', OTHER_TEXT], ['700 reads', '', '']])
     expect(tip(reads, 'repo:/src/app')).toBe('claude-code, file reads — app (/src/app): 700 reads · 70% of this bar. First reads 400, ' +
       'read again 300, over 200 files; 3 MB returned again. claude-code: 1,000 reads with a recorded path over 300 files, 400 of them ' +
       'of a file the same agent had already read (40%).')
@@ -274,7 +274,7 @@ describe('INS-V-C · Repeated file reads', () => {
 
 // ─── SVG bar charts (Skills, MCP servers, Kusto queries) ─────────────────────────────────────────────────────────────
 const svgRow = (box: Element, chart: string, row: string) => box.querySelector(`[data-chart="${chart}"] [data-row="${row}"]`)!
-const svgTip = (row: Element, part: string) => row.querySelector(`[data-part="${part}"] title`)!.textContent
+const svgTip = (row: Element, part: string) => row.querySelector(`[data-part="${part}"] [role="tooltip"]`)!.textContent
 const values = (box: Element, chart: string) => texts(box.querySelectorAll(`[data-chart="${chart}"] [data-value]`), node => node.textContent)
 const charts = (box: Element) => texts(box.querySelectorAll('[data-chart]'), node => node.getAttribute('data-chart'))
 
@@ -320,7 +320,7 @@ describe('INS-V-C · Skills', () => {
     expect(svgTip(uses, 'repo:/src/app')).toBe('review — app (/src/app): 70 uses · 70% of this bar. review: 100 uses in 40 sessions of ' +
       '3 projects, from claude-code; 90 of the uses belong to a recorded turn')
     // A skill whose answer carries no segment keeps its plain bar.
-    expect(parts(svgRow(box, 'uses', 'deploy'))).toEqual(['c1'])
+    expect(parts(svgRow(box, 'uses', 'deploy'))).toEqual(['measure'])
     expect(svgTip(svgRow(box, 'cost', 'review'), 'repo:/src/app')).toMatch(/^review, turn cost — app \(\/src\/app\): \$40\.00 · 80% of this bar\. 70 uses in this repository\. review: 90 turns/)
     const edit = svgRow(box, 'after_edit', 'review')
     expect(repos(edit)).toEqual(['0', OTHER_TEXT])
@@ -333,7 +333,7 @@ describe('INS-V-C · Skills', () => {
     expect(box.querySelector('[data-after-axis]')!.textContent).toBe("Bar length: share of the skill's uses with a turn, linear scale " +
       'from 0 to 100%. A segment per repository. One scale for the three charts.')
     // The listings are not split: neutral tones, not repository colours.
-    expect(parts(svgRow(box, 'listings', 'claude-code'))).toEqual(['ink', 'muted'])
+    expect(parts(svgRow(box, 'listings', 'claude-code'))).toEqual(['measure', 'none'])
     dispose()
   })
 
@@ -343,8 +343,8 @@ describe('INS-V-C · Skills', () => {
       tools: strip(skills.tools), projects: strip(skills.projects) } as unknown as SkillsBody
     const { box, dispose } = draw(Skills, 'skills', plain)
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
-    expect(parts(svgRow(box, 'uses', 'review'))).toEqual(['c1'])
-    expect(parts(svgRow(box, 'after_edit', 'review'))).toEqual(['c1'])
+    expect(parts(svgRow(box, 'uses', 'review'))).toEqual(['measure'])
+    expect(parts(svgRow(box, 'after_edit', 'review'))).toEqual(['measure'])
     expect(values(box, 'after_edit')).toEqual(['60%', '60%'])
     dispose()
   })
@@ -380,8 +380,8 @@ describe('INS-V-C · MCP servers', () => {
     expect(rows(box, 'calls')).toEqual(['kusto', 'docs'])
     expect(values(box, 'calls')).toEqual(['650 calls · 30 failed (5%)', '100 calls · 0 failed (0%)'])
     const kusto = svgRow(box, 'calls', 'kusto')
-    expect(parts(kusto)).toEqual(['c1', 'bad'])
-    expect(svgTip(kusto, 'bad')).toBe('kusto: 30 of 650 calls failed (5%)')
+    expect(parts(kusto)).toEqual(['measure', 'failed'])
+    expect(svgTip(kusto, 'failed')).toBe('kusto: 30 of 650 calls failed (5%)')
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
     expect(box.querySelector('[data-totals] p')!.textContent).toMatch(/^750 MCP calls to 2 servers \(8% of 10,000 tool calls\), 30 failed/)
     dispose()
@@ -391,23 +391,23 @@ describe('INS-V-C · MCP servers', () => {
     const { box, dispose } = draw(Mcp, 'mcp', mcp)
     colourBy(box, 'Repository')
     expect(new URLSearchParams(location.search).get('by')).toBe('repo')
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     const kusto = svgRow(box, 'calls', 'kusto')
     expect([parts(kusto), repos(kusto)]).toEqual([['repo:/src/app', 'repo:'], ['0', OTHER_TEXT]])
     expect(svgTip(kusto, 'repo:')).toBe('kusto — Other repositories (every repository outside the 8 with the highest cost, summed): ' +
       '150 calls · 23% of this bar. 20 of them failed. kusto: 650 calls in 13 sessions of 4 projects; 30 failed (5%)')
     // A server the answer does not split keeps its own parts.
-    expect(parts(svgRow(box, 'calls', 'docs'))).toEqual(['c1'])
-    expect(parts(svgRow(box, 'time', 'kusto'))).toEqual(['muted'])
+    expect(parts(svgRow(box, 'calls', 'docs'))).toEqual(['measure'])
+    expect(parts(svgRow(box, 'time', 'kusto'))).toEqual(['measure'])
     expect(svgTip(svgRow(box, 'sum', 'kusto'), 'repo:/src/app')).toMatch(/^kusto, tool time — app \(\/src\/app\): 25 min · 75% of this bar\. 500 calls in this repository\. kusto: tool time 33 min/)
     expect(repos(svgRow(box, 'returned', 'kusto'))).toEqual(['0', OTHER_TEXT])
     expect(repos(svgRow(box, 'carried', 'kusto'))).toEqual(['0', OTHER_TEXT])
     expect(repos(svgRow(box, 'server-tools', 'kusto:query'))).toEqual(['0', OTHER_TEXT])
     expect(svgTip(svgRow(box, 'listed', 'claude-code:docs'), 'repo:/src/docs')).toMatch(/^docs, sessions that listed it — docs \(\/src\/docs\): 24 sessions · 100% of this bar\. Called in 4 of them; 4\.0 k listing tokens in those that did not\./)
     expect(repos(svgRow(box, 'projects', '/src/app'))).toEqual(['0'])
-    expect(box.querySelector('[data-chart="calls"] [data-part="bad"]')).toBeNull()
+    expect(box.querySelector('[data-chart="calls"] [data-part="failed"]')).toBeNull()
     colourBy(box, 'Succeeded / failed')
-    expect(parts(svgRow(box, 'calls', 'kusto'))).toEqual(['c1', 'bad'])
+    expect(parts(svgRow(box, 'calls', 'kusto'))).toEqual(['measure', 'failed'])
     dispose()
   })
 
@@ -418,8 +418,8 @@ describe('INS-V-C · MCP servers', () => {
       servers: mcp.servers.map(item => ({ ...item, repos: undefined, calls_by_tool: strip(item.calls_by_tool) })) } as unknown as McpBody
     const { box, dispose } = draw(Mcp, 'mcp', plain)
     expect(box.querySelector('[data-colour-by]')).toBeNull()
-    expect(parts(svgRow(box, 'calls', 'kusto'))).toEqual(['c1', 'bad'])
-    expect(parts(svgRow(box, 'listed', 'claude-code:docs'))).toEqual(['c1', 'muted'])
+    expect(parts(svgRow(box, 'calls', 'kusto'))).toEqual(['measure', 'failed'])
+    expect(parts(svgRow(box, 'listed', 'claude-code:docs'))).toEqual(['measure', 'none'])
     dispose()
   })
 })
@@ -457,8 +457,8 @@ describe('INS-V-C · Kusto queries', () => {
     expect(charts(box)).toEqual(['routes', 'failures', 'kinds', 'targets', 'projects', 'shapes', 'large'])
     expect(rows(box, 'routes')).toEqual(['mcp', 'cli'])
     expect(values(box, 'routes')).toEqual(['30 runs (75%)', '10 runs (25%)'])
-    expect(parts(svgRow(box, 'kinds', '.create'))).toEqual(['c4'])
-    expect(parts(svgRow(box, 'shapes', 'a'))).toEqual(['c2', 'c1'])
+    expect(parts(svgRow(box, 'kinds', '.create'))).toEqual(['changed'])
+    expect(parts(svgRow(box, 'shapes', 'a'))).toEqual(['repeat', 'measure'])
     expect(box.querySelector('[data-totals] p')!.textContent).toMatch(/^40 recognised Kusto runs in 5 sessions/)
     dispose()
   })
@@ -467,7 +467,7 @@ describe('INS-V-C · Kusto queries', () => {
     const { box, dispose } = draw(Kql, 'kql', kql)
     colourBy(box, 'Repository')
     expect(new URLSearchParams(location.search).get('by')).toBe('repo')
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     expect(repos(svgRow(box, 'routes', 'mcp'))).toEqual(['0', '1'])
     expect(svgTip(svgRow(box, 'routes', 'mcp'), 'repo:/src/app')).toBe('MCP tool — app (/src/app): 25 runs · 83% of this bar. ' +
       'MCP tool: 30 of 40 recognised runs (75%)')
@@ -477,7 +477,7 @@ describe('INS-V-C · Kusto queries', () => {
     expect(svgTip(query, 'repo:')).toBe('query — Other repositories (every repository outside the 8 with the highest cost, summed): 10 runs · ' +
       '33% of this bar. 4 of them failed. query: 30 runs in 4 sessions; 6 failed (20%); 0 changed schema or data; run time 3 s; 30 KB returned')
     // A kind the answer does not split keeps its own parts.
-    expect(parts(svgRow(box, 'kinds', '.create'))).toEqual(['c4'])
+    expect(parts(svgRow(box, 'kinds', '.create'))).toEqual(['changed'])
     expect(svgTip(svgRow(box, 'shapes', 'a'), 'repo:/src/app')).toContain('12 of the runs in 2 sessions that ran it 3 times or more, up to 5 in one ' +
       'session. The runs in sessions that ran the shape 3 times or more are not split by repository.')
     expect(repos(svgRow(box, 'targets', 'c.kusto.windows.net/db'))).toEqual(['0', OTHER_TEXT])
@@ -494,7 +494,7 @@ describe('INS-V-C · Kusto queries', () => {
     const { box, dispose } = draw(Kql, 'kql', plain)
     expect(box.querySelector('[data-colour-by]')).toBeNull()
     expect(values(box, 'routes')).toEqual(['30 runs (75%)', '10 runs (25%)'])
-    expect(parts(svgRow(box, 'kinds', 'query'))).toEqual(['c1', 'bad'])
+    expect(parts(svgRow(box, 'kinds', 'query'))).toEqual(['measure', 'failed'])
     dispose()
   })
 })

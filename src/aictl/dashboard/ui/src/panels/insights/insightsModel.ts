@@ -108,7 +108,7 @@ export type RereadTool = {
   repos?: RepoSegment[]
 }
 export type RereadBody = Base<'rereads'> & {
-  tools: RereadTool[]
+  tools: RereadTool[]; files?: RereadFile[]
   summary: { reads: number; repeat_reads: number; repeat_share: Num; files_5plus: number; repeat_bytes: Num; unmatched: number }
 }
 export type TimeTool = {
@@ -178,7 +178,12 @@ export type FixedSkills = {
   tool: string; listed: Num; used: Num; listing_tokens: Num; unused_tokens: Num; uses: number; skills_used: number; triggers: string[]
 }
 export type FixedSkill = { tool: string; name: string; sessions: number; tokens: number; uses: number }
-export type FixedFile = { tool: string; file: string; sessions: number; loads: number; avg_tokens: Num; max_tokens: Num; tokens: number }
+/** One file: `file` its name, `path` its whole path (none for an instruction with no file), `kind` what the store recorded
+ * it as, an instruction file or a memory file. */
+/** One of the files read again the most: its whole path, the reads and reads again over every session and agent. */
+export type RereadFile = { path: string; tool: string | null; node_id: string | null; nodes: number; reads: number; repeat_reads: number; sessions: number }
+export type FixedFile = { tool: string; file: string; path?: string | null; kind?: 'instruction_file' | 'memory_file' | null; sessions: number; loads: number; avg_tokens: Num
+  max_tokens: Num; tokens: number }
 export type FixedBody = Base<'fixed'> & {
   tools: FixedTool[]; skills: FixedSkills[]; top_skills: FixedSkill[]; files: FixedFile[]
   summary: {

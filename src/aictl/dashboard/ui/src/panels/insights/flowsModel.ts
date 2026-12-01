@@ -3,7 +3,8 @@
 import { fmtNum, fmtShare, projectName } from '../../design/format'
 import type { FlowLink, FlowNode } from './charts/FlowDiagram'
 import type { HeatColumn, HeatRow } from './charts/HeatGrid'
-import { axisText, barTop, type BarLegend, type BarPart, type BarRow, type BarTone } from './flowBarModel'
+import { axisText, barTop, type BarLegend, type BarPart, type BarRow } from './flowBarModel'
+import { toneFill, type Tone } from './tones'
 import { hours, money, plural, share, type Base, type Label } from './insightsModel'
 import { repoColour, repoHover, repoName, type RepoSegment } from './repoSplit'
 
@@ -48,7 +49,8 @@ export const OUTCOMES: FlowOutcome[] = ['committed', 'changed', 'no_change']
 export const OUTCOME_LABELS: Record<FlowOutcome, string> = {
   committed: 'Committed', changed: 'Changed files, no commit', no_change: 'Changed no file',
 }
-export const OUTCOME_TONES: Record<FlowOutcome, BarTone> = { committed: 'c3', changed: 'c1', no_change: 'c4' }
+/** How a session ended, in the outcome tones every view shares (tones.ts). */
+export const OUTCOME_TONES: Record<FlowOutcome, Tone> = { committed: 'committed', changed: 'changed', no_change: 'none' }
 export const step = (value: Step) => STEP_LABELS[value] ?? value
 export const stepPath = (steps: readonly Step[]) => steps.map(step).join(' → ')
 export const cycleName = (pair: readonly Step[]) => pair.map(step).join(' ⇄ ')
@@ -88,7 +90,7 @@ export function flowRepoParts(body: FlowsBody, segments: readonly RepoSegment[] 
     const value = segment[key]
     if (typeof value !== 'number' || value <= 0) return []
     const name = repoName(body.repo_order, segment.repo)
-    return [{ value, tone: 'muted' as const, key: `repo:${segment.repo}`, repo: repoColour(body.repo_order, segment.repo),
+    return [{ value, tone: 'none' as const, key: `repo:${segment.repo}`, repo: repoColour(body.repo_order, segment.repo),
       hover: repoHover({ bar, repo: segment.repo, name, value: format(value), share: segment.share?.[key] ?? null,
         ofRepo: segment.of_repo?.[key] ?? null, measure }) + (extra ? ` ${extra(segment)}` : '') + (detail ? ` ${detail}` : '') }]
   })
@@ -106,7 +108,12 @@ export function endingRepoRows(body: FlowsBody): BarRow[] {
       text: plural(ending.sessions, 'session'), hover }
   })
 }
-export const endingLegend: BarLegend = OUTCOMES.map(outcome => ({ tone: OUTCOME_TONES[outcome], label: OUTCOME_LABELS[outcome] }))
+/** How sessions ended, each with its sessions over the projects drawn. */
+export const endingLegend = (body: FlowsBody): BarLegend => OUTCOMES.map(outcome => {
+  const n = projectRows(body).flatMap(row => row.parts).filter(part => part.tone === OUTCOME_TONES[outcome]).reduce((sum, part) => sum + part.value, 0)
+  return { tone: OUTCOME_TONES[outcome], label: OUTCOME_LABELS[outcome], value: plural(n, 'session'),
+    hover: `${OUTCOME_LABELS[outcome]}: ${plural(n, 'session')} in the projects drawn; ${outcomeHover(body, outcome)} in the period` }
+})
 
 export type MatrixCell = { to: Step | 'rest'; calls: number; share: number; hover: string }
 export type MatrixRow = { from: Step; calls: number; cells: (MatrixCell | null)[] }
@@ -125,7 +132,8 @@ export function transitionMatrix(body: FlowsBody): { columns: (Step | 'rest')[];
       cells: columns.map(column => {
         if (column === 'rest') {
           const calls = row.calls - row.next.reduce((sum, next) => sum + next.calls, 0)
-          return calls > 0 ? { to: column, calls, share: calls / row.calls, hover: transitionHover(row.from_step, row.calls, null, calls) } : null
+          return calls > 0 ? { to: column, calls, share: calls / row.calls,
+            hover: transitionHover(row.from_step, row.calls, null, calls, row.next.map(next => next.to_step)) } : null
         }
         const next = row.next.find(item => item.to_step === column)
         return next ? { to: column, calls: next.calls, share: next.share, hover: transitionHover(row.from_step, row.calls, column, next.calls) } : null
@@ -134,12 +142,16 @@ export function transitionMatrix(body: FlowsBody): { columns: (Step | 'rest')[];
   }
 }
 
-/** Hover text of one transition: the count, its share of the step's calls and the step's calls. */
-export function transitionHover(from: Step, calls: number, to: Step | null, count: number) {
-  const next = to ? `the next call was ${step(to)}` : 'the next call was another step kind (not among the 4 listed)'
+/** Hover text of one transition: the count, its share of the step's calls and the step's calls. For the summed column
+ * (`to` null), `listed` names the row's own listed next steps, which the sum leaves out. */
+export function transitionHover(from: Step, calls: number, to: Step | null, count: number, listed: readonly Step[] = []) {
+  const next = to ? `the next call was ${step(to)}`
+    : `the next call was a step kind other than ${listed.length ? listed.map(step).join(', ') : 'the ones listed'} (all other steps, summed)`
   return `After ${step(from)}: ${next} ${plural(count, 'time')}, ${share(ratio(count, calls))} of ${plural(calls, 'call')} of ${step(from)}`
 }
-export const columnName = (column: Step | 'rest') => column === 'rest' ? 'other' : step(column)
+/** The summed column's name: never "other", which is the name of the step kind other. */
+export const REST_COLUMN = 'all other steps'
+export const columnName = (column: Step | 'rest') => column === 'rest' ? REST_COLUMN : step(column)
 
 /** The cycles of two alternating steps, by working time. */
 export function cycleRows(body: FlowsBody): BarRow[] {
@@ -151,7 +163,7 @@ export function cycleRows(body: FlowsBody): BarRow[] {
       'A cycle is two steps taking turns 3 rounds or more.'
     return { key: cycle.pair.join('-'), name: cycleName(cycle.pair), sub: `${plural(cycle.rounds, 'round')} · ${plural(cycle.sessions, 'session')}`,
       parts: cycle.repos?.length ? flowRepoParts(body, cycle.repos, 'seconds', workTime, cycleName(cycle.pair), 'working time', hover)
-        : [{ value: cycle.seconds, tone: 'c1', hover }],
+        : [{ value: cycle.seconds, tone: 'measure', hover }],
       text: `${workTime(cycle.seconds)} (${share(cycle.time_share)})`, hover }
   })
 }
@@ -165,7 +177,7 @@ export function pathRows(body: FlowsBody, which: 'first' | 'last'): BarRow[] {
     const hover = `${which === 'first' ? 'First' : 'Last'} ${which === 'first' ? 4 : 3} steps ${stepPath(path.steps)}: ` +
       `${fmtNum(path.sessions)} of ${plural(total, 'session')} (${share(ratio(path.sessions, total))}); repeats of one step count once`
     const parts = path.repos?.length ? flowRepoParts(body, path.repos, 'sessions', sessions, stepPath(path.steps), 'sessions', `${hover}.`)
-      : [{ value: path.sessions, tone: which === 'first' ? 'c1' as const : 'c2' as const, hover }]
+      : [{ value: path.sessions, tone: 'measure' as const, hover }]
     return { key: path.steps.join('-'), name: stepPath(path.steps), parts,
       text: `${plural(path.sessions, 'session')} (${share(ratio(path.sessions, total))})`, hover }
   })
@@ -205,7 +217,7 @@ export function flowToolRows(body: FlowsBody, label: Label): BarRow[] {
       `${workTime(tool.seconds)}, ${plural(tool.test_runs, 'recognised test run')}`
     const parts = tool.repos?.length ? flowRepoParts(body, tool.repos, 'calls', value => plural(value, 'tool call'), label(tool.tool),
       'tool calls', `${hover}.`, segment => `Working time ${workTime(typeof segment.seconds === 'number' ? segment.seconds : null)}.`)
-      : [{ value: tool.calls, tone: 'c1' as const, hover }]
+      : [{ value: tool.calls, tone: 'measure' as const, hover }]
     return { key: tool.tool, name: label(tool.tool), sub: plural(tool.sessions, 'session'), parts,
       text: `${plural(tool.calls, 'call')} · ${workTime(tool.seconds)}`, hover }
   })
@@ -256,7 +268,7 @@ export const flowsSplit = (body: FlowsBody) => OUTCOMES.some(outcome => body.end
   [...body.cycles, ...body.first_paths, ...body.last_paths, ...body.projects, ...body.tools].some(row => row.repos?.length)
 
 const OUTCOME_COLOURS: Record<FlowOutcome, string> = {
-  committed: 'var(--color-chart-3)', changed: 'var(--color-chart-1)', no_change: 'var(--color-chart-4)',
+  committed: toneFill(OUTCOME_TONES.committed), changed: toneFill(OUTCOME_TONES.changed), no_change: toneFill(OUTCOME_TONES.no_change),
 }
 const OTHER_STEP = 'other'
 
@@ -307,7 +319,8 @@ export function transitionGrid(body: FlowsBody): { columns: HeatColumn[]; rows: 
   const matrix = transitionMatrix(body)
   return {
     columns: matrix.columns.map(column => ({ key: column, name: columnName(column),
-      title: column === 'rest' ? 'Next steps not among the 4 most frequent of the row, summed' : undefined })),
+      title: column === 'rest' ? 'All other steps: per row, every next step kind outside the row\'s own 4 most frequent, summed. ' +
+        'The kinds differ per row; hover a cell for the 4 it leaves out.' : undefined })),
     rows: matrix.rows.map(row => ({
       key: row.from, name: step(row.from), sub: plural(row.calls, 'call'),
       cells: row.cells.map(cell => cell ? { key: `${row.from}:${cell.to}`, text: fmtShare(cell.share), sub: fmtNum(cell.calls),

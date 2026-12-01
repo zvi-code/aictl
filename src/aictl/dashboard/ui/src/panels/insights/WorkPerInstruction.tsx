@@ -11,8 +11,9 @@ import { Bars } from './Bars'
 import { ColourBy, useColourBy, type ColourMode } from './charts/ColourBy'
 import { Name, opening, opens, type Open } from './charts/Open'
 import { PercentileStrip } from './charts/PercentileStrip'
-import { NOT_REPORTED, toolLabel, type Label } from './insightsModel'
+import { NOT_REPORTED, plural, toolLabel, type Label } from './insightsModel'
 import { RepoLegend } from './RepoLegend'
+import { summedLegend } from './tones'
 import { hasOther } from './repoSplit'
 import base from './Insights.module.css'
 import styles from './WorkPerInstruction.module.css'
@@ -78,7 +79,9 @@ function Visual(props: {
           <ColourBy parts="Answer time" value={mode()} onChange={props.setMode} split={split()} />
           <Show when={mode() === 'repo'}><RepoLegend split={props.body} other={hasOther(props.body.tools)} /></Show>
           <Bars name="autonomy-waits" title="Answered waits per tool" scale={mode() === 'repo' ? 'shared' : 'whole'}
-            legend={mode() === 'repo' ? undefined : [{ label: 'Within 5 minutes', tone: 2 }, { label: 'After more than 5 minutes', tone: 1 }]}
+            legend={mode() === 'repo' ? undefined : summedLegend([{ label: 'Within 5 minutes', tone: 'measureLight' },
+              { label: 'After more than 5 minutes', tone: 'measure' }], waitRows(props.body, props.label, 'parts').flatMap(row => row.parts),
+              value => plural(value, 'wait'), 'every tool')}
             axis={mode() === 'repo' ? 'Length: answered waits, one linear scale from 0; a segment per repository.'
               : 'Each bar: the tool\'s answered waits (100%). Beside it: the median wait.'}
             rows={props.products(waitRows(props.body, props.label, mode()))} />

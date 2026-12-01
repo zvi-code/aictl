@@ -7,7 +7,7 @@ import { InsightCard, numberField, textField, type CardProps } from './InsightCa
 import { bytes, plural, rereadFinding, share, toolLabel, type Label, type RereadBody } from './insightsModel'
 import { RepoLegend } from './RepoLegend'
 import { hasOther } from './repoSplit'
-import { bytesRows, filesRows, readLegend, readRepoRows, readRows, rereadMeasured, rereadSplit, rereadTotal, type ToolBar } from './rereadsModel'
+import { bytesRows, fileRows, filesRows, readLegend, readRepoRows, readRows, rereadMeasured, rereadSplit, rereadTotal, type ToolBar } from './rereadsModel'
 import styles from './CallsViews.module.css'
 
 export default function Rereads(props: CardProps) {
@@ -17,7 +17,7 @@ export default function Rereads(props: CardProps) {
   /** A bar of one coding tool narrows the page to it; the bar of all tools names no one tool. */
   const product = (rows: ToolBar[]) => opening(rows, row => row.tool ? open.product(row.tool, label(row.tool)) : undefined)
   const [by, setBy] = useColourBy()
-  return <InsightCard<RereadBody> {...props} card="rereads" tab="tools"
+  return <InsightCard<RereadBody> {...props} sessionsBy="by reads again" card="rereads" tab="tools"
     hero={rereadTotal}
     finding={() => rereadMeasured}
     visual={body => {
@@ -29,7 +29,7 @@ export default function Rereads(props: CardProps) {
         {repo()
           ? <Bars name="reread-reads-repos" title="File reads and reads again, by repository" rows={product(readRepoRows(body, label))}
             axis="Length: file reads with a recorded path, one scale for every row; a segment per repository." />
-          : <Bars name="reread-reads" title="File reads: first read and read again" scale="whole" legend={readLegend} rows={product(readRows(body, label))}
+          : <Bars name="reread-reads" title="File reads: first read and read again" scale="whole" legend={readLegend(body)} rows={product(readRows(body, label))}
             axis="Bar: a tool's file reads with a recorded path = 100%." />}
         <div class={styles.columns}>
           <Bars name="reread-bytes" title="Bytes returned by reads again" rows={product(bytesRows(body, label, repo()))}
@@ -37,6 +37,9 @@ export default function Rereads(props: CardProps) {
           <Bars name="reread-files" title="Files read 5 times or more by one agent" rows={product(filesRows(body, label, repo()))}
             axis={`Length: files, one scale${along()}. Beside: of all files the tool read.`} />
         </div>
+        <Bars name="reread-top-files" title="Files read again the most"
+          axis={`Length: reads of the file by an agent that had already read it, one scale from 0${repo() ? '; not split by repository' : ''}.`}
+          rows={opening(fileRows(body, label), row => open.file(row.path))} />
         <Show when={body.summary.unmatched}>
           <p class={styles.note} data-unmatched>{plural(body.summary.unmatched, 'read')} had no recorded path and are not compared.</p>
         </Show>
@@ -47,7 +50,8 @@ export default function Rereads(props: CardProps) {
       'Files compare by a hash of their path, within one session and agent, so a read by a subagent of a file its parent ' +
       'read counts as a first read. A re-read can be deliberate, after the file changed. Bytes: the result size of the ' +
       'repeated reads, at the average size of reads of that file. Only reads in the period count. The bar of all tools ' +
-      'counts every tool, those too small to compare among them.'}
+      'counts every tool, those too small to compare among them. The files read again the most are the 10 with the most ' +
+      'reads again over every session and agent; each is named by its last folder and name, and opens its detail.'}
     table={{
       label: 'Repeated file reads by tool',
       rows: body => body.tools.map(tool => ({

@@ -7,18 +7,31 @@ import {
   type FailureBody, type Hero, type Label, type Outcome,
 } from './insightsModel'
 import { notSplitNote, type RepoSegment } from './repoSplit'
+import type { LegendItem, Tone } from './tones'
 
 export type Next = Outcome | 'last'
 export const NEXT: Next[] = [...OUTCOMES, 'last']
 export const NEXT_LABELS: Record<Next, string> = { ...OUTCOME_LABELS, last: 'No next call' }
-/** Danger for a failed next call, success for a succeeded one, light tones for a changed call, grey for none. */
-export const NEXT_TONE: Record<Next, number> = {
-  identical_failed: 8, identical_succeeded: 9, changed_failed: 5, changed_succeeded: 2, other_tool: 0, last: 7,
+/** Red for a failed next call, ink for a succeeded one, the lighter of each for a changed call; another tool is a tool
+ * call; grey for no next call. */
+export const NEXT_TONE: Record<Next, Tone> = {
+  identical_failed: 'failed', identical_succeeded: 'measure', changed_failed: 'failedLight', changed_succeeded: 'measureLight', other_tool: 'tools',
+  last: 'none',
 }
-export const nextLegend = NEXT.map(next => ({ label: next === 'last' ? 'No next call (last call of its agent)' : NEXT_LABELS[next], tone: NEXT_TONE[next] }))
+/** The next calls, each with its count over every tool of the period. */
+export const nextLegend = (body: FailureBody): LegendItem[] => NEXT.map(next => {
+  const n = body.tools.reduce((sum, tool) => sum + calls(tool, next), 0)
+  return { label: next === 'last' ? 'No next call (last call of its agent)' : NEXT_LABELS[next], tone: NEXT_TONE[next], value: plural(n, 'call'),
+    hover: `${next === 'last' ? 'Failed calls with no next call' : NEXT_LABELS[next]}: ${fmtNum(n)} of ${plural(body.summary.failures, 'failed call')}, every tool` }
+})
 /** The parts of a tool's failed calls: those in runs of 3 or more failed calls in a row, and the others. */
-export const RUN_TONE = { runs: 3, other: 6 }
-export const runLegend = [{ label: 'In a run of 3 or more failed calls', tone: RUN_TONE.runs }, { label: 'Not in a run', tone: RUN_TONE.other }]
+export const RUN_TONE: Record<'runs' | 'other', Tone> = { runs: 'repeat', other: 'failed' }
+export const runLegend = (body: FailureBody): LegendItem[] => {
+  const runs = body.tools.reduce((sum, tool) => sum + tool.streak_calls, 0)
+  const failed = body.tools.reduce((sum, tool) => sum + tool.failures, 0)
+  return [{ label: 'In a run of 3 or more failed calls', tone: RUN_TONE.runs, value: plural(runs, 'call'), hover: 'Failed calls in runs of 3 or more, every tool' },
+    { label: 'Not in a run', tone: RUN_TONE.other, value: plural(Math.max(0, failed - runs), 'call'), hover: 'Failed calls outside such runs, every tool' }]
+}
 
 const ratio = (part: number, whole: number) => whole > 0 ? part / whole : null
 /** A bar of one coding tool: `tool` is its id (what narrowing the page to it takes); absent on the bar of all tools. */

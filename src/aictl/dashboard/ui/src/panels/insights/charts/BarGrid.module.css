@@ -7,6 +7,15 @@
 .name small, .head small { display: block; color: var(--color-muted); font-weight: normal; }
 .cell { display: grid; gap: var(--space-1); align-content: start; }
 .head > * { font-weight: var(--weight-medium); align-content: end; border-block-end-color: var(--color-border); }
+/* A header sorts its column: a plain-looking button, underlined on hover, marked when it sorts. */
+.sort {
+  all: unset; box-sizing: border-box; cursor: pointer; font-weight: var(--weight-medium); overflow-wrap: normal;
+  border-radius: var(--radius-sm);
+}
+.sort:hover { text-decoration: underline; }
+.sort:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: 1px; }
+[aria-sort="descending"] > .sort::after { content: " ↓"; }
+[aria-sort="ascending"] > .sort::after { content: " ↑"; }
 .foot > * { border-block-end: 0; border-block-start: var(--border-size) solid var(--color-border); }
 .swatch {
   display: inline-block; inline-size: .75em; block-size: .75em; border-radius: var(--radius-sm); margin-inline-end: var(--space-2);

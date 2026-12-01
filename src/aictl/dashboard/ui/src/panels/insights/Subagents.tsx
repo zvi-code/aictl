@@ -1,4 +1,4 @@
-import { For, Show, untrack } from 'solid-js'
+import { Show, untrack } from 'solid-js'
 import { fmtNum } from '../../design/format'
 import { Bars } from './Bars'
 import { ColourBy, useColourBy, type ColourMode } from './charts/ColourBy'
@@ -6,11 +6,11 @@ import { opening, opens, type Opens } from './charts/Open'
 import { toolAction } from './costModel'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
 import { subagentHero, money, share, toolLabel, type Label, type SubagentBody } from './insightsModel'
+import { Legend } from './Legend'
 import { RepoLegend } from './RepoLegend'
 import {
-  sessionRows, sideRepoRows, sideRows, SIDE_LEGEND, subagentLine, subagentNote, subagentOther, subagentSplit, SUBAGENT_SESSIONS,
+  sessionRows, sideLegend, sideRepoRows, sideRows, subagentLine, subagentNote, subagentOther, subagentSplit, SUBAGENT_SESSIONS,
 } from './subagentsModel'
-import bars from './Bars.module.css'
 import base from './Insights.module.css'
 import styles from './Subagents.module.css'
 
@@ -28,9 +28,7 @@ function Visual(props: { body: SubagentBody; label: Label; link: Links; mode: Co
   const rows = (of: 'cost' | 'requests') => props.link.tools(repo() ? sideRepoRows(props.body, props.label, of) : sideRows(props.body, props.label, of))
   return <>
     <ColourBy parts="Main agent / subagents" value={repo() ? 'repo' : 'parts'} onChange={props.setMode} split={split()} />
-    <Show when={repo()} fallback={<ul class={bars.legend} aria-label="Main agent and subagents: colours of the bar segments" data-side-legend>
-      <For each={SIDE_LEGEND}>{item => <li><span class={`${bars.swatch} ${bars[`t${item.tone}`]}`} />{item.label}</li>}</For>
-    </ul>}>
+    <Show when={repo()} fallback={<Legend label="Main agent and subagents: colours of the bar segments" data="side" items={sideLegend(props.body)} />}>
       <RepoLegend split={props.body} other={subagentOther(props.body)} />
     </Show>
     <div class={styles.grid}>
@@ -55,7 +53,7 @@ export default function Subagents(props: CardProps) {
   const [mode, setMode] = useColourBy()
   const open = opens(ctx)
   const link = links(open, label)
-  return <InsightCard<SubagentBody> {...props} card="subagents" tab="team"
+  return <InsightCard<SubagentBody> {...props} sessionsBy="by subagent cost" card="subagents" tab="team"
     hero={subagentHero}
     finding={subagentLine}
     visual={body => <Visual body={body} label={label} link={link} mode={mode()} setMode={setMode} />}

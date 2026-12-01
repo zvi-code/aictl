@@ -1,4 +1,4 @@
-import { For, Show, untrack } from 'solid-js'
+import { Show, untrack } from 'solid-js'
 import { fmtNum } from '../../design/format'
 import { Bars, type BarRow } from './Bars'
 import { opening, opens } from './charts/Open'
@@ -8,9 +8,9 @@ import { InsightCard, numberField, textField, type CardProps } from './InsightCa
 import { timeHero, hours, millis, programName, share, toolLabel, type Label, type TimeBody } from './insightsModel'
 import { RepoLegend } from './RepoLegend'
 import {
-  countedText, KIND_LEGEND, programRows, programStrip, reasoningRows, repoTimeRows, timeLine, timeOther, timeRows, timeSplit,
+  countedText, kindLegend, programRows, reasoningLegend, programStrip, reasoningRows, repoTimeRows, timeLine, timeOther, timeRows, timeSplit,
 } from './timeSplitModel'
-import bars from './Bars.module.css'
+import { Legend } from './Legend'
 import base from './Insights.module.css'
 import styles from './TimeSplit.module.css'
 
@@ -22,9 +22,7 @@ function Visual(props: { body: TimeBody; label: Label; mode: ColourMode; setMode
   const repo = () => split() && props.mode === 'repo'
   return <>
     <ColourBy parts="Kind of time" value={repo() ? 'repo' : 'parts'} onChange={props.setMode} split={split()} />
-    <Show when={repo()} fallback={<ul class={bars.legend} aria-label="Kinds of time: colours of the bar segments" data-kind-legend>
-      <For each={KIND_LEGEND}>{item => <li><span class={`${bars.swatch} ${bars[`t${item.tone}`]}`} />{item.label}</li>}</For>
-    </ul>}>
+    <Show when={repo()} fallback={<Legend label="Kinds of time: colours of the bar segments" data="kind" items={kindLegend(props.body)} />}>
       <RepoLegend split={props.body} other={timeOther(props.body)} />
     </Show>
     <div class={styles.grid}>
@@ -39,7 +37,7 @@ function Visual(props: { body: TimeBody; label: Label; mode: ColourMode; setMode
       <Show when={reasoningRows(props.body, props.label).length}>
         <div class={styles.wide}>
           <Bars name="time-reasoning" title="Reasoning tokens in their requests' output tokens" scale="whole"
-            legend={[{ label: 'Reasoning tokens', tone: 3 }, { label: 'Other output tokens', tone: 6 }]}
+            legend={reasoningLegend(props.body)}
             axis="Each bar: output tokens of the requests that report reasoning tokens (100%). Tokens, not time."
             rows={props.product(reasoningRows(props.body, props.label))} />
         </div>
@@ -57,7 +55,7 @@ export default function TimeSplit(props: CardProps) {
   const open = opens(ctx)
   const product: Product = rows => opening(rows, row => open.product(row.key, row.label))
   const [mode, setMode] = useColourBy()
-  return <InsightCard<TimeBody> {...props} card="time" tab="tools"
+  return <InsightCard<TimeBody> {...props} sessionsBy="by tool-call time" card="time" tab="tools"
     hero={timeHero}
     finding={timeLine}
     visual={body => <Visual body={body} label={label} mode={mode()} setMode={setMode} product={product} />}

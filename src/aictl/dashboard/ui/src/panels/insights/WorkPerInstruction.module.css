@@ -17,7 +17,7 @@
   border-block-end: var(--border-size) solid var(--color-border); border-inline-start: var(--border-size) solid var(--color-border-subtle);
 }
 .lineSvg { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; overflow: visible; }
-.line { fill: none; stroke: var(--color-chart-1); stroke-width: 1.5; }
+.line { fill: none; stroke: var(--color-text); stroke-width: 1.5; }
 .point { position: absolute; inline-size: 0; block-size: 0; display: flex; align-items: center; justify-content: center; }
 .point > span:last-child { display: flex; }
 .hit {
@@ -26,8 +26,8 @@
 }
 .hit:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: 1px; }
 .hit:hover .dot, .hit:hover .smallDot { outline: var(--border-size) solid var(--color-text); outline-offset: 1px; }
-.dot { display: block; inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: var(--color-chart-1); pointer-events: none; }
-.smallDot { display: block; inline-size: .35rem; block-size: .35rem; border-radius: 50%; background: var(--color-chart-1); pointer-events: none; }
+.dot { display: block; inline-size: .5rem; block-size: .5rem; border-radius: 50%; background: var(--color-text); pointer-events: none; }
+.smallDot { display: block; inline-size: .35rem; block-size: .35rem; border-radius: 50%; background: var(--color-text); pointer-events: none; }
 .value { position: absolute; inset-block-end: var(--space-3); white-space: nowrap; color: var(--color-text); }
 .ticks { grid-column: 2; grid-row: 2; position: relative; block-size: 1.5em; color: var(--color-muted); }
 .ticks > span { position: absolute; inset-block-start: var(--space-1); transform: translateX(-50%); white-space: nowrap; }

@@ -1,17 +1,18 @@
 import { For, Show, untrack } from 'solid-js'
 import { fmtN, fmtNum } from '../../design/format'
 import { Bars } from './Bars'
-import { Columns, toneClass } from './charts/Columns'
+import { Columns } from './charts/Columns'
 import { ColourBy, useColourBy, type ColourMode } from './charts/ColourBy'
 import { MarkStrip } from './charts/MarkStrip'
 import { Name, opening, opens, type Opens } from './charts/Open'
 import charts from './charts/Charts.module.css'
 import {
-  CONTEXT_LEGEND, CONTEXT_REFS, contextColumns, contextLine, contextSmallRows, contextSplit, contextStripRows, SMALL_TITLE, toolAction,
+  contextLegend, CONTEXT_REFS, contextColumns, contextLine, contextSmallRows, contextSplit, contextStripRows, SMALL_TITLE, toolAction,
   type ToolNamed,
 } from './costModel'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
 import { contextHero, CONTEXT_LABELS, money, SMALL_STEP_OUTPUT, share, tokens, toolLabel, type ContextBody, type Label } from './insightsModel'
+import { Legend } from './Legend'
 import { RepoLegend } from './RepoLegend'
 import { hasOther } from './repoSplit'
 
@@ -31,9 +32,7 @@ function Visual(props: { body: ContextBody; label: Label; link: Links; by: Colou
   const perRepo = () => repo() ? '; a segment per repository' : ''
   return <>
     <ColourBy parts="Context size" value={by()} onChange={props.setBy} split={split()} />
-    <Show when={repo()} fallback={<ul class={charts.legend} aria-label="Context size: colours of the columns" data-parts-legend>
-      <For each={CONTEXT_LEGEND}>{item => <li><span class={`${charts.swatch} ${toneClass(item.tone)}`} />{item.label}</li>}</For>
-    </ul>}>
+    <Show when={repo()} fallback={<Legend label="Context size: colours of the columns" data="parts" items={contextLegend(props.body)} />}>
       <RepoLegend split={props.body} other={hasOther([...props.body.tools, ...props.body.tools.flatMap(tool => tool.buckets),
         ...props.body.tools.map(tool => ({ repos: tool.small_repos }))])} />
     </Show>
@@ -70,7 +69,7 @@ export default function ContextWeight(props: CardProps) {
   const [by, setBy] = useColourBy()
   const open = opens(ctx)
   const link = links(open, label)
-  return <InsightCard<ContextBody> {...props} card="context" tab="context"
+  return <InsightCard<ContextBody> {...props} sessionsBy="by cost" card="context" tab="context"
     hero={contextHero}
     finding={contextLine}
     visual={body => <Visual body={body} label={label} link={link} by={by()} setBy={setBy} />}

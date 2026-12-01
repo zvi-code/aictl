@@ -15,7 +15,7 @@ export function repoBarParts(order: readonly RepoRef[] | undefined, segments: re
     const name = repoName(order, segment.repo)
     const hover = [repoHover({ bar, repo: segment.repo, name, value: format(value), share: segment.share?.[key] ?? null,
       ofRepo: segment.of_repo?.[key] ?? null, measure }), more?.(segment) ?? '', detail].filter(Boolean).join(' ')
-    return [{ value, tone: 'muted' as const, key: `repo:${segment.repo}`, repo: repoColour(order, segment.repo), hover }]
+    return [{ value, tone: 'none' as const, key: `repo:${segment.repo}`, repo: repoColour(order, segment.repo), hover }]
   })
 }
 

@@ -2,11 +2,13 @@
 // written beside every bar or on every column, and hovering a mark shows the hover text the model wrote for it.
 import { For, Show } from 'solid-js'
 import { Tooltip } from '../../ui/Tooltip'
-import type { BarChart, ColumnChart, RangeChart, Tone } from './workModel'
+import type { BarChart, ColumnChart, RangeChart } from './workModel'
 import { repoClass } from './Bars'
 import bars from './Bars.module.css'
 import styles from './Insights.module.css'
+import { Legend } from './Legend'
 import { OTHER, repoColourVar } from './repoSplit'
+import { toneFill } from './tones'
 import own from './Work.module.css'
 
 const width = (value: number | null, top: number) => `${top > 0 && value ? Math.max(0, Math.min(1, value / top)) * 100 : 0}%`
@@ -21,20 +23,12 @@ function RepoMark(props: { repo?: number }) {
 const repoFill = (colour: number) => colour === OTHER ? repoColourVar(colour)
   : `color-mix(in srgb, ${repoColourVar(colour)} 70%, var(--color-surface))`
 
-function Legend(props: { items: { tone: Tone; label: string }[] }) {
-  return <Show when={props.items.length}>
-    <ul class={styles.legend}>
-      <For each={props.items}>{item => <li><span class={`${styles.swatch} ${own[item.tone]}`} />{item.label}</li>}</For>
-    </ul>
-  </Show>
-}
-
 /** Horizontal bars: one row per item, one or more bars per row, each with its value written beside it. */
 export function Bars(props: { chart: BarChart }) {
   return <Show when={props.chart.rows.length}>
     <figure class={own.figure} data-chart={props.chart.id}>
       <figcaption class={own.title}>{props.chart.title}</figcaption>
-      <Legend items={props.chart.legend} />
+      <Legend label={`${props.chart.title}: legend`} items={props.chart.legend} />
       <ol class={own.list} aria-label={props.chart.title}>
         <For each={props.chart.rows}>{row => <li data-bar={row.key} data-small={row.small ? '' : undefined}>
           <Tooltip class={own.hit} text={row.open ? `${row.hover}\nClick: ${row.open.label}` : row.hover} onClick={row.open?.run ?? noop}
@@ -43,9 +37,10 @@ export function Bars(props: { chart: BarChart }) {
             <span class={own.tracks}>
               <For each={row.tracks}>{(track, i) => <span class={own.bar}>
                 <span class={own.track}>
-                  <For each={track.parts}>{part => <span class={part.repo == null ? own[part.tone] : repoClass(part.repo)} data-part={part.label}
-                    data-repo={part.repo == null ? undefined : String(part.repo)}
-                    style={{ 'inline-size': width(part.value, props.chart.tops[i()] ?? 0) }} />}</For>
+                  <For each={track.parts}>{part => <span class={part.repo == null ? undefined : repoClass(part.repo)} data-part={part.label}
+                    data-repo={part.repo == null ? undefined : String(part.repo)} data-tone={part.repo == null ? part.tone : undefined}
+                    style={{ 'inline-size': width(part.value, props.chart.tops[i()] ?? 0),
+                      ...(part.repo == null ? { background: toneFill(part.tone) } : {}) }} />}</For>
                 </span>
                 <span class={own.value} data-value>{track.text}</span>
               </span>}</For>
@@ -124,7 +119,7 @@ export function Columns(props: { chart: ColumnChart; wide?: boolean }) {
             })
           }
           return <g data-column={column.key}>
-            <Show when={column.parts?.length} fallback={<rect class={own.column} x={x()} width={bar()} y={H - BOTTOM - height()}
+            <Show when={column.parts?.length} fallback={<rect class={own.column} style={{ fill: toneFill('measure') }} x={x()} width={bar()} y={H - BOTTOM - height()}
               height={Math.max(height(), column.value ? 1 : 0)}><title>{column.hover}</title></rect>}>
               <For each={stacked()}>{part => <rect class={own.repoColumn} style={{ fill: repoFill(part.repo) }} x={x()} width={bar()}
                 y={part.y} height={Math.max(part.h, 1)} data-part={part.key} data-repo={String(part.repo)}><title>{part.hover}</title></rect>}</For>

@@ -1,7 +1,7 @@
 import { For, Show } from 'solid-js'
 import { Tooltip } from '../../../ui/Tooltip'
-import type { BarPart, LegendItem } from '../Bars'
-import { partClass, toneClass } from './Columns'
+import { partClass, partFill, type BarPart, type LegendItem } from '../Bars'
+import { Legend } from '../Legend'
 import { Name, type Open } from './Open'
 import styles from './Charts.module.css'
 
@@ -29,11 +29,7 @@ export function PairedBars(props: {
       <span class={styles.title}>{props.title}</span>
       <span class={styles.axis} data-axis>{props.axis}</span>
     </figcaption>
-    <Show when={props.legend?.length}>
-      <ul class={styles.legend} aria-label={`${props.title}: legend`}>
-        <For each={props.legend}>{item => <li><span class={`${styles.swatch} ${toneClass(item.tone)}`} />{item.label}</li>}</For>
-      </ul>
-    </Show>
+    <Legend label={`${props.title}: legend`} items={props.legend} />
     <div class={styles.paired} role="table" aria-label={props.title}>
       <div class={styles.pairedRow} role="row" data-head>
         <span role="columnheader" />
@@ -48,7 +44,7 @@ export function PairedBars(props: {
             <span class={styles.stack} role="group" aria-label={`${row.label}, ${props.lanes[lane].title}: ${row.cells[lane].total}`}
               style={{ 'inline-size': `${length(row, lane).toFixed(2)}%` }}>
               <For each={row.cells[lane].parts.filter(part => (part.value ?? 0) > 0)}>{part => <span
-                class={`${styles.rowPart} ${partClass(part)}`} style={{ 'flex-grow': String(part.value) }} data-part={part.key}
+                class={`${styles.rowPart} ${partClass(part)}`} style={{ 'flex-grow': String(part.value), ...partFill(part) }} data-part={part.key} data-tone={part.repo == null ? part.tone : undefined}
                 data-repo={part.repo == null ? undefined : String(part.repo)}>
                 <Tooltip class={styles.partButton} label={`${row.label}, ${part.label}: ${part.text}`} text={part.hover}
                   onClick={() => undefined}><span /></Tooltip>

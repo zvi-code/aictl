@@ -45,7 +45,7 @@ export function neverCostRows(body: OrientationBody, label: Label): BarRow[] {
   const total = ` All tools: ${plural(body.summary.never, 'session')} with no edit, ${money(body.summary.never_cost_usd)} at list price.`
   return body.tools.filter(tool => tool.never).map(tool => ({
     key: tool.tool, label: label(tool.tool), sub: plural(tool.never, 'session'), total: money(tool.never_cost_usd),
-    parts: [{ key: 'never_cost', label: 'cost of the sessions with no edit', value: tool.never_cost_usd, tone: 7, text: money(tool.never_cost_usd),
+    parts: [{ key: 'never_cost', label: 'cost of the sessions with no edit', value: tool.never_cost_usd, tone: 'measure', text: money(tool.never_cost_usd),
       hover: orientationToolHover(tool, 'never', label) + total }],
   }))
 }

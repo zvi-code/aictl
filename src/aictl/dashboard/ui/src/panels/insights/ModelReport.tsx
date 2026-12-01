@@ -9,8 +9,9 @@ import { InsightCard, numberField, textField, type CardProps } from './InsightCa
 import { money, NOT_REPORTED, plural, toolLabel, type Label } from './insightsModel'
 import {
   datesText, modelColumns, modelGridRows, MODELS_LINE, modelsSplit, notReportedText, perRequest, scatterPoints, thoughtText,
-  TOKEN_FILLS, tokensEach, type ModelBody, type ModelFigures, type ModelTool, type TokenPart,
+  TOKEN_TONES, tokensEach, type ModelBody, type ModelFigures, type ModelTool, type TokenPart,
 } from './modelReportModel'
+import { Legend } from './Legend'
 import { RepoLegend } from './RepoLegend'
 import { hasOther } from './repoSplit'
 import styles from './ModelReport.module.css'
@@ -50,9 +51,8 @@ function ModelCharts(props: { body: ModelBody; label: Label; open: Opens }) {
   return <div class={styles.view}>
     <div class={styles.controls}>
       <ColourBy parts="Token kind" value={mode()} onChange={setMode} split={split()} />
-      <Show when={shown() === 'repo'} fallback={<ul class={shared.legend} aria-label="Token kinds: colours of the token bars" data-token-legend>
-        <For each={TOKEN_LEGEND}>{([id, text]) => <li><span class={shared.swatch} style={{ background: TOKEN_FILLS[id] }} />{text}</li>}</For>
-      </ul>}>
+      <Show when={shown() === 'repo'} fallback={<Legend label="Token kinds: colours of the token bars" data="token"
+        items={TOKEN_LEGEND.map(([id, text]) => ({ label: text, tone: TOKEN_TONES[id], hover: `${text}: tokens per request, each model's own bar` }))} />}>
         <RepoLegend split={props.body} other={hasOther(models())} />
       </Show>
     </div>

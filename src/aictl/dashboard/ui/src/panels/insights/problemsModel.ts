@@ -8,6 +8,8 @@ import {
   type Label, type ProblemBody, type Signal,
 } from './insightsModel'
 import { repoName, type RepoSegment } from './repoSplit'
+import type { BarRow } from './Bars'
+import { sessionHover, sessionLabel, sessionName } from './sessionName'
 
 /** The one line under the title: what is counted, over which sessions; no figure. */
 export function problemLine(body: ProblemBody) {
@@ -80,27 +82,46 @@ export function pairGrid(body: ProblemBody): { columns: HeatColumn[]; rows: Heat
 export const pairBlank = (row: HeatRow, column: HeatColumn) => row.key === column.key
   ? `${row.name}: a signal with itself is not a pair.` : `${column.name} and ${signalName(row.key as Signal)}: the cell above the diagonal.`
 
-/** A column of the project grid: one project, or every other flagged session summed (no share, so no shade). */
-type Column = { id: string; name: string; title: string; sessions: number; all: number | null; cost: number | null; cells: Partial<Record<Signal, number>> }
+/** A column of the project grid: one project, or every other flagged session summed (no share, so no shade). `few`: the
+ * project has fewer sessions than the view's minimum: drawn with its figures, unshaded and marked too few to compare. */
+type Column = { id: string; name: string; title: string; sessions: number; all: number | null; cost: number | null
+  cells: Partial<Record<Signal, number>>; few?: boolean }
 
-/** The projects the grid draws: those with the view's minimum of sessions; smaller ones are summed into the rest. */
+/** The projects the grid draws: the projects the answer lists, each its own column; one with fewer sessions than the
+ * view's minimum keeps its column, unshaded and marked too few. Every other flagged session is summed in the last column. */
 export function projectColumns(body: ProblemBody): { shown: Column[]; few: ProblemBody['projects'] } {
   const least = EVIDENCE.problems.minimum
-  const shown = body.projects.filter(row => row.all_sessions >= least && row.signals)
-  const few = body.projects.filter(row => !shown.includes(row))
+  const listed = body.projects.filter(row => row.signals)
+  const few = listed.filter(row => row.all_sessions < least)
   const other = body.other_projects
   const rest: Column | null = other ? {
     id: 'other', name: 'Other projects', title: 'Every other flagged session, and sessions with no project, summed',
-    sessions: other.sessions + few.reduce((sum, row) => sum + row.sessions, 0),
-    all: null, cost: other.cost_usd == null ? null : other.cost_usd + few.reduce((sum, row) => sum + (row.cost_usd ?? 0), 0),
-    cells: Object.fromEntries(SIGNALS.map(signal => [signal, (other.signals[signal] ?? 0) +
-      few.reduce((sum, row) => sum + (row.signals?.[signal] ?? 0), 0)])),
+    sessions: other.sessions, all: null, cost: other.cost_usd,
+    cells: Object.fromEntries(SIGNALS.map(signal => [signal, other.signals[signal] ?? 0])),
   } : null
   return {
-    shown: [...shown.map((row): Column => ({ id: row.project, name: projectName(row.project), title: row.project, sessions: row.sessions,
-      all: row.all_sessions, cost: row.cost_usd, cells: row.signals ?? {} })), ...(rest && rest.sessions > 0 ? [rest] : [])],
+    shown: [...listed.map((row): Column => ({ id: row.project, name: projectName(row.project), title: row.project, sessions: row.sessions,
+      all: row.all_sessions, cost: row.cost_usd, cells: row.signals ?? {}, few: row.all_sessions < least })),
+    ...(rest && rest.sessions > 0 ? [rest] : [])],
     few,
   }
+}
+
+/** The flagged sessions with the most signals, then the highest list price: each a bar of its list price, its name
+ * opening the session's errors. */
+export function flaggedRows(body: ProblemBody, label: Label, shown = 10): (BarRow & { session: string; sessionName: string })[] {
+  return body.sessions.filter(row => Number(row.signals ?? 0) > 0)
+    .sort((a, b) => Number(b.signals ?? 0) - Number(a.signals ?? 0) || Number(b.cost_usd ?? 0) - Number(a.cost_usd ?? 0)).slice(0, shown)
+    .map(row => {
+      const names = (Array.isArray(row.names) ? row.names as Signal[] : []).map(name => SIGNAL_LABELS[name] ?? name)
+      const hover = `${sessionHover(row)}\n${plural(Number(row.signals ?? 0), 'signal')}: ${names.join(', ') || 'not named'}; ` +
+        `${money(typeof row.cost_usd === 'number' ? row.cost_usd : null)} at list price` +
+        (row.project_name ? `; project ${projectName(row.project_name)}` : '')
+      return { key: row.session_id, label: sessionLabel(row, label), title: hover, session: row.session_id, sessionName: sessionName(row),
+        sub: `${plural(Number(row.signals ?? 0), 'signal')}: ${names.join(', ')}`, total: money(typeof row.cost_usd === 'number' ? row.cost_usd : null),
+        parts: [{ key: 'cost', label: 'list price', value: typeof row.cost_usd === 'number' ? row.cost_usd : 0, tone: 'measure' as const,
+          text: money(typeof row.cost_usd === 'number' ? row.cost_usd : null), hover }] }
+    })
 }
 
 /** Signals down, the projects whose flagged sessions cost the most across: sessions, and the share of the project's sessions. */
@@ -109,14 +130,15 @@ export function projectGrid(body: ProblemBody): { columns: HeatColumn[]; rows: H
   return {
     columns: shown.map(column => ({ key: column.id, name: column.name, title: column.title,
       sub: `${column.all == null ? `${plural(column.sessions, 'session')} flagged` : `${fmtNum(column.sessions)} of ${plural(column.all, 'session')}`} · ` +
-        money(column.cost) })),
+        money(column.cost) + (column.few ? ' · too few to compare' : '') })),
     rows: SIGNALS.map(signal => ({
       key: signal, name: SIGNAL_LABELS[signal],
       cells: shown.map(column => {
         const sessions = column.cells[signal] ?? 0
         const part = column.all ? sessions / column.all : null
-        return { key: `${column.id}:${signal}`, text: fmtNum(sessions), sub: part == null ? undefined : share(part), level: part,
-          hover: problemCellHover(column.name, signal, sessions, column.all) }
+        return { key: `${column.id}:${signal}`, text: fmtNum(sessions), sub: part == null ? undefined : share(part), level: column.few ? null : part,
+          hover: problemCellHover(column.name, signal, sessions, column.all) +
+            (column.few ? ` Too few sessions to compare (fewer than ${EVIDENCE.problems.minimum}): not shaded.` : '') }
       }),
     })),
   }

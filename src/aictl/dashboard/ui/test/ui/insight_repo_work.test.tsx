@@ -46,7 +46,7 @@ function context(state: DetailState<unknown>) {
 }
 const props = (ctx: PanelContext) => ({ ctx, boxes: createBoxes('test-repo-work'), since: base.range.since, until: base.range.until })
 const ready = (data: unknown) => context({ data, status: 'ready', error: null })
-const legend = (box: Element) => [...box.querySelectorAll('[data-repo-legend] li')].map(item => item.textContent)
+const legend = (box: Element) => [...box.querySelectorAll('[data-repo-legend] li')].map(item => item.querySelector("[data-legend-name]")!.textContent)
 /** Whether a value is a list of segments (repoSplit), not a card's own `repos` rows or count. */
 const segments = (value: unknown) => Array.isArray(value) && value.every(item => item && typeof item === 'object' && 'share' in item)
 /** Strip every split (and the ranking) from a body: what an older server answers. */
@@ -99,8 +99,8 @@ describe('INS-RW · Flows split by repository', () => {
     expect(box.querySelector('[data-colour-by]')!.getAttribute('data-colour-by')).toBe('parts')
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
     expect(box.querySelector('[data-chart="endings-repos"]')).toBeNull()
-    expect([...box.querySelectorAll('[data-chart="tools"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['c1'])
-    expect([...box.querySelectorAll('[data-chart="projects"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['c3', 'c1', 'c4'])
+    expect([...box.querySelectorAll('[data-chart="tools"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['measure'])
+    expect([...box.querySelectorAll('[data-chart="projects"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['committed', 'changed', 'none'])
     expect(box.querySelector('[data-chart="projects"] [data-value]')!.textContent).toBe('20 · 2 · 8')
     // The flow names each band's sessions per repository in its hover, whatever the colour.
     expect(box.querySelector('[data-band="finish:committed"] title')!.textContent).toBe('Last step report done → committed: 28 of 28 ' +
@@ -120,16 +120,16 @@ describe('INS-RW · Flows split by repository', () => {
     expect([...ended.querySelectorAll('[data-row]')].map(row => row.getAttribute('data-row'))).toEqual(['committed', 'no_change'])
     expect(repos('endings-repos')).toEqual(['0', '1', '0', String(OTHER)])
     expect(ended.querySelector('[data-row="committed"] [data-value]')!.textContent).toBe('28 sessions')
-    expect(ended.querySelector('[data-part="repo:/src/app"] title')!.textContent).toBe('Committed — app (/src/app): 20 sessions · ' +
+    expect(ended.querySelector('[data-part="repo:/src/app"] [role="tooltip"]')!.textContent).toBe('Committed — app (/src/app): 20 sessions · ' +
       '71% of this bar. $120 at list price. Committed: 28 of 40 sessions (70%), $150 at list price.')
     expect(ended.textContent).toContain('A segment per repository.')
     expect(repos('first-paths')).toEqual(['0', '1'])
     expect(repos('cycles')).toEqual(['0', String(OTHER)])
     expect(repos('tools')).toEqual(['0', '1', String(OTHER)])
-    expect(box.querySelector('[data-chart="tools"] [data-part="repo:"] title')!.textContent).toMatch(/^copilot-cli — Other repositories \(every repository outside the 8 with the highest cost, summed\): 100 tool calls · 11% of this bar\. Working time 33 min\. /)
+    expect(box.querySelector('[data-chart="tools"] [data-part="repo:"] [role="tooltip"]')!.textContent).toMatch(/^copilot-cli — Other repositories \(every repository outside the 8 with the highest cost, summed\): 100 tool calls · 11% of this bar\. Working time 33 min\. /)
     expect(box.querySelector('[data-chart="projects"]')).toBeNull()
     expect(repos('projects-repos')).toEqual(['0', String(OTHER)])
-    expect(box.querySelector('[data-chart="projects-repos"] [data-part="repo:/src/app"] title')!.textContent).toContain(
+    expect(box.querySelector('[data-chart="projects-repos"] [data-part="repo:/src/app"] [role="tooltip"]')!.textContent).toContain(
       'alpha — app (/src/app): 24 sessions · 80% of this bar. Of them 18 committed, 2 changed files without a commit, 4 changed no file.')
     dispose()
   })
@@ -159,7 +159,7 @@ describe('INS-RW · Flows split by repository', () => {
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
     expect(box.querySelector('[data-chart="endings-repos"]')).toBeNull()
     expect(box.querySelector('[data-chart="projects-repos"]')).toBeNull()
-    expect([...box.querySelectorAll('[data-chart="tools"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['c1'])
+    expect([...box.querySelectorAll('[data-chart="tools"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['measure'])
     expect(box.querySelector('[data-chart="tools"] p')!.textContent).not.toContain('repository')
     expect(box.querySelector('[data-band="finish:committed"] title')!.textContent).not.toContain('By repository')
     dispose()
@@ -189,7 +189,7 @@ describe('INS-RW · Work per instruction split by repository', () => {
     expect(legend(box)).toEqual(['app', 'docs', OTHER_REPOS])
     const row = box.querySelector('[data-chart="autonomy-waits"] [data-row="claude-code"]')!
     expect([...row.querySelectorAll('[data-part]')].map(part => part.getAttribute('data-repo'))).toEqual(['0', '1', String(OTHER)])
-    expect([...row.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['50 waits', '20 waits', '10 waits'])
+    expect([...row.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['50 waits', '20 waits', ''])
     expect(row.querySelector('[data-total]')!.textContent).toBe('80 · 24 over 5 min')
     expect(row.querySelector('[data-part="repo:/src/docs"] [role="tooltip"]')!.textContent).toBe('claude-code, answered waits — docs ' +
       '(/src/docs): 20 waits · 25% of this bar. 9 of them after more than 5 minutes. claude-code: 80 answered waits in all, 24 after ' +
@@ -321,7 +321,7 @@ describe('INS-RW · Where session time goes split by repository', () => {
     expect([...box.querySelectorAll('[data-chart="session-range"] [data-repo-mark]')].length).toBe(2)
     const tool = box.querySelector('[data-chart="tools"] [data-row="pytest"]')!
     expect([...tool.querySelectorAll('[data-part]')].map(part => part.getAttribute('data-repo'))).toEqual(['0', '1', String(OTHER)])
-    expect([...tool.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['3 h', '30 min', '30 min'])
+    expect([...tool.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['3 h', '', ''])
     expect(tool.querySelector('[data-total]')!.textContent).toBe('4 h · 200%')
     expect(tool.querySelector('[data-part="repo:/src/app"] [role="tooltip"]')!.textContent).toBe('pytest (program) — app (/src/app): ' +
       '3 h · 75% of this bar · 25% of app own summed time. pytest (program): 4 h summed over 300 timed calls of 300 (200% of all ' +
@@ -389,7 +389,7 @@ describe('INS-RW · What the agents changed split by repository', () => {
     expect([...box.querySelectorAll('[data-dots="per-commit"] [data-swatch]')].length).toBe(2)
     const source = box.querySelector('[data-chart="kinds"] [data-row="source"]')!
     expect([...source.querySelectorAll('[data-part]')].map(part => part.getAttribute('data-repo'))).toEqual(['0', '1', String(OTHER)])
-    expect([...source.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['30 files', '6 files', ''])
+    expect([...source.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['30 files', '', ''])
     expect(source.querySelector('[data-part="repo:/src/docs"] [role="tooltip"]')!.textContent).toBe('source — docs (/src/docs): 6 files · ' +
       '15% of this bar. source: 40 files, 68% of 59 changed files. Kind by path: code, query, style and markup files by extension.')
     // A kind the server split into no segment keeps its single bar.

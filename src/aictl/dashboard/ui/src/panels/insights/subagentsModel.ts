@@ -1,6 +1,7 @@
 // ─── Spend in subagents as a view: the rows its charts draw, coloured by side or by repository ─
 import { fmtNum } from '../../design/format'
-import type { BarRow, LegendItem } from './Bars'
+import type { BarRow } from './Bars'
+import type { LegendItem } from './tones'
 import type { ColourMode } from './charts/ColourBy'
 import {
   leftOut, money, plural, share, subagentHover, subagentSessionHover, type InsightSession, type Label, type SubagentBody,
@@ -10,7 +11,11 @@ import { sessionHover, sessionLabel, sessionName } from './sessionName'
 
 export const SUBAGENT_SESSIONS = 5
 const SIDES = { main: 'main agent', subagents: 'subagents' } as const
-export const SIDE_LEGEND: LegendItem[] = [{ label: 'Main agent', tone: 2 }, { label: 'Subagents', tone: 1 }]
+/** The main agent and its subagents, each with its cost at list price over every tool of the period. */
+export const sideLegend = (body: SubagentBody): LegendItem[] => [
+  { label: 'Main agent', tone: 'measureLight', value: money(body.summary.main_cost_usd), hover: 'Cost of the main agents\' requests, every tool, at list price' },
+  { label: 'Subagents', tone: 'measure', value: money(body.summary.subagent_cost_usd),
+    hover: `Cost of the subagents' requests, every tool, at list price: ${share(body.summary.subagent_share)} of the whole` }]
 
 /** The one line under the title: what is measured, in what unit, over what. */
 export function subagentLine(body: SubagentBody): string {
@@ -40,7 +45,7 @@ export function sideRows(body: SubagentBody, label: Label, of: 'cost' | 'request
     sub: of === 'cost' ? `${plural(tool.subagents.agents, 'subagent')} · ${share(tool.subagent_share)} of cost in subagents` : undefined,
     total: of === 'cost' ? money(toolCost(tool)) : plural(tool.main.requests + tool.subagents.requests, 'request'),
     parts: (['main', 'subagents'] as const).map(side => ({
-      key: side, label: SIDES[side], tone: side === 'main' ? 2 : 1,
+      key: side, label: SIDES[side], tone: side === 'main' ? 'measureLight' : 'measure',
       value: of === 'cost' ? tool[side].cost_usd : tool[side].requests,
       text: of === 'cost' ? money(tool[side].cost_usd) : fmtNum(tool[side].requests), hover: subagentHover(tool, side, label),
     })),
@@ -58,7 +63,7 @@ export function sideRepoRows(body: SubagentBody, label: Label, of: 'cost' | 'req
     parts: tool[side].repos?.length
       ? repoParts(tool[side].repos, key, body.repo_order, format, `${label(tool.tool)}, ${SIDES[side]}, ${of}`,
         `${of} in ${side === 'main' ? 'main agents' : 'subagents'}`, subagentHover(tool, side, label))
-      : [{ key: 'whole', label: SIDES[side], value: tool[side][key], tone: 7, text: format(tool[side][key] ?? 0),
+      : [{ key: 'whole', label: SIDES[side], value: tool[side][key], tone: 'none', text: format(tool[side][key] ?? 0),
         hover: `${subagentHover(tool, side, label)} Not split by repository in this answer.` }],
   })))
 }
@@ -75,7 +80,7 @@ export function sessionRows(body: SubagentBody, label: Label, mode: ColourMode):
       total: money(Number(row.cost_usd)),
       parts: mode === 'repo' && sessionRepos(row)?.length ? repoParts(sessionRepos(row), 'cost_usd', body.repo_order, value => money(value),
         `Session ${sessionName(row)}, subagent cost`, 'subagent cost', subagentSessionHover(row, label))
-        : [{ key: 'cost', label: 'subagent cost', value: Number(row.cost_usd), tone: mode === 'repo' ? 7 : 1, text: money(Number(row.cost_usd)),
+        : [{ key: 'cost', label: 'subagent cost', value: Number(row.cost_usd), tone: mode === 'repo' ? 'none' : 'measure', text: money(Number(row.cost_usd)),
           hover: subagentSessionHover(row, label) }],
     }))
 }

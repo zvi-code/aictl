@@ -79,13 +79,13 @@ describe('INS-OPEN · What the agents changed', () => {
   it('a repository row narrows the page to its root on every chart and in the table, even when two share a short name', () => {
     const { ctx, went } = context(changes)
     const { host, dispose } = mount(() => <Changes {...show(ctx)} />)
-    // Two repositories named "alpha": each row opens its own root.
+    // Two repositories named "alpha" are told apart by their parent folder; each row opens its own root.
     for (const chart of ['files', 'writes', 'sessions']) {
-      const rows = [...host.querySelectorAll(`[data-chart="${chart}"] [data-bar="alpha"] [data-open]`)]
+      const rows = [...host.querySelectorAll(`[data-chart="${chart}"] [data-bar^="work/"] [data-open]`)]
       expect(rows, chart).toHaveLength(2)
       for (const row of rows) press(row.closest('button'))
     }
-    press(host.querySelector('[data-dots="per-commit"] [data-row="alpha"] [data-open]'))
+    press(host.querySelector('[data-dots="per-commit"] [data-row="work/alpha"] [data-open]'))
     expect(went.patches).toEqual([...Array(3).fill(null).flatMap(() => [repoPatch('/work/alpha'), repoPatch('/work/beta')]), repoPatch('/work/alpha')])
     press(labelled(host, repoLabel('beta', '/work/beta'), 'table')[0])
     expect(went.patches.at(-1)).toEqual(repoPatch('/work/beta'))
@@ -109,7 +109,7 @@ describe('INS-OPEN · What the agents changed', () => {
     press(host.querySelector('[data-chart="reworked"] [data-open]'))
     expect(went.details).toEqual([{ type: 'file', path: '/work/alpha/src/parse.ts' }])
     expect(host.querySelector('[data-chart="kinds"] [data-open]')).toBeNull()
-    press(host.querySelectorAll('[data-chart="files"] [data-bar="alpha"] [data-open]')[1]?.closest('button'))
+    press(host.querySelectorAll('[data-chart="files"] [data-bar^="work/"] [data-open]')[1]?.closest('button'))
     expect(went.patches).toEqual([repoPatch('/work/beta')])
     dispose()
   })
@@ -225,10 +225,10 @@ describe('INS-OPEN · Work by repository', () => {
   it('a repository narrows the page to its root from the grid, the fold and the table', () => {
     const { ctx, went } = context(repos)
     const { host, dispose } = mount(() => <Repositories {...show(ctx)} />)
-    const grid = [...host.querySelectorAll('[data-row="alpha"] [data-open]')].filter(node => !node.closest('details'))
+    const grid = [...host.querySelectorAll('[data-row^="work/"] [data-open]')].filter(node => !node.closest('details'))
     expect(grid).toHaveLength(2)
     for (const name of grid) press(name)
-    press(host.querySelectorAll('details[data-repo="alpha"] summary [data-open]')[1])
+    press(host.querySelectorAll('details[data-repo^="work/"] summary [data-open]')[1])
     press(labelled(host, repoLabel('alpha', '/work/alpha'), 'table')[0])
     expect(went.patches).toEqual([repoPatch('/work/alpha'), repoPatch('/work/beta'), repoPatch('/work/beta'), repoPatch('/work/alpha')])
     // The totals row of the grid names no repository.
@@ -239,7 +239,7 @@ describe('INS-OPEN · Work by repository', () => {
   it('in a repository: a model narrows the page to it, a session opens its flow by its whole id, a coding tool narrows the page', () => {
     const { ctx, went } = context(repos)
     const { host, dispose } = mount(() => <Repositories {...show(ctx)} />)
-    const detail = host.querySelector('details[data-repo="alpha"] [data-repo-detail]')!
+    const detail = host.querySelector('details[data-repo^="work/"] [data-repo-detail]')!
     press(detail.querySelector('[data-chart="models"] [data-bar="claude-opus-5-5"] [data-open]')?.closest('button'))
     expect(went.patches).toEqual([{ model: 'claude-opus-5-5' }])
     // A model the source did not report names nothing.

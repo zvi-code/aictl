@@ -1,15 +1,12 @@
 import { For, Show } from 'solid-js'
 import { Tooltip } from '../../../ui/Tooltip'
-import { repoClass, type BarPart, type LegendItem } from '../Bars'
-import bars from '../Bars.module.css'
+import { partClass, partFill, type BarPart, type LegendItem } from '../Bars'
+import { Legend } from '../Legend'
 import styles from './Charts.module.css'
 
 /** One column over an ordered axis (a bucket): its label under it, its value written over it, its segments stacked from 0. */
 export type Column = { key: string; label: string; sub?: string; total: string; parts: BarPart[] }
 
-const TONES = 10
-export const toneClass = (tone: number) => bars[`t${((tone % TONES) + TONES) % TONES}`]
-export const partClass = (part: BarPart) => part.repo == null ? toneClass(part.tone) : repoClass(part.repo)
 const amount = (column: Column) => column.parts.reduce((sum, part) => sum + Math.max(0, part.value ?? 0), 0)
 /** The largest column of several charts, for small multiples drawn on one scale. */
 export const largestColumn = (columns: readonly Column[]) => Math.max(0, ...columns.map(amount))
@@ -27,11 +24,7 @@ export function Columns(props: { name: string; title: string; axis: string; colu
       <span class={styles.title}>{props.title}</span>
       <span class={styles.axis} data-axis>{props.axis}</span>
     </figcaption>
-    <Show when={props.legend?.length}>
-      <ul class={styles.legend} aria-label={`${props.title}: legend`}>
-        <For each={props.legend}>{item => <li><span class={`${styles.swatch} ${toneClass(item.tone)}`} />{item.label}</li>}</For>
-      </ul>
-    </Show>
+    <Legend label={`${props.title}: legend`} items={props.legend} />
     <ol class={styles.columns} aria-label={props.title} style={{ 'grid-template-columns': `repeat(${props.columns.length}, minmax(0, 1fr))` }}>
       <For each={props.columns}>{column => <li class={styles.column} data-column={column.key}>
         <span class={styles.columnTotal} data-total>{column.total}</span>
@@ -39,7 +32,7 @@ export function Columns(props: { name: string; title: string; axis: string; colu
           <span class={styles.columnStack} role="group" aria-label={`${column.label}: ${column.total}`}
             style={{ 'block-size': `${height(column).toFixed(2)}%` }}>
             <For each={column.parts.filter(part => (part.value ?? 0) > 0)}>{part => <span class={`${styles.columnPart} ${partClass(part)}`}
-              style={{ 'flex-grow': String(part.value) }} data-part={part.key} data-repo={part.repo == null ? undefined : String(part.repo)}>
+              style={{ 'flex-grow': String(part.value), ...partFill(part) }} data-part={part.key} data-tone={part.repo == null ? part.tone : undefined} data-repo={part.repo == null ? undefined : String(part.repo)}>
               <Tooltip class={styles.partButton} label={`${column.label}, ${part.label}: ${part.text}`} text={part.hover}
                 onClick={() => undefined}><span /></Tooltip>
             </span>}</For>

@@ -262,12 +262,16 @@ export function notReportedText(body: ModelBody, label: Label) {
 export const MODELS_LINE = 'Per tool and model: requests, list-price cost per priced request, share of tool calls marked failed, ' +
   'average tokens per request. Each column has its own linear scale from 0.'
 
-/** The colour of a single-measure bar when the bars are not coloured by repository. */
-const SINGLE = 'color-mix(in srgb, var(--color-accent) 70%, var(--color-surface))'
+import { toneFill, type Tone } from './tones'
+/** The colour of a single-measure bar when the bars are not coloured by repository: the neutral ink of one measure. */
+const SINGLE = toneFill('measure')
 /** The colours of the token kinds (tokens only). */
+export const TOKEN_TONES: Record<TokenPart['id'], Tone> = {
+  input: 'model', write: 'modelCache', read: 'measureLight', prompt: 'none', output: 'measure',
+}
 export const TOKEN_FILLS: Record<TokenPart['id'], string> = {
-  input: 'var(--color-chart-1)', write: 'var(--color-chart-4)', read: 'color-mix(in srgb, var(--color-chart-3) 55%, var(--color-surface))',
-  prompt: 'var(--color-muted)', output: 'var(--color-chart-2)',
+  input: toneFill(TOKEN_TONES.input), write: toneFill(TOKEN_TONES.write), read: toneFill(TOKEN_TONES.read), prompt: toneFill(TOKEN_TONES.prompt),
+  output: toneFill(TOKEN_TONES.output),
 }
 /** The token kinds as the store answer names them in a repository segment. */
 const TOKEN_KEYS: Record<TokenPart['id'], string> = {

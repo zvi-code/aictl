@@ -11,6 +11,7 @@ import {
 import type { DetailState, PanelContext } from '../../src/panels/types'
 import { drawerPatch, nextAddress } from '../../src/shell/viewState'
 import { createBoxes } from '../../src/ui/Box'
+import { toneFill } from '../../src/panels/insights/tones'
 import { installDom, layoutHeaders, mount } from './dom'
 
 const label = (tool: string) => ({ 'copilot-cli': 'Copilot CLI', 'copilot-desktop': 'Copilot app', 'claude-code': 'Claude Code' }[tool] ?? tool)
@@ -84,7 +85,7 @@ describe('INS-11 · Verified before commit', () => {
       'sessions that changed source files, by whether a test ran in them.')
     expect(verifiedLine(only)).not.toMatch(/\d/)
     expect(verifiedHero(only)).toEqual({ value: '52%',
-      label: 'of classified agent commits were made after source changes no test run saw (215 of 411)' })
+      label: 'of classified agent commits were made after source changes no test run saw (215 of 411, all tools)' })
     expect(verifiedNotes(only, label)).toEqual([])
   })
 
@@ -207,10 +208,11 @@ describe('INS-11 · Verified before commit', () => {
   })
 
   it('draws only a recorded pass in the success colour', () => {
+    // The success tone is the one tone that draws --color-success; only the recorded pass takes it.
+    expect(toneFill('committed')).toContain('--color-success')
+    expect(SEGMENTS.filter(segment => toneFill(segment.tone).includes('--color-success')).map(segment => segment.id)).toEqual(['passed'])
     const css = readFileSync(join(__dirname, '../../src/panels/insights/VerifiedCommits.module.css'), 'utf8')
-    const rules = Object.fromEntries([...css.matchAll(/^\.(\w+)\s*\{([^}]*)\}/gm)].map(match => [match[1], match[2]]))
-    expect(rules.passed).toContain('--color-success')
-    expect(Object.entries(rules).filter(([, body]) => body.includes('--color-success')).map(([name]) => name)).toEqual(['passed'])
+    expect(css).not.toContain('--color-success')
   })
 
   it('keeps its own loading and error state', () => {

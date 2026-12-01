@@ -7,5 +7,6 @@
 .svg .dim { fill: var(--color-muted); }
 .svg .head { fill: var(--color-muted); font-weight: var(--weight-medium); }
 .node { fill: var(--color-text); }
-.band { opacity: .45; }
-.band:hover { opacity: .8; }
+.ribbon { opacity: .45; }
+.arrow { opacity: .9; }
+.band:hover .ribbon { opacity: .8; }

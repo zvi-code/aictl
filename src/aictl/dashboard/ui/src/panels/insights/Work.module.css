@@ -1,10 +1,15 @@
 /* The work cards (repositories, durations, changes): titled bar, range and column charts, then one expandable row per repository. */
 .figure { display: grid; gap: var(--space-2); margin: 0; min-inline-size: 0; }
 .title { font-size: var(--text-sm); font-weight: var(--weight-medium); }
-.list { display: grid; gap: var(--space-1); margin: 0; padding: 0; list-style: none; }
-.list > li > span { display: flex; }
+/* The columns (name, bar, value) are set once on the list; each row, its hover wrapper, its button and its bars take them
+   (subgrid), so every bar of a chart starts and ends at the same place whatever the length of a name or a value. */
+.list {
+  display: grid; grid-template-columns: minmax(7rem, 11rem) minmax(4rem, 16rem) minmax(0, 1fr); gap: var(--space-1) var(--space-3);
+  margin: 0; padding: 0; list-style: none;
+}
+.list > li, .list > li > span { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .hit {
-  display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr; gap: var(--space-1) var(--space-3); align-items: center;
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: var(--space-1); align-items: center;
   inline-size: 100%; padding: var(--space-1) 0; border: 0; border-radius: var(--radius-sm); background: none; color: inherit;
   font: inherit; font-size: var(--text-xs); text-align: start; cursor: default;
 }
@@ -18,24 +23,19 @@
 .hit:has(.label[data-open]) { cursor: pointer; }
 .hit:has(.label[data-open]):hover .label { text-decoration: underline; }
 .hit:has(.label[data-open]):hover .label small { text-decoration: none; }
-.tracks { display: grid; gap: var(--space-1); min-inline-size: 0; }
-.bar { display: grid; grid-template-columns: minmax(4rem, 16rem) minmax(0, 1fr); gap: var(--space-2); align-items: center; min-inline-size: 0; }
+.tracks { display: grid; grid-column: 2 / -1; grid-template-columns: subgrid; row-gap: var(--space-1); align-items: center; min-inline-size: 0; }
+/* A bar and its value sit in the bar and value columns of the list. */
+.bar { display: contents; }
 .track { display: flex; block-size: var(--space-3); border-radius: var(--radius-sm); background: var(--color-raised); overflow: hidden; }
 .track > span { display: block; block-size: 100%; flex: none; }
 .value { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .range { position: relative; display: block; block-size: var(--space-3); border-radius: var(--radius-sm); background: var(--color-raised); }
 .range > span { position: absolute; inset-block: 0; inset-inline-start: 0; display: block; }
-.range > .mid { background: var(--color-chart-1); border-radius: var(--radius-sm); }
-.range > .high { inset-block: calc(50% - 1px); background: var(--color-chart-1); }
+/* One measure per row: the ink of the text, not a chart colour that means something elsewhere (tones.ts). */
+.range > .mid { background: color-mix(in srgb, var(--color-text) 55%, var(--color-surface)); border-radius: var(--radius-sm); }
+.range > .high { inset-block: calc(50% - 1px); background: var(--color-text); }
 .range > .max { inline-size: 2px; background: var(--color-text); }
-.c1 { background: var(--color-chart-1); }
-.c2 { background: var(--color-chart-2); }
-.c3 { background: var(--color-chart-3); }
-.c4 { background: var(--color-chart-4); }
-.c1soft { background: var(--color-chart-1); opacity: .45; }
-.muted { background: var(--color-muted); opacity: .5; }
-.column { fill: var(--color-chart-3); }
-.column:hover { fill: var(--color-chart-1); }
+.column:hover { stroke: var(--color-text); stroke-width: 1; }
 /* A column split by repository: filled inline with each repository's colour; a thin line of the surface between parts. */
 .repoColumn { stroke: var(--color-surface); stroke-width: 1; }
 .repoColumn:hover { stroke: var(--color-text); }

@@ -10,9 +10,26 @@ import {
 import { hasOther, notSplitNote, repoParts } from './repoSplit'
 
 export const NO_THINKING = 'thinking time not recorded by this tool'
-export const KIND_LEGEND: LegendItem[] = [
-  { label: 'Model: thinking', tone: 3 }, { label: 'Model: rest of the request', tone: 2 }, { label: 'Tool calls', tone: 1 },
-]
+/** The kinds of time, each with its sum over every tool of the period. */
+export const kindLegend = (body: TimeBody): LegendItem[] => {
+  const sum = (key: 'thinking_ms' | 'tool_ms') => body.tools.some(tool => tool[key] != null)
+    ? body.tools.reduce((total, tool) => total + (tool[key] ?? 0), 0) : null
+  const rest = body.tools.reduce((total, tool) => total + (modelRest(tool) ?? 0), 0)
+  return [
+    { label: 'Model: thinking', tone: 'thinking', value: hours(sum('thinking_ms')), hover: 'Thinking time, every tool, summed' },
+    { label: 'Model: rest of the request', tone: 'model', value: hours(rest), hover: 'Model time outside thinking, every tool, summed' },
+    { label: 'Tool calls', tone: 'tools', value: hours(sum('tool_ms')), hover: 'Tool-call time, every tool, summed' },
+  ]
+}
+/** Reasoning tokens and the other output tokens of the requests that report them, summed over the tools. */
+export const reasoningLegend = (body: TimeBody): LegendItem[] => {
+  const tools = body.tools.filter(tool => (tool.reasoning_requests ?? 0) > 0)
+  const reasoning = tools.reduce((total, tool) => total + (tool.reasoning_tokens ?? 0), 0)
+  const output = tools.reduce((total, tool) => total + (tool.reasoning_output_tokens ?? 0), 0)
+  return [{ label: 'Reasoning tokens', tone: 'thinking', value: fmtN(reasoning), hover: 'Reasoning tokens, every tool that reports them, summed' },
+    { label: 'Other output tokens', tone: 'model', value: fmtN(Math.max(0, output - reasoning)),
+      hover: 'Output tokens other than reasoning, of the same requests, summed' }]
+}
 
 /** The one line under the title: what is measured, in what unit, over what. */
 export function timeLine(body: TimeBody): string {
@@ -31,11 +48,11 @@ export function timeRows(body: TimeBody, label: Label): BarRow[] {
     sub: `${plural(tool.requests, 'request')} · ${plural(tool.calls, 'call')}${tool.thinking_ms == null ? ` · ${NO_THINKING}` : ''}`,
     total: hours((tool.model_ms ?? 0) + (tool.tool_ms ?? 0)),
     parts: [
-      { key: 'thinking', label: 'model, thinking', value: tool.thinking_ms, tone: 3, text: hours(tool.thinking_ms),
+      { key: 'thinking', label: 'model, thinking', value: tool.thinking_ms, tone: 'thinking', text: hours(tool.thinking_ms),
         hover: timePartHover(tool, 'thinking', label) },
-      { key: 'model', label: 'model, rest of the request', value: modelRest(tool), tone: 2, text: hours(modelRest(tool)),
+      { key: 'model', label: 'model, rest of the request', value: modelRest(tool), tone: 'model', text: hours(modelRest(tool)),
         hover: timePartHover(tool, 'model', label) },
-      { key: 'tools', label: 'tool calls', value: tool.tool_ms, tone: 1, text: hours(tool.tool_ms), hover: timePartHover(tool, 'tools', label) },
+      { key: 'tools', label: 'tool calls', value: tool.tool_ms, tone: 'tools', text: hours(tool.tool_ms), hover: timePartHover(tool, 'tools', label) },
     ],
   }))
 }
@@ -50,7 +67,7 @@ export function repoTimeRows(body: TimeBody, label: Label): BarRow[] {
       total: hours(total),
       parts: tool.repos?.length
         ? repoParts(tool.repos, 'time_ms', body.repo_order, value => hours(value), `${label(tool.tool)}, summed time`, 'summed time', detail)
-        : [{ key: 'whole', label: 'summed time', value: total, tone: 7, text: hours(total), hover: `${detail} Not split by repository in this answer.` }],
+        : [{ key: 'whole', label: 'summed time', value: total, tone: 'none', text: hours(total), hover: `${detail} Not split by repository in this answer.` }],
     }
   })
 }
@@ -63,9 +80,9 @@ export function reasoningRows(body: TimeBody, label: Label): BarRow[] {
     return {
       key: tool.tool, label: label(tool.tool), sub: tool.thinking_ms == null ? NO_THINKING : undefined, total: reasoningText(tool),
       parts: [
-        { key: 'reasoning', label: 'reasoning tokens', value: reasoning, tone: 3, text: reasoning == null ? '' : `${fmtN(reasoning)}`,
+        { key: 'reasoning', label: 'reasoning tokens', value: reasoning, tone: 'thinking', text: reasoning == null ? '' : `${fmtN(reasoning)}`,
           hover: reasoningHover(tool, label) },
-        { key: 'output', label: 'other output tokens', value: rest, tone: 6, text: rest == null ? '' : `${fmtN(rest)}`,
+        { key: 'output', label: 'other output tokens', value: rest, tone: 'model', text: rest == null ? '' : `${fmtN(rest)}`,
           hover: reasoningHover(tool, label) },
       ],
     }
@@ -84,7 +101,7 @@ export function programRows(body: TimeBody, mode: ColourMode): BarRow[] {
     parts: mode === 'repo' && row.repos?.length
       ? repoParts(row.repos, 'duration_ms', body.repo_order, value => hours(value), `${programName(row)}, summed time`, 'summed time',
         `${programHover(row, total)} The median and 95th percentile are of all the row's calls, not split by repository.`)
-      : [{ key: 'time', label: 'summed time', value: row.duration_ms, tone: mode === 'repo' || row.group !== 'program' ? 7 : 1,
+      : [{ key: 'time', label: 'summed time', value: row.duration_ms, tone: mode === 'repo' || row.group !== 'program' ? 'none' : 'measure',
         text: hours(row.duration_ms), hover: programHover(row, total) }],
   }))
 }

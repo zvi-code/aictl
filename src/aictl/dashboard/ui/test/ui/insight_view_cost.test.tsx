@@ -132,7 +132,7 @@ describe('INS-VIEW-COST · Pause tax', () => {
     expect(text(box.querySelectorAll('[data-chart="pause-cost-claude-code"] [data-total]'))).toEqual(['$60.00', '$30.00', '$40.00', '$20.00'])
     expect(text(box.querySelectorAll('[data-chart="pause-average-claude-code"] [data-total]'))).toEqual(['$0.10', '$0.10', '$0.50', '$1.00'])
     // Pauses under 5 minutes in one colour, 5 minutes or more in another; the legend names both.
-    expect(text(box.querySelectorAll('[data-parts-legend] li'))).toEqual(['Pause under 5 min', 'Pause of 5 min or more'])
+    expect(text(box.querySelectorAll('[data-legend="parts"] [data-legend-name]'))).toEqual(['Pause under 5 min', 'Pause of 5 min or more'])
     dispose()
   })
 
@@ -143,7 +143,7 @@ describe('INS-VIEW-COST · Pause tax', () => {
     switchTo(box, 'repo')
     expect(new URLSearchParams(location.search).get('by')).toBe('repo')
     expect(box.querySelectorAll('[data-repo-legend]')).toHaveLength(1)
-    expect(box.querySelector('[data-parts-legend]')).toBeNull()
+    expect(box.querySelector('[data-legend="parts"]')).toBeNull()
     const column = box.querySelector('[data-chart="pause-cost-claude-code"] [data-column="5_60m"]')!
     expect(attr(column.querySelectorAll('[data-part]'), 'data-repo')).toEqual(['0', '1', String(OTHER)])
     expect(tip(column, 'repo:/work/wiki')).toMatch(/^claude-code, pause 5–60 min, cost — wiki \(\/work\/wiki\): \$10\.00 · 25% of this bar\. /)
@@ -243,7 +243,7 @@ describe('INS-VIEW-COST · Context carry', () => {
   it('switches both lanes to a segment per repository', () => {
     const patches: UrlPatch[] = []
     const { box, dispose } = draw(ContextCarry, 'carry', carry, patches)
-    expect(text(box.querySelectorAll('[data-parts-legend] li'))).toEqual(['Result bytes, recorded', 'Sent again, estimate (upper bound)'])
+    expect(text(box.querySelectorAll('[data-legend="parts"] [data-legend-name]'))).toEqual(['Result bytes, recorded', 'Sent again, estimate (upper bound)'])
     switchTo(box, 'repo')
     expect(new URLSearchParams(location.search).get('by')).toBe('repo')
     const row = box.querySelector('[data-chart="carry-names"] [data-row="claude-code:Read"]')!
@@ -312,7 +312,7 @@ describe('INS-VIEW-COST · Context weight', () => {
     expect(text(chart.querySelectorAll('[data-column] small'))).toEqual(['3%', '15%', '40%', '35%', '8%'])
     expect(text(chart.querySelectorAll('[data-column] > span:last-child')).map(label => label!.replace(/\d+%$/, '')))
       .toEqual(['under 50k', '50k–100k', '100k–200k', '200k–500k', '500k and more'])
-    expect(text(box.querySelectorAll('[data-parts-legend] li'))).toEqual(['Context under 200k tokens', 'Context of 200k tokens or more'])
+    expect(text(box.querySelectorAll('[data-legend="parts"] [data-legend-name]'))).toEqual(['Context under 200k tokens', 'Context of 200k tokens or more'])
     // The tool with no token counts gets its name and one line, no empty chart.
     expect(box.querySelector('[data-tool="codex-cli"] [data-no-tokens]')).not.toBeNull()
     expect(box.querySelector('[data-chart="context-requests-codex-cli"]')).toBeNull()
@@ -400,7 +400,7 @@ describe('INS-VIEW-COST · Fixed context overhead', () => {
     const { box, dispose } = draw(FixedContext, 'fixed', fixedBody)
     const row = box.querySelector('[data-chart="fixed-kinds"] [data-row="claude-code"]')!
     expect(attr(row.querySelectorAll('[data-part]'), 'data-part')).toEqual(['instruction_file', 'memory_file', 'skills', 'mcp_instructions', 'tools_listed'])
-    expect(text(row.querySelectorAll('[data-part] button'))).toEqual(['4.0 k', '1.0 k', '3.0 k', '1.0 k', '1.0 k'])
+    // A segment under 12% of the bar writes no value; its hover carries it.    expect(text(row.querySelectorAll('[data-part] button [data-part-text]'))).toEqual(['4.0 k', '', '3.0 k', '', ''])    expect(row.querySelector('[data-part="memory_file"] [role="tooltip"]')!.textContent).toContain('1.0 k')
     expect(row.querySelector('[data-total]')!.textContent).toBe('average 10 k tokens')
     expect(row.querySelector('small')!.textContent).toBe('40 sessions · estimated · not reported: Other system prompt, Custom agents')
     expect(text(box.querySelectorAll('[data-chart="fixed-kinds"] [aria-label$="legend"] li'))).toHaveLength(7)
@@ -430,7 +430,7 @@ describe('INS-VIEW-COST · Fixed context overhead', () => {
     expect(attr(rows[0].querySelectorAll('[data-part]'), 'data-repo')).toEqual(['0', '1', String(OTHER)])
     expect(tip(rows[1], 'repo:/work/wiki')).toMatch(/^claude-code, instruction files, average per session — wiki \(\/work\/wiki\): 1\.2 k tokens · 30% of this bar\. 12 sessions in this repository/)
     // A bar that is not split turns grey, so no chart colour reads as a repository's.
-    expect(box.querySelector('[data-chart="fixed-files"] [data-part="avg"]')!.className).toContain('t7')
+    expect(box.querySelector('[data-chart="fixed-files"] [data-part="avg"]')!.getAttribute('data-tone')).toBe('none')
     expect(tip(box.querySelector('[data-chart="fixed-listing"]')!, 'unused')).toMatch(/Not split by repository\.$/)
     dispose()
   })

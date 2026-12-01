@@ -3,19 +3,18 @@
 // is written beside the bar. A tick marks a second figure of the same row on the same scale (a 95th percentile).
 
 import type { Open } from './charts/Open'
+import type { LegendItem, Tone } from './tones'
 
-/** `ink` and `muted`: neutral tones for a bar that is never split by repository, beside bars in repository colours. */
-export type BarTone = 'c1' | 'c2' | 'c3' | 'c4' | 'good' | 'bad' | 'muted' | 'ink'
 /** `repo`: the part is one repository's share of the bar (repoSplit.ts), filled with that repository's colour instead of
- * `tone`; `key` names the part in the markup. */
-export type BarPart = { value: number; tone: BarTone; hover: string; repo?: number; key?: string }
+ * `tone` (tones.ts); `key` names the part in the markup; `label` names it in its accessible name. */
+export type BarPart = { value: number; tone: Tone; hover: string; repo?: number; key?: string; label?: string }
 export type BarRow = {
   key: string; name: string; sub?: string; parts: BarPart[]; text: string; hover: string
   tick?: { value: number; hover: string }
   /** What the row's name opens when clicked (a detail, a session, a filter of the page). */
   open?: Open
 }
-export type BarLegend = { tone: BarTone; label: string }[]
+export type BarLegend = LegendItem[]
 
 /** The top of the shared scale: the largest stacked total or tick of the rows. */
 export const barTop = (rows: readonly BarRow[]) => Math.max(0, ...rows.map(row =>

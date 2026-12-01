@@ -74,7 +74,7 @@ function Visual(props: { body: FlowsBody; label: Label; mode: ColourMode; setMod
       <BarChart data="last-paths" title="Last steps of sessions" rows={pathRows(shown(), 'last')}
         axis={sessionsAxis(pathRows(shown(), 'last'))} empty="No end shared by 3 or more sessions." />
       <Show when={byRepo() && projectRepoRows(props.body).length} fallback={
-        <BarChart data="projects" title="Sessions per project, by how they ended" rows={props.link.project(projectRows(props.body))} legend={endingLegend}
+        <BarChart data="projects" title="Sessions per project, by how they ended" rows={props.link.project(projectRows(props.body))} legend={endingLegend(props.body)}
           axis={sessionsAxis(projectRows(props.body))} empty="No project with 5 or more sessions." />}>
         <BarChart data="projects-repos" title="Sessions per project" rows={props.link.project(projectRepoRows(props.body))}
           axis={sessionsAxis(projectRepoRows(props.body))} />
@@ -108,7 +108,8 @@ export default function Flows(props: CardProps) {
       'a path or cycle of fewer than 3 sessions, the steps after a kind with fewer than 30 calls; a period with fewer than 10 ' +
       'sessions is named under the charts. A project is the last folder of the session\'s working folder. The flow lists the ' +
       'server\'s most frequent last steps of each ending (up to 6); the rest of the ending\'s sessions flow from "other last steps". ' +
-      'In the grid of next steps, "other" sums the next steps outside the 4 listed per step; what follows a failed call is in ' +
+      'In the grid of next steps, "all other steps" sums the next steps outside the 4 listed per step ("other" is the step kind ' +
+      'other); what follows a failed call is in ' +
       'the view After a failure. The flow and the grid are not split by repository; the hover of a band or an ending names ' +
       'its sessions per repository.'}
     table={{

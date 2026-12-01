@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import AfterFailure from '../../src/panels/insights/AfterFailure'
@@ -27,6 +29,8 @@ import { drawerPatch, nextAddress } from '../../src/shell/viewState'
 import { createBoxes } from '../../src/ui/Box'
 import { installDom, layoutHeaders, mount } from './dom'
 
+const shown = (cell: Element) => cell.querySelector('button')!.textContent
+const tip = (cell: Element) => cell.querySelector('[role="tooltip"]')!.textContent
 const base = {
   view: 'insights.x', range: { since: 1_700_000_000, until: 1_700_086_400 },
   data_range: { first_ts: 1_700_000_100, last_ts: 1_700_080_000 }, computed_at: 1_700_086_000,
@@ -313,7 +317,7 @@ describe('INS-01 · Each card states its finding from the numbers of its own res
     const flow = card(host, 'failures')
     const outcomes = flow.querySelector('[data-chart="failure-next"] [data-row="claude-code"]')!
     expect([...outcomes.querySelectorAll('[data-part] button')].map(part => part.textContent))
-      .toEqual(['1,233', '400', '300', '2,000', '1,000', '67'])
+      .toEqual(['1,233', '', '', '2,000', '1,000', ''])
     expect(outcomes.querySelector('[data-part="identical_failed"] [role="tooltip"]')!.textContent).toBe('claude-code, identical call, ' +
       'failed: 1,233 calls, 25% of the 4,933 failed calls with a next call, 25% of all 5,000 failed calls. Next call: same tool ' +
       'name and same target (command, path or URL), and it failed.')
@@ -383,7 +387,7 @@ describe('INS-03 · Open sessions opens the drawer for a listed session', () => 
     const { ctx } = context(ready, opened)
     const { host, dispose } = mount(() => <AfterFailure {...props(ctx)} />)
     const sessions = host.querySelector<HTMLDetailsElement>('[data-sessions]')!
-    expect(sessions.querySelector('summary')?.textContent).toBe('Open sessions (1)')
+    expect(sessions.querySelector('summary')?.textContent).toBe('Open sessions: 1 session')
     sessions.open = true
     flush()
     host.querySelector<HTMLButtonElement>('button[aria-label="Open session s-fail"]')!.click()
@@ -649,7 +653,7 @@ describe('INS-08 · Fixed context overhead', () => {
     const listing = box.querySelector('[data-chart="fixed-listing"] [data-row="claude-code"]')!
     expect([...listing.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['375 k', '980 k'])
     const file = box.querySelector('[data-chart="fixed-files"] [data-row]')!
-    expect(file.textContent).toContain('copilot-desktop · largest 32 k tokens · 357 sessions')
+    expect(file.textContent).toContain('copilot-desktop · instruction file · largest 32 k tokens · 357 sessions')
     expect(file.querySelector('[data-total]')!.textContent).toBe('30 k tokens per load')
     const skills = box.querySelectorAll('[data-chart="fixed-skills"] [data-row]')
     expect(skills[0].textContent).toContain('5 uses')
@@ -682,44 +686,47 @@ describe('INS-09 · Problem sessions', () => {
     expect(problemHero(none)).toBeUndefined()
   })
 
-  it('draws signals by tool, pairs and projects as heat grids, the small project summed, and the counts per tool as 100% bars', () => {
+  it('draws signals by tool, pairs and projects as heat grids, the small project marked too few, and the counts per tool as 100% bars', () => {
     const { ctx } = context(ready)
     const { host, dispose } = mount(() => <ProblemSessions {...props(ctx)} />)
     const box = card(host, 'problems')
     const projects = box.querySelector('[data-heat="problem-projects"]')!
     const header = [...projects.querySelectorAll('[role="columnheader"]')].map(th => th.textContent)
-    // A project with 3 sessions is under the card's minimum of 10: it is summed into the rest, not drawn as a column.
-    expect(header).toEqual(['signal ↓ · project →', 'alpha673 of 836 sessions · $632', 'Other projects195 sessions flagged · $35 k'])
+    // A project with 3 sessions is under the card's minimum of 10: it keeps its column, marked too few and unshaded.
+    expect(header).toEqual(['signal ↓ · project →', 'alpha673 of 836 sessions · $632', 'tiny2 of 3 sessions · $500 · too few to compare',
+      'Other projects193 sessions flagged · $35 k'])
     const streak = projects.querySelectorAll('[data-row="failure_streak"] [role="cell"]')
-    expect(streak[0].textContent).toBe('60072%')
+    expect(shown(streak[0])).toBe('60072%')
     expect(streak[0].getAttribute('style')).toContain('color-mix(in srgb, var(--color-chart-1) 45%, var(--color-surface))')
     // The rest has no session count of its own to take a share of: a count, no shade.
-    expect(streak[1].textContent).toBe('181')
+    expect(shown(streak[2])).toBe('181')
+    expect(streak[2].getAttribute('style')).toBeNull()
+    // A project under the minimum keeps its column with its count, unshaded.
     expect(streak[1].getAttribute('style')).toBeNull()
-    expect(projects.querySelectorAll('[data-row="compaction"] [role="cell"]')[1].textContent).toBe('28')
-    expect(box.querySelector('[data-few-projects]')!.textContent).toBe('Summed into other projects, too few sessions to compare: tiny (3 sessions).')
+    expect(shown(projects.querySelectorAll('[data-row="compaction"] [role="cell"]')[2])).toBe('26')
+    expect(box.querySelector('[data-few-projects]')!.textContent).toBe('Drawn unshaded, too few sessions to compare: tiny (3 sessions).')
     expect(box.querySelector('[data-not-reporting]')!.textContent).toBe('No signal is recorded by codex-cli; left out.')
-    expect(streak[0].getAttribute('title')).toBe('alpha, failure streak: 600 sessions, 72% of its 836 sessions. Rule: 3 or more ' +
+    expect(tip(streak[0])).toBe('alpha, failure streak: 600 sessions, 72% of its 836 sessions. Rule: 3 or more ' +
       'failed tool calls in a row by one agent.')
     const pairs = box.querySelector('[data-heat="problem-pairs"]')!
     const both = pairs.querySelector('[data-cell="failure_streak+hook_failure"]')!
-    expect(both.textContent).toBe('670$438')
-    expect(both.getAttribute('title')).toBe('Failure streak and hook failure in the same session: ' +
+    expect(shown(both)).toBe('670$438')
+    expect(tip(both)).toBe('Failure streak and hook failure in the same session: ' +
       '670 sessions (77% of the 868 flagged sessions), their requests cost $438 at list price.')
-    expect(pairs.querySelector('[data-cell="failure_streak+failed_delegation"]')!.textContent).toBe('430not reported')
-    expect(pairs.querySelector('[data-cell="compaction+api_error"]')!.textContent).toBe('0')
+    expect(shown(pairs.querySelector('[data-cell="failure_streak+failed_delegation"]')!)).toBe('430not reported')
+    expect(shown(pairs.querySelector('[data-cell="compaction+api_error"]')!)).toBe('0')
     expect(pairs.querySelectorAll('[data-blank]').length).toBe(10)
     // Per tool: sessions by number of signals, and a grid of the six signals with a signal not recorded hatched.
     const counts = box.querySelector('[data-chart="problem-counts"] [data-row="copilot-cli"]')!
-    expect([...counts.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['683', '119', '1,357'])
+    expect([...counts.querySelectorAll('[data-part] button')].map(part => part.textContent)).toEqual(['683', '', '1,357'])
     expect(counts.querySelector('[data-part="one"] [role="tooltip"]')!.textContent).toBe('copilot-cli: 119 sessions with exactly one ' +
       'signal, 6% of its 2,159 sessions; 802 (37%) recorded one or more, costing $6,014 of $16 k at list price.')
     const tools = box.querySelector('[data-heat="problem-tools"]')!
     expect([...tools.querySelectorAll('[role="columnheader"]')].map(th => th.textContent))
       .toEqual(['signal ↓ · tool →', 'copilot-cli2,159 sessions', 'claude-code378 sessions'])
-    expect(tools.querySelector('[data-cell="copilot-cli:failure_streak"]')!.textContent).toBe('74234%')
-    expect(tools.querySelector('[data-cell="copilot-cli:api_error"]')!.textContent).toBe('not recorded')
-    expect(tools.querySelector('[data-cell="copilot-cli:failure_streak"]')!.getAttribute('title')).toBe('copilot-cli, failure streak: ' +
+    expect(shown(tools.querySelector('[data-cell="copilot-cli:failure_streak"]')!)).toBe('74234%')
+    expect(shown(tools.querySelector('[data-cell="copilot-cli:api_error"]')!)).toBe('not recorded')
+    expect(tip(tools.querySelector('[data-cell="copilot-cli:failure_streak"]')!)).toBe('copilot-cli, failure streak: ' +
       '742 of 2,159 sessions (34%); their requests cost $1,591 at list price. Rule: 3 or more failed tool calls in a row by one agent.')
     expect(tools.querySelector('[data-column="codex-cli"]')).toBeNull()
     dispose()
@@ -845,6 +852,63 @@ describe('INS-NAME · the subagent sessions and every card session table name a 
     expect(cells('git_branch')).toEqual(['feature/login', 'missing'])
     expect(sessions.querySelector('td[data-col="session_id"]')!.getAttribute('title')).toContain('Branch: feature/login')
     expect(sessions.textContent).not.toContain('["')
+    dispose()
+  })
+})
+
+describe('INS-NAME · a file and a flagged session drawn on a card open their detail', () => {
+  /** The card's context with the details it opened recorded. */
+  function opening(data: Record<string, InsightBody>) {
+    const opened: string[] = []
+    const { ctx } = context(card => ({ data: data[card] ?? bodies[card], status: 'ready', error: null }), opened)
+    Object.assign(ctx, { openDetail: (detail: { type: string; path?: string }) => opened.push(`${detail.type}:${detail.path}`) })
+    return { ctx, opened }
+  }
+  const click = (host: Element, selector: string) => {
+    const name = host.querySelector<HTMLButtonElement>(`${selector} [data-open]`)
+    expect(name, selector).toBeTruthy()
+    name!.click()
+    flush()
+  }
+
+  it('opens an instruction file from its fixed-context bar, its kind and tool under its name', () => {
+    const withPath = { ...fixed, files: fixed.files.map(file => ({ ...file, path: '/work/app/CLAUDE.md', kind: 'instruction_file' })) } as FixedBody
+    const { ctx, opened } = opening({ fixed: withPath })
+    const { host, dispose } = mount(() => <FixedContext {...props(ctx)} />)
+    click(host, '[data-chart="fixed-files"] [data-row]')
+    expect(opened).toEqual(['file:/work/app/CLAUDE.md'])
+    dispose()
+  })
+
+  it('draws the files read again the most, each opening its detail', () => {
+    const files = [{ path: '/work/app/src/big.py', tool: 'copilot-cli', node_id: 'n', nodes: 1, reads: 12, repeat_reads: 9, sessions: 3 }]
+    const { ctx, opened } = opening({ rereads: { ...rereads, files } as RereadBody })
+    const { host, dispose } = mount(() => <Rereads {...props(ctx)} />)
+    const row = host.querySelector('[data-chart="reread-top-files"] [data-row]')!
+    expect(row.textContent).toContain('src/big.py')
+    click(host, '[data-chart="reread-top-files"] [data-row]')
+    expect(opened).toEqual(['file:/work/app/src/big.py'])
+    dispose()
+  })
+
+  it('takes no room under the title for a stale note that is not shown', () => {
+    const { ctx } = opening({})
+    const { host, dispose } = mount(() => <Rereads {...props(ctx)} />)
+    // The line kept for a stale note follows the title, hidden from readers while the answer is current; the
+    // stylesheet gives it no room then (Insights.module.css).
+    const kept = card(host, 'rereads').querySelector('h1')!.nextElementSibling!
+    expect(kept.getAttribute('aria-hidden')).toBe('true')
+    expect(readFileSync(join(__dirname, '../../src/panels/insights/Insights.module.css'), 'utf8'))
+      .toContain('.view > h1 + [aria-hidden="true"] { display: none; }')
+    dispose()
+  })
+
+  it('draws the flagged sessions, most signals first, each opening its errors', () => {
+    const { ctx, opened } = opening({})
+    const { host, dispose } = mount(() => <ProblemSessions {...props(ctx)} />)
+    expect(host.querySelectorAll('[data-chart="problem-sessions"] [data-row]')).toHaveLength(1)
+    click(host, '[data-chart="problem-sessions"] [data-row]')
+    expect(opened).toEqual(['s-prob:errors'])
     dispose()
   })
 })

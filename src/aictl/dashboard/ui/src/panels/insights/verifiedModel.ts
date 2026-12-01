@@ -4,6 +4,7 @@ import { fmtNum, fmtShare } from '../../design/format'
 import type { BarRow } from './Bars'
 import { NOT_REPORTED, plural, type Base, type Hero, type Label } from './insightsModel'
 import { repoParts, type RepoSegment } from './repoSplit'
+import type { LegendItem, Tone } from './tones'
 
 type Num = number | null
 export type VerifiedTool = {
@@ -30,22 +31,24 @@ export type VerifiedBody = Base<'verified'> & {
   }
 }
 
-/** The parts of a tool's bar, left to right; each count is a field of the tool's row, and the rule that puts a commit in it. */
-export type Segment = { id: string; label: string; count: (tool: VerifiedTool) => Num; rule: string; classified: boolean }
+/** The parts of a tool's bar, left to right; each count is a field of the tool's row, and the rule that puts a commit in it.
+ * `tone`: what the part is (tones.ts): a recorded pass green, a failure red, a change after the test brown, the rest ink
+ * or grey. */
+export type Segment = { id: string; label: string; count: (tool: VerifiedTool) => Num; rule: string; classified: boolean; tone: Tone }
 export const SEGMENTS: Segment[] = [
-  { id: 'passed', label: 'Tested, passed', count: tool => tool.passed, classified: true,
+  { id: 'passed', label: 'Tested, passed', count: tool => tool.passed, classified: true, tone: 'committed',
     rule: 'a test run saw every source change before the commit, and the last such run exited 0' },
-  { id: 'unreported', label: 'Tested, result not recorded', count: tool => tool.unreported, classified: true,
+  { id: 'unreported', label: 'Tested, result not recorded', count: tool => tool.unreported, classified: true, tone: 'measureLight',
     rule: 'a test run saw every source change before the commit, and the last such run has no recorded result' },
-  { id: 'failed', label: 'Tested, failed', count: tool => tool.failed, classified: true,
+  { id: 'failed', label: 'Tested, failed', count: tool => tool.failed, classified: true, tone: 'failed',
     rule: 'a test run saw every source change before the commit, and the last such run failed' },
-  { id: 'changed_after', label: 'Changed after last test', count: tool => tool.changed_after, classified: true,
+  { id: 'changed_after', label: 'Changed after last test', count: tool => tool.changed_after, classified: true, tone: 'changed',
     rule: 'a test run came before the commit, and a source file changed after it' },
-  { id: 'never_tested', label: 'Never tested', count: tool => tool.never_tested, classified: true,
+  { id: 'never_tested', label: 'Never tested', count: tool => tool.never_tested, classified: true, tone: 'measure',
     rule: 'a source file changed before the commit, and no test run came before it' },
-  { id: 'no_change', label: 'No code change', count: tool => tool.no_change, classified: true,
+  { id: 'no_change', label: 'No code change', count: tool => tool.no_change, classified: true, tone: 'none',
     rule: 'no source file changed since the commit before it' },
-  { id: 'unclassified', label: 'Not classified', classified: false,
+  { id: 'unclassified', label: 'Not classified', classified: false, tone: 'none',
     count: tool => tool.commits == null ? null : (tool.not_recorded ?? 0) + (tool.unknown_change ?? 0),
     rule: 'the tool did not record the session\'s edits, or the deciding change names no file' },
 ]
@@ -68,6 +71,19 @@ export function segmentHover(tool: VerifiedTool, segment: Segment, label: Label)
 }
 
 /** A tool's sessions that changed source files, split by whether any recognised test ran in them; null when not reported. */
+/** The commit classes, each with its commits over every tool of the period. */
+export const commitLegend = (body: VerifiedBody): LegendItem[] => SEGMENTS.map(segment => {
+  const n = body.tools.reduce((sum, tool) => sum + (segment.count(tool) ?? 0), 0)
+  return { label: segment.label, tone: segment.tone, value: plural(n, 'commit'), hover: `${segment.label}: ${segment.rule}. Every tool.` }
+})
+/** The sessions that changed source files, by whether a recognised test ran, over every tool of the period. */
+export const sessionLegend = (body: VerifiedBody): LegendItem[] => {
+  const splits = body.tools.flatMap(tool => sessionSplit(tool) ?? [])
+  const sum = (key: 'tested' | 'untested') => splits.reduce((total, split) => total + split[key], 0)
+  return [{ label: 'Ran a recognised test', tone: 'measureLight', value: plural(sum('tested'), 'session'), hover: 'Sessions that changed source files and ran a recognised test, every tool' },
+    { label: 'Ran no recognised test', tone: 'measure', value: plural(sum('untested'), 'session'), hover: 'Sessions that changed source files and ran no recognised test, every tool' }]
+}
+
 export function sessionSplit(tool: VerifiedTool): { tested: number; untested: number; total: number } | null {
   if (tool.untested_sessions == null || tool.edit_sessions == null || !tool.edit_sessions) return null
   return { tested: Math.max(0, tool.edit_sessions - tool.untested_sessions), untested: tool.untested_sessions, total: tool.edit_sessions }
@@ -136,7 +152,8 @@ export function verifiedHero(body: VerifiedBody): Hero | undefined {
   // No checked commit followed a source change: a 0% would read as "all tested".
   if ((s.no_change ?? 0) >= s.classified) return undefined
   return { value: fmtShare(s.unseen_share),
-    label: `of classified agent commits were made after source changes no test run saw (${fmtNum(s.unseen)} of ${fmtNum(s.classified)})` }
+    // The total is of every tool: a tool's row counts its own commits, so the hero says whose total it is.
+    label: `of classified agent commits were made after source changes no test run saw (${fmtNum(s.unseen)} of ${fmtNum(s.classified)}, all tools)` }
 }
 
 const segmentCount = (segment: RepoSegment, key: string) => typeof segment[key] === 'number' ? segment[key] as number : null

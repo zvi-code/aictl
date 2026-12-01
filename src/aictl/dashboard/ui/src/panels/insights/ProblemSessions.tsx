@@ -9,8 +9,9 @@ import {
   money, plural, problemCountHover, problemCountRepos, problemCounts, problemHero, share, SIGNAL_LABELS, toolLabel,
   type Label, type ProblemBody,
 } from './insightsModel'
-import { pairBlank, pairGrid, problemLine, projectColumns, projectGrid, signalToolGrid } from './problemsModel'
+import { flaggedRows, pairBlank, pairGrid, problemLine, projectColumns, projectGrid, signalToolGrid } from './problemsModel'
 import { RepoLegend } from './RepoLegend'
+import { summedLegend } from './tones'
 import { hasOther, repoParts } from './repoSplit'
 import styles from './Insights.module.css'
 import own from './ProblemSessions.module.css'
@@ -23,6 +24,8 @@ const links = (open: Opens, label: Label) => ({
   product: (tool: string) => open.product(tool, label(tool)),
   columns: (columns: HeatColumn[]) => opening(columns, column => open.product(column.key, column.name)),
   projects: (columns: HeatColumn[]) => opening(columns, column => column.key === 'other' ? undefined : open.projectNamed(column.name)),
+  /** A flagged session opens its errors. */
+  sessions: <T extends { session: string; sessionName: string }>(rows: T[]) => opening(rows, row => open.session(row.session, row.sessionName, 'errors')),
 })
 type Links = ReturnType<typeof links>
 
@@ -45,9 +48,9 @@ function countRows(body: ProblemBody, label: Label, product: (tool: string) => O
     return {
       key: tool.tool, label: label(tool.tool), total: plural(tool.sessions, 'session'), open: product(tool.tool),
       parts: [
-        { key: 'multi', label: 'two or more signals', value: n.multi, tone: 1, text: fmtNum(n.multi), hover: problemCountHover(tool, 'multi', label) },
-        { key: 'one', label: 'one signal', value: n.one, tone: 5, text: fmtNum(n.one), hover: problemCountHover(tool, 'one', label) },
-        { key: 'none', label: 'no signal', value: n.none, tone: 7, text: fmtNum(n.none), hover: problemCountHover(tool, 'none', label) },
+        { key: 'multi', label: 'two or more signals', value: n.multi, tone: 'failed', text: fmtNum(n.multi), hover: problemCountHover(tool, 'multi', label) },
+        { key: 'one', label: 'one signal', value: n.one, tone: 'failedLight', text: fmtNum(n.one), hover: problemCountHover(tool, 'one', label) },
+        { key: 'none', label: 'no signal', value: n.none, tone: 'none', text: fmtNum(n.none), hover: problemCountHover(tool, 'none', label) },
       ],
     }
   })
@@ -75,7 +78,9 @@ function Visual(props: { body: ProblemBody; label: Label; mode: ColourMode; setM
     </Show>
     <div class={own.grid}>
       <Show when={byRepo()} fallback={<Bars name="problem-counts" title="Sessions by number of signals, per tool" scale="whole"
-        legend={[{ label: 'Two or more signals', tone: 1 }, { label: 'One signal', tone: 5 }, { label: 'No signal', tone: 7 }]}
+        legend={summedLegend([{ label: 'Two or more signals', tone: 'failed' }, { label: 'One signal', tone: 'failedLight' },
+          { label: 'No signal', tone: 'none' }], countRows(props.body, props.label, props.link.product).flatMap(row => row.parts),
+          value => plural(value, 'session'), 'every tool')}
         axis="Bar: the tool's sessions in the period, 100%." rows={countRows(props.body, props.label, props.link.product)} />}>
         <Bars name="problem-counts-repos" title="Sessions by number of signals, per tool"
           axis="Length: sessions, one linear scale from 0; a segment per repository." rows={countRepoRows(props.body, props.label, props.link.product)} />
@@ -89,9 +94,12 @@ function Visual(props: { body: ProblemBody; label: Label; mode: ColourMode; setM
       <HeatGrid name="problem-projects" title="Sessions per signal and project" corner="signal ↓ · project →" columns={projects().columns}
         rows={projects().rows} blank={() => 'No figure.'} empty="No project in this period."
         axis="Columns: the projects whose flagged sessions cost the most, the rest summed. Cell: sessions; shade: share of the project's sessions." />
+      <Bars name="problem-sessions" title="Flagged sessions, most signals first"
+        axis="Length: the session's list price, one linear scale from $0. Beside it the signals it recorded."
+        rows={props.link.sessions(flaggedRows(props.body, props.label))} />
     </div>
     <Show when={few().length}>
-      <p class={styles.note} data-few-projects>Summed into other projects, too few sessions to compare: {few().map(row =>
+      <p class={styles.note} data-few-projects>Drawn unshaded, too few sessions to compare: {few().map(row =>
         `${projectName(row.project)} (${plural(row.all_sessions, 'session')})`).join(', ')}.</p>
     </Show>
     <Show when={props.body.summary.not_reporting.length}>
@@ -108,7 +116,7 @@ export default function ProblemSessions(props: CardProps) {
   const [mode, setMode] = useColourBy()
   const open = opens(ctx)
   const link = links(open, label)
-  return <InsightCard<ProblemBody> {...props} card="problems" tab="errors"
+  return <InsightCard<ProblemBody> {...props} sessionsBy="by signals, then cost" card="problems" tab="errors"
     hero={problemHero}
     finding={problemLine}
     visual={body => <Visual body={body} label={label} mode={mode()} setMode={setMode} link={link} />}

@@ -1,7 +1,8 @@
 // ─── A heat grid: rows by columns, the value written in each cell, the cell shaded by its level ─
-// Built for a matrix of counts or shares. Every cell carries its own hover text; a cell with nothing to show is blank,
-// a cell the source cannot report is hatched. Shading mixes one chart token into the surface, so it reads in both themes.
+// Built for a matrix of counts or shares. Every cell carries its own hover text, shown by the shared tooltip on hover or
+// keyboard focus; a cell with nothing to show is blank, a cell the source cannot report is hatched. Shading mixes one chart token into the surface, so it reads in both themes.
 import { For, Show } from 'solid-js'
+import { Tooltip } from '../../../ui/Tooltip'
 import { Name, type Open } from './Open'
 import styles from './HeatGrid.module.css'
 
@@ -33,11 +34,13 @@ export function HeatGrid(props: {
           <For each={props.rows}>{row => <div role="row" class={styles.line} data-row={row.key}>
             <span role="rowheader" class={`${styles.head} ${styles.rowHead}`} title={row.title}>
               <Name text={row.name} open={row.open} title={row.title} /><Show when={row.sub}><small>{row.sub}</small></Show></span>
-            <For each={row.cells}>{(cell, i) => <Show when={cell} fallback={<span role="cell" class={styles.blank}
-              title={props.blank(row, props.columns[i()])} data-blank />}>{value =>
+            <For each={row.cells}>{(cell, i) => <Show when={cell} fallback={<span role="cell" class={styles.blank} data-blank>
+              <Tooltip class={styles.hit} label={`${row.name}, ${props.columns[i()]?.name ?? ''}: nothing`} text={props.blank(row, props.columns[i()])}
+                onClick={() => undefined}><span /></Tooltip></span>}>{value =>
               <span role="cell" class={value().hatched ? `${styles.cell} ${styles.hatched}` : styles.cell} data-cell={value().key}
-                style={value().level == null || value().hatched ? undefined : { background: heatFill(value().level!) }} title={value().hover}>
-                <strong>{value().text}</strong><Show when={value().sub}><small>{value().sub}</small></Show>
+                style={value().level == null || value().hatched ? undefined : { background: heatFill(value().level!) }}>
+                <Tooltip class={styles.hit} label={`${row.name}, ${props.columns[i()]?.name ?? ''}: ${value().text}`} text={value().hover}
+                  onClick={() => undefined}><strong>{value().text}</strong><Show when={value().sub}><small>{value().sub}</small></Show></Tooltip>
               </span>}</Show>}</For>
           </div>}</For>
         </div>

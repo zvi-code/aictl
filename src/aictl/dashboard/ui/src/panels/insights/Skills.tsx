@@ -53,7 +53,7 @@ function Visual(props: { body: SkillsBody; label: Label; link: Links }) {
         axis={axisText('listing tokens, estimated from size', fmtN(barTop(unusedRows(props.body, props.label)))) + by()}
         empty="No listed skill went unused, or no tool reports listings." />
       <BarChart data="listings" title="Skills listed to the model, per tool" rows={props.link.product(listingRows(props.body, props.label))}
-        legend={listingLegend} axis={countAxis(listingRows(props.body, props.label), 'listed skills') + (split() ? ' Not split by repository.' : '')}
+        legend={listingLegend(props.body)} axis={countAxis(listingRows(props.body, props.label), 'listed skills') + (split() ? ' Not split by repository.' : '')}
         empty="No tool reported a skill listing in this period." />
     </div>
     <p class={styles.note} data-coverage>{skillsCoverage(props.body, props.label)}</p>
@@ -73,7 +73,7 @@ export default function Skills(props: CardProps) {
   const label: Label = tool => ctx.board('tool_labels')?.[tool] ?? toolLabel(tool)
   const open = opens(ctx)
   const link = links(open)
-  return <InsightCard<SkillsBody> {...props} card="skills" tab="flow"
+  return <InsightCard<SkillsBody> {...props} sessionsBy="by skill uses" card="skills" tab="flow"
     hero={skillsHero}
     finding={() => skillsMeasured}
     visual={body => <Visual body={body} label={label} link={link} />}

@@ -11,6 +11,7 @@ import {
 } from './insightsModel'
 import { neverCostRows, orientationLine, orientationUnpriced, projectDots } from './orientationModel'
 import { RepoLegend } from './RepoLegend'
+import { summedLegend } from './tones'
 import { hasOther } from './repoSplit'
 import styles from './Insights.module.css'
 import own from './Orientation.module.css'
@@ -19,8 +20,8 @@ function toolRows(body: OrientationBody, label: Label): BarRow[] {
   return body.tools.map(tool => ({
     key: tool.tool, label: label(tool.tool), sub: `no edit: ${money(tool.never_cost_usd)}`, total: plural(tool.sessions, 'session'),
     parts: [
-      { key: 'edited', label: 'recorded an edit', value: tool.edited, tone: 2, text: fmtNum(tool.edited), hover: orientationToolHover(tool, 'edited', label) },
-      { key: 'never', label: 'no edit', value: tool.never, tone: 7, text: fmtNum(tool.never), hover: orientationToolHover(tool, 'never', label) },
+      { key: 'edited', label: 'recorded an edit', value: tool.edited, tone: 'measure', text: fmtNum(tool.edited), hover: orientationToolHover(tool, 'edited', label) },
+      { key: 'never', label: 'no edit', value: tool.never, tone: 'none', text: fmtNum(tool.never), hover: orientationToolHover(tool, 'never', label) },
     ],
   }))
 }
@@ -63,7 +64,8 @@ function Visual(props: { body: OrientationBody; label: Label; mode: ColourMode; 
           axis="Medians over the project's sessions that edit; projects with 3 or more such sessions, the 10 with the most. Each measure on its own axis from 0." />
       </div>
       <Show when={byRepo()} fallback={<Bars name="orientation-tools" title="Sessions per tool, with and without an edit" scale="whole"
-        legend={[{ label: 'Recorded an edit', tone: 2 }, { label: 'No edit (not in the medians)', tone: 7 }]}
+        legend={summedLegend([{ label: 'Recorded an edit', tone: 'measure' }, { label: 'No edit (not in the medians)', tone: 'none' }],
+          toolRows(props.body, props.label).flatMap(row => row.parts), value => plural(value, 'session'), 'every tool')}
         axis="Bar: the tool's sessions that started in the period, 100%." rows={props.link.product(toolRows(props.body, props.label))} />}>
         <Bars name="orientation-tools-repos" title="Sessions per tool"
           axis="Length: sessions that started in the period, one linear scale from 0; a segment per repository."
@@ -89,7 +91,7 @@ export default function Orientation(props: CardProps) {
   const open = opens(ctx)
   const link = links(open, label)
   const project = { label: (row: Row) => open.project(String(row.id ?? ''))?.label, run: (row: Row) => open.project(String(row.id ?? ''))?.run() }
-  return <InsightCard<OrientationBody> {...props} card="orientation" tab="flow"
+  return <InsightCard<OrientationBody> {...props} sessionsBy="by cost before the first edit" card="orientation" tab="flow"
     finding={orientationLine}
     visual={body => <Visual body={body} label={label} mode={mode()} setMode={setMode} link={link} />}
     note={'Before the first edit: the requests of the main agent (agent id empty or equal to the session id) up to the ' +

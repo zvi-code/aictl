@@ -84,7 +84,7 @@ describe('Work by repository', () => {
     expect(spend.rows[0].hover).toBe('app: $300 at list price, 60% of $500; 500 priced requests of 500; 10 sessions.')
     expect(spend.rows[2].hover).toBe('the folder scratch: $50.00 at list price, 10% of $500; 12 priced requests of 12; 10 sessions. ' +
       'Too few to compare (fewer than 50 model requests): drawn grey.')
-    expect(spend.rows[2].tracks[0].parts[0].tone).toBe('muted')
+    expect(spend.rows[2].tracks[0].parts[0].tone).toBe('none')
     expect(spend.axis).toBe('Linear scale from 0 to $300.')
     const output = repoOutputChart(body)
     expect(output.rows[0].tracks.map(track => track.text)).toEqual(['4 commits', '20 files'])

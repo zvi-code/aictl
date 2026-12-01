@@ -6,7 +6,7 @@ import { MarkStrip } from './charts/MarkStrip'
 import { Name, opening, opens, type Opens } from './charts/Open'
 import charts from './charts/Charts.module.css'
 import {
-  FIXED_LEGEND, fixedFileRows, fixedKindRows, fixedLine, fixedListingRows, fixedSkillRows, fixedSplit, fixedStripRows, toolAction,
+  fixedFileLegend, fixedFileRows, fixedKindRows, fixedLegend, fixedListingLegend, fixedLine, fixedListingRows, fixedSkillRows, fixedSplit, fixedStripRows, toolAction,
   type ToolNamed,
 } from './costModel'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
@@ -20,6 +20,8 @@ const links = (open: Opens, label: Label) => ({
   product: (tool: string) => open.product(tool, label(tool)),
   tools: <T extends ToolNamed>(rows: T[]) => opening(rows, row => row.tool ? open.product(row.tool, label(row.tool)) : undefined),
   skills: <T extends { skill: string }>(rows: T[]) => opening(rows, row => open.skill(row.skill)),
+  /** An instruction or memory file opens its file detail: its versions and the sessions that read it. */
+  files: <T extends { path: string }>(rows: T[]) => opening(rows, row => open.file(row.path)),
 })
 type Links = ReturnType<typeof links>
 
@@ -34,7 +36,7 @@ function Visual(props: { body: FixedBody; label: Label; link: Links; by: ColourM
       <RepoLegend split={props.body} other={hasOther([...props.body.tools, ...props.body.tools.flatMap(tool => tool.kinds)])} />
     </Show>
     <Bars name="fixed-kinds" title={repo() ? 'Average fixed context per session, per tool and kind' : 'Average fixed context per session, by kind'}
-      legend={repo() ? undefined : FIXED_LEGEND}
+      legend={repo() ? undefined : fixedLegend(props.body)}
       axis={repo() ? 'Estimated tokens per session, one scale from 0; a segment per repository (its tokens / all the tool\'s sessions); ' +
         'under each tool its kinds.' : 'Estimated tokens per session, one scale from 0 for every tool.'}
       rows={props.link.tools(fixedKindRows(props.body, by(), props.label))} />
@@ -45,13 +47,13 @@ function Visual(props: { body: FixedBody; label: Label; link: Links; by: ColourM
         format={value => fmtN(value)} rows={props.link.tools(fixedStripRows(props.body, by(), props.label))} />
       <Show when={fixedListingRows(props.body, by(), props.label).length}>
         <Bars name="fixed-listing" title="Skill listing: skills used and not used" scale="whole"
-          legend={[{ label: 'Skills used', tone: 2 }, { label: 'Skills not used', tone: 7 }]}
+          legend={fixedListingLegend(props.body)}
           axis={`Bar: the tool's listing tokens in the period (100%, estimated)${unsplit()}.`}
           rows={props.link.tools(fixedListingRows(props.body, by(), props.label))} />
       </Show>
       <Show when={props.body.files.length} fallback={<p class={charts.note}>No instruction or memory file in this period.</p>}>
-        <Bars name="fixed-files" title="Instruction and memory files with the most tokens"
-          axis={`Estimated tokens per load, one scale from 0${unsplit()}.`} rows={fixedFileRows(props.body, by(), props.label)} />
+        <Bars name="fixed-files" title="Instruction and memory files with the most tokens" legend={repo() ? undefined : fixedFileLegend(props.body)}
+          axis={`Estimated tokens per load, one scale from 0${unsplit()}.`} rows={props.link.files(fixedFileRows(props.body, by(), props.label))} />
       </Show>
       <Show when={props.body.top_skills.length} fallback={<p class={charts.note}>No tool in this period reports the skills it lists.</p>}>
         <Bars name="fixed-skills" title={repo() ? 'Skills by listing tokens' : 'Skills by listing tokens (grey: no use in the period)'}
@@ -73,7 +75,7 @@ export default function FixedContext(props: CardProps) {
   const [by, setBy] = useColourBy()
   const open = opens(ctx)
   const link = links(open, label)
-  return <InsightCard<FixedBody> {...props} card="fixed" tab="context"
+  return <InsightCard<FixedBody> {...props} sessionsBy="by fixed context tokens" card="fixed" tab="context"
     hero={fixedHero}
     finding={fixedLine}
     visual={body => <Visual body={body} label={label} link={link} by={by()} setBy={setBy} />}
@@ -85,7 +87,8 @@ export default function FixedContext(props: CardProps) {
       'session of a tool records is not reported, not 0; a session that records only some kinds has a smaller total. Bars ' +
       'stack the average per session; the strip marks the median, 90th percentile and average of the whole; the data table ' +
       'gives the medians per kind. A skill is used when the same tool called it in the period, by any trigger (the agent, the ' +
-      'user, or the tool loading its body). A file is the last part of its path. A session counts in the period its earliest ' +
+      'user, or the tool loading its body). A file is one path, named by its last part (with its parent folder when two files ' +
+      'drawn share a name) and coloured as an instruction or a memory file; its name opens the file\'s detail. A session counts in the period its earliest ' +
       'counted item falls in. Colour by Repository: the averages split into one segment per repository (its tokens divided ' +
       'by all the tool\'s sessions, so the segments add up to the average); medians, the skill listing, the files and the ' +
       'skills are not split and are drawn grey where one colour would read as a repository.'}

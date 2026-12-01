@@ -1,20 +1,22 @@
 import { For, Show, untrack } from 'solid-js'
 import { fmtNum } from '../../design/format'
 import { Bars } from './Bars'
-import { Columns, toneClass } from './charts/Columns'
+import { Columns } from './charts/Columns'
 import { ColourBy, useColourBy, type ColourMode } from './charts/ColourBy'
 import { Name, opening, opens, type Opens } from './charts/Open'
 import { PairedBars } from './charts/PairedBars'
 import charts from './charts/Charts.module.css'
 import {
-  CAUSE_TONE, PAUSE_LEGEND, pauseCallRows, pauseCauseRows, pauseColumns, pauseEstimateRows, pauseLine, pauseProjectRows, pauseSplit,
+  CAUSE_TONE, pauseCallRows, pauseLegend, pauseCauseRows, pauseColumns, pauseEstimateRows, pauseLine, pauseProjectRows, pauseSplit,
   toolAction, type ToolNamed,
 } from './costModel'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
 import {
   BUCKET_LABELS, CAUSE_LABELS, money, PAUSE_CAUSES, pauseHero, pauseProjects, share, toolLabel, type Label, type PauseBody,
 } from './insightsModel'
+import { Legend } from './Legend'
 import { RepoLegend } from './RepoLegend'
+import { summedLegend } from './tones'
 import { hasOther } from './repoSplit'
 
 const REPO_AXIS = 'a segment per repository'
@@ -39,9 +41,7 @@ function Visual(props: { body: PauseBody; label: Label; link: Links; by: ColourM
   const longs = () => props.body.tools.flatMap(tool => tool.long_pause ? [tool.long_pause] : [])
   return <>
     <ColourBy parts="Pause length" value={by()} onChange={props.setBy} split={split()} />
-    <Show when={repo()} fallback={<ul class={charts.legend} aria-label="Pause length: colours of the columns" data-parts-legend>
-      <For each={PAUSE_LEGEND}>{item => <li><span class={`${charts.swatch} ${toneClass(item.tone)}`} />{item.label}</li>}</For>
-    </ul>}>
+    <Show when={repo()} fallback={<Legend label="Pause length: colours of the columns" data="parts" items={pauseLegend(props.body)} />}>
       <RepoLegend split={props.body} other={hasOther([...props.body.tools.flatMap(tool => tool.buckets), ...longs(),
         ...(props.body.projects ?? []), ...(props.body.causes ?? []), ...(props.body.cause_tools ?? [])])} />
     </Show>
@@ -63,7 +63,8 @@ function Visual(props: { body: PauseBody; label: Label; link: Links; by: ColourM
     <div class={charts.gridWide}>
       <Show when={causes().length}>
         <Bars name="pause-causes" title="Cost after pauses of 5 min or more, by recorded cause" scale={repo() ? 'shared' : 'whole'}
-          legend={repo() ? undefined : shownCauses().map(cause => ({ label: CAUSE_LABELS[cause], tone: CAUSE_TONE[cause] }))}
+          legend={repo() ? undefined : summedLegend(shownCauses().map(cause => ({ label: CAUSE_LABELS[cause], tone: CAUSE_TONE[cause] })),
+            causes().flatMap(row => row.parts), value => money(value), 'every tool')}
           axis={repo() ? `Cost at list price, one scale from $0${perRepo(true)}.` : 'Bar: the tool\'s cost after these pauses (100%).'}
           rows={props.link.tools(causes())} />
       </Show>
@@ -95,7 +96,7 @@ export default function PauseTax(props: CardProps) {
   const open = opens(ctx)
   const link = links(open, label)
   const product = toolAction<Row>(open, label, 'tool_id')
-  return <InsightCard<PauseBody> {...props} card="pause" tab="flow"
+  return <InsightCard<PauseBody> {...props} sessionsBy="by cost after long pauses" card="pause" tab="flow"
     hero={pauseHero}
     finding={pauseLine}
     visual={body => <Visual body={body} label={label} link={link} by={by()} setBy={setBy} />}

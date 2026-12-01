@@ -8,10 +8,12 @@ import { Name, opening, opens, type Open } from './charts/Open'
 import { InsightCard, numberField, textField, type CardProps } from './InsightCard'
 import { Bars, type BarRow } from './Bars'
 import { NOT_REPORTED, plural, toolLabel, type Label } from './insightsModel'
+import { Legend } from './Legend'
 import { RepoLegend } from './RepoLegend'
+import { toneFill, type Tone } from './tones'
 import { hasOther } from './repoSplit'
 import {
-  commitRepoRows, SEGMENTS, passMissingText, segmentHover, segmentText, sessionHover, sessionRepoRows, sessionSplit, shareText,
+  commitLegend, commitRepoRows, SEGMENTS, passMissingText, sessionLegend, segmentHover, segmentText, sessionHover, sessionRepoRows, sessionSplit, shareText,
   untestedText, verifiedHero, verifiedLine, verifiedNotes, type VerifiedBody, type VerifiedTool,
 } from './verifiedModel'
 import styles from './Insights.module.css'
@@ -22,8 +24,8 @@ const PASS_TOOLS = 'Copilot CLI and the Copilot app'
 const WIDE = 0.1
 
 /** One mark of an HTML bar: its value written on it (visually hidden when the mark is too narrow), its detail on hover. */
-function Mark(props: { class: string; style?: JSX.CSSProperties; text: string; hover: string; wide: boolean; attrs: Record<string, string> }) {
-  return <span class={`${props.class} ${own.mark}`} style={props.style} {...props.attrs}>
+function Mark(props: { class?: string; tone: Tone; style?: JSX.CSSProperties; text: string; hover: string; wide: boolean; attrs: Record<string, string> }) {
+  return <span class={`${props.class ?? ''} ${own.mark}`} style={{ background: toneFill(props.tone), ...props.style }} data-tone={props.tone} {...props.attrs}>
     <Tooltip label={props.text} text={props.hover} class={own.hit} onClick={() => {}}>
       <span class={props.wide ? undefined : own.clip}>{props.text}</span>
     </Tooltip>
@@ -41,13 +43,11 @@ function CommitBars(props: { body: VerifiedBody; label: Label; product: Product 
   const parts = (tool: VerifiedTool) => SEGMENTS.filter(segment => segment.count(tool))
   return <figure class={own.figure} data-chart="verified-commits">
     <figcaption class={own.title}>Agent commits per tool, by what test runs saw</figcaption>
-    <ul class={styles.legend}>
-      <For each={SEGMENTS}>{segment => <li><span class={`${styles.swatch} ${own[segment.id]}`} />{segment.label}</li>}</For>
-    </ul>
+    <Legend label="Commit classes: colours of the bar segments" items={commitLegend(props.body)} />
     <Show when={shown().length} fallback={<p class={styles.note}>No agent commit in this period.</p>}>
       <ol class={styles.bars} aria-label="Agent commits per tool by what test runs saw before each commit">
         <For each={shown()}>{tool => <li class={styles.barRow} data-tool={tool.tool}>
-          <span class={styles.barName}><Name text={props.label(tool.tool)} open={props.product(tool.tool)} /> · {tool.commits == null ? `${NOT_REPORTED} commits` : `${fmtNum(tool.commits)} commits`}
+          <span class={styles.barName}><Name text={props.label(tool.tool)} open={props.product(tool.tool)} /> · {tool.commits == null ? `${NOT_REPORTED} commits` : plural(tool.commits, 'commit')}
             <small data-share>{shareText(tool)}</small>
             <Show when={tool.commits != null && tool.passed == null}><small data-pass>{passMissingText(tool)}</small></Show>
           </span>
@@ -57,7 +57,7 @@ function CommitBars(props: { body: VerifiedBody; label: Label; product: Product 
                 `${segment.label} ${segment.count(tool) == null ? NOT_REPORTED : fmtNum(segment.count(tool))}`).join(', ')}>
                 <For each={parts(tool)}>{segment => {
                   const n = segment.count(tool) ?? 0
-                  return <Mark class={own[segment.id]} attrs={{ 'data-segment': segment.id }} style={{ 'inline-size': width(n, tool.commits ?? 0) }}
+                  return <Mark class={segment.id === 'unclassified' ? own.unclassified : undefined} tone={segment.tone} attrs={{ 'data-segment': segment.id }} style={{ 'inline-size': width(n, tool.commits ?? 0) }}
                     wide={n / (tool.commits || 1) >= WIDE} text={segmentText(tool, n)} hover={segmentHover(tool, segment, props.label)} />
                 }}</For>
               </span>
@@ -75,10 +75,7 @@ function SessionBars(props: { body: VerifiedBody; label: Label; product: Product
   const rows = () => props.body.tools
   return <figure class={own.figure} data-chart="verified-sessions">
     <figcaption class={own.title}>Sessions that changed source files, by test run</figcaption>
-    <ul class={styles.legend}>
-      <li><span class={`${styles.swatch} ${own.tested}`} />Ran a recognised test</li>
-      <li><span class={`${styles.swatch} ${own.untestedPart}`} />Ran no recognised test</li>
-    </ul>
+    <Legend label="Test runs: colours of the bar segments" items={sessionLegend(props.body)} />
     <ol class={styles.bars} aria-label="Sessions that changed source files, per tool, by whether a recognised test ran">
       <For each={rows()}>{tool => <li class={styles.barRow} data-sessions-tool={tool.tool}>
         <span class={styles.barName}><Name text={props.label(tool.tool)} open={props.product(tool.tool)} />
@@ -86,10 +83,10 @@ function SessionBars(props: { body: VerifiedBody; label: Label; product: Product
         <span class={styles.barTrack}>
           <Show when={sessionSplit(tool)} fallback={<span class={own.untested} data-untested>{untestedText(tool)}</span>}>{split =>
             <span class={own.stack} role="group" aria-label={untestedText(tool)}>
-              <Show when={split().tested}><Mark class={own.tested} attrs={{ 'data-part': 'tested' }}
+              <Show when={split().tested}><Mark tone="measureLight" attrs={{ 'data-part': 'tested' }}
                 style={{ 'inline-size': width(split().tested, split().total) }} wide={split().tested / split().total >= WIDE}
                 text={`${fmtNum(split().tested)} · ${fmtShare(split().tested / split().total)}`} hover={sessionHover(tool, 'tested', props.label)} /></Show>
-              <Show when={split().untested}><Mark class={own.untestedPart} attrs={{ 'data-part': 'untested' }}
+              <Show when={split().untested}><Mark tone="measure" attrs={{ 'data-part': 'untested' }}
                 style={{ 'inline-size': width(split().untested, split().total) }} wide={split().untested / split().total >= WIDE}
                 text={`${fmtNum(split().untested)} · ${fmtShare(split().untested / split().total)}`} hover={sessionHover(tool, 'untested', props.label)} /></Show>
             </span>}</Show>
@@ -181,7 +178,7 @@ export default function VerifiedCommits(props: CardProps) {
   const [mode, setMode] = useColourBy()
   const open = opens(ctx)
   const product: Product = tool => open.product(tool, label(tool))
-  return <InsightCard<VerifiedBody> {...props} card="verified" tab="flow"
+  return <InsightCard<VerifiedBody> {...props} sessionsBy="by commits no test saw" card="verified" tab="flow"
     hero={verifiedHero}
     finding={verifiedLine}
     visual={body => <Visual body={body} label={label} mode={mode()} setMode={setMode} product={product} />}

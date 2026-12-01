@@ -1,15 +1,7 @@
 /* Verified before commit: one stacked 100% bar per tool by commit class, and one bar per tool of the sessions that
-   changed source files. Fills are light enough to carry the written values; only a recorded pass is green. */
-.passed { background: color-mix(in srgb, var(--color-success) 55%, var(--color-surface)); }
-/* Tested, result not recorded: neutral, so that only a recorded pass reads as green. */
-.unreported { background: color-mix(in srgb, var(--color-muted) 40%, var(--color-surface)); }
-.failed { background: color-mix(in srgb, var(--color-chart-1) 55%, var(--color-surface)); }
-.changed_after { background: color-mix(in srgb, var(--color-chart-4) 55%, var(--color-surface)); }
-.never_tested { background: color-mix(in srgb, var(--color-chart-2) 55%, var(--color-surface)); }
-.no_change { background: var(--color-border); }
-.unclassified { background: repeating-linear-gradient(45deg, var(--color-border) 0 2px, var(--color-raised) 2px 6px); }
-.tested { background: color-mix(in srgb, var(--color-chart-3) 55%, var(--color-surface)); }
-.untestedPart { background: color-mix(in srgb, var(--color-chart-2) 55%, var(--color-surface)); }
+   changed source files. Each part is filled with its tone (tones.ts); only a recorded pass is green. Not classified is
+   the grey of "nothing", hatched. */
+.unclassified { background-image: repeating-linear-gradient(45deg, var(--color-border) 0 2px, transparent 2px 6px) !important; }
 .untested { color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .missing { color: var(--color-muted); font-style: italic; }
 .stack { position: relative; display: flex; block-size: var(--space-5); border-radius: var(--radius-sm); overflow: hidden; background: var(--color-raised); }

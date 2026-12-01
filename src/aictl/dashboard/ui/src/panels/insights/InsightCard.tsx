@@ -1,6 +1,6 @@
 import { createEffect, createMemo, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import { stamp } from '../../design/format'
+import { fmtNum, stamp } from '../../design/format'
 import { kustoLink } from '../../drawer/kqlLink'
 import { CodeView } from '../../ui/CodeView'
 import { Freshness } from '../../ui/PanelState'
@@ -9,7 +9,7 @@ import type { Field } from '../../ui/tableModel'
 import { detailPath, detailRead } from '../data'
 import { States } from '../kinds/States'
 import type { PanelContext, Read } from '../types'
-import { learnToolLabels, toolLabel, type CardId, type Hero, type InsightBody, type InsightSession, type QueryBlock } from './insightsModel'
+import { learnToolLabels, plural, toolLabel, type CardId, type Hero, type InsightBody, type InsightSession, type QueryBlock } from './insightsModel'
 import { evidenceNote, fewText, withEvidence } from './evidence'
 import { failureText } from './failure'
 import { sessionBranch, sessionHover, sessionName } from './sessionName'
@@ -50,6 +50,8 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
   note: string
   table: { label: string; fields: Field<Record<string, unknown>>[]; rows: (body: T) => Record<string, unknown>[] }
   sessionFields: Field<InsightSession>[]
+  /** How the server ranks the sessions it lists ("by cost"), for the line that names them. */
+  sessionsBy?: string
 }) {
   const { ctx } = untrack(() => props)
   const title = untrack(() => insightView(props.card).title)
@@ -108,13 +110,13 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
         <p class={styles.note} data-few>{fewText(shown()!.few, toolLabel)}</p>
       </Show>
       <details class={styles.more} data-more>
-        <summary>Details: sessions ({body().sessions.length}), data table, KQL, how this is measured</summary>
+        <summary>Details: {sessionsText(body(), props.sessionsBy, false)}, data table, KQL, how this is measured</summary>
       <details class={styles.disclosure} data-method>
         <summary>How this is measured</summary>
         <p class={styles.note}>{props.note}{evidenceNote(props.card)}</p>
       </details>
       <details class={styles.disclosure} data-sessions>
-        <summary>Open sessions ({body().sessions.length})</summary>
+        <summary>Open sessions: {sessionsText(body(), props.sessionsBy)}</summary>
         <Show when={body().sessions.length} fallback={<p class={styles.note}>No session in this period.</p>}>
           <Table label={`${title}: sessions`} fields={sessionFields()} rows={body().sessions} pageSize={10}
             rowId={row => `${row.node_id ?? ''}\u0000${row.session_id}`} />
@@ -133,6 +135,18 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
       <CodeView label={`The error of the ${title} query`} text={raw()} wrap />
     </details>}</Show>
   </section>
+}
+
+/**
+ * The sessions a view lists, said with what they are of: "Top 10 of 118 sessions, by cost" when the view covers more
+ * sessions than it lists (its summary's sessions), else "3 sessions". `by`: how the server ranks them.
+ */
+export function sessionsText(body: { sessions: readonly unknown[]; summary?: unknown }, by?: string, capital = true) {
+  const shown = body.sessions.length
+  const summary = body.summary as { sessions?: unknown } | undefined
+  const total = typeof summary?.sessions === 'number' ? summary.sessions : null
+  const text = total != null && total > shown ? `${capital ? 'Top' : 'top'} ${fmtNum(shown)} of ${plural(total, 'session')}` : plural(shown, 'session')
+  return by && shown > 1 ? `${text}, ${by}` : text
 }
 
 /**

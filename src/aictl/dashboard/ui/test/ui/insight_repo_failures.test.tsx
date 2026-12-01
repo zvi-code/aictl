@@ -101,7 +101,7 @@ describe('INS-RS-F · Pause tax: bars split by repository', () => {
       .toEqual(['under_1m', '1_5m', '5_60m'])
     byRepo(box)
     expect(box.querySelectorAll('[data-repo-legend]').length).toBe(1)
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     const chart = box.querySelector('[data-chart="pause-requests-claude-code"]')!
     const short = chart.querySelector('[data-column="under_1m"]')!
     expect(repos(short)).toEqual(['0', '1', OTHER_TEXT])
@@ -193,8 +193,8 @@ describe('INS-RS-F · Spend in subagents: bars split by repository', () => {
   it('coloured by repository, draws a row per tool and side split by repository; by side, the bar by side', () => {
     byRepo()
     const { box, dispose } = draw(Subagents, 'subagents', subagents)
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
-    expect(box.querySelector('[data-side-legend]')).toBeNull()
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(box.querySelector('[data-legend="side"]')).toBeNull()
     const cost = box.querySelector('[data-chart="subagent-cost"]')!
     expect(texts(cost.querySelectorAll('[data-row]'), row => row.getAttribute('data-row'))).toEqual(['claude-code:main', 'claude-code:subagents'])
     const main = cost.querySelector('[data-row="claude-code:main"]')!
@@ -271,15 +271,15 @@ describe('INS-RS-F · Problem sessions: bars split by repository', () => {
     const own = draw(ProblemSessions, 'problems', problems)
     expect(own.box.querySelector('[data-repo-legend]')).toBeNull()
     expect(texts(own.box.querySelectorAll('[data-chart="problem-counts"] [data-part]'), part => part.getAttribute('data-part'))).toEqual(['multi', 'one', 'none'])
-    expect(own.box.querySelector('[data-heat="problem-tools"] [data-cell="claude-code:compaction"]')!.getAttribute('title')).toBe(
+    expect(own.box.querySelector('[data-heat="problem-tools"] [data-cell="claude-code:compaction"]')!.querySelector('[role="tooltip"]')!.textContent).toBe(
       'claude-code, repeated compaction: 6 of 40 sessions (15%); their requests cost $12.00 at list price. Rule: 3 or more compactions ' +
       'in the session. By repository: app 5 (83% of these, 20% of its own; $10.00), docs 1 (17% of these; $2.00).')
-    expect(own.box.querySelector('[data-heat="problem-pairs"] [data-cell="compaction+failure_streak"]')!.getAttribute('title'))
+    expect(own.box.querySelector('[data-heat="problem-pairs"] [data-cell="compaction+failure_streak"]')!.querySelector('[role="tooltip"]')!.textContent)
       .toContain('By repository: app 3 (75% of these; $6.00), docs 1 (25% of these; $4.00).')
     own.dispose()
     history.replaceState(null, '', '/?screen=insights&range=all&by=repo')
     const { box, dispose } = draw(ProblemSessions, 'problems', problems)
-    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
+    expect(texts(box.querySelectorAll('[data-repo-legend] li'), item => item.querySelector("[data-legend-name]")!.textContent)).toEqual(['app', 'docs', OTHER_REPOS])
     expect(box.querySelector('[data-chart="problem-counts"]')).toBeNull()
     const counts = box.querySelector('[data-chart="problem-counts-repos"]')!
     expect(texts(counts.querySelectorAll('[data-row]'), row => row.getAttribute('data-row'))).toEqual(['claude-code:multi', 'claude-code:one', 'claude-code:none'])
@@ -300,7 +300,7 @@ describe('INS-RS-F · Problem sessions: bars split by repository', () => {
     expect(box.querySelector('[data-repo-legend]')).toBeNull()
     expect(box.querySelector('[data-chart="problem-counts-repos"]')).toBeNull()
     expect(texts(box.querySelectorAll('[data-chart="problem-counts"] [data-part]'), part => part.getAttribute('data-part'))).toEqual(['multi', 'one', 'none'])
-    expect(box.querySelector('[data-heat="problem-tools"] [data-cell="claude-code:compaction"]')!.getAttribute('title')).not.toContain('By repository')
+    expect(box.querySelector('[data-heat="problem-tools"] [data-cell="claude-code:compaction"]')!.querySelector('[role="tooltip"]')!.textContent).not.toContain('By repository')
     dispose()
   })
 })

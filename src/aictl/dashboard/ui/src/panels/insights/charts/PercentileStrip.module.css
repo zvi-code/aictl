@@ -5,10 +5,13 @@
 .axisText { color: var(--color-muted); font-size: var(--text-xs); }
 .legend { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-5); margin: 0; padding: 0; list-style: none; font-size: var(--text-xs); color: var(--color-muted); }
 .key { display: inline-block; position: relative; inline-size: .75em; block-size: .75em; margin-inline-end: var(--space-2); vertical-align: middle; }
-.rows { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+/* The columns are set once on the list and every row takes them (subgrid): every lane spans the same width. */
+.rows {
+  display: grid; grid-template-columns: minmax(7rem, 12rem) minmax(8rem, 1fr) minmax(6rem, max-content); gap: var(--space-2) var(--space-3);
+  margin: 0; padding: 0; list-style: none;
+}
 .row, .scale {
-  display: grid; grid-template-columns: minmax(7rem, 12rem) minmax(8rem, 1fr) minmax(6rem, max-content); gap: var(--space-1) var(--space-3);
-  align-items: center; font-size: var(--text-xs); min-inline-size: 0;
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; font-size: var(--text-xs); min-inline-size: 0;
 }
 .name { overflow-wrap: anywhere; }
 .name small { display: block; color: var(--color-muted); }
@@ -17,7 +20,8 @@
   position: relative; display: block; block-size: calc(var(--space-5) + var(--space-1)); min-inline-size: 0;
   margin-inline: var(--space-2); border-block-end: var(--border-size) solid var(--color-border-subtle);
 }
-.span { position: absolute; inset-block-start: calc(50% - 1px); block-size: 2px; background: var(--color-chart-1); }
+/* One measure per row: drawn in the neutral ink of tones.ts (measure), not a chart colour that means something elsewhere. */
+.span { position: absolute; inset-block-start: calc(50% - 1px); block-size: 2px; background: color-mix(in srgb, var(--color-text) 55%, var(--color-surface)); }
 .mark { position: absolute; inset-block: 0; inline-size: 0; display: flex; align-items: center; justify-content: center; }
 .mark > span { display: flex; }
 .hit {
@@ -27,8 +31,8 @@
 .hit:hover .dot { outline: var(--border-size) solid var(--color-text); outline-offset: 1px; }
 .hit:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: 1px; }
 .dot { display: block; inline-size: .75rem; block-size: .75rem; border-radius: 50%; pointer-events: none; }
-.mid .dot, .key.mid { border-radius: 50%; background: var(--color-chart-1); }
-.high .dot, .key.high { border-radius: 50%; background: var(--color-surface); border: 2px solid var(--color-chart-1); box-sizing: border-box; }
+.mid .dot, .key.mid { border-radius: 50%; background: var(--color-text); }
+.high .dot, .key.high { border-radius: 50%; background: var(--color-surface); border: 2px solid var(--color-text); box-sizing: border-box; }
 .max .dot, .key.max { inline-size: 3px; block-size: 1rem; border-radius: 1px; background: var(--color-text); }
 .key.max { inline-size: 3px; }
 .row[data-muted] .span { background: var(--color-muted); }
@@ -38,6 +42,6 @@
 .scale { color: var(--color-muted); }
 .ends { display: flex; justify-content: space-between; margin-inline: var(--space-2); font-variant-numeric: tabular-nums; }
 @media (max-width: 40rem) {
-  .row, .scale { grid-template-columns: minmax(0, 1fr) auto; }
+  .rows { grid-template-columns: minmax(0, 1fr) auto; }
   .lane, .ends { grid-column: 1 / -1; grid-row: 2; }
 }

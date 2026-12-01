@@ -14,8 +14,9 @@ type Order = readonly RepoRef[] | undefined
 const usd = (value: Num) => value == null ? 'not reported' : fmtUsd(value)
 const plural = (n: number, one: string, many = `${one}s`) => `${fmtNum(n)} ${n === 1 ? one : many}`
 
-/** The bar colour of a view without repository colours (an answer without repo_order). */
-export const PLAIN_FILL = 'color-mix(in srgb, var(--color-accent) 70%, var(--color-surface))'
+import { toneFill } from './tones'
+/** The bar colour of a view without repository colours (an answer without repo_order): the neutral ink of one measure. */
+export const PLAIN_FILL = toneFill('measure')
 
 /** The line under the title: what the grid measures, in technical terms. */
 export const REPOS_LINE = 'Per repository or folder, sessions active in the period: list-price spend, sessions, agent working time, ' +
@@ -25,7 +26,7 @@ export const REPOS_LINE = 'Per repository or folder, sessions active in the peri
 export function repoRowColour(order: Order, repo: string): number | undefined {
   return order?.length ? repoColour(order, repo) : undefined
 }
-/** The fill of a repository's bars: its colour, lightened as the split bars draw it; grey outside the 8; plain without ranks. */
+/** The fill of a repository's bars: its colour, lightened as the split bars draw it; grey without a colour; plain without ranks. */
 export function repoFill(colour: number | undefined): string {
   if (colour == null) return PLAIN_FILL
   return colour === OTHER ? repoColourVar(OTHER) : `color-mix(in srgb, ${repoColourVar(colour)} 70%, var(--color-surface))`

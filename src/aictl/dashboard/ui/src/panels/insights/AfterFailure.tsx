@@ -19,7 +19,7 @@ export default function AfterFailure(props: CardProps) {
   /** A bar of one coding tool narrows the page to it; the bar of all tools names no one tool. */
   const product = (rows: ToolBar[]) => opening(rows, row => row.tool ? open.product(row.tool, label(row.tool)) : undefined)
   const [by, setBy] = useColourBy()
-  return <InsightCard<FailureBody> {...props} card="failures" tab="errors"
+  return <InsightCard<FailureBody> {...props} sessionsBy="by the longest run of failed calls" card="failures" tab="errors"
     hero={failureTotal}
     finding={() => failureMeasured}
     visual={body => {
@@ -30,10 +30,10 @@ export default function AfterFailure(props: CardProps) {
         {repo()
           ? <Bars name="failure-next-repos" title="Next call after a failed call, by repository" rows={product(nextRepoRows(body, label))}
             axis="Length: failed calls, one scale for every row; a segment per repository." />
-          : <Bars name="failure-next" title="Next call after a failed call" scale="whole" legend={nextLegend} rows={product(nextRows(body, label))}
+          : <Bars name="failure-next" title="Next call after a failed call" scale="whole" legend={nextLegend(body)} rows={product(nextRows(body, label))}
             axis="Bar: a tool's failed calls = 100%; a segment per next call of the same agent." />}
         <div class={styles.columns}>
-          <Bars name="failure-calls" title="Failed calls per tool" rows={product(failedRows(body, label, repo()))} legend={repo() ? undefined : runLegend}
+          <Bars name="failure-calls" title="Failed calls per tool" rows={product(failedRows(body, label, repo()))} legend={repo() ? undefined : runLegend(body)}
             axis={`Length: failed calls, one scale${repo() ? '; a segment per repository' : ''}. Beside: share of the tool's calls.`} />
           <Bars name="failure-runs" title="Runs of 3 or more failed calls in a row" rows={product(runRows(body, label, repo()))}
             axis={`Length: runs, one scale${repo() ? '; a segment per repository' : ''}. Beside: the longest run, in calls.`} />

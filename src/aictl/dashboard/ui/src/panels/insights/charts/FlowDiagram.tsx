@@ -4,7 +4,7 @@
 import { For, Show } from 'solid-js'
 import styles from './FlowDiagram.module.css'
 
-/** `colour`: a CSS colour from the tokens (var(--color-chart-N)). */
+/** `colour`: a CSS colour from the tokens: the tone of what the node or band is (tones.ts). */
 export type FlowNode = { key: string; name: string; text: string; hover: string; colour?: string }
 export type FlowLink = { from: string; to: string; value: number; hover: string; colour: string }
 
@@ -57,10 +57,17 @@ export function flowLayout(left: readonly FlowNode[], right: readonly FlowNode[]
   return { width: W, height, left: lefts, right: rights, bands: bands.filter(band => rank(lefts, band.from) >= 0 && rank(rights, band.to) >= 0) }
 }
 
-/** The outline of a band: a ribbon from (X0+NODE, y0) to (X1, y1) with curved edges. */
+/** The length of a band's arrowhead, and the least half-height it keeps on a thin band. */
+const ARROW = 8, ARROW_HALF = 4
+/** The outline of a band: a ribbon from (X0+NODE, y0) to the arrowhead before X1, with curved edges. */
 const ribbon = (y0: number, y1: number, thick: number) => {
-  const a = X0 + NODE, b = X1, mid = (a + b) / 2
+  const a = X0 + NODE, b = X1 - ARROW, mid = (a + b) / 2
   return `M${a},${y0} C${mid},${y0} ${mid},${y1} ${b},${y1} L${b},${y1 + thick} C${mid},${y1 + thick} ${mid},${y0 + thick} ${a},${y0 + thick} Z`
+}
+/** The arrowhead at a band's end: a triangle from the ribbon's end to its right node, pointing the way the flow goes. */
+export const arrowhead = (y1: number, thick: number) => {
+  const centre = y1 + thick / 2, half = Math.max(ARROW_HALF, thick / 2)
+  return `M${X1 - ARROW},${centre - half} L${X1},${centre} L${X1 - ARROW},${centre + half} Z`
 }
 
 export function FlowDiagram(props: { name: string; title: string; axis: string; left: readonly FlowNode[]; right: readonly FlowNode[]
@@ -72,8 +79,10 @@ export function FlowDiagram(props: { name: string; title: string; axis: string; 
       <svg class={styles.svg} viewBox={`0 -18 ${layout().width} ${layout().height + 18}`} role="img" aria-label={props.title}>
         <text class={styles.head} x={X0 - 6} y={-6} text-anchor="end">{props.leftHead}</text>
         <text class={styles.head} x={X1 + NODE + 6} y={-6}>{props.rightHead}</text>
-        <For each={layout().bands}>{band => <path class={styles.band} d={ribbon(band.y0, band.y1, band.thick)} style={{ fill: band.colour }}
-          data-band={`${band.from}:${band.to}`}><title>{band.hover}</title></path>}</For>
+        <For each={layout().bands}>{band => <g class={styles.band} data-band={`${band.from}:${band.to}`}>
+          <path class={styles.ribbon} d={ribbon(band.y0, band.y1, band.thick)} style={{ fill: band.colour }}><title>{band.hover}</title></path>
+          <path class={styles.arrow} d={arrowhead(band.y1, band.thick)} style={{ fill: band.colour }} data-arrow><title>{band.hover}</title></path>
+        </g>}</For>
         <For each={layout().left}>{node => <g data-node={`left:${node.key}`}>
           <rect class={styles.node} x={X0} y={node.y} width={NODE} height={node.h} style={node.colour ? { fill: node.colour } : undefined}>
             <title>{node.hover}</title></rect>
