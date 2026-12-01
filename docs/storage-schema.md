@@ -1435,7 +1435,7 @@ one. A `watermark` row records how far the totals reach. See `stores/kusto/sessi
 
 | column | type | meaning |
 |---|---|---|
-| `dedup_key` | string | The group: session, hour, fact, agent, model and whether the cost is known. The node's watermark row has `watermark` |
+| `dedup_key` | string | The group: session, hour, fact, agent, model and whether the cost is known. The node's watermark row has `watermark <version>`: a new version makes every node recompute its history once |
 | `ts` | datetime | Start of the hour of the group's rows, UTC; for the watermark row the hour of the run |
 | `session_id` | string | The session; "" for the watermark row |
 | `agent_id` | string | The subagent; "" for the main agent and for an `hour` row |

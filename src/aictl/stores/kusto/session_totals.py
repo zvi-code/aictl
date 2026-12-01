@@ -22,7 +22,13 @@ an answer is exact whatever the age of the totals; a node whose aictl keeps no t
 hour of it is computed live.
 
 The keeper writes the totals first and the watermark after them, so a reader never trusts a watermark whose
-rows are still on their way.
+rows are still on their way. It writes them in chunks and waits for the writer between chunks: the writer keeps
+at most 10,000 rows per table and drops the oldest beyond that (a node's first run is about 50,000 rows). When
+any totals row was dropped, failed or is still queued, the watermark stays where it was and the next run
+recomputes the same hours.
+
+The watermark row's key carries ``TOTALS_VERSION`` (``totals.keep``): a change to what the totals hold, or to
+how they are kept, raises it, and every node then recomputes its whole history once.
 """
 
 from __future__ import annotations
@@ -42,6 +48,8 @@ KEEP_INTERVAL_S = 60.0
 KEEP_DELAY_S = 30.0
 # The first run of a node writes the totals of its whole history: 48,957 rows for a node with 870,000 calls.
 _ROW_LIMIT = 400_000
+# Rows handed to the writer at once: well under its queue of 10,000 rows per table.
+_CHUNK = 2_000
 
 
 class TotalsKeeper:
@@ -67,13 +75,25 @@ class TotalsKeeper:
             raise StoreError(f"{VIEW} returned more than {_ROW_LIMIT:,} rows")
         totals = [row for row in answer.rows if row["fact"] != WATERMARK]
         marks = [row for row in answer.rows if row["fact"] == WATERMARK]
+        dropped = self._queue().get("rows_dropped", 0)
+        for start in range(0, len(totals), _CHUNK):
+            self.writer.upsert(TABLE, totals[start:start + _CHUNK])
+            self.writer.pace()
         if totals:
-            self.writer.upsert(TABLE, totals)
             self.writer.flush()
+        queue = self._queue()
+        if queue.get("rows_dropped", 0) != dropped or queue.get("queue_depth") or queue.get("last_error"):
+            raise StoreError(f"{TABLE}: not every row of the run was stored "
+                             f"({queue.get('rows_dropped', 0) - dropped:,} dropped, {queue.get('queue_depth') or 0:,} queued, "
+                             f"error: {queue.get('last_error') or 'none'}); the watermark stays")
         if marks:
             self.writer.upsert(TABLE, marks)
             self.writer.flush()
         return len(totals)
+
+    def _queue(self) -> dict[str, Any]:
+        """The writer's state of the totals table: rows dropped, queued and its last error."""
+        return (self.writer.health().get("tables") or {}).get(TABLE) or {}
 
     def _run(self) -> None:
         from ...node_status import TASKS

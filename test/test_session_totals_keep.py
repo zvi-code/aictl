@@ -66,20 +66,28 @@ def test_each_changed_hour_holds_the_totals_of_its_current_rows(kusto_store):
     # Every hour the rows sit in, and the hour either side, is marked as recomputed.
     assert sorted(key[1] for key in rows if key[2] == "hour") == [9 * H, 10 * H, 11 * H, 12 * H]
     (mark,) = [row for key, row in rows.items() if key[2] == "watermark"]
-    assert mark["dedup_key"] == "watermark" and mark["computed_at"] == INGESTED
+    assert mark["dedup_key"] == "watermark 2" and mark["computed_at"] == INGESTED
     assert {row["computed_at"] for row in rows.values()} == {INGESTED}
     assert len({row["dedup_key"] for row in rows.values()}) == len(rows)
 
 
 def test_a_watermark_after_every_row_recomputes_nothing(kusto_store):
     _seed(kusto_store)
-    kusto_store.insert("session_totals", dedup_key="watermark", ts=INGESTED, fact="watermark",
+    kusto_store.insert("session_totals", dedup_key="watermark 2", ts=INGESTED, fact="watermark",
                        computed_at=INGESTED + 600, project="")
     assert _keep(kusto_store) == {}
 
 
 def test_a_watermark_within_the_margin_recomputes_the_rows_again(kusto_store):
     _seed(kusto_store)
-    kusto_store.insert("session_totals", dedup_key="watermark", ts=INGESTED, fact="watermark",
+    kusto_store.insert("session_totals", dedup_key="watermark 2", ts=INGESTED, fact="watermark",
                        computed_at=INGESTED + 60, project="")
+    assert ("s1", 10 * H, "requests", "", "m1", True) in _keep(kusto_store)
+
+
+def test_a_watermark_of_an_older_version_recomputes_everything(kusto_store):
+    # Version 1's first runs lost rows in the writer's queue: its watermark must not stop a recompute.
+    _seed(kusto_store)
+    kusto_store.insert("session_totals", dedup_key="watermark", ts=INGESTED, fact="watermark",
+                       computed_at=INGESTED + 600, project="")
     assert ("s1", 10 * H, "requests", "", "m1", True) in _keep(kusto_store)

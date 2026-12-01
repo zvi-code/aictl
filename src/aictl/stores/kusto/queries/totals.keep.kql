@@ -6,8 +6,11 @@ declare query_parameters(requested_node:string, row_limit:long);
 // How far before the watermark the next run looks again: rows committed after a run's snapshot with an earlier
 // ingestion time (session_totals.py).
 let margin = 5m;
+// The watermark's key names the version of the totals (session_totals.py): raised, every node recomputes its
+// history once. 2: the first runs of version 1 lost rows in the writer's queue.
+let watermark_key = 'watermark 2';
 let watermark = toscalar(session_totals_current
-    | where node_id == requested_node and fact == 'watermark'
+    | where node_id == requested_node and dedup_key == watermark_key
     | invoke current_rows()
     | summarize max(computed_at));
 // Before the first run every row counts: one comparison either way, so old extents are skipped.
@@ -63,7 +66,7 @@ union
     (groups | extend dedup_key=strcat_delim('|', session_id, format_datetime(event_hour, 'yyyy-MM-dd HH'), fact, agent_id, model,
         iff(cost_known, 'cost', 'no cost'))),
     (print session_id='', event_hour=bin(newest, 1h), fact='watermark', agent_id='', model='', cost_known=false, calls=long(0),
-        errors=long(0), dedup_key='watermark'
+        errors=long(0), dedup_key=watermark_key
         | where isnotnull(newest))
 | extend ts=(event_hour - datetime(1970-01-01)) / 1s, computed_at=(newest - datetime(1970-01-01)) / 1s,
     first_ts=(first_ts - datetime(1970-01-01)) / 1s, last_ts=(last_ts - datetime(1970-01-01)) / 1s, ['project']=''
