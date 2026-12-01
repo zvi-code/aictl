@@ -22,6 +22,7 @@ import {
   type TimeBody,
 } from '../../src/panels/insights/insightsModel'
 import type { DetailState, PanelContext } from '../../src/panels/types'
+import { failureText } from '../../src/panels/insights/failure'
 import { drawerPatch, nextAddress } from '../../src/shell/viewState'
 import { createBoxes } from '../../src/ui/Box'
 import { installDom, layoutHeaders, mount } from './dom'
@@ -212,6 +213,9 @@ function context(states: (card: string) => State, opened: string[] = []) {
   return { ctx, requested }
 }
 const ready = (card: string): State => ({ data: bodies[card], status: 'ready', error: null })
+// What the store answered when a view ran past its time limit, as the route passes it on.
+const RAW_TIMEOUT = 'Kusto view insights.after_failure failed: (503-ServiceUnavailable) Query timed out during the query planning ' +
+  'phase. https://c.kusto.windows.net/v2/rest/query (client request ID: aictl.insights.after_failure;0b6f)'
 const props = (ctx: PanelContext) => ({ ctx, boxes: createBoxes('test-insights'), since: base.range.since, until: base.range.until })
 const card = (host: Element, id: string) => host.querySelector(`#insight-${id}`)!
 
@@ -334,15 +338,41 @@ describe('INS-01 · Each card states its finding from the numbers of its own res
 describe('INS-02 · A card loads and fails on its own', () => {
   it('shows loading on one card and an error on another while the others are ready', () => {
     const { ctx } = context(id => id === 'carry' ? { data: undefined, status: 'loading', error: null }
-      : id === 'failures' ? { data: undefined, status: 'error', error: new Error('Kusto view insights.after_failure failed') } : ready(id))
+      : id === 'failures' ? { data: undefined, status: 'error', error: new Error(RAW_TIMEOUT) } : ready(id))
     const { host, dispose } = mount(() => <>
       <PauseTax {...props(ctx)} /><ContextCarry {...props(ctx)} /><Subagents {...props(ctx)} />
       <AfterFailure {...props(ctx)} /><Rereads {...props(ctx)} />
     </>)
     expect(card(host, 'carry').textContent).toContain('Waiting for the Context carry query')
     expect(card(host, 'carry').querySelector('[data-finding]')).toBeNull()
-    expect(card(host, 'failures').textContent).toContain('Could not load After a failure: Kusto view insights.after_failure failed')
+    // The store's own text (its endpoint and request id) is not the card's message: it is folded under it.
+    const failed = card(host, 'failures')
+    expect(failed.querySelector('[role="alert"]')?.textContent).toBe('Could not load After a failure: The store took too long to answer.')
+    expect(failed.querySelector('[role="alert"]')?.textContent).not.toContain('kusto.windows.net')
+    expect([...failed.querySelectorAll('button')].map(button => button.textContent)).toContain('Retry')
+    const detail = failed.querySelector('details[data-error-detail]:not([open])')
+    expect(detail?.querySelector('summary')?.textContent).toBe('Full error')
+    expect(detail?.textContent).toContain(RAW_TIMEOUT)
     for (const id of ['pause', 'subagents', 'rereads']) expect(card(host, id).querySelector('[data-finding]'), id).not.toBeNull()
+    dispose()
+  })
+
+  it('names the kind of a failure in plain words', () => {
+    expect(failureText(RAW_TIMEOUT)).toBe('The store took too long to answer.')
+    expect(failureText('Kusto view insights.kql failed: Failed to process network request for the endpoint: ' +
+      'https://x.kusto.windows.net/v2/rest/query (client request ID: aictl.insights.kql;1)')).toBe('The store could not be reached.')
+    expect(failureText('History result for insights.repositories is incomplete: no advancing continuation'))
+      .toBe('The store gave an incomplete answer.')
+    expect(failureText(undefined)).toBe('The request failed.')
+  })
+
+  it('says how old every answer is, from when the server read it', () => {
+    const generated = Math.floor(Date.now() / 1000) - 120
+    const { ctx } = context(id => ({ status: 'ready', error: null, data: { ...bodies[id], generated_at: generated } }))
+    const { host, dispose } = mount(() => <PauseTax {...props(ctx)} />)
+    const read = card(host, 'pause').querySelector('[data-period] [data-read]')
+    expect(read?.textContent).toMatch(/read Last updated .*2 minutes ago/)
+    expect(read?.querySelector('time')?.getAttribute('datetime')).toBe(new Date(generated * 1000).toISOString())
     dispose()
   })
 })
@@ -464,7 +494,7 @@ describe('INS-05 · Where the time goes', () => {
   it('keeps its own loading and error state', () => {
     const { ctx } = context(id => id === 'time' ? { data: undefined, status: 'error', error: new Error('Kusto view insights.time_split failed') } : ready(id))
     const { host, dispose } = mount(() => <><TimeSplit {...props(ctx)} /><Rereads {...props(ctx)} /></>)
-    expect(card(host, 'time').textContent).toContain('Could not load Where the time goes: Kusto view insights.time_split failed')
+    expect(card(host, 'time').textContent).toContain('Could not load Where the time goes: The request failed.')
     expect(card(host, 'rereads').querySelector('[data-finding]')).not.toBeNull()
     dispose()
     const loading = context(id => id === 'time' ? { data: undefined, status: 'loading', error: null } : ready(id))
@@ -519,7 +549,7 @@ describe('INS-06 · Context weight', () => {
   it('keeps its own loading and error state', () => {
     const { ctx } = context(id => id === 'context' ? { data: undefined, status: 'error', error: new Error('Kusto view insights.context_weight failed') } : ready(id))
     const { host, dispose } = mount(() => <><ContextWeight {...props(ctx)} /><TimeSplit {...props(ctx)} /></>)
-    expect(card(host, 'context').textContent).toContain('Could not load Context weight: Kusto view insights.context_weight failed')
+    expect(card(host, 'context').textContent).toContain('Could not load Context weight: The request failed.')
     expect(card(host, 'time').querySelector('[data-finding]')).not.toBeNull()
     dispose()
   })
@@ -570,7 +600,7 @@ describe('INS-07 · Orientation cost by repository', () => {
     dispose()
     const failing = context(id => id === 'orientation' ? { data: undefined, status: 'error', error: new Error('Kusto view insights.orientation failed') } : ready(id))
     const second = mount(() => <><Orientation {...props(failing.ctx)} /><ContextWeight {...props(failing.ctx)} /></>)
-    expect(card(second.host, 'orientation').textContent).toContain('Could not load Orientation cost by repository: Kusto view insights.orientation failed')
+    expect(card(second.host, 'orientation').textContent).toContain('Could not load Orientation cost by repository: The request failed.')
     expect(card(second.host, 'context').querySelector('[data-finding]')).not.toBeNull()
     second.dispose()
   })
@@ -632,7 +662,7 @@ describe('INS-08 · Fixed context overhead', () => {
     const { ctx } = context(id => id === 'fixed' ? { data: undefined, status: 'error', error: new Error('Kusto view insights.fixed_context failed') }
       : id === 'orientation' ? { data: undefined, status: 'loading', error: null } : ready(id))
     const { host, dispose } = mount(() => <><FixedContext {...props(ctx)} /><Orientation {...props(ctx)} /><ContextWeight {...props(ctx)} /></>)
-    expect(card(host, 'fixed').textContent).toContain('Could not load Fixed context overhead: Kusto view insights.fixed_context failed')
+    expect(card(host, 'fixed').textContent).toContain('Could not load Fixed context overhead: The request failed.')
     expect(card(host, 'orientation').querySelector('[data-finding]')).toBeNull()
     expect(card(host, 'context').querySelector('[data-finding]')).not.toBeNull()
     dispose()
@@ -710,7 +740,7 @@ describe('INS-09 · Problem sessions', () => {
     const failing = context(id => id === 'problems' ? { data: undefined, status: 'error', error: new Error('Kusto view insights.problem_sessions failed') }
       : id === 'fixed' ? { data: undefined, status: 'loading', error: null } : ready(id))
     const second = mount(() => <><ProblemSessions {...props(failing.ctx)} /><FixedContext {...props(failing.ctx)} /><Orientation {...props(failing.ctx)} /></>)
-    expect(card(second.host, 'problems').textContent).toContain('Could not load Problem sessions: Kusto view insights.problem_sessions failed')
+    expect(card(second.host, 'problems').textContent).toContain('Could not load Problem sessions: The request failed.')
     expect(card(second.host, 'fixed').querySelector('[data-finding]')).toBeNull()
     expect(card(second.host, 'orientation').querySelector('[data-finding]')).not.toBeNull()
     second.dispose()

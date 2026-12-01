@@ -3,6 +3,7 @@ import type { JSX } from '@solidjs/web'
 import { stamp } from '../../design/format'
 import { kustoLink } from '../../drawer/kqlLink'
 import { CodeView } from '../../ui/CodeView'
+import { Freshness } from '../../ui/PanelState'
 import { Table } from '../../ui/Table'
 import type { Field } from '../../ui/tableModel'
 import { detailPath, detailRead } from '../data'
@@ -10,6 +11,7 @@ import { States } from '../kinds/States'
 import type { PanelContext, Read } from '../types'
 import { learnToolLabels, toolLabel, type CardId, type Hero, type InsightBody, type InsightSession, type QueryBlock } from './insightsModel'
 import { evidenceNote, fewText, withEvidence } from './evidence'
+import { failureText } from './failure'
 import { sessionBranch, sessionHover, sessionName } from './sessionName'
 import { insightView } from './views'
 import styles from './Insights.module.css'
@@ -67,11 +69,22 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
     if (!value || ctx.scope() === 'local') return value
     return value.node_scope?.kind === ctx.scope() && (ctx.scope() !== 'node' || value.node_scope?.node_id === ctx.nodeId()) ? value : undefined
   }
-  const result = (): Read => {
-    if (read()?.data && !data()) return { state: 'error', message: 'The server did not confirm the requested node scope.' }
+  // The server reuses an answer for a short time while it refreshes it (reused_answers.py): when this one was read.
+  const readAt = () => {
+    const value = data() as (InsightBody & { generated_at?: number }) | undefined
+    return value ? value.generated_at ?? value.computed_at : undefined
+  }
+  // A failure in plain words; the store's own text (endpoint, request id) is kept for the disclosure under it.
+  const failure = createMemo(() => {
+    if (read()?.data && !data()) return { plain: 'The server did not confirm the requested node scope.', raw: undefined }
     const value = detailRead(read(), data(), false, `the ${title} query`)
-    return value.state === 'error' ? { ...value, message: `Could not load ${title}: ${value.message ?? 'The request failed.'}` }
-      : value.state === 'stale' ? { ...value, updatedAt: data()?.computed_at } : value
+    return value.state === 'error' ? { plain: failureText(value.message), raw: value.message } : undefined
+  })
+  const result = (): Read => {
+    const failed = failure()
+    if (failed) return { state: 'error', message: `Could not load ${title}: ${failed.plain}` }
+    const value = detailRead(read(), data(), false, `the ${title} query`)
+    return value.state === 'stale' ? { ...value, updatedAt: readAt() } : value
   }
   createEffect(() => data()?.tool_labels, labels => { learnToolLabels(labels) })
   const body = () => data()!
@@ -85,7 +98,7 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
   return <section class={styles.view} id={`insight-${props.card}`} aria-labelledby={`insight-${props.card}-title`}>
     <h1 id={`insight-${props.card}-title`} data-insight={props.card}>{title}</h1>
     <States result={result} retry={read.retry} reserveStaleSpace>
-      <p class={styles.meta} data-period>{periodText(body())}</p>
+      <p class={styles.meta} data-period>{periodText(body())}<span data-read> · read <Freshness updatedAt={readAt()} /></span></p>
       <Show when={scopeText(ctx.tools(), ctx.filters().model, toolLabel)}>{text => <p class={styles.meta} data-scope>{text()}</p>}</Show>
       <Show when={props.hero?.(shown()!.body)}>{hero => <p class={styles.hero} data-hero>
         <strong>{hero().value}</strong><span>{hero().label}</span></p>}</Show>
@@ -115,6 +128,10 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
       <KqlDisclosure query={body().query} copy={ctx.copy} />
       </details>
     </States>
+    <Show when={failure()?.raw}>{raw => <details class={styles.disclosure} data-error-detail>
+      <summary>Full error</summary>
+      <CodeView label={`The error of the ${title} query`} text={raw()} wrap />
+    </details>}</Show>
   </section>
 }
 
