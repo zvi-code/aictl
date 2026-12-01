@@ -12,7 +12,9 @@ The view ``totals.keep`` does the work in one query, on one snapshot of the stor
 - the node's watermark: ``computed_at`` of its latest ``watermark`` row, or none before its first run;
 - the hours that changed: the (session, hour) of every row of ``requests``, ``tool_invocations`` and
   ``session_prompts`` the node ingested after the watermark less the margin of ``totals.keep`` (5 minutes), and the hour either side,
-  since the time of a row can move into the next hour between its versions (current.py);
+  since the time of a row can move into the next hour between its versions (current.py), and every hour that holds
+  an earlier version of a key among those rows, since a row's time can also move further (a prompt's time set again
+  from its transcript): without them an old hour kept counting the old version (974 prompts against 972 live);
 - their totals, from the current rows, and a new ``watermark`` row: the latest ingestion time it saw.
 
 the margin of ``totals.keep`` (5 minutes) covers rows committed after the snapshot with an earlier ingestion time; the next run

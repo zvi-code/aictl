@@ -66,23 +66,45 @@ def test_each_changed_hour_holds_the_totals_of_its_current_rows(kusto_store):
     # Every hour the rows sit in, and the hour either side, is marked as recomputed.
     assert sorted(key[1] for key in rows if key[2] == "hour") == [9 * H, 10 * H, 11 * H, 12 * H]
     (mark,) = [row for key, row in rows.items() if key[2] == "watermark"]
-    assert mark["dedup_key"] == "watermark 2" and mark["computed_at"] == INGESTED
+    assert mark["dedup_key"] == "watermark 3" and mark["computed_at"] == INGESTED
     assert {row["computed_at"] for row in rows.values()} == {INGESTED}
     assert len({row["dedup_key"] for row in rows.values()}) == len(rows)
 
 
 def test_a_watermark_after_every_row_recomputes_nothing(kusto_store):
     _seed(kusto_store)
-    kusto_store.insert("session_totals", dedup_key="watermark 2", ts=INGESTED, fact="watermark",
+    kusto_store.insert("session_totals", dedup_key="watermark 3", ts=INGESTED, fact="watermark",
                        computed_at=INGESTED + 600, project="")
     assert _keep(kusto_store) == {}
 
 
 def test_a_watermark_within_the_margin_recomputes_the_rows_again(kusto_store):
     _seed(kusto_store)
-    kusto_store.insert("session_totals", dedup_key="watermark 2", ts=INGESTED, fact="watermark",
+    kusto_store.insert("session_totals", dedup_key="watermark 3", ts=INGESTED, fact="watermark",
                        computed_at=INGESTED + 60, project="")
     assert ("s1", 10 * H, "requests", "", "m1", True) in _keep(kusto_store)
+
+
+def test_the_hours_of_a_changed_keys_earlier_versions_are_recomputed():
+    """A prompt whose time moved further than an hour between versions was counted in its old hour too: the old hour
+    was not among the changed hours (the new row's hour and the hour either side), so its totals kept the old version.
+    974 prompts of fcfdd9b0 against the 972 its current rows hold. Every seeded row of the replay is ingested at one
+    time, so the rule is guarded on the view's text: the changed keys' hours are found in the current views."""
+    import re
+
+    from aictl.stores.kusto import reader as R
+
+    text = re.sub(r"//[^\n]*", "", R._view_text(VIEW))
+    keys = text[text.index("let changed_keys"):]
+    keys = keys[: keys.index(";")]
+    assert "ingestion_time() > since" in keys and "distinct session_id, dedup_key" in keys
+    moved = text[text.index("let moved"):]
+    moved = moved[: moved.index(";")]
+    for view in ("requests_current", "tool_invocations_current", "session_prompts_current"):
+        assert view in moved, view
+    assert "dedup_key in (changed_keys" in moved and "event_hour" in moved
+    hours = text[text.index("let hours"):]
+    assert "moved" in hours[: hours.index(";")]
 
 
 def test_a_watermark_of_an_older_version_recomputes_everything(kusto_store):

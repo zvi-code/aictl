@@ -7,8 +7,9 @@ declare query_parameters(requested_node:string, row_limit:long);
 // ingestion time (session_totals.py).
 let margin = 5m;
 // The watermark's key names the version of the totals (session_totals.py): raised, every node recomputes its
-// history once. 2: the first runs of version 1 lost rows in the writer's queue.
-let watermark_key = 'watermark 2';
+// history once. 2: the first runs of version 1 lost rows in the writer's queue. 3: an hour that held the earlier
+// version of a changed row was not recomputed when the row moved further than the hour either side.
+let watermark_key = 'watermark 3';
 let watermark = toscalar(session_totals_current
     | where node_id == requested_node and dedup_key == watermark_key
     | invoke current_rows()
@@ -22,7 +23,20 @@ let ingested = materialize(union requests, tool_invocations, session_prompts
     | where node_id == requested_node
     | summarize newest=max(ingestion_time()) by session_id, h=bin(ts, 1h));
 let newest = toscalar(ingested | summarize max(newest));
-let hours = materialize(ingested
+// The keys of those rows, after the first run (before it, every hour is recomputed anyway).
+let changed_keys = materialize(union requests, tool_invocations, session_prompts
+    | where isnotnull(watermark) and ingestion_time() > since
+    | where node_id == requested_node and isnotempty(dedup_key)
+    | distinct session_id, dedup_key);
+// The hours that hold an earlier version of a changed key. A row's time can move further than the hour either side
+// between its versions (a prompt's time set again from its transcript): the totals of its old hour still counted the
+// old version, 974 prompts of a session against the 972 its current rows hold. The current view keeps a row of the
+// key in each hour it was in (current.py), so those hours are found there and recomputed.
+let moved = union requests_current, tool_invocations_current, session_prompts_current
+    | where node_id == requested_node and session_id in (changed_keys | distinct session_id)
+    | where dedup_key in (changed_keys | project dedup_key)
+    | distinct session_id, h=event_hour;
+let hours = materialize(union (ingested | project session_id, h), moved
     | extend d=dynamic([-1, 0, 1]) | mv-expand d to typeof(int)
     | distinct session_id, event_hour=h + d * 1h);
 let groups = session_totals_of((hours | extend node_id=requested_node));
