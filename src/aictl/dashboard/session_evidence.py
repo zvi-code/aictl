@@ -33,8 +33,10 @@ def _number(params: dict, key: str, default: int, low: int, high: int) -> int:
 
 
 def session_step_counts(history: HistoryScope, sid: str) -> dict:
-    """How many source steps the session has, in all and of each kind. 0 means none were imported."""
-    kinds = [{"kind": r["step_kind"], "steps": r["steps"]} for r in history.read("sequence.evidence_counts", sid=sid, limit=200)]
+    """How many source steps the session has, in all and of each kind. 0 means none were imported. A tool call kind
+    also has its calls: each call has two steps (its request and its start), and is one call."""
+    kinds = [{"kind": r["step_kind"], "steps": r["steps"], **({"calls": r["calls"]} if r.get("calls") is not None else {})}
+             for r in history.read("sequence.evidence_counts", sid=sid, limit=200)]
     return {"session_id": sid, "rows": [], "has_more": False, "offset": 0, "limit": 0,
             "total": sum(item["steps"] for item in kinds), "kinds": kinds}
 

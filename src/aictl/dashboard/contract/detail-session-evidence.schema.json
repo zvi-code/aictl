@@ -12,7 +12,8 @@
     "total": {"type": "integer"},
     "kinds": {"type": "array", "items": {
       "type": "object",
-      "properties": {"kind": {"type": "string"}, "steps": {"type": "integer"}},
+      "properties": {"kind": {"type": "string"}, "steps": {"type": "integer"},
+        "calls": {"description": "Of the tool_call kind: the calls, each once (a call has a request step and a start step).", "type": "integer"}},
       "required": ["kind", "steps"]
     }},
     "node_scope": {"$ref": "node-scope.schema.json"}

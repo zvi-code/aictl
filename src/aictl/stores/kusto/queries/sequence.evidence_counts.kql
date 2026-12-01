@@ -5,6 +5,10 @@ session_steps_secs
 | where session_id == requested_session and (all_nodes or node_id == requested_node)
 | summarize arg_max(_v, *) by ['project'], node_id, step_key
 | where not(coalesce(column_ifexists('_deleted', false), false))
-| summarize steps=count() by step_kind=['kind']
+// A tool call has two source steps, the model's request of it and the tool's start: calls counts each call once (by its
+// id; a step with no call id is a call of its own).
+| summarize steps=count(), calls=count_distinct(iff(isempty(tool_call_id), strcat('step:', step_key), tool_call_id))
+    by step_kind=['kind']
+| extend calls=iff(step_kind == 'tool_call', calls, long(null))
 | order by steps desc, step_kind asc
 | take row_limit

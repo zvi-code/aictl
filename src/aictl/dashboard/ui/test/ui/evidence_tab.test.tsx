@@ -32,6 +32,15 @@ describe('EVI-UI · Source steps tab', () => {
     dispose()
   })
 
+  // f2cf44a6: "tool call 10,722" of 5,361 tool calls: each call is two steps, the model's request of it and the tool's start.
+  it('counts the tool calls once each, with their steps on hover', () => {
+    const { tab } = harness(routes([], page([], { total: 10_730, kinds: [{ kind: 'tool_call', steps: 10_722, calls: 5_361 }, { kind: 'round', steps: 8 }] })))
+    const { host, dispose } = mount(() => <Evidence {...tab} />)
+    expect(chips(host).map(chip => chip.textContent)).toEqual(['All kinds 10,730', 'tool call 5,361 calls', 'round 8'])
+    expect(chips(host)[1].getAttribute('title')).toBe("5,361 calls in 10,722 source steps: a call's request and its start")
+    dispose()
+  })
+
   it('opens a step from its Step cell, which merges kind and phase with the source on hover, and drops columns no row fills', () => {
     const rows = [
       { ...step('message', 1), phase: 'final_answer', source: 'assistant.message', agent_name: 'writer', name: 'edit', model: 'm1',

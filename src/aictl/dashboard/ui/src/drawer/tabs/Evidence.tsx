@@ -38,9 +38,9 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
   const counts = ctx.detail<DetailSessionEvidence>(createMemo(() => counted() ? sessionPath(props.tab, '/api/session-evidence', { counts: 1 }) : undefined))
   const total = () => counts()?.data?.total
   const kinds = () => {
-    const present = counts()?.data?.kinds?.map(item => ({ kind: item.kind, steps: item.steps }))
-      ?? [...new Set((read()?.data?.rows ?? []).map(row => row.kind))].map(kind => ({ kind, steps: undefined as number | undefined }))
-    return kind() && !present.some(item => item.kind === kind()) ? [...present, { kind: kind(), steps: 0 }] : present
+    const present = counts()?.data?.kinds?.map(item => ({ kind: item.kind, steps: item.steps, calls: item.calls }))
+      ?? [...new Set((read()?.data?.rows ?? []).map(row => row.kind))].map(kind => ({ kind, steps: undefined as number | undefined, calls: undefined }))
+    return kind() && !present.some(item => item.kind === kind()) ? [...present, { kind: kind(), steps: 0, calls: undefined }] : present
   }
   const detail = ctx.detail<DetailSessionEvidence>(createMemo(() =>
     step() ? sessionPath(props.tab, '/api/session-evidence', { step_key: step(), offset: 0, limit: 100 }) : undefined))
@@ -62,8 +62,11 @@ export function EvidenceBrowser(props: { tab: TabProps; contextGroup?: string; c
           <div class={summary.chips} role="group" aria-label="Steps by kind">
             <button type="button" class={summary.chip} aria-pressed={kind() ? 'false' : 'true'} onClick={() => choose('')}>
               All kinds<Show when={total() != null}> <span>{fmtNum(total())}</span></Show></button>
+            {/* A tool call is two steps (the model's request of it and the tool's start): its chip counts the calls, once each. */}
             <For each={kinds()}>{item => <button type="button" class={summary.chip} aria-pressed={kind() === item.kind ? 'true' : 'false'}
-              onClick={() => choose(item.kind)}>{item.kind.replaceAll('_', ' ')}<Show when={item.steps != null}> <span>{fmtNum(item.steps)}</span></Show></button>}</For>
+              title={item.calls != null && item.steps != null ? `${fmtNum(item.calls)} calls in ${fmtNum(item.steps)} source steps: a call's request and its start` : undefined}
+              onClick={() => choose(item.kind)}>{item.kind.replaceAll('_', ' ')}<Show when={(item.calls ?? item.steps) != null}>
+                {' '}<span>{fmtNum((item.calls ?? item.steps)!)}{item.calls != null ? ' calls' : ''}</span></Show></button>}</For>
           </div>
         </Show>
         <Resource read={read}>{data => <>

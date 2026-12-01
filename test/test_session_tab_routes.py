@@ -152,9 +152,11 @@ def test_a_session_says_how_many_source_steps_it_has_and_of_which_kinds():
     from aictl.dashboard.projections.history import HistoryScope
     from aictl.dashboard.session_evidence import session_evidence
 
-    reader = FakeReader(**{"sequence.evidence_counts": [{"step_kind": "message", "steps": 12}, {"step_kind": "round", "steps": 3}]})
+    reader = FakeReader(**{"sequence.evidence_counts": [{"step_kind": "message", "steps": 12, "calls": None},
+                                                        {"step_kind": "tool_call", "steps": 4, "calls": 2}]})
     body = session_evidence(None, {"session_id": [SID], "counts": ["1"]}, history=HistoryScope(reader, None))
-    assert body["total"] == 15 and body["kinds"] == [{"kind": "message", "steps": 12}, {"kind": "round", "steps": 3}]
+    assert body["total"] == 16 and body["kinds"] == [{"kind": "message", "steps": 12},
+                                                    {"kind": "tool_call", "steps": 4, "calls": 2}]
     assert body["rows"] == []
     assert reader.asked[0][1]["requested_session"] == SID
 
@@ -175,6 +177,13 @@ def test_the_step_count_view_counts_each_current_step_once_by_kind(kusto_tape):
     for n, kind, session in ((1, "round", SID), (2, "round", SID), (3, "agent_prompt", SID), (4, "round", "other")):
         facts.insert("session_steps", step_key=f"k{n}", ts=float(n), session_id=session, kind=kind, tool="copilot-cli", source="x")
     facts.insert("session_steps", step_key="k1", ts=1.0, session_id=SID, kind="round", tool="copilot-cli", source="y")
+    # A Copilot tool call is two steps, the model's request of it and the tool's start: Source steps said "tool call
+    # 10,722" of 5,361 calls. Calls counts each call once.
+    for n, (call, source) in enumerate((("c1", "assistant.message"), ("c1", "tool.execution_start"),
+                                         ("c2", "assistant.message"), ("c2", "tool.execution_start"), ("c3", "assistant.message"))):
+        facts.insert("session_steps", step_key=f"t{n}", ts=10.0 + n, session_id=SID, kind="tool_call", tool="copilot-cli",
+                     source=source, tool_call_id=call)
     reader = kusto_tape.reader(facts)
     result = reader.read("sequence.evidence_counts", {"requested_session": SID, "limit": 200})
-    assert [(row["step_kind"], row["steps"]) for row in result.rows] == [("round", 2), ("agent_prompt", 1)]
+    assert [(row["step_kind"], row["steps"], row["calls"]) for row in result.rows] == [
+        ("tool_call", 5, 3), ("round", 2, None), ("agent_prompt", 1, None)]

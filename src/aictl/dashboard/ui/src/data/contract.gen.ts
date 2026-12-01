@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: ed708cd9ac0d187fec5aeba88f75d8330a8d14ec9c7adf19e06814ff2523454b
+// Schema digest: 282b241203092e188d7010380bfb361d8c0ecd527980090a7d2818a9f1ae4254
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -2041,6 +2041,7 @@ export type DetailSessionEvidence = {
   kinds?: Array<{
     kind: string;
     steps: number;
+    calls?: number;
   }>;
   node_scope?: NodeScope;
 };
