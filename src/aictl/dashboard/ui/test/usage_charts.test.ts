@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 import { bucketAt, nearestSeries, segmentAt, stepOf } from '../src/ui/chartData'
-import { laneDomain, lanePath, laneY, tickIndices } from '../src/ui/Lanes'
+import { dayTicks, laneDomain, lanePath, laneY, tickIndices, ticksFitting } from '../src/ui/Lanes'
 import { assignSlots, colourSlots, resetSeriesColours, SERIES_COLOURS, seriesToken } from '../src/ui/seriesColours'
 import { crossBreakdown, type Cross } from '../src/panels/overview/usageSplit'
 import { installDom } from './ui/dom'
@@ -84,6 +84,17 @@ describe('USAGE-CHARTS-3 · A lane per series, on one scale', () => {
     expect(tickIndices(30)).toEqual([0, 4, 8, 12, 16, 20, 24, 28])
     expect(tickIndices(3)).toEqual([0, 1, 2])
     expect(tickIndices(0)).toEqual([])
+  })
+
+  it('names only as many buckets as fit the plot, so a compact plot draws no labels on each other', () => {
+    // The cache-share card's compact plot beside its legend is about 75 px wide: seven day names overlapped there.
+    const week = Array.from({ length: 7 * 24 }, (_, hour) => Date.UTC(2026, 10, 24) / 1000 + hour * 3600)
+    expect(ticksFitting(75)).toBe(1)
+    expect(dayTicks(week, ticksFitting(75))).toHaveLength(1)
+    expect(dayTicks(week, ticksFitting(200))).toHaveLength(3)
+    expect(ticksFitting(2000)).toBe(8)
+    // Before the plot is measured (and in jsdom) the axis keeps its most.
+    expect(ticksFitting(0)).toBe(8)
   })
 })
 

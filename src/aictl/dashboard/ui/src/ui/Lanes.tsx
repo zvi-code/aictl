@@ -10,6 +10,8 @@ export type Lane = { label: string; colour?: SeriesColour; values: readonly (num
 const W = 1000, H = 100
 // Labelled buckets on the time axis, at most.
 const TICKS = 8
+// The width one axis label takes with the space after it ("Nov 24" is about 42 px at the small text size).
+const TICK_SPACING_PX = 64
 const TIP_GAP = 14
 
 /** The height in the box of *value* in a lane from *lo* (its foot) to *hi* (its top). */
@@ -29,6 +31,12 @@ export function lanePath(values: readonly (number | null)[], lo: number, hi: num
     else line += `${before ? 'L' : 'M'}${x(i)} ${y}`
   })
   return { line, dots }
+}
+
+/** How many axis labels fit across a plot *width* pixels wide: at least one, at most TICKS. A width not measured
+ * yet (0) allows TICKS. A compact plot beside a legend is about 75 px wide: seven day names there lay on each other. */
+export function ticksFitting(width: number): number {
+  return width > 0 ? Math.max(1, Math.min(TICKS, Math.floor(width / TICK_SPACING_PX))) : TICKS
 }
 
 /** Up to *most* bucket indices to name on the time axis, evenly spaced, the first always among them. */
@@ -86,6 +94,19 @@ export function Lanes(props: {
     setHit({ index, x: event.clientX, y: event.clientY })
   }
   const share = (i: number) => `${i / Math.max(count(), 1) * 100}%`
+  const [plots, setPlots] = createSignal<HTMLDivElement>()
+  const [plotWidth, setPlotWidth] = createSignal(0)
+  createEffect(plots, host => {
+    if (!host || typeof ResizeObserver !== 'function') return
+    const observer = new ResizeObserver(([entry]) => setPlotWidth(Math.round(entry.contentRect.width)))
+    observer.observe(host)
+    return () => observer.disconnect()
+  })
+  const ticks = createMemo(() => {
+    const most = ticksFitting(plotWidth())
+    const days = dayTicks(props.xs, most)
+    return { days: days != null, at: days ?? tickIndices(count(), most) }
+  })
   return <figure class={styles.figure} aria-labelledby={caption}>
     <figcaption class={styles.caption} id={caption}><span class={styles.srOnly}>{props.label} — </span>{props.description}</figcaption>
     <div class={styles.lanes} style={{ '--lanes': props.lanes.length }}>
@@ -96,7 +117,7 @@ export function Lanes(props: {
           <Show when={lane.reading}><strong class={styles.reading}>{lane.reading}</strong></Show>
         </li>}</For>
       </ul>
-      <div class={styles.plots} aria-hidden="true" onPointerMove={move} onPointerLeave={() => setHit(null)}>
+      <div ref={setPlots} class={styles.plots} aria-hidden="true" onPointerMove={move} onPointerLeave={() => setHit(null)}>
         <For each={props.lanes}>{(lane, i) => {
           const path = () => lanePath(lane.values, props.domain[0], props.domain[1])
           const stroke = () => `var(${seriesToken(lane.colour, i())})`
@@ -109,8 +130,8 @@ export function Lanes(props: {
         }}</For>
         <Show when={hit()}>{at => <div class={styles.bucket} style={{ left: share(at().index), width: share(1) }} />}</Show>
         <div class={styles.ticks}>
-          <For each={dayTicks(props.xs) ?? tickIndices(count())}>{i =>
-            <span style={{ left: share(i + 0.5) }}>{props.tick(props.xs[i], dayTicks(props.xs) != null)}</span>}</For>
+          <For each={ticks().at}>{i =>
+            <span style={{ left: share(i + 0.5) }}>{props.tick(props.xs[i], ticks().days)}</span>}</For>
         </div>
       </div>
     </div>
