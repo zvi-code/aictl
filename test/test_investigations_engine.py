@@ -61,8 +61,43 @@ class Store:
                     {"row_type": "file", "d": {"path": "/repo/b.py", "reads": 1, "writes": 0, "first_read_ts": 110.0}},
                     {"row_type": "hour", "d": {"ts": 0.0, "writes": 2, "reads": 3}}]
         if view == "investigate.subagents":
-            return [{"row_type": "agent", "d": {"agent_id": "a1", "label": "explore", "completed": True, "cost_usd": 0.4,
-                                                "requests": 2, "calls": 3, "writes": 0, "started_ts": 130.0}}]
+            return [{"row_type": "agent", "d": agent} for agent in (
+                {"agent_id": "a2", "label": "plan", "cost_usd": 1.0, "requests": 6, "started_ts": 126.0, "first_ts": 126.0,
+                 "last_ts": 200.0, "returned_bytes": 50},
+                {"agent_id": "a1", "label": "explore", "completed": True, "cost_usd": 0.4, "requests": 2, "calls": 3,
+                 "writes": 1, "started_ts": 130.0, "spawn_ts": 125.0, "first_ts": 130.0, "last_ts": 230.0,
+                 "input_tokens": 100, "output_tokens": 20, "cache_read_tokens": 300, "cache_creation_tokens": 5,
+                 "last_write_ts": 210.0, "model": "recorded"},
+                {"agent_id": "a3", "label": "check", "cost_usd": 0.1, "requests": 1, "first_ts": 300.0, "last_ts": 310.0})]
+        if view == "investigate.steps":
+            def call(ts, tool, detail, category, *, agent="", failed=False, exit_code=None, confirm=""):
+                kind = "program" if tool == "Bash" else ("agent" if tool == "Task" else "")
+                return {"row_type": "call", "d": {"ts": ts, "agent_id": agent, "tool_name": tool, "detail_kind": kind,
+                                                  "detail": detail, "category": category, "failed": failed,
+                                                  "exit_code": exit_code, "confirm": confirm}}
+            return [
+                # Stored out of time order: the analyzers order them.
+                {"row_type": "prompt", "d": {"ts": 200.0, "prompt_id": "pr2", "key": "p2"}},
+                {"row_type": "prompt", "d": {"ts": 100.0, "prompt_id": "pr1", "key": "p1"}},
+                call(140.0, "Bash", "pytest", "tests", exit_code=0),
+                call(105.0, "Bash", "pytest", "tests", failed=True, exit_code=1),
+                call(110.0, "Read", "", "reads"), call(112.0, "Read", "", "reads"),
+                call(115.0, "Bash", "pytest", "tests", failed=True, exit_code=1),
+                call(120.0, "Bash", "git › push", "shell", confirm="blocked"),
+                call(125.0, "Task", "Explore", "spawns"), call(126.0, "Task", "Plan", "spawns"),
+                call(130.0, "Read", "", "reads", agent="a1"),
+                call(150.0, "Edit", "", "edits"),
+                call(210.0, "Bash", "git › commit", "shell", exit_code=0),
+                call(220.0, "StructuredOutput", "", "other", agent="a1"),
+                {"row_type": "write", "d": {"ts": 210.0, "agent_id": "a1", "path": "/repo/a.py", "tool_name": "Write",
+                                            "lines_added": 5, "lines_removed": 2}},
+                {"row_type": "write", "d": {"ts": 120.0, "agent_id": "", "path": "/repo/a.py", "tool_name": "Edit",
+                                            "lines_added": 5, "lines_removed": 1}},
+                {"row_type": "model", "d": {"agent_id": "", "model": "m1", "requests": 4, "cost_usd": 2.5}},
+                {"row_type": "model", "d": {"agent_id": "a1", "model": "m-small", "requests": 1, "cost_usd": 0.2}},
+                {"row_type": "model", "d": {"agent_id": "a1", "model": "m-big", "requests": 3, "cost_usd": 0.2}},
+                {"row_type": "model", "d": {"agent_id": "a2", "model": "m-big", "requests": 6, "cost_usd": 1.0}},
+                {"row_type": "model", "d": {"agent_id": "a3", "model": "", "requests": 1, "cost_usd": 0.1}}]
         if view == "sessions.commits":
             return [{"sha": "abc123", "ts": 450.0, "subject": "a subject"}]
         if view == "memory.changes":
@@ -112,9 +147,88 @@ def test_an_investigation_stores_a_section_per_analyzer_with_its_rows_named():
     files = storage.read_items(store, result["investigation_id"], "files", sections["files"]["items"])
     assert [item["name"] for item in files] == ["/repo/a.py", "/repo/b.py"]
     assert sections["files"]["data"]["written"] == 1 and sections["files"]["data"]["repeat_reads"] == 1
-    assert sections["subagents"]["data"]["subagents"] == 1 and sections["commits"]["data"]["commits"] == 1
+    assert sections["subagents"]["data"]["subagents"] == 3 and sections["commits"]["data"]["commits"] == 1
     memory = storage.read_items(store, result["investigation_id"], "memory", sections["memory"]["items"])
     assert (memory[0]["name"], memory[0]["detail"]["lines_added"], memory[0]["detail"]["turn_index"]) == ("/repo/CLAUDE.md", 2, 1)
+
+
+def _details(store: Store, result: dict, section: str) -> dict[str, dict]:
+    count = _sections(result)[section]["items"]
+    return {item["name"]: item["detail"] for item in storage.read_items(store, result["investigation_id"], section, count)}
+
+
+def test_a_turn_names_its_prompt_its_failed_keys_and_its_step_flow():
+    store = Store()
+    turns = _details(store, engine.run(store, store, SID, keep_text=True), "turns")
+    assert [turns[n]["prompt_id"] for n in ("0", "1", "2")] == [None, "pr1", "pr2"]
+    assert [turns[n]["compactions"] for n in ("0", "1", "2")] == [0, 0, 0]
+    # pytest failed twice and passed at 140, 25 s after its last failure at 115, with four calls of any key and agent
+    # between; git push was refused by a rule and never ran again.
+    assert turns["1"]["failures_by_key"] == [
+        {"key": "Bash › pytest", "tool_name": "Bash", "detail_kind": "program", "detail": "pytest", "failed": 2,
+         "exit_codes": {"1": 2}, "recovered": True, "next_success_s": 25.0, "calls_until_success": 4},
+        {"key": "Bash › git › push", "tool_name": "Bash", "detail_kind": "program", "detail": "git › push", "failed": 1,
+         "exit_codes": {"blocked": 1}, "recovered": False, "next_success_s": None, "calls_until_success": None}]
+    assert turns["2"]["failures_by_key"] == [] and turns["0"]["failures_by_key"] == []
+    # The main agent's calls in time order, runs merged; the subagent's read is not a step of the turn.
+    assert turns["1"]["steps"] == [
+        {"kind": "test", "label": "pytest", "count": 1}, {"kind": "read", "label": "Read", "count": 2},
+        {"kind": "test", "label": "pytest", "count": 1}, {"kind": "shell", "label": "git › push", "count": 1},
+        {"kind": "subagents", "label": "2 subagents", "count": 2}, {"kind": "test", "label": "pytest", "count": 1},
+        {"kind": "edit", "label": "Edit", "count": 1}]
+    assert turns["2"]["steps"] == [{"kind": "commit", "label": "git › commit", "count": 1}]
+
+
+def test_a_long_step_flow_keeps_its_first_steps_and_one_for_the_rest():
+    calls = [{"tool_name": "Read" if i % 2 else "Edit", "category": "reads" if i % 2 else "edits"} for i in range(12)]
+    steps = engine._steps(calls)
+    assert len(steps) == engine.STEPS_MAX and steps[:2] == [{"kind": "edit", "label": "Edit", "count": 1},
+                                                            {"kind": "read", "label": "Read", "count": 1}]
+    assert steps[-1] == {"kind": "other", "label": "3 more steps", "count": 3}
+    # Past the bound, runs of one kind merge first, named by the label of most of their calls.
+    shell = [{"tool_name": "Bash", "detail": program, "category": "shell"} for program in "grep sed grep grep cat".split()]
+    calls = [*shell, *calls]
+    steps = engine._steps(calls)
+    assert steps[0] == {"kind": "shell", "label": "grep", "count": 5}
+    assert steps[-1] == {"kind": "other", "label": "4 more steps", "count": 4}
+    # Within the bound, every run of one kind and label is a step of its own.
+    assert len(engine._steps(shell)) == 4
+
+
+def test_a_subagent_names_its_turn_model_commit_and_steps_and_the_section_its_spread():
+    store = Store()
+    result = engine.run(store, store, SID, keep_text=True)
+    agents = _details(store, result, "subagents")
+    a1, a2, a3 = agents["explore"], agents["plan"], agents["check"]
+    assert (a1["parent_turn"], a2["parent_turn"], a3["parent_turn"]) == (1, 1, 2)
+    # The model of most of its requests; the recorded one when no request names a model.
+    assert (a1["model"], a2["model"], a3.get("model")) == ("m-big", "m-big", None)
+    assert (a1["duration_s"], a2["duration_s"], a3["duration_s"]) == (100.0, 74.0, 10.0)
+    assert (a1["tokens"], a2["tokens"]) == (425, 0)
+    # A StructuredOutput call (a1) or a returned result (a2) is a structured result.
+    assert (a1["structured_result"], a2["structured_result"], a3["structured_result"]) == (True, True, False)
+    # The commit at 450 is at or after a1's last write (210) and within an hour of its last call (230).
+    assert (a1["in_commit"], a2["in_commit"], a3["in_commit"]) == ("abc123", None, None)
+    assert a1["steps"] == [{"kind": "read", "label": "Read", "count": 1},
+                           {"kind": "other", "label": "StructuredOutput", "count": 1}]
+    data = _sections(result)["subagents"]["data"]
+    assert {k: data[k] for k in ("cost_median", "cost_p90", "cost_max", "requests_median", "requests_p90", "requests_max",
+                                 "duration_median_s", "duration_p90_s", "duration_max_s", "structured_results",
+                                 "max_concurrent")} == {
+        "cost_median": 0.4, "cost_p90": 1.0, "cost_max": 1.0, "requests_median": 2.0, "requests_p90": 6.0,
+        "requests_max": 6.0, "duration_median_s": 74.0, "duration_p90_s": 100.0, "duration_max_s": 100.0,
+        "structured_results": 2, "max_concurrent": 2}
+    # Subagents cost 1.5 of the session's 4.0.
+    assert data["cost_share"] == pytest.approx(0.375)
+
+
+def test_a_file_lists_its_edits_in_time_order_with_their_turns():
+    store = Store()
+    files = _details(store, engine.run(store, store, SID, keep_text=True), "files")
+    assert files["/repo/a.py"]["edits"] == [
+        {"ts": 120.0, "tool_name": "Edit", "lines_added": 5, "lines_removed": 1, "agent_id": "", "turn": 1},
+        {"ts": 210.0, "tool_name": "Write", "lines_added": 5, "lines_removed": 2, "agent_id": "a1", "turn": 2}]
+    assert files["/repo/b.py"]["edits"] == [] and files["/repo/b.py"]["reads_after_compaction"] == 0
 
 
 def test_a_rerun_recomputes_only_the_sections_whose_rows_changed():
@@ -128,7 +242,7 @@ def test_a_rerun_recomputes_only_the_sections_whose_rows_changed():
     # A new commit row: only the sections that read session_commits are computed again.
     store.versions["session_commits"] = 2
     third = _sections(engine.run(store, store, SID, keep_text=True))
-    assert {name for name, s in third.items() if s["outcome"] == "computed"} == {"commits", "summary", "turns"}
+    assert {name for name, s in third.items() if s["outcome"] == "computed"} == {"commits", "summary", "turns", "subagents"}
     # Text kept or not is part of what a section read.
     fourth = engine.run(store, store, SID, keep_text=False)
     assert fourth["sections_computed"] == 7

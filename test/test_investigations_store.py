@@ -76,6 +76,16 @@ def test_an_investigation_on_the_store_counts_current_rows_and_names_commands_an
     files = storage.read_items(history, result["investigation_id"], "files", sections["files"]["items"])
     assert "/repo/a.py" in [item["name"] for item in files]
     assert sections["commits"]["data"]["commits"] == 1
+    # investigate.steps places each call and write in its turn: the prompt, the failed keys, the step flow, the edits.
+    by_turn = {item["name"]: item["detail"] for item in
+               storage.read_items(history, result["investigation_id"], "turns", sections["turns"]["items"])}
+    assert (by_turn["1"]["prompt_id"], by_turn["2"]["prompt_id"]) == ("pr1", "pr2")
+    assert [(f["key"], f["failed"], f["recovered"]) for f in by_turn["1"]["failures_by_key"]] == [
+        ("Bash › git › commit", 1, False)]
+    assert by_turn["1"]["steps"] == [{"kind": "commit", "label": "git › commit", "count": 2},
+                                     {"kind": "shell", "label": "pytest", "count": 1}]
+    edits = {item["name"]: item["detail"]["edits"] for item in files}["/repo/a.py"]
+    assert [(e["tool_name"], e["lines_added"], e["lines_removed"], e["turn"]) for e in edits] == [("Edit", 3, 1, 1)]
 
     # Read back through the route, as the dashboard does: the stored report, every section reused on a re-run.
     status, body = routes.read(history, {"session_id": SID}.get)

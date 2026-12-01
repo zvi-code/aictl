@@ -8,6 +8,9 @@ Deterministic: store queries only, nothing on the node is run or changed.
 
 from __future__ import annotations
 
+import bisect
+import math
+import statistics
 import time
 import uuid
 from collections.abc import Callable
@@ -21,6 +24,12 @@ __version__ = _aictl_version()
 Rows = list[dict[str, Any]]
 # The rows of a list a section keeps in its figures; the whole list is in investigation_items.
 TOP = 20
+# A turn's failed call keys, a step flow's entries and a file's edits that an item's detail keeps.
+FAILURE_KEYS = 6
+STEPS_MAX = 10
+EDITS_MAX = 100
+# A commit up to this long after a subagent's last request or call can hold what it wrote (subagent in_commit).
+COMMIT_WINDOW_S = 3600.0
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,134 @@ def _pick(turns: Rows, field: str) -> dict[str, Any] | None:
     return {"turn": best.get("turn"), "value": best.get(field), "ts": best.get("ts")}
 
 
+def _call_key(row: dict[str, Any]) -> str:
+    """The shared call key: tool › program › subcommand (the commands analyzer's item name)."""
+    return " › ".join(part for part in (row.get("tool_name"), row.get("detail")) if part)
+
+
+class _Calls:
+    """investigate.steps read once: the session's prompts, calls, writes and per-agent models, placed in turns.
+
+    A turn starts at a prompt to the main agent, as investigate.turns counts them: prompts in time and key order, an
+    event at a prompt's time is in that prompt's turn, turn 0 is before the first prompt."""
+
+    def __init__(self, history: Any, sid: str) -> None:
+        rows = history.read("investigate.steps", sid=sid)
+        prompts = sorted(_typed(rows, "prompt"), key=lambda p: (p.get("ts") or 0, p.get("key") or ""))
+        self.prompt_ts = [p.get("ts") or 0 for p in prompts]
+        self.prompt_ids = [p.get("prompt_id") for p in prompts]
+        self.calls = sorted(_typed(rows, "call"), key=lambda c: c.get("ts") or 0)
+        self.writes = sorted(_typed(rows, "write"), key=lambda w: w.get("ts") or 0)
+        self.models = _typed(rows, "model")
+
+    def turn_of(self, ts: float | None) -> int | None:
+        return None if ts is None else bisect.bisect_right(self.prompt_ts, ts)
+
+    def by_turn(self, rows: Rows) -> dict[int, Rows]:
+        out: dict[int, Rows] = {}
+        for row in rows:
+            out.setdefault(self.turn_of(row.get("ts")) or 0, []).append(row)
+        return out
+
+
+_STEP_KINDS = {"tests": "test", "edits": "edit", "reads": "read", "searches": "read", "shell": "shell",
+               "spawns": "subagents", "web": "web", "skills": "skill", "mcp": "mcp"}
+
+
+def _step_of(call: dict[str, Any]) -> tuple[str, str]:
+    tool, detail = call.get("tool_name") or "", call.get("detail") or ""
+    if tool.lower() == "workflow":
+        return "workflow", detail or tool
+    kind = _STEP_KINDS.get(call.get("category") or "", "other")
+    if kind == "shell" and detail == "git › commit":
+        return "commit", detail
+    return kind, "" if kind == "subagents" else (detail or tool)
+
+
+def _merged(steps: Rows, same: Callable[[dict[str, Any], dict[str, Any]], bool]) -> Rows:
+    """Consecutive steps that are *same* as one step, labelled by the label of most of its calls."""
+    out: Rows = []
+    for step in steps:
+        if out and same(out[-1], step):
+            out[-1]["count"] += step["count"]
+            out[-1]["_labels"][step["label"]] = out[-1]["_labels"].get(step["label"], 0) + step["count"]
+        else:
+            out.append({**step, "_labels": {step["label"]: step["count"]}})
+    for step in out:
+        labels = step.pop("_labels")
+        step["label"] = max(labels, key=lambda label: (labels[label], label == step["label"]))
+    return out
+
+
+def _steps(calls: Rows) -> Rows:
+    """The step flow of *calls* in time order: consecutive calls of one kind and label merged into one step. Past
+    STEPS_MAX steps, consecutive steps of one kind are merged too (labelled by the label of most of their calls);
+    past it still, the first STEPS_MAX - 1 steps and one 'other' step that holds the rest."""
+    steps = _merged([{"kind": kind, "label": label, "count": 1} for kind, label in map(_step_of, calls)],
+                    lambda a, b: (a["kind"], a["label"]) == (b["kind"], b["label"]))
+    if len(steps) > STEPS_MAX:
+        steps = _merged(steps, lambda a, b: a["kind"] == b["kind"])
+    for step in steps:
+        if step["kind"] == "subagents":
+            step["label"] = f"{step['count']} subagents"
+    if len(steps) > STEPS_MAX:
+        rest = steps[STEPS_MAX - 1:]
+        steps = [*steps[:STEPS_MAX - 1],
+                 {"kind": "other", "label": f"{len(rest)} more steps", "count": sum(s["count"] for s in rest)}]
+    return steps
+
+
+def _failed(call: dict[str, Any]) -> bool:
+    return bool(call.get("failed")) or call.get("confirm") in ("blocked", "denied")
+
+
+def _failures_by_key(calls: Rows) -> Rows:
+    """A turn's failed calls by call key, most failed first. A call refused by a rule or a person (confirm 'blocked'
+    or 'denied') is a failure with that as its exit code. Recovery is the next call of the same key in the turn, by
+    any agent, that did not fail, after the key's last failure; calls_until_success counts the calls of any key and
+    agent between the two."""
+    keys: dict[str, dict[str, Any]] = {}
+    last: dict[str, int] = {}
+    for index, call in enumerate(calls):
+        if not _failed(call):
+            continue
+        name = _call_key(call)
+        entry = keys.setdefault(name, {"key": name, "tool_name": call.get("tool_name"), "detail_kind": call.get("detail_kind"),
+                                       "detail": call.get("detail"), "failed": 0, "exit_codes": {}})
+        entry["failed"] += 1
+        last[name] = index
+        code = call.get("confirm") if call.get("confirm") in ("blocked", "denied") else call.get("exit_code")
+        if code is not None:
+            entry["exit_codes"][str(code)] = entry["exit_codes"].get(str(code), 0) + 1
+    for name, entry in keys.items():
+        failed_at = last[name]
+        success = next((i for i in range(failed_at + 1, len(calls))
+                        if _call_key(calls[i]) == name and not _failed(calls[i])), None)
+        entry["recovered"] = success is not None
+        entry["next_success_s"] = (None if success is None
+                                   else (calls[success].get("ts") or 0) - (calls[failed_at].get("ts") or 0))
+        entry["calls_until_success"] = None if success is None else success - failed_at - 1
+    return sorted(keys.values(), key=lambda e: (-e["failed"], e["key"]))[:FAILURE_KEYS]
+
+
+def _spread(values: list[float]) -> tuple[float | None, float | None, float | None]:
+    """Median, 90th percentile by nearest rank (as the commands view's p90_ms) and largest of *values*."""
+    if not values:
+        return None, None, None
+    ordered = sorted(values)
+    return statistics.median(ordered), ordered[max(1, math.ceil(0.9 * len(ordered))) - 1], ordered[-1]
+
+
+def _max_concurrent(spans: list[tuple[float, float]]) -> int:
+    """The most spans open at once; a span that ends when another starts does not overlap it."""
+    events = sorted([(start, 1) for start, _ in spans] + [(end, -1) for _, end in spans])
+    running = peak = 0
+    for _ts, step in events:
+        running += step
+        peak = max(peak, running)
+    return peak
+
+
 def _summary(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Rows]:
     rows = _typed(history.read("investigate.summary", sid=sid, keep_text=keep_text), "session")
     return (rows[0] if rows else {}), []
@@ -53,6 +190,15 @@ def _turns(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Row
     for turn in turns:
         first, last = turn.get("first_ts"), turn.get("last_ts")
         turn["duration_s"] = (last - first) if first is not None and last is not None else None
+    placed = _Calls(history, sid)
+    calls_by_turn = placed.by_turn(placed.calls)
+    for turn in turns:
+        number = turn.get("turn") or 0
+        turn["prompt_id"] = placed.prompt_ids[number - 1] if 0 < number <= len(placed.prompt_ids) else None
+        turn.setdefault("compactions", 0)
+        calls = calls_by_turn.get(number, [])
+        turn["failures_by_key"] = _failures_by_key(calls)
+        turn["steps"] = _steps([c for c in calls if not c.get("agent_id")])
     asked = [t for t in turns if (t.get("turn") or 0) > 0]
     focus = {"costliest": _pick(asked, "cost_usd"), "most_commits": _pick(asked, "commits"),
              "most_failures": _pick(asked, "failures"), "longest": _pick(asked, "duration_s"),
@@ -76,8 +222,7 @@ def _commands(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], 
     items = []
     for key in keys:
         key["top_targets"] = by_key.get((key.get("tool_name"), key.get("detail_kind"), key.get("detail")), [])
-        name = " › ".join(part for part in (key.get("tool_name"), key.get("detail")) if part)
-        items.append({"kind": "command", "ts": key.get("first_ts"), "name": name, "detail": key})
+        items.append({"kind": "command", "ts": key.get("first_ts"), "name": _call_key(key), "detail": key})
     data = {"keys": len(keys), "calls": sum(k.get("calls") or 0 for k in keys),
             "failed": sum(k.get("failed") or 0 for k in keys),
             "top": [{f: k.get(f) for f in ("tool_name", "detail_kind", "detail", "program", "sub", "calls", "failed",
@@ -90,6 +235,16 @@ def _commands(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], 
 def _files(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Rows]:
     rows = history.read("investigate.files", sid=sid)
     files, hours = _typed(rows, "file"), _typed(rows, "hour")
+    placed = _Calls(history, sid)
+    edits: dict[str, Rows] = {}
+    for write in placed.writes:
+        edits.setdefault(write.get("path") or "", []).append(
+            {"ts": write.get("ts"), "tool_name": write.get("tool_name"), "lines_added": write.get("lines_added"),
+             "lines_removed": write.get("lines_removed"), "agent_id": write.get("agent_id") or "",
+             "turn": placed.turn_of(write.get("ts"))})
+    for f in files:
+        f.setdefault("reads_after_compaction", 0)
+        f["edits"] = edits.get(f.get("path") or "", [])[-EDITS_MAX:]
     data = {"files": len(files), "read": sum(1 for f in files if f.get("reads")),
             "written": sum(1 for f in files if f.get("writes")),
             "reads": sum(f.get("reads") or 0 for f in files), "writes": sum(f.get("writes") or 0 for f in files),
@@ -108,7 +263,49 @@ def _files(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Row
 
 def _subagents(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Rows]:
     agents = _typed(history.read("investigate.subagents", sid=sid, keep_text=keep_text), "agent")
-    data = {"subagents": len(agents), "completed": sum(1 for a in agents if a.get("completed")),
+    placed = _Calls(history, sid)
+    commits = sorted((c for c in history.read("sessions.commits", sid=sid) if c.get("ts") is not None), key=lambda c: c["ts"])
+    calls_by_agent: dict[str, Rows] = {}
+    for call in placed.calls:
+        calls_by_agent.setdefault(call.get("agent_id") or "", []).append(call)
+    top_model: dict[str, tuple[int, str]] = {}
+    for row in placed.models:
+        agent, model, count = row.get("agent_id") or "", row.get("model") or "", int(row.get("requests") or 0)
+        if agent and model and (count, model) > top_model.get(agent, (0, "")):
+            top_model[agent] = (count, model)
+    for a in agents:
+        agent_id = a.get("agent_id") or ""
+        own = calls_by_agent.get(agent_id, [])
+        a["parent_turn"] = placed.turn_of(next((a.get(f) for f in ("spawn_ts", "started_ts", "first_ts")
+                                                if a.get(f) is not None), None))
+        # model: the model of most of its requests; the agent's recorded model when no request names one.
+        if agent_id in top_model:
+            a["model"] = top_model[agent_id][1]
+        first, last = a.get("first_ts"), a.get("last_ts")
+        a["duration_s"] = (last - first) if first is not None and last is not None else None
+        a["tokens"] = sum(a.get(f) or 0 for f in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"))
+        a["structured_result"] = bool(a.get("structured_bytes") or a.get("returned_bytes")
+                                      or any(c.get("tool_name") == "StructuredOutput" for c in own))
+        # in_commit: the first session commit at or after the subagent's last write and before an hour past its last
+        # request or call. A commit's files are not stored, so whether it holds what this subagent wrote is not
+        # checked: it is the commit that could hold its writes. None when it wrote nothing or no commit fits.
+        wrote = a.get("last_write_ts")
+        a["in_commit"] = None if wrote is None or last is None else next(
+            (c.get("sha") for c in commits if wrote <= c["ts"] < last + COMMIT_WINDOW_S), None)
+        a["steps"] = _steps(own)
+    costs = [float(a.get("cost_usd") or 0) for a in agents]
+    durations = [float(a["duration_s"]) for a in agents if a.get("duration_s") is not None]
+    session_cost = sum(float(row.get("cost_usd") or 0) for row in placed.models)
+    spread: dict[str, Any] = {}
+    for names, values in ((("cost_median", "cost_p90", "cost_max"), costs),
+                          (("requests_median", "requests_p90", "requests_max"), [float(a.get("requests") or 0) for a in agents]),
+                          (("duration_median_s", "duration_p90_s", "duration_max_s"), durations)):
+        spread.update(zip(names, _spread(values)))
+    data = {**spread, "structured_results": sum(1 for a in agents if a["structured_result"]),
+            "max_concurrent": _max_concurrent([(a["first_ts"], a["last_ts"]) for a in agents
+                                               if a.get("first_ts") is not None and a.get("last_ts") is not None]),
+            "cost_share": (sum(costs) / session_cost) if session_cost else None,
+            "subagents": len(agents), "completed": sum(1 for a in agents if a.get("completed")),
             "cost_usd": sum(a.get("cost_usd") or 0 for a in agents),
             "requests": sum(a.get("requests") or 0 for a in agents), "calls": sum(a.get("calls") or 0 for a in agents),
             "failed": sum(a.get("failed") or 0 for a in agents), "writes": sum(a.get("writes") or 0 for a in agents),
@@ -144,11 +341,12 @@ def _memory(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Ro
 ANALYZERS: tuple[Analyzer, ...] = (
     Analyzer("summary", 1, ("sessions", "requests", "tool_invocations", "session_prompts", "agents", "file_write_events",
                             "session_commits"), _summary),
-    Analyzer("turns", 1, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
+    Analyzer("turns", 2, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
                           "context_events", "agents", "session_turns"), _turns),
     Analyzer("commands", 1, ("tool_invocations",), _commands),
-    Analyzer("files", 1, ("tool_invocations", "file_write_events", "context_events"), _files),
-    Analyzer("subagents", 1, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts"), _subagents),
+    Analyzer("files", 2, ("tool_invocations", "file_write_events", "context_events", "session_prompts", "requests"), _files),
+    Analyzer("subagents", 2, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts",
+                              "session_commits"), _subagents),
     Analyzer("commits", 1, ("session_commits",), _commits),
     Analyzer("memory", 1, ("file_write_events",), _memory),
 )
