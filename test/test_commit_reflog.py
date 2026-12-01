@@ -168,7 +168,41 @@ def test_a_commit_the_output_names_is_stored_once(repo):
     short = head(tree(repo, "a"))[:7]
     session = Session()
     session.call("t1", tree(repo, "a"), "git commit -m 'Loud'", f"[agent-a {short}] Loud\n", 899, 901)
-    assert [(r["sha"], r["basis"]) for r in session.commits()] == [(short, "output")]
+    # The output prints a short sha; the reflog has the whole one, and the row keeps that.
+    assert [(r["sha"], r["basis"]) for r in session.commits()] == [(head(tree(repo, "a")), "output")]
+
+
+def test_a_quiet_commit_named_by_a_git_log_after_it_is_found_from_the_output(repo):
+    """``git commit -q ... && git log --oneline -1`` prints no commit line but names the commit in the log line,
+    which is read even when the worktree is gone by ingest; the reflog, where it is, gives the whole sha."""
+    git(tree(repo, "a"), "commit", "-q", "--allow-empty", "-m", "Quiet then logged", when=950)
+    sha = head(tree(repo, "a"))
+    session = Session()
+    session.call("t1", tree(repo, "a"), "git commit -q -m 'Quiet then logged' && git log --oneline -1",
+                 f"{sha[:9]} Quiet then logged\n", 949, 951)
+    assert [(r["sha"], r["subject"], r["basis"]) for r in session.commits()] == [(sha, "Quiet then logged", "output")]
+    git(tree(repo, "b"), "commit", "-q", "--allow-empty", "-F", "/dev/null", "--allow-empty-message", when=960)
+    other = head(tree(repo, "b"))
+    git(repo, "worktree", "remove", "--force", str(tree(repo, "b")))
+    gone = Session()
+    # No subject set: the one line of a log of one entry is the commit; a log line of another subject is not.
+    gone.call("t2", tree(repo, "b"), "git commit -q -F msg.txt; git log -1 --oneline",
+              f"{other[:7]} (HEAD -> agent-b) Written from a file\n", 959, 961)
+    gone.call("t3", tree(repo, "b"), "git commit -q -m 'Mine' && git log --oneline -3",
+              f"{other[:7]} Someone else's\n", 965, 966)
+    assert [(r["sha"], r["subject"]) for r in gone.commits()] == [(other[:7], "Written from a file")]
+
+
+def test_a_commit_in_a_worktree_removed_before_ingest_is_found_in_its_branchs_reflog(repo):
+    """``git -C <worktree> commit -q`` in a worktree removed since: its HEAD reflog is gone, its branch's reflog in
+    the repository is not. Only a command that sets its subjects takes commits that way."""
+    git(tree(repo, "a"), "commit", "-q", "--allow-empty", "-m", "Lane work", when=980)
+    sha = head(tree(repo, "a"))
+    git(repo, "worktree", "remove", "--force", str(tree(repo, "a")))
+    session = Session()
+    session.call("t1", repo, f"git -C {tree(repo, 'a')} commit -q -m 'Lane work'", "", 979, 981)
+    assert [(r["sha"], r["subject"], r["basis"], r["project"]) for r in session.commits()] == [
+        (sha, "Lane work", "reflog", str(repo))]
 
 
 def test_another_sessions_commit_in_the_same_folder_and_window_is_not_taken(repo):
@@ -216,6 +250,28 @@ def test_a_copilot_quiet_commit_is_found(repo):
         copilot.feed({"type": kind, "data": data, "timestamp": at(seconds), "id": f"{kind}-{seconds}"})
     buffer.flush()
     assert [(r["sha"], r["basis"]) for r in current(writer, "session_commits")] == [(head(tree(repo, "a")), "reflog")]
+
+
+def test_a_copilot_quiet_commit_in_a_removed_lane_worktree_is_found(repo):
+    """Copilot agents commit with ``cd <lane> && git commit -q`` in worktrees removed after the merge: the branch's
+    reflog in the repository still names the commit."""
+    git(tree(repo, "b"), "commit", "-q", "--allow-empty", "-m", "Lane b fix", when=1400)
+    sha = head(tree(repo, "b"))
+    git(repo, "worktree", "remove", "--force", str(tree(repo, "b")))
+    writer = MemoryWriter()
+    buffer = FactBuffer(SessionFacts(writer, keeps_text=lambda: True))
+    copilot = CopilotFacts("cp-session", buffer)
+    for kind, seconds, data in (
+        ("session.start", 1390, {"context": {"cwd": str(repo)}}),
+        ("tool.execution_start", 1399, {"toolCallId": "s1", "toolName": "bash", "arguments": {
+            "command": f"cd {tree(repo, 'b')} && git add -A && git commit -q -m 'Lane b fix'"}}),
+        ("tool.execution_complete", 1401, {"toolCallId": "s1", "success": True,
+                                           "result": {"content": "<command with shellId: 1 completed with exit code 0>"}}),
+    ):
+        copilot.feed({"type": kind, "data": data, "timestamp": at(seconds), "id": f"{kind}-{seconds}"})
+    buffer.flush()
+    assert [(r["sha"], r["subject"], r["basis"]) for r in current(writer, "session_commits")] == [
+        (sha, "Lane b fix", "reflog")]
 
 
 @pytest.mark.parametrize(("command", "expected"), [

@@ -687,6 +687,10 @@ _OPTION_C = re.compile(rf"-C\s+({_WORD})")
 _HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1[^\n]*\n(.*?)(?:\n[ \t]*\2[ \t]*(?=\n|$)|\Z)", re.S)
 _QUOTED = re.compile(r"\"([^\"]*)\"|'([^']*)'")
 # What git commit writes in the reflog of the HEAD it moved; other entries (merge, rebase, reset) are not commits it made.
+# A ``git log --oneline`` line: "<sha> <subject>", with the refs it names when decorated.
+_ONELINE = re.compile(r"^(?P<sha>[0-9a-f]{7,40}) (?:\([^)\n]*\) )?(?P<subject>\S[^\n]*)$", re.M)
+# A ``git log`` of one entry (-1, -n 1, --max-count=1).
+_LOG_ONE = re.compile(r"\bgit\b[^\n;&|]*\blog\b[^\n;&|]*(?:\s-1\b|\s-n\s*1\b|--max-count=1\b)")
 _REFLOG_COMMIT = re.compile(r"commit(?: \((?:amend|initial|merge)\))?: (?P<subject>.*)")
 _REFLOG_TIME = re.compile(r"@\{(\d+)\}$")
 # Reflog times are whole seconds; transcript times are when the call's lines were written.
@@ -772,22 +776,34 @@ def _worktree_top(folder: str) -> str:
     return ""
 
 
+def _surviving_repository(folder: str) -> str:
+    """The worktree top of the nearest folder above *folder* that still exists, for a folder that is gone (a
+    removed linked worktree); empty when *folder* exists or none above it is in a repository."""
+    if not folder or not os.path.isabs(folder) or os.path.exists(folder):
+        return ""
+    for parent in list(Path(folder).parents)[:16]:
+        if os.path.isdir(parent):
+            return _worktree_top(str(parent))
+    return ""
+
+
 class CommitReflog:
     """The commits in the HEAD reflog of each worktree shell calls committed in: one git process per
     worktree, read again only for a call that ended after the last read (a commit is in the reflog
     before its call's result is written). A linked worktree has a HEAD reflog of its own."""
 
     def __init__(self) -> None:
-        self._read: dict[str, tuple[float, list[tuple[float, str, str, str, str]]]] = {}
+        self._read: dict[tuple[str, bool], tuple[float, list[tuple[float, str, str, str, str]]]] = {}
         self.reads = 0
 
-    def _entries(self, top: str) -> list[tuple[float, str, str, str, str]]:
+    def _entries(self, top: str, all_refs: bool = False) -> list[tuple[float, str, str, str, str]]:
         from ..platforms import run_bounded
 
         self.reads += 1
         fmt = "%H%x1f%gd%x1f%gs%x1f%an%x1f%ae"
+        # Every ref's reflog (--all): a removed worktree's HEAD reflog is gone, its branch's reflog is not.
         args = ["git", "-c", "log.showSignature=false", "-C", top, "log", "-g", "--date=unix",
-                f"--format={fmt}", f"--max-count={_REFLOG_ENTRIES}", "HEAD", "--"]
+                f"--format={fmt}", f"--max-count={_REFLOG_ENTRIES}", "--all" if all_refs else "HEAD", "--"]
         try:
             done = run_bounded(args, timeout=_REFLOG_TIMEOUT_S, capture_output=True, check=False,  # noqa: S603
                                env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "LC_ALL": "C"})
@@ -797,42 +813,69 @@ class CommitReflog:
         if done.returncode != 0:
             return []
         entries = []
+        seen: set[str] = set()
         for line in done.stdout.decode("utf-8", "replace").splitlines():
             parts = line.split("\x1f")
             if len(parts) != 5:
                 continue
             sha, selector, action, name, email = parts
             when, made = _REFLOG_TIME.search(selector), _REFLOG_COMMIT.fullmatch(action)
-            if when and made:
+            # One commit moves HEAD and its branch: every ref's reflog names it, taken once.
+            if when and made and sha not in seen:
+                seen.add(sha)
                 entries.append((float(when[1]), sha, made["subject"], name, email))
         return entries
 
-    def commits(self, top: str, start: float, end: float) -> list[tuple[float, str, str, str, str]]:
+    def commits(self, top: str, start: float, end: float, *,
+                all_refs: bool = False) -> list[tuple[float, str, str, str, str]]:
         """The commits made in *top* from *start* to *end* (with REFLOG_SLACK_S around): (time, sha,
-        subject, author name, author email)."""
-        read = self._read.pop(top, None)
+        subject, author name, author email). *all_refs* reads every ref's reflog of the repository, not
+        the worktree's HEAD."""
+        key = (top, all_refs)
+        read = self._read.pop(key, None)
         if read is None or read[0] < end + REFLOG_SLACK_S:
-            read = (time.time(), self._entries(top))
-        self._read[top] = read  # the most recently used last
+            read = (time.time(), self._entries(top, all_refs))
+        self._read[key] = read  # the most recently used last
         while len(self._read) > _REFLOG_WORKTREES:
             self._read.pop(next(iter(self._read)))
         return [e for e in read[1] if start - REFLOG_SLACK_S <= e[0] <= end + REFLOG_SLACK_S]
 
 
+def _logged_commits(command: str, output: str, targets: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """(sha, subject) of the commits a quiet ``git commit`` made that a ``git log --oneline`` after it printed
+    (``git commit -q -m x && git log --oneline -1``): a ``<sha> <subject>`` line whose subject is one the command
+    set, or, when the command sets none, the first such line of a ``git log`` limited to one entry. At most as
+    many as the command commits."""
+    subjects = [subject for _, subject in targets if subject]
+    found: list[tuple[str, str]] = []
+    for m in _ONELINE.finditer(output):
+        subject = m["subject"].strip()
+        if subjects and subject not in subjects:
+            continue
+        if not subjects and (found or not _LOG_ONE.search(command)):
+            break
+        if all(sha != m["sha"] for sha, _ in found):
+            found.append((m["sha"], subject))
+    return found[:len(targets)]
+
+
 def commits_of(command: Any, output: Any, *, session_id: str, cwd: str, ts: float, keep_text: bool,
                call_id: str = "", agent_id: str = "", prompt_id: str = "") -> list[dict]:
     """The commits a successful shell call that ran ``git commit`` reports making: each
-    ``[branch sha] subject`` line of its output, a session_commits row under the repository that
+    ``[branch sha] subject`` line of its output, else the ``<sha> <subject>`` line a ``git log --oneline``
+    after a quiet commit printed (``_logged_commits``), a session_commits row under the repository that
     holds the folder it committed in (a worktree's repository). The subject is text, kept only
     while text is kept; the author is not in the output and stays empty."""
     if not isinstance(command, str) or not isinstance(output, str) or not _GIT_COMMIT.search(command):
         return []
-    projects = {project_root(folder) for folder, _ in commit_targets(command, cwd) if folder}
+    targets = commit_targets(command, cwd)
+    projects = {project_root(folder) for folder, _ in targets if folder}
     project = next(iter(projects)) if len(projects) == 1 else project_root(cwd)
+    found = [(m["sha"], m["subject"]) for m in _COMMIT_LINE.finditer(output)] or _logged_commits(command, output, targets)
     rows = []
-    for m in _COMMIT_LINE.finditer(output):
-        rows.append({"session_id": session_id, "sha": m["sha"], "author_name": "", "author_email": "", "ts": ts,
-                     "subject": _redact(m["subject"][:300]) if keep_text else "", "project_path": project,
+    for sha, subject in found:
+        rows.append({"session_id": session_id, "sha": sha, "author_name": "", "author_email": "", "ts": ts,
+                     "subject": _redact(subject[:300]) if keep_text else "", "project_path": project,
                      # The shell call that printed the commit: a key, not a time window.
                      "basis": "output", "source_event_id": call_id[:120], "agent_id": agent_id,
                      "prompt_id": prompt_id})
@@ -854,16 +897,24 @@ def shell_commits(command: Any, output: Any, *, session_id: str, cwd: str, start
     if reflog is None or not isinstance(command, str) or not _GIT_COMMIT.search(command):
         return rows
     named = [row["sha"] for row in rows]
-    by_top: dict[str, list[str]] = {}
+    # Each folder committed in, by the worktree that holds it; a folder that is gone (a removed worktree) by the
+    # repository that held it, read through every ref's reflog (its branch's survives), subjects required.
+    by_top: dict[tuple[str, bool], list[str]] = {}
     for folder, subject in commit_targets(command, cwd):
         if top := _worktree_top(folder):
-            by_top.setdefault(top, []).append(subject)
-    for top, subjects in by_top.items():
-        found = reflog.commits(top, start or end, end)
+            by_top.setdefault((top, False), []).append(subject)
+        elif folder and (top := _surviving_repository(folder)):
+            by_top.setdefault((top, True), []).append(subject)
+    for (top, gone), subjects in by_top.items():
+        if gone and not all(subjects):
+            continue
+        found = reflog.commits(top, start or end, end, all_refs=gone)
         project = project_root(top)
         for row in rows:
-            if any(e[1].startswith(row["sha"]) for e in found):
+            full = next((e[1] for e in found if e[1].startswith(row["sha"])), "")
+            if full:
                 row["project_path"] = project  # the worktree the printed commit was made in
+                row["sha"] = full  # the whole sha, where the output printed a short one
         made = [e for e in found if not any(e[1].startswith(sha) for sha in named)]
         expected = len(subjects) - (len(found) - len(made))
         if all(subjects):
