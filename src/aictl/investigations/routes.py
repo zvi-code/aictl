@@ -71,7 +71,10 @@ def read(history: Any, one: Any) -> tuple[int, dict[str, Any]]:
         return 200, {"investigation": held, "source": "process"}
     header = storage.read_header(history, investigation_id) if investigation_id else storage.read_latest(history, session_id)
     if header is None:
-        return (200, {"investigation": held, "source": "process"}) if held is not None else (404, {"error": "No such investigation"})
+        if held is not None:
+            return 200, {"investigation": held, "source": "process"}
+        # A session not investigated yet is an answer, not a failure: the dashboard offers to investigate it.
+        return (404, {"error": "No such investigation"}) if investigation_id else (200, {"investigation": None, "source": "store"})
     sections = storage.read_sections(history, header["investigation_id"])
     payload: dict[str, Any] = {"investigation": {**header, "sections": sections}, "source": "store"}
     if section:

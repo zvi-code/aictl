@@ -14,7 +14,14 @@ export function nodeOrder(local: string | null | undefined, ids: readonly string
   return [...first, ...rest]
 }
 
-export const setNodes = (local: string | null | undefined, ids: readonly string[]) => { setOrder(nodeOrder(local, ids)) }
+const [serving, setServing] = createSignal<string>()
+
+export const setNodes = (local: string | null | undefined, ids: readonly string[]) => {
+  setOrder(nodeOrder(local, ids)); setServing(local ? clean(local) : undefined)
+}
+
+/** The node is the one that serves this dashboard: what runs on this machine (an investigation) runs for its sessions. */
+export const isServingNode = (id: string | null | undefined) => !!id && !!serving() && clean(id) === serving()
 
 /** `[n]` for a node of the list; the id as it is for one the list does not hold (yet). */
 export function nodeTag(id: string | null | undefined): string {

@@ -270,6 +270,14 @@ def route(db, scope, path, query, params, now, *, reader=None):
 
             node, raw = resolve_identity(reader, scope, one("session_id"))
             return result(*session_convergence(identity(node, raw), now, history=HistoryScope(reader, node, qualified=True)))
+        if endpoint == "investigation":
+            # The stored investigation of one session, read on the node that holds it. The node that ran it wrote its
+            # rows under its own node id; the ids in the answer are the node's own (the page knows the node).
+            from ..investigations import routes as investigation_routes
+
+            node, raw = resolve_identity(reader, scope, one("session_id"))
+            asked = {"session_id": raw, "section": one("section")}
+            return result(*investigation_routes.read(HistoryScope(reader, node), lambda key: asked.get(key, "")))
         if endpoint in {"tool", "error"}:
             name = one("name" if endpoint == "tool" else "key")
             if not name:

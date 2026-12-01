@@ -188,3 +188,73 @@ def test_the_routes_start_an_investigation_and_read_it(monkeypatch):
     routes._RUNS[SID] = {"session_id": SID, "status": "running"}
     assert routes.start(store, store, {"session_id": SID})[0] == 409
     assert routes.read(store, lambda key: "")[0] == 400
+
+
+def test_a_session_not_investigated_reads_as_no_report(monkeypatch):
+    # The dashboard offers to investigate it: an answer, not a failure. An investigation asked for by id is a 404.
+    monkeypatch.setattr(routes, "_RUNS", {})
+    store = Store()
+    assert routes.read(store, {"session_id": SID}.get) == (200, {"investigation": None, "source": "store"})
+    assert routes.read(store, {"id": "nope"}.get)[0] == 404
+
+
+def test_the_read_route_answers_in_the_all_nodes_scope(monkeypatch):
+    """The drawer reads the report of a session by its node-qualified id: the views are read on that node."""
+    import json
+
+    from aictl.dashboard.history_scope import Scope
+    from aictl.dashboard.scoped_history import route
+    from aictl.stores.base import ReadResult
+
+    monkeypatch.setattr(routes, "_RUNS", {})
+    header = {"investigation_id": "i1", "session_id": SID, "node_id": "host-a", "status": "done", "run": 1}
+    section = {"section": "turns", "items": 1, "data": {"turns": 1}}
+    item = {"node_id": "host-a", "ordinal": 0, "kind": "turn", "name": "1", "agent_id": "", "detail": {"turn": 1}}
+
+    class Reader:
+        def __init__(self):
+            self.calls = []
+
+        def read(self, view, params):
+            self.calls.append((view, dict(params)))
+            rows = {"investigations.list": [header], "investigations.sections": [section], "investigations.items": [item]}
+            return ReadResult([dict(row) for row in rows.get(view, [])])
+
+    reader = Reader()
+    status, body = route(None, Scope("fleet", None), "/api/board/investigation", "",
+                         {"session_id": [f'["host-a","{SID}"]'], "section": ["turns"]}, 100.0, reader=reader)
+    data = json.loads(body)
+    assert status == 200, data
+    assert data["investigation"]["sections"] == [section] and data["items"][0]["name"] == "1"
+    view, params = reader.calls[0]
+    assert view == "investigations.list" and params["requested_session"] == SID and params["requested_node"] == "host-a"
+
+
+def test_every_route_the_scoped_dispatcher_answers_passes_the_servers_scope_gate():
+    """The server lets a node or fleet read through only for the routes it lists (_SCOPED_BOARD_ROUTES); the scoped
+    dispatcher (scoped_history.route) answers its own set. A route answered by the second and missing from the first
+    is refused in All nodes scope while its dispatcher test passes: the investigation read was."""
+    from aictl.dashboard.history_scope import Scope, ScopeError
+    from aictl.dashboard.scoped_history import route
+    from aictl.dashboard.web_server import _SCOPED_BOARD_ROUTES, GET_ROUTES
+    from aictl.stores.base import ReadResult
+
+    class Empty:
+        def read(self, view, params):
+            return ReadResult([])
+
+    answered = set()
+    for path in GET_ROUTES:
+        if not path.startswith("/api/board/") or "{" in path:
+            continue
+        try:
+            status, _body = route(None, Scope("fleet", None), path, "", {}, 100.0, reader=Empty())
+        except ScopeError as exc:
+            # A route the dispatcher refuses as This node only (the excerpt) is not one it answers.
+            status = 404 if exc.payload().get("reason") == "local_only" else exc.status
+        except Exception:  # noqa: BLE001 - any other failure means the dispatcher took the route
+            status = 500
+        if status != 404:
+            answered.add(path)
+    assert "/api/board/investigation" in answered
+    assert answered - _SCOPED_BOARD_ROUTES - {"/api/board/index"} == set()
