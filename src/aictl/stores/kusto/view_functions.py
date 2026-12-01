@@ -21,12 +21,18 @@ a tombstone column (session_prompts, skill_uses) has nothing to drop: ``column_i
 range to the rows' times::
 
     requests_current | invoke current_rows_around(since, until) | where ts between (...)
+
+``prompt_sizes``: on session_prompts rows, each prompt's ``prompt_bytes``, ``prompt_tokens`` (the estimate of
+utils.estimate_tokens_from_size) and ``whole`` (false where only the stored, cut text gave the size)::
+
+    session_prompts_current | invoke current_rows_around(since, until) | invoke prompt_sizes()
 """
 
 from __future__ import annotations
 
 import re
 
+from ...utils import BYTES_PER_TOKEN
 from .current import CURRENT_READ_MARGIN, HOUR
 
 # Epoch seconds clamped to the datetime range before they convert: unixtime_seconds_todatetime(1e20) is not null.
@@ -55,6 +61,21 @@ FUNCTIONS: dict[str, str] = {
         f"    | where isnull(since) or {HOUR} >= bin({_SINCE}, 1h) - {CURRENT_READ_MARGIN}\n"
         f"    | where isnull(until) or {HOUR} <= {_UNTIL} + {CURRENT_READ_MARGIN}\n"
         "    | invoke current_rows()\n"
+        "};"
+    ),
+
+    "prompt_sizes": (
+        "// The size of each prompt row and its estimated tokens (utils.estimate_tokens_from_size: UTF-8 bytes per"
+        f" {BYTES_PER_TOKEN},\n"
+        "// rounded up). prompt_bytes is text_bytes, the whole prompt, set at ingest from layout 10; a row written before"
+        " has only its\n"
+        "// stored text, cut at 8,000 characters and empty while text is not kept: whole is false for it.\n"
+        "let prompt_sizes = (rows:(text:string)) {\n"
+        "    rows\n"
+        "    | extend whole = isnotnull(column_ifexists('text_bytes', long(null)))\n"
+        "    | extend prompt_bytes = iff(whole, column_ifexists('text_bytes', long(null)), tolong(string_size(text)))\n"
+        "    | extend prompt_tokens = iff(prompt_bytes > 0,"
+        f" (prompt_bytes + {BYTES_PER_TOKEN - 1}) / {BYTES_PER_TOKEN}, long(0))\n"
         "};"
     ),
 

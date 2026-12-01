@@ -208,6 +208,52 @@ def test_fleet_scope_counts_every_node_and_node_scope_one(kusto_store):
     assert set(other) == {APP} and (other[APP]["sessions"], other[APP]["requests"]) == (1, 4)
 
 
+def _sized(store, key, sid, path, ts=50.0, text="", size=None, agent="", node=None):
+    store.insert("session_prompts", dedup_key=key, session_id=sid, agent_id=agent, tool="claude-code", project_path=path,
+                 project=path, ts=ts, text=text, **({"text_bytes": size} if size is not None else {}),
+                 **({"node_id": node} if node else {}))
+
+
+def test_repositories_state_the_estimated_tokens_of_the_prompts_given_in_each(kusto_store):
+    # Each prompt to the main agent in the period counts its UTF-8 size / 4, rounded up: the whole prompt where ingest
+    # stored text_bytes, else its stored text (cut at 8,000 characters), counted as cut.
+    _session(kusto_store, "s1", APP, tool="claude-code", branch="main")
+    _requests(kusto_store, "s1", APP, 3, 1.0, tool="claude-code")
+    _sized(kusto_store, "p1", "s1", APP, text="a" * 40, size=40)  # 10 tokens
+    _sized(kusto_store, "p2", "s1", APP, ts=60.0, text="b" * 8000, size=16_001)  # 4,001 tokens, past the stored text
+    _sized(kusto_store, "p3", "s1", APP, ts=70.0, text="c" * 10)  # written before layout 9: 3 tokens from its text
+    _sized(kusto_store, "p4", "s1", APP, ts=80.0, text="task", size=4, agent="sub-1")  # to a subagent: not the person's
+    _sized(kusto_store, "p5", "s1", APP, ts=150_000.0, text="later", size=5)  # after the period
+    _session(kusto_store, "s6", APP, tool="claude-code", node=OTHER)
+    _requests(kusto_store, "s6", APP, 2, 1.0, tool="claude-code", node=OTHER)
+    _sized(kusto_store, "p6", "s6", APP, size=400, node=OTHER)  # 100 tokens, text not kept
+    _sized(kusto_store, "p7", "s6", APP, ts=60.0, size=200, node=OTHER)  # 50 tokens
+    for i, sid in enumerate(("s4", "s5")):
+        _session(kusto_store, sid, SCRATCH)
+        _requests(kusto_store, sid, SCRATCH, 1, 0.1)
+        _sized(kusto_store, f"q{i}", sid, SCRATCH, size=8 + 4 * i)  # 2 and 3 tokens
+    body = _card(kusto_store, "repos", qualified=True)
+    repos = _repos(body)
+    app = {key: repos[APP][key] for key in ("prompts", "prompt_tokens", "prompt_tokens_p50", "prompt_tokens_mean",
+                                            "prompt_tokens_max", "cut_prompts")}
+    assert app == {"prompts": 5, "prompt_tokens": 4164, "prompt_tokens_p50": 50.0, "prompt_tokens_mean": 4164 / 5,
+                   "prompt_tokens_max": 4001, "cut_prompts": 1}
+    assert (repos[SCRATCH]["prompts"], repos[SCRATCH]["prompt_tokens"], repos[SCRATCH]["cut_prompts"]) == (2, 5, 0)
+    summary = body["summary"]
+    assert (summary["prompts"], summary["prompt_tokens"], summary["prompt_tokens_p50"], summary["cut_prompts"]) == (7, 4169, 10.0, 1)
+    assert summary["prompt_tokens_max"] == 4001
+    # Node scope: the other node's prompts only.
+    other = _repos(_card(kusto_store, "repos", node=OTHER, qualified=True))[APP]
+    assert (other["prompts"], other["prompt_tokens"], other["prompt_tokens_max"], other["cut_prompts"]) == (2, 150, 100, 0)
+
+
+def test_a_repository_without_a_prompt_states_no_per_prompt_figure():
+    rows = [{"row_type": "repo", "repo": APP, "requests": 1, "priced": 1, "cost_usd": 1.0, "sessions": 1}]
+    repo = insights_work.repositories(rows)["repos"][0]
+    assert (repo["prompts"], repo["prompt_tokens"], repo["prompt_tokens_p50"], repo["prompt_tokens_mean"], repo["prompt_tokens_max"]) == (
+        0, 0, None, None, None)
+
+
 def test_the_tool_and_model_filters_choose_sessions():
     assert insights_work.filter_params(Filters(since=0.0, until=1.0)) == {}
     params = insights_work.filter_params(Filters(since=0.0, until=1.0, tools=("claude-code",), model="claude-opus-5.5"))

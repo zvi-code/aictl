@@ -331,6 +331,12 @@ board.project.p95:
 board.project.prompts:
   calc: One value per project in the projects list.
   query: GET /api/board -> projects[].prompts
+board.project.prompt_tokens:
+  calc: One value per project in the projects list.
+  query: GET /api/board -> projects[].prompt_tokens
+board.project.prompt_tokens_mean:
+  calc: One value per project in the projects list.
+  query: GET /api/board -> projects[].prompt_tokens_mean
 board.project.tests:
   calc: One value per project in the projects list.
   query: GET /api/board -> projects[].tests

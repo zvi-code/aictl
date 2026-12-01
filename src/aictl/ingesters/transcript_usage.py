@@ -131,16 +131,16 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 2,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "claude-transcript": 3,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 1,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 4,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "copilot-events": 5,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
-    "copilot-store-content": 1,
+    "copilot-store-content": 2,
     # Version 2 of both VS Code kinds: a request whose source does not report the cached part of the
     # prompt is stored with no cost (cost_usd null), not priced as all uncached input.
-    "vscode-debug-log": 2,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
-    "vscode-chat-session": 3,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
+    "vscode-debug-log": 3,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
+    "vscode-chat-session": 4,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
     # Claude workflows/wf_*.json, Copilot session.db todos and session-store.db checkpoints:
     # session_outcomes.MetadataReaders. Small files, read again at once, not paced.
     "session-metadata": 1,
@@ -154,6 +154,9 @@ READER_VERSIONS: dict[str, int] = {
     # stored; the user's own instruction files (~/.copilot/copilot-instructions.md, ~/.copilot/instructions,
     # COPILOT_CUSTOM_INSTRUCTIONS_DIRS) are named in the system prompt; a custom agent is found in every
     # folder the CLI looks in (~/.copilot/agents, .github and .claude agents up to the Git root, plugins).
+    # Version 3 of claude-transcript, vscode-debug-log and copilot-store-content, 4 of vscode-chat-session, 5 of
+    # copilot-events: each prompt row stores text_bytes, the UTF-8 size of the whole prompt (its text is cut at
+    # PROMPT_MAX_CHARS and not kept while text is off), so the prompt token estimates count long prompts whole.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.

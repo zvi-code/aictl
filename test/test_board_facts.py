@@ -1622,3 +1622,41 @@ def test_copilot_shell_failure_without_error_object_keeps_its_reason():
     assert _copilot_failure_text({}, {"exitCode": 1}, {"content": "line one\nCannot find path\n\n"}) == "Exit code 1: Cannot find path"
     assert _copilot_failure_text({}, {"exitCode": 2}, {"content": ""}) == "Exit code 2"
     assert _copilot_failure_text({}, {}, {"content": "anything"}) == ""
+
+
+class TestPromptSize:
+    """session_prompts.text_bytes: the UTF-8 size of the whole prompt as the tool gave it. The stored text is cut at
+    PROMPT_MAX_CHARS and empty while prompt text is not kept, so it cannot give the size of a long prompt."""
+
+    LONG = "é" * 5000 + "x" * 6000  # 11,000 characters, 16,000 bytes
+
+    def test_claude_prompt_keeps_its_whole_size_past_the_cut(self, db, tmp_path):
+        write_lines(claude_path(tmp_path), [c_user(self.LONG, 300), c_user("short", 200)])
+        make_ingester(db, tmp_path).poll()
+        got = rows(db, "session_prompts", "text", "text_bytes", order="ts")
+        assert [len(r["text"]) for r in got] == [8000, 5]
+        assert [r["text_bytes"] for r in got] == [16000, 5]
+
+    def test_copilot_prompt_keeps_its_size_while_text_is_not_kept(self, tmp_path):
+        db = CapturedFacts(keeps_text=lambda: False)
+        write_lines(copilot_events(tmp_path), [ev("user.message", 400, {"content": self.LONG})])
+        make_ingester(db, tmp_path).poll()
+        assert rows(db, "session_prompts", "text", "text_bytes") == [{"text": "", "text_bytes": 16000}]
+
+    def test_vscode_chat_prompt_keeps_its_size(self, db, tmp_path):
+        workspace_json(tmp_path)
+        write_lines(chat_file(tmp_path, VSCODE_SID), [
+            {"kind": 0, "v": {"sessionId": VSCODE_SID, "creationDate": int(NOW * 1000), "requests": [chat_request("req-1", 400, self.LONG)]}},
+        ])
+        make_ingester(db, tmp_path).poll()
+        assert [r["text_bytes"] for r in rows(db, "session_prompts")] == [16000]
+
+    def test_every_prompt_row_states_its_size(self):
+        """A reader that builds a prompt row without prompt_fields stores no size: every one goes through it."""
+        import re
+
+        src = Path(__file__).resolve().parents[1] / "src" / "aictl" / "ingesters"
+        built = [(path.name, body) for path in sorted(src.glob("*.py"))
+                 for body in re.findall(r"SessionPromptRow\((.*?)\n\s*\)\n", path.read_text(encoding="utf-8"), re.S)]
+        assert len(built) >= 5, "the prompt rows of every reader are found"
+        assert [name for name, body in built if "prompt_fields(" not in body] == []

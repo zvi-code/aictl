@@ -437,6 +437,7 @@ _DEFINED = (
                 ("project", "string"),
                 ("node_id", "string"),
                 ("_v", "datetime"),
+                ("text_bytes", "long"),
             ),
             ("project", "node_id", "dedup_key"),
             "streaming",

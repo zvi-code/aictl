@@ -14,6 +14,9 @@ session_prompts_secs
 | where isempty(requested_session) or session_id == requested_session
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | extend g=iff(isempty(agent_id), min_of(grid - 1, tolong((ts - since) / ((until - since) / grid))), -1)
-| summarize prompts=count(), tool=max(tool), project_path=max(project_path) by node_id, session_id, agent_id, g
+// Each prompt's estimated tokens (prompt_sizes); cut_prompts were sized by their stored text, cut at 8,000 characters.
+| invoke prompt_sizes()
+| summarize prompts=count(), prompt_tokens=sum(prompt_tokens), cut_prompts=countif(not(whole)), tool=max(tool),
+    project_path=max(project_path) by node_id, session_id, agent_id, g
 | order by node_id asc, session_id asc, agent_id asc, g asc
 | take row_limit

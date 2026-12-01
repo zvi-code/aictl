@@ -58,8 +58,8 @@ export function boardFixture(overrides = {}) {
     },
     saved_usd: 1.23,
     projects: [
-      { project: 'alpha', agents: 3, prompts: 12, msgs: 300, tokens: 900000, cached_share: 0.71, cost_usd: 2.2, tool_calls: 180, fail_rate: 0.1, test_runs: 8, test_passed: 6, lines_added: 714, lines_removed: 350, api_errors: 2, loops: 1, p95_ms: 4000 },
-      { project: 'beta', agents: 1, prompts: 4, msgs: 80, tokens: 200000, cached_share: null, cost_usd: null, tool_calls: 40, fail_rate: 0, test_runs: 0, test_passed: 0, lines_added: null, lines_removed: null, api_errors: 0, loops: 0, p95_ms: null },
+      { project: 'alpha', agents: 3, prompts: 12, prompt_tokens: 3600, prompt_tokens_mean: 300, cut_prompts: 0, msgs: 300, tokens: 900000, cached_share: 0.71, cost_usd: 2.2, tool_calls: 180, fail_rate: 0.1, test_runs: 8, test_passed: 6, lines_added: 714, lines_removed: 350, api_errors: 2, loops: 1, p95_ms: 4000 },
+      { project: 'beta', agents: 1, prompts: 4, prompt_tokens: 220, prompt_tokens_mean: 55, cut_prompts: 1, msgs: 80, tokens: 200000, cached_share: null, cost_usd: null, tool_calls: 40, fail_rate: 0, test_runs: 0, test_passed: 0, lines_added: null, lines_removed: null, api_errors: 0, loops: 0, p95_ms: null },
     ],
     prompts: [{ ts: NOW - 60, agent_id: 'run00001aaaa', project: 'alpha', text: 'Fix retry logic. Run the tests when you finish.', prompt_file: '.github/prompts/fix-tests.prompt.md', tokens: 8100 }],
     project_prompts: [{ file: '.github/prompts/fix-tests.prompt.md', project: 'alpha', uses: 1, last_ts: NOW - 60 }, { file: '.claude/commands/deploy.md', project: 'beta', uses: 0, last_ts: null }],

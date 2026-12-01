@@ -484,6 +484,8 @@ class _Board:
         self.tool_agg: dict[tuple[str, str], _ToolAgg] = {}
         self.prompt_agg: dict[tuple[str, str], int] = {}
         self.prompt_rows: list[tuple] = []
+        # The main agents' prompts' estimated tokens: (session id, project, tokens, prompts sized by their cut text).
+        self.prompt_token_rows: list[tuple[str, str, int, int]] = []
         self.meta: dict[str, dict] = {}
         # Subagents by (session id, agent key): an agent id is unique only within its session.
         self.sub_rows: dict[tuple[str, str], dict] = {}
@@ -791,6 +793,7 @@ class _Board:
             sid, aid, g, n = (row[k] for k in ("session_id", "agent_id", "g", "prompts"))
             if not aid:
                 self.prompt_rows.append((sid, aid, self.b_of[g], self.s_of[g], n, row["tool"], row["project_path"]))
+                self.prompt_token_rows.append((sid, row["project_path"], row.get("prompt_tokens") or 0, row.get("cut_prompts") or 0))
             key = (sid, _agent_key(sid, aid))
             self.prompt_agg[key] = self.prompt_agg.get(key, 0) + n
 
@@ -3740,6 +3743,9 @@ class _Prompts:
     by_project: dict[str, int]
     total: int
     fallback_total: int
+    # Estimated tokens of the prompts per project, and how many prompts were sized by their stored, cut text.
+    tokens_by_project: dict[str, int]
+    cut_by_project: dict[str, int]
 
 
 def _prompt_counts(board: _Board) -> _Prompts:
@@ -3757,7 +3763,14 @@ def _prompt_counts(board: _Board) -> _Prompts:
     for c in board.cells:
         if c.estimated:
             user_spark[c.s] += c.user
-    return _Prompts(user_bucket, user_spark, prompts_by_project, prompt_total, sum(board.fallback_user.values()))
+    tokens_by_project: dict[str, int] = defaultdict(int)
+    cut_by_project: dict[str, int] = defaultdict(int)
+    for sid, project, tokens, cut in board.prompt_token_rows:
+        if sid in board.scope:
+            tokens_by_project[board.row_project(sid, project)] += tokens
+            cut_by_project[board.row_project(sid, project)] += cut
+    return _Prompts(user_bucket, user_spark, prompts_by_project, prompt_total, sum(board.fallback_user.values()),
+                    tokens_by_project, cut_by_project)
 
 
 @dataclass
@@ -4414,6 +4427,14 @@ def attention_part(board: _Board, loops: list[dict], agents: list[dict]) -> dict
     return {"attention": _attention(board, loops, agents)}
 
 
+def _prompt_tokens(prompts: _Prompts, project: str, known: bool) -> dict:
+    """A project's prompts' estimated tokens (view_functions.prompt_sizes), their mean per prompt, and how many prompts
+    were sized by their stored text, cut at 8,000 characters. None where prompts are not known."""
+    count, tokens = prompts.by_project.get(project, 0), prompts.tokens_by_project.get(project, 0)
+    return {"prompt_tokens": tokens if known else None, "prompt_tokens_mean": tokens / count if known and count else None,
+            "cut_prompts": prompts.cut_by_project.get(project, 0) if known else None}
+
+
 def projects_part(board: _Board, latency: dict, tests_section: tuple, errors_section: tuple,
                   lines_by_project: dict) -> dict:
     """One row per project. Needs the facts, the statuses (loops) and the changed lines."""
@@ -4442,6 +4463,7 @@ def projects_part(board: _Board, latency: dict, tests_section: tuple, errors_sec
             "project": project,
             "agents": len(tallies.agents_by_project.get(project, ())),
             "prompts": prompts.by_project.get(project, 0) if known.user else None,
+            **_prompt_tokens(prompts, project, known.user),
             "msgs": project_msgs,
             "tokens": usage.tokens if usage else 0,
             "cached_share": usage.cached_share if usage else None,

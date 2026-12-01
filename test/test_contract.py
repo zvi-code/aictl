@@ -69,6 +69,17 @@ CHANGED_SINCE_CAPTURE = {"/api/board/sessions", "/api/board/agent", "/api/board/
 # Board fields added after the capture: the captured boards cannot have them; a board read now must
 # (check_history_projections).
 ADDED_SINCE_CAPTURE = {"usage_by"}
+# Row fields added to a board list after the capture: a captured row is checked with them as not reported (null),
+# every other field as captured; a board read now must carry them (check_history_projections).
+ROW_FIELDS_ADDED_SINCE_CAPTURE = {"projects": ("prompt_tokens", "prompt_tokens_mean", "cut_prompts")}
+
+
+def _with_added_row_fields(body):
+    body = dict(body)
+    for key, fields in ROW_FIELDS_ADDED_SINCE_CAPTURE.items():
+        if isinstance(body.get(key), list):
+            body[key] = [{**dict.fromkeys(fields), **row} if isinstance(row, dict) else row for row in body[key]]
+    return body
 
 
 def _validate(validator, value, label):
@@ -143,7 +154,7 @@ def test_recorded_rest_payloads():
             if route in CHANGED_SINCE_CAPTURE:
                 continue
             if route == "/api/board":
-                validate_board(record["body"], label, ADDED_SINCE_CAPTURE)
+                validate_board(_with_added_row_fields(record["body"]), label, ADDED_SINCE_CAPTURE)
             elif route in VALIDATORS["details"]:
                 validate_detail(route, record["body"], label)
             else:

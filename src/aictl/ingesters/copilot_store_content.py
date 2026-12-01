@@ -38,7 +38,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .. import platforms
-from ..context_audit import _redact
 from ..records import (
     COPILOT_STORE_SOURCE,
     ContextEventRow,
@@ -48,7 +47,7 @@ from ..records import (
     _dedup_key,
 )
 from ._common import coerce_ts, open_readonly
-from .call_facts import PROMPT_MAX_CHARS, _keep_text, stored_input, target_fields, target_of
+from .call_facts import _keep_text, prompt_fields, stored_input, target_fields, target_of
 
 if TYPE_CHECKING:
     import sqlite3
@@ -273,7 +272,7 @@ class CopilotStoreContent:
                     session_id=sid,
                     tool="copilot-cli",
                     project_path=project,
-                    text=_redact(str(asked or "")[:PROMPT_MAX_CHARS]) if keep_text else "",
+                    **prompt_fields(str(asked or ""), keep_text),
                 )
             )
             self._step(sid, slot, "user", began, project, str(asked or ""), keep_text, order=2 * (index or 0))

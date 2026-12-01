@@ -407,6 +407,8 @@ class SessionPromptRow:
     text: str = ""
     prompt_file: str = ""
     prompt_id: str = ""  # the turn the prompt opens: session_turns.prompt_id ('' when the source has none)
+    # The UTF-8 size of the whole prompt; text is cut (PROMPT_MAX_CHARS) and is '' while text is not kept.
+    text_bytes: int | None = None
 
 
 @dataclass(slots=True)

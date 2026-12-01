@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 02f709157b8fbc6f543b17afab82cfcb23ef380a799fee5bbc8826e696696522
+// Schema digest: cca79268cb81f7194fc5bfea64759f0c0f0e9dbc1cc87eba14a10b525ad1ede2
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -321,6 +321,9 @@ export type BoardProjects = Array<{
   project: string;
   agents: number;
   prompts: number | null;
+  prompt_tokens: number | null;
+  prompt_tokens_mean: number | null;
+  cut_prompts: number | null;
   msgs: number;
   tokens: number;
   cached_share: number | null;

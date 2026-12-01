@@ -13,6 +13,9 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // characters (at least 20, not a slash command) open 3 or more sessions of the same node and tool in the period, or
 // its first 40 characters (lower case, digit runs made equal) do; or the session's first turn did not come from a
 // person (the turn's origin is set and is not `human`). A session with no prompt in the period is not classified.
+// Prompt tokens: the prompts given to the main agent in the period (agent_id ''), each estimated from its UTF-8 size
+// (prompt_sizes, as utils.estimate_tokens_from_size), summed, with the median and the largest; a prompt stored before layout 9 is
+// sized by its stored text, cut at 8,000 characters (cut_prompts). The meta row has the median of all of them.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let requests_secs = requests_current
     | invoke current_rows_around(since, until)
@@ -159,6 +162,16 @@ let per_session = materialize(chosen
              calls=coalesce(calls, 0), failed=coalesce(failed, 0), tests=coalesce(tests, 0), commits=coalesce(commits, 0),
              writes=coalesce(writes, 0), files=coalesce(files, 0), lines_added=coalesce(lines_added, 0), lines_removed=coalesce(lines_removed, 0),
              lines_unknown=coalesce(lines_unknown, 0), turns=coalesce(turns, 0), known=coalesce(known, false), scripted=coalesce(scripted, false));
+// The person's prompts to the main agent in the period, each with its estimated tokens (prompt_sizes).
+let prompt_rows = materialize(session_prompts_secs
+    | where all_nodes or node_id == requested_node
+    | where ts >= since and ts < until and isempty(agent_id)
+    | invoke prompt_sizes()
+    | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
+    | project repo, prompt_tokens, whole);
+let repo_prompts = prompt_rows
+    | summarize prompts=count(), prompt_tokens=sum(prompt_tokens), p50_prompt_tokens=percentile(prompt_tokens, 50),
+                max_prompt_tokens=max(prompt_tokens), cut_prompts=countif(not(whole)) by repo;
 let repo_files = writes
     | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
     | summarize files=dcount(strcat(node_id, '|', path)) by repo;
@@ -173,6 +186,7 @@ let repo_rows = materialize(per_session
                 lines_unknown=sum(lines_unknown), commits=sum(commits), commit_sessions=countif(commits > 0),
                 idle_sessions=countif(writes == 0 and commits == 0), repository=max(toint(repository)) by repo
     | lookup kind=leftouter repo_files on repo
+    | lookup kind=leftouter repo_prompts on repo
     // Each repository's models in its own row (requests and spend per model), so the rows do not grow with them.
     | lookup kind=leftouter (repo_models
         | summarize models=make_list(bag_pack('model', model, 'requests', requests, 'cost_usd', cost_usd)) by repo) on repo
@@ -184,7 +198,8 @@ let Ranked = 15;
 let ranked = repo_rows | where rank <= Ranked | project repo;
 union
     (repo_rows
-        | extend row_type='repo', files=coalesce(files, 0)
+        | extend row_type='repo', files=coalesce(files, 0), prompts=coalesce(prompts, 0), prompt_tokens=coalesce(prompt_tokens, 0),
+                 cut_prompts=coalesce(cut_prompts, 0)
         | project-away rank),
     (per_session
         | where repo in (ranked)
@@ -202,6 +217,8 @@ union
         | summarize cost_usd=sum(cost_usd), commits=sum(commits), sessions=dcount(strcat(node_id, '/', session_id)) by row_type, repo, bin_start),
     (union (reqs | project ts), (calls | project ts)
         | summarize first_ts=min(ts), last_ts=max(ts)
+        // The median of every prompt of the period, which the repositories' medians do not give.
+        | extend p50_prompt_tokens=toscalar(prompt_rows | summarize percentile(prompt_tokens, 50))
         | extend row_type='meta', computed_at=todouble(datetime_diff('millisecond', now(), datetime(1970-01-01))) / 1000)
 | order by row_type asc, cost_usd desc, repo asc
 | take row_limit

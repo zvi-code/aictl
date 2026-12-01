@@ -113,6 +113,8 @@ export const DATAPOINTS: Readonly<Record<string, Datapoint>> = {
   "board.project.loops": { unit: "count", aggregate: "sum", description: "Loops in the project." },
   "board.project.msgs": { unit: "count", aggregate: "sum", description: "Messages in the project." },
   "board.project.p95": { unit: "seconds", aggregate: "mean", description: "95th percentile reply time in the project." },
+  "board.project.prompt_tokens": { unit: "tokens", aggregate: "sum", description: "Estimated tokens of the user prompts in the project: each prompt to a main agent in the time range, its UTF-8 size in bytes over 4, rounded up, summed. A prompt stored before whole sizes were kept counts its stored text, cut at 8,000 characters." },
+  "board.project.prompt_tokens_mean": { unit: "tokens", aggregate: "mean", description: "Mean estimated tokens per user prompt in the project: the prompt tokens divided by the prompts." },
   "board.project.prompts": { unit: "count", aggregate: "sum", description: "User prompts in the project." },
   "board.project.tests": { unit: "count", aggregate: "sum", description: "Test runs and passed test runs in the project." },
   "board.project.tokens": { unit: "tokens", aggregate: "sum", description: "Tokens in the project." },

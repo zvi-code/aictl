@@ -502,6 +502,37 @@ board.project.prompts:
   section: Projects
   dynamic_source: false
 
+board.project.prompt_tokens:
+  explanation: >
+    Estimated tokens of the user prompts in the project: each prompt to a
+    main agent in the time range, its UTF-8 size in bytes over 4, rounded up,
+    summed. A prompt stored before whole sizes were kept counts its stored
+    text, cut at 8,000 characters.
+  source: >
+    compute_board projects: prompts.series, the view function prompt_sizes of
+    session_prompts rows with agent_id empty (text_bytes, else the stored
+    text), summed per project.
+  source_type: deduced
+  unit: tokens
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Projects
+  dynamic_source: false
+
+board.project.prompt_tokens_mean:
+  explanation: >
+    Mean estimated tokens per user prompt in the project: the prompt tokens
+    divided by the prompts.
+  source: >
+    compute_board projects: prompt_tokens / prompts of the project.
+  source_type: deduced
+  unit: tokens
+  aggregate: mean
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Projects
+  dynamic_source: false
+
 board.project.tests:
   explanation: >
     Test runs and passed test runs in the project.

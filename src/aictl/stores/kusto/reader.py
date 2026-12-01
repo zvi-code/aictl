@@ -134,7 +134,7 @@ _VIEWS = {
         f"{_TIME} requested_session session_keys",
         f"{_BOARD_ID} calls failures asked denied pending first_ts last_ts last_error tool project_path",
     ),
-    "prompts.series": (f"{_WINDOW} requested_session session_keys", f"{_BOARD_ID} g prompts tool project_path"),
+    "prompts.series": (f"{_WINDOW} requested_session session_keys", f"{_BOARD_ID} g prompts prompt_tokens cut_prompts tool project_path"),
     "board.sessions": ("all_nodes requested_node session_keys", "node_id session_id tool project_path model pid started_at ended_at last_activity_at end_reason title title_source"),
     "board.agents": (
         "all_nodes requested_node session_keys",
@@ -395,6 +395,7 @@ _VIEWS = {
         f"{_TIME} restrict_tools requested_tools requested_models step",
         "row_type repo projects nodes sessions scripted person cost_usd priced requests unpriced agent_s timed_sessions calls "
         "failed test_runs writes files lines_added lines_removed lines_unknown commits commit_sessions idle_sessions repository "
+        "prompts prompt_tokens p50_prompt_tokens max_prompt_tokens cut_prompts "
         "models node_id session_id tool started_at bin_start first_ts last_ts computed_at",
     ),
     "insights.durations": (

@@ -1175,8 +1175,22 @@ class TestSections:
         assert alpha["loops"] == 1
         assert alpha["agents"] == 3
         assert alpha["prompts"] == 3
+        # Prompts stored without a whole size count their stored text: 35, 14 and 12 bytes are 9, 4 and 3 tokens.
+        assert (alpha["prompt_tokens"], alpha["prompt_tokens_mean"], alpha["cut_prompts"]) == (16, 16 / 3, 3)
         beta = next(p for p in payload["projects"] if p["project"] == "/p/beta")
         assert beta["api_errors"] == 1
+
+    def test_project_prompt_tokens_count_the_whole_prompt(self, db):
+        """A prompt longer than its stored text counts its whole size (text_bytes); a subagent's prompt is not counted."""
+        _insert(db, "session_prompts", ts=NOW - DAY, session_id="big", agent_id="", tool="claude-code", project_path="/p/big",
+                text="x" * 8000, text_bytes=40_001)
+        _insert(db, "session_prompts", ts=NOW - DAY + 5, session_id="big", agent_id="", tool="claude-code", project_path="/p/big",
+                text="", text_bytes=7)
+        _insert(db, "session_prompts", ts=NOW - DAY + 9, session_id="big", agent_id="sub-1", tool="claude-code",
+                project_path="/p/big", text="task", text_bytes=4)
+        _request(db, NOW - DAY, "big", "claude-code", "/p/big", SONNET, i=1)
+        big = next(p for p in _board(db)["projects"] if p["project"] == "/p/big")
+        assert (big["prompts"], big["prompt_tokens"], big["prompt_tokens_mean"], big["cut_prompts"]) == (2, 10_003, 5001.5, 0)
 
     def test_memory_files(self, db):
         conn = db

@@ -157,6 +157,12 @@ def _short(text: str, limit: int = TARGET_MAX_CHARS) -> str:
     return _redact(" ".join(text.split()))[:limit]
 
 
+def prompt_fields(text: str, keep_text: bool) -> dict:
+    """A prompt row's text and size: the text cut to PROMPT_MAX_CHARS and redacted ('' while text is not kept), and
+    text_bytes, the UTF-8 size of the whole prompt, which the stored text cannot give for a long prompt."""
+    return {"text": _redact(text[:PROMPT_MAX_CHARS]) if keep_text else "", "text_bytes": len(text.encode("utf-8"))}
+
+
 def command_head(command: str) -> str:
     """What a command may leave behind when text is not kept: its test runner or program name."""
     runner = _TEST_RUNNER.search(command)
@@ -1504,7 +1510,7 @@ class ClaudeFacts:
                 agent_id=agent_id,
                 tool="claude-code",
                 project_path=cwd,
-                text=_redact(text[:PROMPT_MAX_CHARS]) if self.keep_text else "",
+                **prompt_fields(text, self.keep_text),
                 prompt_file=prompt_file,
                 prompt_id=str(obj.get("promptId") or "")[:200],
             )
@@ -2419,7 +2425,7 @@ class CopilotFacts:
                 agent_id=agent_id,
                 tool="copilot-cli",
                 project_path=self.cwd,
-                text=_redact(text[:PROMPT_MAX_CHARS]) if self.keep_text else "",
+                **prompt_fields(text, self.keep_text),
                 # A subagent's prompt belongs to the person's turn it runs in, like its calls.
                 prompt_id=self.interaction if agent_id else str(data.get("interactionId") or "")[:200],
             )
@@ -3054,7 +3060,7 @@ class VSCodeDebugFacts:
                 agent_id=self.agent_id,
                 tool="copilot-vscode",
                 project_path=self.project_path,
-                text=_redact(text[:PROMPT_MAX_CHARS]) if self.keep_text else "",
+                **prompt_fields(text, self.keep_text),
             )
         )
 
@@ -3188,7 +3194,7 @@ class VSCodeChatFacts:
                 session_id=self.sid,
                 tool="copilot-vscode",
                 project_path=self.project_path,
-                text=_redact(text[:PROMPT_MAX_CHARS]) if self.keep_text else "",
+                **prompt_fields(text, self.keep_text),
                 prompt_file=prompt_file,
                 prompt_id=slot["id"],
             )

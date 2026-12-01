@@ -125,6 +125,7 @@ def repositories(rows: list[dict]) -> dict:
         timed = _int(row.get("timed_sessions"))
         sessions_n = _int(row.get("sessions"))
         repos.append({
+            **prompt_tokens(row),
             "repo": repo, "name": folder_name(repo), "kind": "repository" if _int(row.get("repository")) else "folder",
             "projects": _int(row.get("projects")), "nodes": _int(row.get("nodes")), "sessions": sessions_n,
             "scripted": _int(row.get("scripted")), "person": _int(row.get("person")),
@@ -167,12 +168,28 @@ def repositories(rows: list[dict]) -> dict:
         "cost_per_commit": _ratio(total, commits) if priced and commits >= MIN_COMMITS else None,
         "small": [repo["name"] for repo in repos if repo["small"]],
         "folders": sum(repo["kind"] == "folder" for repo in repos),
+        **prompt_tokens({"prompts": sum(repo["prompts"] for repo in repos), "prompt_tokens": sum(repo["prompt_tokens"] for repo in repos),
+                         "cut_prompts": sum(repo["cut_prompts"] for repo in repos),
+                         "p50_prompt_tokens": next((row.get("p50_prompt_tokens") for row in _of(rows, "meta")), None),
+                         "max_prompt_tokens": max((repo["prompt_tokens_max"] or 0 for repo in repos), default=0)}),
     }
     flat = [session for repo in repos for session in repo["top_sessions"]]
     return {"repos": repos, "summary": summary, "sessions": flat,
             "other_bins": sorted(({"start": _n(row.get("bin_start")), "cost_usd": _n(row.get("cost_usd")),
                                    "commits": _int(row.get("commits")), "sessions": _int(row.get("sessions"))}
                                   for row in _of(rows, "other_bin")), key=lambda item: item["start"])}
+
+
+def prompt_tokens(row: dict) -> dict:
+    """The prompt token figures of a row of the view functions' prompt_sizes, summed by a group: the prompts, their
+    estimated tokens in total, per prompt (median and mean) and the largest, and how many were sized by their stored,
+    cut text (cut_prompts). Without a prompt, the per-prompt figures are None."""
+    prompts, tokens = _int(row.get("prompts")), _int(row.get("prompt_tokens"))
+    return {"prompts": prompts, "prompt_tokens": tokens,
+            "prompt_tokens_p50": _num(row.get("p50_prompt_tokens")) if prompts else None,
+            "prompt_tokens_mean": tokens / prompts if prompts else None,
+            "prompt_tokens_max": _int(row.get("max_prompt_tokens")) if prompts else None,
+            "cut_prompts": _int(row.get("cut_prompts"))}
 
 
 def _brief(repo: dict) -> dict:

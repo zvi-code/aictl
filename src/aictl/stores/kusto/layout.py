@@ -28,12 +28,12 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 9
+LAYOUT_VERSION = 10
 COMPATIBLE_SINCE = 7
 # The layout that gave each node its own tables. The database record carries it.
 NODE_TABLES_SINCE = 3
 # sha256 of the table definitions, see fingerprint(). A guard test compares it.
-FINGERPRINT = "13ec139f4cbb2d5466e1099a21d4da8d9bb457d67e70e49d796fcee1633c068d"
+FINGERPRINT = "bd4829d3dab73b895943316629509159a890009d36eccc4829e26d88f1536c72"
 
 
 @dataclass(frozen=True)
@@ -145,6 +145,14 @@ CHANGES: tuple[Change, ...] = (
         "(settings_publication.py), every row of one publication at its ts; the Settings screen of another node and of "
         "All nodes reads each node's newest publication. tool_config gains section (part of the key), seq, scope and "
         "detail, environment_vars seq and detail. No aictl wrote these tables before, so no stored row changes meaning.",
+        breaks=False,
+    ),
+    Change(
+        10,
+        "session_prompts.text_bytes: the UTF-8 size of the whole prompt as the tool gave it, set at ingest whether or not "
+        "its text is kept; the stored text is cut at 8,000 characters. Rows written before have none, and views estimate "
+        "them from the stored text (view_functions.prompt_sizes); the readers of every kind that writes prompts read "
+        "their files again once, which stores the size on the same keys.",
         breaks=False,
     ),
 )

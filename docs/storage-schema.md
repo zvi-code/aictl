@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 9. The definitions live in the code:
+data layout 10. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -33,6 +33,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 7 | yes | | Every column has the Kusto type of what it holds: each point in time is a UTC `datetime` (`ts`, `started_at`, `ended_at`, `mtime`, the `*_at` columns and others were `real` epoch seconds), each flag a `bool` (`is_error`, `completed`, `is_sidechain`, `estimated`, `removed`, `truncated` and others were `long` 0/1), the JSON details that views read as a structure `dynamic` (`events.detail`, `events_text.detail`, `context_events.detail`, `file_write_events.detail`, `data_quality_status.detail`, `metrics.tags`, `system_snapshots.node_health_counters` were JSON text), and `OTELPayloads.ChunkNo` and `ChunkCount` `long`. `tool_invocations` gains `is_test_run`, `test_label`, `failed` and `is_edit`, what the board's Testing, Errors and Loops panels read of a call, set at ingest; `session_prompts`, `skill_uses` and `file_write_events` get a current view each. `agents_text` and `session_turns` get a tombstone column `_deleted`. New columns: `requests.api_call_id`, `session_steps.prompt_id`, `turn_request_links.prompt_id`, `session_prompts.prompt_id`, `skill_uses.tool_call_id` and `prompt_id`, `session_commits.basis`, `source_event_id`, `agent_id` and `prompt_id`, `sessions.merged_into` (set on tombstones only); the `request_id` column of `tool_invocations` (`long`, always 0) is dropped. A column cannot change its type in place: a node of layout 6 or older is reset. The tables that nothing wrote or read back are removed: `tool_invocation_coverage`, `tool_invocation_sizes`, `files_text`, `projects`, and the `*_observations` and `*_observations_text` tables of an older aictl, `file_history_text` and `processes`; a reset drops their node tables and stored functions, and nothing creates them again. One data point is one row: `session_step_text`, `events_text`, `hook_calls_text` and `memory_snapshots_text` are gone; their text is `session_steps.text`, `events.full_detail`, `hook_calls.command`, `output` and `full_payload`, and `memory_snapshots.content`, null while text is not kept. |
 | 8 | no | | `session_totals`: each node keeps the totals of its sessions per hour, agent, model and fact, with a current view `session_totals_current`, so views read them instead of reducing every row (stores/kusto/session_totals.py). Views compute live the hours of a node that keeps no totals, so a node of layout 7 needs no reset. |
 | 9 | no | | `tool_config` and `environment_vars`: each node publishes its tools' settings when they change (`settings_publication.py`), every row of one publication at its `ts`; the Settings screen of another node and of All nodes reads each node's newest publication. `tool_config` gains `section` (part of the key), `seq`, `scope` and `detail`, `environment_vars` `seq` and `detail`. No aictl wrote these tables before, so no stored row changes meaning. |
+| 10 | no | | `session_prompts.text_bytes`: the UTF-8 size of the whole prompt as the tool gave it, set at ingest whether or not its text is kept; the stored `text` is cut at 8,000 characters. Rows written before have none, and views estimate them from the stored text (`prompt_sizes` in stores/kusto/view_functions.py). The readers of every kind of file that writes prompts read their files again once, which stores the size on the same keys. |
 
 ### The `schema_version` registry
 
@@ -949,6 +950,7 @@ One row per prompt given to an agent.
 | `project` | string | Part of the key. The row's `project_path` |
 | `node_id` | string | Part of the key. The node that wrote the row. Set by the writer |
 | `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
+| `text_bytes` | long | Size of the whole prompt in UTF-8 bytes, as the tool gave it: set whether or not `text` is kept, and not cut where `text` is; null in rows written before layout 10 |
 | `rowid` | long | Legacy alias set by the writer: a number from the SHA-256 of the key values other than `project`. The same for every version of a row |
 | `_deleted` | bool | Always false: this table takes no delete rows. Kept for older readers |
 
