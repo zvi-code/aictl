@@ -143,9 +143,10 @@ def test_a_session_read_reads_the_hours_of_the_session_only(view):
 
 
 def test_a_read_many_bundle_reads_the_hours_of_its_sessions_only():
-    """The shared reads of a drawer's bundle are bounded by the first start and last end of its sessions."""
+    """The shared reads of a drawer's bundle are bounded by the first start of its sessions, with no end bound: a call
+    stamped after its session's recorded end must still be read."""
     import inspect
 
     source = inspect.getsource(R.KustoReader.read_many)
-    assert "aictl_first_at" in source and "aictl_last_at" in source
+    assert "aictl_first_at" in source and "aictl_last_at" not in source
     assert any("aictl_first_at" in line for line in R._SESSION_LIVES)

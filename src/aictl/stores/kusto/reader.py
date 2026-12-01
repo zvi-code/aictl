@@ -785,15 +785,13 @@ _READS_ONLY_ITS_SESSIONS: dict[str, frozenset[str]] = {
     "session_commits": frozenset({"sessions.commit_counts", "sessions.commits"}),
 }
 
-# The first start and the last end of a read_many bundle's sessions (null when a session has no row, no start or has
-# not ended): its current views are read for those hours only.
+# The first start of a read_many bundle's sessions (null when a session has no row or no start): its current views
+# are read from that hour on. No end bound: a call can be stamped after its session's recorded end (session_hours).
 _SESSION_LIVES = (
     "let aictl_lives = sessions | where session_id in (aictl_sessions)"
-    " | summarize arg_max(_v, started_at, ended_at, last_activity_at) by ['project'], node_id, session_id;",
+    " | summarize arg_max(_v, started_at) by ['project'], node_id, session_id;",
     "let aictl_first_at = toscalar(aictl_lives | summarize iff(dcount(session_id) < array_length(aictl_sessions)"
     " or countif(isnull(started_at)) > 0, datetime(null), min(started_at)));",
-    "let aictl_last_at = toscalar(aictl_lives | summarize iff(dcount(session_id) < array_length(aictl_sessions)"
-    " or countif(isnull(ended_at)) > 0, datetime(null), max(max_of(ended_at, coalesce(last_activity_at, ended_at)))));",
 )
 _DECLARE = re.compile(r"declare\s+query_parameters\s*\((.*?)\)\s*;", re.S)
 
@@ -1004,11 +1002,10 @@ class KustoReader:
             limits.append(limit)
         shared: list[tuple[str, str]] = []
         current = {logical(table) for table in CURRENT_TABLES}
-        # A current view is read for the hours of the sessions' lives only (as the views' session_hours does): from the
-        # hour the first started to the time the last ended, open where a session's row does not say.
+        # A current view is read from the hour the first of the sessions started (as the views' session_hours does),
+        # open where a session's row does not say.
         sources = [(logical(table), f"{logical(table)} | where session_id in (aictl_sessions)"
-                    f" | where isnull(aictl_first_at) or {HOUR} >= bin(aictl_first_at, 1h) - {CURRENT_READ_MARGIN}"
-                    f" | where isnull(aictl_last_at) or {HOUR} <= aictl_last_at + {CURRENT_READ_MARGIN}")
+                    f" | where isnull(aictl_first_at) or {HOUR} >= bin(aictl_first_at, 1h) - {CURRENT_READ_MARGIN}")
                    for table in sorted(CURRENT_TABLES)]
         sources += [(table, f"{table} | where session_id in (aictl_sessions)") for table in _SESSION_KEYED_TABLES]
         # The retained text of the sessions' calls: a text row is the text of the call with its key.
