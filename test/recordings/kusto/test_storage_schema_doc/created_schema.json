@@ -1,5 +1,5 @@
 {
- "fingerprint": "bd4829d3dab73b895943316629509159a890009d36eccc4829e26d88f1536c72",
+ "fingerprint": "bdf407a4d9ff2a5b59f3fde4f9193e8b550ce8f04bbcc1518b917346bf7fd2c9",
  "tables": {
   "OTELLogs": [
    [
@@ -4218,6 +4218,14 @@
    ],
    [
     "agent_label",
+    "string"
+   ],
+   [
+    "command_sub",
+    "string"
+   ],
+   [
+    "command_chain",
     "string"
    ],
    [
