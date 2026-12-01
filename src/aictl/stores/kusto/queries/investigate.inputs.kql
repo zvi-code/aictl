@@ -1,34 +1,45 @@
 declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', requested_session:string, prefix_at:string = '', row_limit:long
 );
-// What an investigation of one session reads, as a fingerprint per table (investigations/engine.py): the stored rows
-// of the session (every version: `versions`), their newest time (`max_ts`, epoch seconds) and their newest version
-// (`max_v`). Any write to the session's rows of a table changes its `versions` or its `max_v`, so a section whose
-// tables all have the fingerprint it stored reads the rows it read before.
+// What an investigation of one session reads, as a change token per table (investigations/engine.py): how many rows
+// of the session the table stores, every version (`versions`; of session_prompts, its current rows), their newest
+// time (`max_ts`, epoch seconds) and their newest version (`max_v`). Every write to the session's rows of a table
+// adds a version newer than every version before it, and an expired row lowers the count: a section whose tables
+// all have the token it stored reads the rows it read before. The tables with a current view are read as stored,
+// not through it: the token counts versions, and the stored tables answer in a tenth of the time.
 // For a section that is extended from an anchor instead of computed whole, the same two figures of the rows before
 // two points in time: `prefix_*` before prefix_at (the anchor a section stored), `anchor_*` before the anchor of
 // this read. A row with no time counts before both.
-// The anchor of this read (row `table_name` = '' holds it): the start of the newest prompt to the main agent that is
-// at least `settle` older than the newest model request, tool call or prompt (a row a hook wrote is replaced by its
-// transcript row within minutes; a section never depends on that: a changed prefix is found by its fingerprint). `anchor_turns`: the prompts to
-// the main agent before it; `anchor_hour_at`: the start of its hour. Times that go back into a query are text
-// (`*_at`), so that they are compared exactly.
+// The row with an empty `table_name` holds the session and the anchor of this read:
+// - tool, project_path, session_project (the project its row is filed under), started_ts, ended_ts (null while it
+//   has not ended), main_prompts (prompts to the main agent);
+// - newest_at: the time of the newest model call, tool call or prompt; anchor_at: the start of the newest prompt to
+//   the main agent that is at least `settle` older than that (a row a hook wrote is replaced by its transcript row
+//   within minutes; nothing depends on that: a changed prefix shows in its token); anchor_turns: the prompts to the
+//   main agent before the anchor; anchor_minute_at: the start of the anchor's minute.
+// Times that go back into a query are text (`*_at`), so that they are compared exactly.
 let settle = 10m;
 let prefix_cut = todatetime(prefix_at);
-let prompts = session_prompts_current
+let session_prompts_rows = materialize(session_prompts_current
     | where session_id == requested_session
     | invoke current_rows()
     | where all_nodes or node_id == requested_node
-    | project table_name='session_prompts', ts, _v, main_prompt=isempty(agent_id);
+    | project table_name='session_prompts', ts, _v, main_prompt=isempty(agent_id));
+let session_row = materialize(sessions
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, *) by ['project'], node_id, session_id
+    | where not(coalesce(_deleted, false))
+    | top 1 by _v desc
+    | project tool, project_path, session_project=['project'], started_at, ended_at);
 let stored = materialize(union
-    prompts,
-    (requests_current | where session_id == requested_session
+    session_prompts_rows,
+    (requests | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='requests', ts, _v),
-    (tool_invocations_current | where session_id == requested_session
+    (tool_invocations | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='tool_invocations', ts, _v),
-    (file_write_events_current | where session_id == requested_session
+    (file_write_events | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='file_write_events', ts, _v),
-    (skill_uses_current | where session_id == requested_session
+    (skill_uses | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='skill_uses', ts, _v),
     (agents | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='agents', ts=started_at, _v),
@@ -38,21 +49,17 @@ let stored = materialize(union
         | where all_nodes or node_id == requested_node | project table_name='session_commits', ts, _v),
     (session_turns | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='session_turns', ts, _v),
-    (session_files | where session_id == requested_session
-        | where all_nodes or node_id == requested_node | project table_name='session_files', ts, _v),
     (session_context_items | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='session_context_items', ts, _v),
     (session_loaded_files | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='session_loaded_files', ts, _v),
-    (session_outcomes | where session_id == requested_session
-        | where all_nodes or node_id == requested_node | project table_name='session_outcomes', ts, _v),
     (sessions | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='sessions', ts=started_at, _v)
 );
 let newest = toscalar(stored | where table_name in ('requests', 'tool_invocations', 'session_prompts') | summarize max(ts));
-let anchor = toscalar(stored | where table_name == 'session_prompts' and main_prompt and ts <= newest - settle
-    | summarize max(ts));
-let anchor_turns = toscalar(stored | where table_name == 'session_prompts' and main_prompt and ts < anchor | count);
+let anchor = toscalar(session_prompts_rows | where main_prompt and ts <= newest - settle | summarize max(ts));
+let anchor_turns = toscalar(session_prompts_rows | where main_prompt and ts < anchor | count);
+let main_prompts = toscalar(session_prompts_rows | where main_prompt | count);
 union
     (stored
     | summarize versions=count(), max_ts=max(ts), max_v=max(_v),
@@ -62,6 +69,11 @@ union
     | project table_name, versions, max_ts=(max_ts - datetime(1970-01-01)) / 1s, max_v=tostring(max_v),
               prefix_versions, prefix_max_v=tostring(prefix_max_v), anchor_versions, anchor_max_v=tostring(anchor_max_v)),
     (print table_name='', newest_at=tostring(newest), newest_ts=(newest - datetime(1970-01-01)) / 1s,
-           anchor_at=tostring(anchor), anchor_hour_at=tostring(bin(anchor, 1h)), anchor_turns=anchor_turns)
+           anchor_at=tostring(anchor), anchor_minute_at=tostring(bin(anchor, 1m)), anchor_turns=anchor_turns,
+           main_prompts=main_prompts
+    | extend tool=toscalar(session_row | project tool), project_path=toscalar(session_row | project project_path),
+             session_project=toscalar(session_row | project session_project),
+             started_ts=(toscalar(session_row | project started_at) - datetime(1970-01-01)) / 1s,
+             ended_ts=(toscalar(session_row | project ended_at) - datetime(1970-01-01)) / 1s)
 | order by table_name asc
 | take row_limit

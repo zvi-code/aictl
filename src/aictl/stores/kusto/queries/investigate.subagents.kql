@@ -1,0 +1,115 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, keep_text:bool = false,
+    after_row:string = '', row_limit:long
+);
+// The subagents of one session, one row each (row_type 'agent'), for an investigation
+// (investigations/analyzers.py). d holds:
+// - who it is: agent_id, label (its description as the tool recorded it), agent_type and spawn_label (the subagent
+//   type and the description of the call that started it, when a call of the session did), spawn_tool, spawned_by
+//   (the agent that made that call; parent_agent_id as the tool recorded it), depth, status, completed, model, cwd,
+//   git_branch, worktree_path;
+// - when: started_ts and ended_ts as the tool recorded them, first_ts and last_ts of its requests and calls;
+// - the prompt it was given: prompts, prompt_bytes (all of them), first_prompt_ts, first_prompt_bytes, and preview
+//   (the first 300 characters of the first) while keep_text;
+// - what it cost: requests, request_errors, tokens by kind, priced requests and their cost_usd, model_ms (request
+//   time), models;
+// - what it did: calls and their kinds (call_category), failed, tests_failed, files_read (distinct), tool_ms,
+//   writes, files_written (distinct), lines_added, lines_removed, last_write_ts;
+// - what it returned: returned_bytes (the size of the result of the call that started it) and
+//   structured_bytes (the size of what it passed to a StructuredOutput call).
+let cursor_row = after_row;
+let agent_rows = agents
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
+    | where not(coalesce(_deleted, false))
+    | summarize arg_max(_v, *) by agent_id
+    | project agent_id, label=description, model, resolved_model, started_at, ended_at, completed=coalesce(completed, false),
+              status, parent_agent_id, parent_tool_use_id, depth=spawn_depth, cwd, git_branch, worktree_path;
+let request_rows = requests_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
+    | summarize requests=count(), request_errors=countif(coalesce(is_error, false)),
+                input_tokens=sum(coalesce(input_tokens, long(0))), output_tokens=sum(coalesce(output_tokens, long(0))),
+                cache_read_tokens=sum(coalesce(cache_read_tokens, long(0))),
+                cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))),
+                priced=countif(cost_usd > 0), cost_usd=sumif(cost_usd, cost_usd > 0),
+                model_ms=sumif(duration_ms, duration_ms > 0), models=make_set_if(model, isnotempty(model), 8),
+                first_request=min(ts), last_request=max(ts) by agent_id;
+let tool_invocations_rows = materialize(tool_invocations_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | invoke call_category()
+    | project ts, agent_id, tool_name, category, target, agent_label, source_event_id, failed, is_error, duration_ms,
+              input_bytes, output_bytes);
+let call_rows = tool_invocations_rows
+    | where isnotempty(agent_id)
+    | extend failed=coalesce(failed, false) or coalesce(is_error, false)
+    | summarize calls=count(), failed=countif(failed), tests=countif(category == 'tests'),
+                tests_failed=countif(category == 'tests' and failed), edits=countif(category == 'edits'),
+                reads=countif(category == 'reads'), searches=countif(category == 'searches'), shell=countif(category == 'shell'),
+                spawn_calls=countif(category == 'spawns'), web=countif(category == 'web'), skills=countif(category == 'skills'),
+                mcp=countif(category == 'mcp'), other=countif(category == 'other'),
+                files_read=count_distinctif(target, category == 'reads' and isnotempty(target)),
+                tool_ms=sumif(duration_ms, duration_ms > 0),
+                structured_bytes=sumif(coalesce(input_bytes, long(0)), tool_name == 'StructuredOutput'),
+                first_call=min(ts), last_call=max(ts) by agent_id;
+let spawn_rows = tool_invocations_rows
+    | where category == 'spawns' and isnotempty(source_event_id)
+    | summarize arg_max(ts, *) by source_event_id
+    | project source_event_id, spawn_tool=tool_name, agent_type=target, spawn_label=agent_label, spawn_ts=ts, spawned_by=agent_id,
+              returned_bytes=coalesce(output_bytes, long(0)), spawn_ms=duration_ms;
+let write_rows = file_write_events_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and isnotempty(agent_id) and actor != 'outside_session'
+    | summarize writes=count(), files_written=count_distinct(path), lines_added=sum(coalesce(lines_added, long(0))),
+                lines_removed=sum(coalesce(lines_removed, long(0))), last_write=max(ts) by agent_id;
+let prompt_rows = session_prompts_current
+    | where session_id == requested_session
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
+    | invoke prompt_sizes()
+    | summarize prompts=count(), prompt_bytes=sum(prompt_bytes),
+                (first_prompt, first_prompt_bytes, first_text)=arg_min(ts, prompt_bytes, text) by agent_id
+    | project agent_id, prompts, prompt_bytes, first_prompt, first_prompt_bytes,
+              preview=iff(keep_text, substring(first_text, 0, 300), '');
+union (agent_rows | project agent_id), (request_rows | project agent_id), (call_rows | project agent_id)
+| distinct agent_id
+| lookup kind=leftouter agent_rows on agent_id
+| lookup kind=leftouter request_rows on agent_id
+| lookup kind=leftouter call_rows on agent_id
+| lookup kind=leftouter write_rows on agent_id
+| lookup kind=leftouter prompt_rows on agent_id
+| lookup kind=leftouter spawn_rows on $left.parent_tool_use_id == $right.source_event_id
+| extend first_ts=min_of(coalesce(first_request, first_call), coalesce(first_call, first_request)),
+         last_ts=max_of(coalesce(last_request, last_call), coalesce(last_call, last_request))
+| extend row_type='agent',
+         row_key=strcat('agent:', tostring(9000000000000 - tolong(coalesce(cost_usd, 0.0) * 1000)), ':', agent_id)
+| where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
+| order by row_key asc
+| take row_limit
+| project row_type, _page_cursor=row_key, d=bag_pack(
+    'agent_id', agent_id, 'label', label, 'agent_type', agent_type, 'spawn_label', spawn_label, 'spawn_tool', spawn_tool,
+    'spawned_by', spawned_by, 'parent_agent_id', parent_agent_id, 'depth', depth, 'status', status, 'completed', completed,
+    'model', iff(isnotempty(resolved_model), resolved_model, model), 'cwd', cwd, 'git_branch', git_branch,
+    'worktree_path', worktree_path,
+    'started_ts', (started_at - datetime(1970-01-01)) / 1s, 'ended_ts', (ended_at - datetime(1970-01-01)) / 1s,
+    'first_ts', (first_ts - datetime(1970-01-01)) / 1s, 'last_ts', (last_ts - datetime(1970-01-01)) / 1s,
+    'spawn_ts', (spawn_ts - datetime(1970-01-01)) / 1s, 'spawn_ms', spawn_ms,
+    'prompts', coalesce(prompts, long(0)), 'prompt_bytes', coalesce(prompt_bytes, long(0)),
+    'first_prompt_ts', (first_prompt - datetime(1970-01-01)) / 1s, 'first_prompt_bytes', first_prompt_bytes, 'preview', preview,
+    'requests', coalesce(requests, long(0)), 'request_errors', coalesce(request_errors, long(0)),
+    'input_tokens', coalesce(input_tokens, long(0)), 'output_tokens', coalesce(output_tokens, long(0)),
+    'cache_read_tokens', coalesce(cache_read_tokens, long(0)), 'cache_creation_tokens', coalesce(cache_creation_tokens, long(0)),
+    'priced', coalesce(priced, long(0)), 'cost_usd', cost_usd, 'model_ms', model_ms, 'models', models,
+    'calls', coalesce(calls, long(0)), 'failed', coalesce(failed, long(0)), 'tests', coalesce(tests, long(0)),
+    'tests_failed', coalesce(tests_failed, long(0)), 'edits', coalesce(edits, long(0)), 'reads', coalesce(reads, long(0)),
+    'searches', coalesce(searches, long(0)), 'shell', coalesce(shell, long(0)), 'spawn_calls', coalesce(spawn_calls, long(0)),
+    'web', coalesce(web, long(0)), 'skills', coalesce(skills, long(0)), 'mcp', coalesce(mcp, long(0)),
+    'other', coalesce(other, long(0)), 'files_read', coalesce(files_read, long(0)), 'tool_ms', tool_ms,
+    'writes', coalesce(writes, long(0)), 'files_written', coalesce(files_written, long(0)),
+    'lines_added', coalesce(lines_added, long(0)), 'lines_removed', coalesce(lines_removed, long(0)),
+    'last_write_ts', (last_write - datetime(1970-01-01)) / 1s,
+    'returned_bytes', returned_bytes, 'structured_bytes', coalesce(structured_bytes, long(0)))

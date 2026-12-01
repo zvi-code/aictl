@@ -37,14 +37,35 @@ _WINDOW = f"{_TIME} grid"
 _BOARD_ID = "node_id session_id agent_id"
 _SESSION_READ = "all_nodes requested_node requested_session"
 # The analyzer views of a session investigation (investigations/analyzers.py). Each returns typed rows with their
-# figures in `d`, and continues past the read limit (after_row), whatever the session's length.
+# figures in `d`, and continues past the read limit (after_row), whatever the session's length. A scoped view reads
+# the whole session, or one turn (from_at, to_at) or one agent (agent_scope, requested_agent) of it.
+_SCOPED_READ = f"{_SESSION_READ} from_at to_at agent_scope requested_agent"
 _INVESTIGATION_VIEWS = {
     "investigate.inputs": (
         f"{_SESSION_READ} prefix_at",
         "table_name versions max_ts max_v prefix_versions prefix_max_v anchor_versions anchor_max_v newest_at newest_ts "
-        "anchor_at anchor_hour_at anchor_turns",
+        "anchor_at anchor_minute_at anchor_turns main_prompts tool project_path session_project started_ts ended_ts",
     ),
     "investigate.turns": (f"{_SESSION_READ} tail_from read_until keep_text after_row", "row_type d"),
+    "investigate.summary": (f"{_SESSION_READ} keep_text after_row", "row_type d"),
+    "investigate.commands": (f"{_SCOPED_READ} after_row", "row_type d"),
+    "investigate.files": (f"{_SCOPED_READ} after_row", "row_type d"),
+    "investigate.subagents": (f"{_SESSION_READ} keep_text after_row", "row_type d"),
+    # The stored reports (investigations/storage.py).
+    "investigations.list": (
+        "all_nodes requested_node requested_session requested_investigation after_row",
+        "investigation_id session_id node_id tool project_path mode model status run started_at updated_at finished_at "
+        "covered_through covered_requests covered_tool_calls covered_turns session_ended sections_total sections_computed "
+        "sections_extended sections_reused sections_failed text_kept aictl_version error detail",
+    ),
+    "investigations.sections": (
+        "all_nodes requested_node requested_investigation after_row",
+        "section kind analyzer_version status outcome run computed_at duration_ms covered_through watermark items data error",
+    ),
+    "investigations.items": (
+        "all_nodes requested_node requested_investigation requested_section after_row",
+        "ordinal kind ts name agent_id run detail",
+    ),
 }
 _VIEWS = {
     **_INVESTIGATION_VIEWS,

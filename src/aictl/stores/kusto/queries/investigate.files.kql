@@ -1,0 +1,124 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, from_at:string = '', to_at:string = '',
+    agent_scope:string = '', requested_agent:string = '', after_row:string = '', row_limit:long
+);
+// The files one session read and wrote, for an investigation (investigations/analyzers.py). from_at and to_at (times
+// as text) keep what happened from the first up to, not including, the second; agent_scope keeps the main agent's
+// ('main'), one subagent's ('agent', requested_agent) or every agent's ('').
+// Rows, each with row_type, row_key (the page cursor) and its figures in d:
+// - 'file': per path: reads (calls that read the file), read_agents, failed_reads, read_bytes (the size of what the
+//   reads returned), largest_read, repeat_reads (reads by an agent that had read the file already, with no write to
+//   the file in between), reads_after_compaction (times an agent read the file again after one of its compactions),
+//   first_read_ts and last_read_ts; writes (recorded writes), write_agents, lines_added, lines_removed, whole_first
+//   (the first recorded write wrote the whole file: it was created or replaced), memory (a memory or instruction file: its writes carry a mechanism),
+//   written_after_tests (times the file was written again after a test run that followed an earlier write of it),
+//   failed_edits (edit calls that failed), first_write_ts and last_write_ts;
+// - 'agent_file': per agent and path: reads, writes, lines_added, lines_removed, first_ts, last_write_ts;
+// - 'hour': per hour: writes, files written, lines_added, lines_removed, reads, files read.
+let range_start = todatetime(from_at);
+let range_end = todatetime(to_at);
+let wanted_agent = requested_agent;
+let cursor_row = after_row;
+let calls = materialize(tool_invocations_current
+    | where session_id == requested_session
+    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | project ts, agent_id, tool_name, target_kind, path=target, edit=coalesce(is_edit, false),
+              test=coalesce(is_test_run, false), failed=coalesce(failed, false) or coalesce(is_error, false),
+              output_bytes=coalesce(output_bytes, long(0)), key=dedup_key);
+let reads = materialize(calls | where target_kind == 'file' and not(edit) and isnotempty(path));
+let writes = materialize(file_write_events_current
+    | where session_id == requested_session
+    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and actor != 'outside_session' and isnotempty(path)
+    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | project ts, agent_id, path, operation, mechanism, lines_added=coalesce(lines_added, long(0)),
+              lines_removed=coalesce(lines_removed, long(0)), key=dedup_key);
+// A read repeats when its agent read the file before in the same stretch between two writes of the file.
+let repeat_reads = union (reads | project path, ts, agent_id, written=false), (writes | project path, ts, agent_id, written=true)
+    | order by path asc, ts asc, written desc
+    | extend stretch=row_cumsum(toint(written), path != prev(path))
+    | where not(written)
+    | summarize in_stretch=count() by path, agent_id, stretch
+    | summarize repeat_reads=sum(in_stretch - 1) by path;
+// A file is read again after a compaction when an agent reads it in more than one stretch between its compactions.
+let compactions = context_events
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, ts, kind, agent_id) by ['project'], node_id, dedup_key
+    | where kind == 'compaction'
+    | project path='', ts, agent_id, compacted=true;
+let reads_after_compaction = union (reads | project path, ts, agent_id, compacted=false), compactions
+    | order by agent_id asc, ts asc, compacted desc
+    | extend stretch=row_cumsum(toint(compacted), agent_id != prev(agent_id))
+    | where not(compacted)
+    | summarize stretches=count_distinct(stretch) by path, agent_id
+    | summarize reads_after_compaction=sum(stretches - 1) by path;
+// A file is written again after tests when it is written in more than one stretch between test runs.
+let written_after_tests = union (writes | project path, ts, tested=false), (calls | where test | project path='', ts, tested=true)
+    | order by ts asc, tested desc
+    | extend stretch=row_cumsum(toint(tested))
+    | where not(tested)
+    | summarize stretches=count_distinct(stretch) by path
+    | project path, written_after_tests=stretches - 1;
+let read_rows = reads
+    | summarize reads=count(), read_agents=count_distinct(agent_id), failed_reads=countif(failed), read_bytes=sum(output_bytes),
+                largest_read=max(output_bytes), first_read=min(ts), last_read=max(ts) by path;
+let write_rows = writes
+    | summarize writes=count(), write_agents=count_distinct(agent_id), lines_added=sum(lines_added),
+                lines_removed=sum(lines_removed), memory=countif(isnotempty(mechanism)) > 0,
+                (first_write, first_operation)=arg_min(ts, operation), last_write=max(ts) by path;
+let failed_edits = calls | where target_kind == 'file' and edit and failed | summarize failed_edits=count() by path;
+let file_rows = read_rows
+    | join kind=fullouter write_rows on path
+    | extend path=iff(isempty(path), path1, path)
+    | lookup kind=leftouter repeat_reads on path
+    | lookup kind=leftouter reads_after_compaction on path
+    | lookup kind=leftouter written_after_tests on path
+    | lookup kind=leftouter failed_edits on path
+    | extend reads=coalesce(reads, long(0)), writes=coalesce(writes, long(0))
+    | extend row_type='file',
+             row_key=strcat('a:', tostring(9000000000 - writes), ':', tostring(9000000000 - reads), ':', path),
+             d=bag_pack('path', path, 'reads', reads, 'read_agents', coalesce(read_agents, long(0)),
+                'failed_reads', coalesce(failed_reads, long(0)), 'read_bytes', coalesce(read_bytes, long(0)),
+                'largest_read', coalesce(largest_read, long(0)), 'repeat_reads', coalesce(repeat_reads, long(0)),
+                'reads_after_compaction', coalesce(reads_after_compaction, long(0)),
+                'first_read_ts', (first_read - datetime(1970-01-01)) / 1s, 'last_read_ts', (last_read - datetime(1970-01-01)) / 1s,
+                'writes', writes, 'write_agents', coalesce(write_agents, long(0)),
+                'lines_added', coalesce(lines_added, long(0)), 'lines_removed', coalesce(lines_removed, long(0)),
+                'whole_first', first_operation == 'write', 'memory', coalesce(memory, false),
+                'written_after_tests', coalesce(written_after_tests, long(0)), 'failed_edits', coalesce(failed_edits, long(0)),
+                'first_write_ts', (first_write - datetime(1970-01-01)) / 1s, 'last_write_ts', (last_write - datetime(1970-01-01)) / 1s);
+let agent_rows = union
+        (reads | summarize reads=count(), first_ts=min(ts) by agent_id, path),
+        (writes | summarize writes=count(), lines_added=sum(lines_added), lines_removed=sum(lines_removed),
+                            first_ts=min(ts), last_write=max(ts) by agent_id, path)
+    | summarize reads=sum(reads), writes=sum(writes), lines_added=sum(lines_added), lines_removed=sum(lines_removed),
+                first_ts=min(first_ts), last_write=max(last_write) by agent_id, path
+    | extend row_type='agent_file', row_key=strcat('b:', agent_id, ':', path),
+             d=bag_pack('agent_id', agent_id, 'path', path, 'reads', coalesce(reads, long(0)), 'writes', coalesce(writes, long(0)),
+                'lines_added', coalesce(lines_added, long(0)), 'lines_removed', coalesce(lines_removed, long(0)),
+                'first_ts', (first_ts - datetime(1970-01-01)) / 1s, 'last_write_ts', (last_write - datetime(1970-01-01)) / 1s);
+let hour_rows = union
+        (writes | summarize writes=count(), files_written=count_distinct(path), lines_added=sum(lines_added),
+                            lines_removed=sum(lines_removed) by hour=bin(ts, 1h)),
+        (reads | summarize reads=count(), files_read=count_distinct(path) by hour=bin(ts, 1h))
+    | summarize writes=sum(writes), files_written=sum(files_written), lines_added=sum(lines_added),
+                lines_removed=sum(lines_removed), reads=sum(reads), files_read=sum(files_read) by hour
+    | extend row_type='hour', row_key=strcat('c:', format_datetime(hour, 'yyyy-MM-dd HH')),
+             d=bag_pack('ts', (hour - datetime(1970-01-01)) / 1s, 'writes', coalesce(writes, long(0)),
+                'files_written', coalesce(files_written, long(0)), 'lines_added', coalesce(lines_added, long(0)),
+                'lines_removed', coalesce(lines_removed, long(0)), 'reads', coalesce(reads, long(0)),
+                'files_read', coalesce(files_read, long(0)));
+union (file_rows | project row_type, row_key, d), (agent_rows | project row_type, row_key, d),
+      (hour_rows | project row_type, row_key, d)
+| where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
+| order by row_key asc
+| take row_limit
+| project row_type, _page_cursor=row_key, d

@@ -1,7 +1,7 @@
 # aictl storage schema (Kusto)
 
 This page is the contract for anyone who writes KQL against an aictl database. It describes
-data layout 11. The definitions live in the code:
+data layout 12. The definitions live in the code:
 [`stores/kusto/tables.py`](../src/aictl/stores/kusto/tables.py) (`TABLES`),
 [`stores/kusto/schema.py`](../src/aictl/stores/kusto/schema.py) (`logical_columns`),
 [`stores/kusto/otel.py`](../src/aictl/stores/kusto/otel.py) (the OTel tables),
@@ -16,7 +16,7 @@ whose meaning the writing code does not settle says "meaning not established".
 
 ## Layout version
 
-The current layout is `LAYOUT_VERSION = 11`; it reads nodes from
+The current layout is `LAYOUT_VERSION = 12`; it reads nodes from
 `COMPATIBLE_SINCE = 7`. A change to tables, columns, types, keys or the meaning of
 stored values bumps the layout and adds a line here. Stored rows are never converted: a
 node on a layout that breaks compatibility is reset (`aictl db reset`) and reads its
@@ -35,6 +35,7 @@ session files again. The migrations that layouts 1 to 3 named were removed with 
 | 9 | no | | `tool_config` and `environment_vars`: each node publishes its tools' settings when they change (`settings_publication.py`), every row of one publication at its `ts`; the Settings screen of another node and of All nodes reads each node's newest publication. `tool_config` gains `section` (part of the key), `seq`, `scope` and `detail`, `environment_vars` `seq` and `detail`. No aictl wrote these tables before, so no stored row changes meaning. |
 | 10 | no | | `session_prompts.text_bytes`: the UTF-8 size of the whole prompt as the tool gave it, set at ingest whether or not its text is kept; the stored `text` is cut at 8,000 characters. Rows written before have none, and views estimate them from the stored text (`prompt_sizes` in stores/kusto/view_functions.py). The readers of every kind of file that writes prompts read their files again once, which stores the size on the same keys. |
 | 11 | no | | `tool_invocations.command_sub` and `command_chain`: the subcommand of a command's main program (`git commit` gives `commit`) and every program the command line runs with its subcommand, joined by `\|`, identifiers only (`program_chain` in dashboard/shell_program.py). `command_name` of a chain is its first program that is not a helper (cat, echo, sleep, grep...). Rows written before have neither; the readers of every kind of file that writes tool calls read their files again once. |
+| 12 | no | | `investigations`, `investigation_sections` and `investigation_items`: the stored report of a session investigation (`investigations/`), written by the node that holds the session when a user starts one. A header row per investigation, a row per section with the watermark of the rows its analyzer read, and a row per list position of a section. New tables only: no stored row changes meaning, and an older aictl does not read them. |
 
 ### The `schema_version` registry
 
@@ -291,7 +292,7 @@ changes one. The defaults:
 
 | class | default | tables |
 |---|---|---|
-| `history` | 365d | `agents`, `agents_text`, `context_events`, `context_lists`, `file_write_events`, `otel_trace_sessions`, `requests`, `session_artifacts`, `session_attribution`, `session_commits`, `session_context_items`, `session_files`, `session_folders`, `session_loaded_files`, `session_outcomes`, `session_processes`, `session_sources`, `session_steps`, `session_totals`, `session_turns`, `session_usage`, `sessions`, `skill_uses`, `tool_invocations`, `tool_invocations_text`, `turn_request_links` |
+| `history` | 365d | `agents`, `agents_text`, `context_events`, `context_lists`, `file_write_events`, `investigation_items`, `investigation_sections`, `investigations`, `otel_trace_sessions`, `requests`, `session_artifacts`, `session_attribution`, `session_commits`, `session_context_items`, `session_files`, `session_folders`, `session_loaded_files`, `session_outcomes`, `session_processes`, `session_sources`, `session_steps`, `session_totals`, `session_turns`, `session_usage`, `sessions`, `skill_uses`, `tool_invocations`, `tool_invocations_text`, `turn_request_links` |
 | `prompt` | 365d | `session_prompts` |
 | `thinking` | 365d | `session_thinking` |
 | `message` | 365d | `copilot_session_messages`, `cursor_session_messages`, `vscode_chat_messages` |
@@ -359,6 +360,11 @@ These rules are what the writers enforce (`session_facts.py`, `tool_calls.py`,
 - Messages (`copilot_session_messages`, `vscode_chat_messages`, `cursor_session_messages`)
   are stored under the session id their source carries; a message with no session id has an
   empty one. No id is invented.
+- An investigation (`investigations`) is a report about one session, written by the node that
+  holds the session and filed under the session's project at the time it was started. Its
+  sections (`investigation_sections`) and their list rows (`investigation_items`) carry its
+  `investigation_id`; a section's current list is the items whose `ordinal` is below the
+  section's `items`.
 
 ### Relation table
 
@@ -482,6 +488,13 @@ type on both sides, and that every link column of a table is listed here or belo
 | `copilot_session_messages` | `session_id` | `sessions.session_id` | N:1 |
 | `vscode_chat_messages` | `session_id` | `sessions.session_id` | N:1 |
 | `cursor_session_messages` | `session_id` | `sessions.session_id` | N:1 |
+| `investigations` | `session_id` | `sessions.session_id` | N:1 |
+| `investigations` | `agent_session_id` | `sessions.session_id` | N:1 |
+| `investigation_sections` | `investigation_id` | `investigations.investigation_id` | N:1 |
+| `investigation_sections` | `session_id` | `sessions.session_id` | N:1 |
+| `investigation_items` | `investigation_id`, `section` | `investigation_sections.investigation_id`, `investigation_sections.section` | N:1 |
+| `investigation_items` | `session_id` | `sessions.session_id` | N:1 |
+| `investigation_items` | `session_id`, `agent_id` | `agents.session_id`, `agents.agent_id` | N:1 |
 
 Columns named like a link that refer to no stored row, and why:
 
@@ -1216,6 +1229,131 @@ The memory files of a session's project at a phase of the session.
 | `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 | `rowid` | long | Legacy alias set by the writer: a number from the SHA-256 of the key values other than `project`. The same for every version of a row |
 | `_deleted` | bool | Always false: this table takes no delete rows. Kept for older readers |
+
+## Tables: Investigations
+
+A session investigation is a deep-dive into one session that a user starts on the node that holds the
+session (`investigations/`). Its report is stored, so it can be opened again, and a later run of the same
+investigation computes again only the sections whose rows changed.
+
+### investigations
+
+One row per investigation: which session, how it was made, how far into the session it reaches and what
+its last run did. A run writes the row again (`run` counts up).
+
+- Key: `project`, `node_id`, `investigation_id`
+- Version column: `_v`
+- Tombstone column: none
+- Ingestion: `streaming`
+- Retention class: `history` (default 365d)
+- Written by: `investigations/storage.py` (`header_row`), from `investigations/runner.py` when a run starts, after each section and when it ends
+
+The investigations of one session, newest first:
+
+```kql
+investigations
+| summarize arg_max(_v, *) by ['project'], node_id, investigation_id
+| where session_id == "<session id>"
+| project investigation_id, mode, status, run, started_at, updated_at, covered_through, covered_turns
+| order by started_at desc
+```
+
+| column | type | meaning |
+|---|---|---|
+| `investigation_id` | string | Id of the investigation, made by the node that started it |
+| `session_id` | string | The session it is about |
+| `tool` | string | Tool id of the session (`claude-code`, `copilot-cli`, ...) |
+| `project_path` | string | The session's folder when the investigation was started |
+| `mode` | string | `deterministic` (analyzers over the stored rows and read-only probes on the node) or `agentic` (also an agent run the user asked for) |
+| `model` | string | With `agentic`: the model the user chose for the agent; "" otherwise |
+| `status` | string | `running`, `finished`, `failed` or `cancelled` |
+| `run` | long | How many times the investigation has run; the first run is 1 |
+| `started_at` | datetime | When the investigation was first started, UTC |
+| `updated_at` | datetime | When this row was written, UTC |
+| `finished_at` | datetime | When the last run ended, UTC; null while it runs |
+| `covered_through` | datetime | The time of the newest model call, tool call or prompt of the session the last run read, UTC |
+| `covered_requests` | long | Model calls of the session the last run read, every agent |
+| `covered_tool_calls` | long | Tool calls of the session the last run read, every agent |
+| `covered_turns` | long | Prompts to the main agent the last run read |
+| `session_ended` | bool | Whether the session had ended when the last run read it |
+| `sections_total` | long | Sections of the last run |
+| `sections_computed` | long | Of those, computed whole |
+| `sections_extended` | long | Of those, extended from the point their stored rows reached |
+| `sections_reused` | long | Of those, kept as stored because the rows they read had not changed |
+| `sections_failed` | long | Of those, failed |
+| `text_kept` | bool | Whether the node kept text when the last run read the session; false: no section holds text |
+| `aictl_version` | string | Version of the aictl that ran the last run |
+| `error` | string | Why the last run failed or was cancelled; "" otherwise |
+| `agent_session_id` | string | With `agentic`: the session id of the agent's own run, which the node ingests like any session; "" otherwise |
+| `agent_cwd` | string | With `agentic`: the folder the agent ran in; "" otherwise |
+| `detail` | dynamic | What the header shows besides: the session's title while text is kept, its start and end, and the limits of an agent run |
+| `project` | string | Part of the key. The project the session was filed under when the investigation was started (its `project_path`) |
+| `node_id` | string | Part of the key. The node that wrote the row: the node that holds the session. Set by the writer |
+| `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
+
+### investigation_sections
+
+One row per section of an investigation: what one analyzer measured. `watermark` holds what the analyzer
+read (per table the count of the session's stored rows and their newest version, and for a section that
+can be extended the point its rows reach), so a later run knows whether the section still stands.
+
+- Key: `project`, `node_id`, `investigation_id`, `section`
+- Version column: `_v`
+- Tombstone column: none
+- Ingestion: `streaming`
+- Retention class: `history` (default 365d)
+- Written by: `investigations/storage.py` (`section_row`), from `investigations/runner.py` after each section of a run
+
+| column | type | meaning |
+|---|---|---|
+| `investigation_id` | string | The investigation |
+| `session_id` | string | The session it is about |
+| `section` | string | Name of the section: the analyzer's name (`turns`, `files`, ...), or `turn:<n>` and `agent:<id>` followed by an analyzer's name for a report of one turn or one subagent |
+| `kind` | string | `store` (computed from the stored rows), `node` (read from the node's folders, read-only) or `agent` (returned by an agent run) |
+| `analyzer_version` | long | Version of the analyzer that made the section; a section of another version is computed again |
+| `aictl_version` | string | Version of the aictl that made the section |
+| `status` | string | `ok` or `failed` |
+| `outcome` | string | What the run that wrote this row did: `computed`, `extended`, `reused` or `copied` (taken from an earlier investigation of the session) |
+| `run` | long | The run of the investigation that wrote this row |
+| `computed_at` | datetime | When the section was computed, UTC; a reused section keeps the time it was computed |
+| `duration_ms` | real | How long computing it took, in milliseconds |
+| `covered_through` | datetime | The time of the newest row of the session the section read, UTC |
+| `watermark` | dynamic | What the analyzer read: `tables` (per table `[stored rows, newest version]`), and for an extendable section `anchor` (the point its rows reach) with the same figures of the rows before it |
+| `items` | long | How many list rows the section has in `investigation_items` |
+| `data` | dynamic | The section's figures as the report shows them; at most 256,000 bytes |
+| `error` | string | Why the section failed; "" otherwise |
+| `project` | string | Part of the key. The project the session was filed under when the investigation was started (its `project_path`) |
+| `node_id` | string | Part of the key. The node that wrote the row: the node that holds the session. Set by the writer |
+| `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
+
+### investigation_items
+
+The list rows of a section: one turn, subagent, file, command, commit or minute per row. A run writes a
+position again instead of deleting rows; the current list of a section is the rows whose `ordinal` is
+below `investigation_sections.items`.
+
+- Key: `project`, `node_id`, `investigation_id`, `section`, `ordinal`
+- Version column: `_v`
+- Tombstone column: none
+- Ingestion: `streaming`
+- Retention class: `history` (default 365d)
+- Written by: `investigations/storage.py` (`item_rows`), from `investigations/runner.py` after each section of a run
+
+| column | type | meaning |
+|---|---|---|
+| `investigation_id` | string | The investigation |
+| `session_id` | string | The session it is about |
+| `section` | string | The section the row belongs to |
+| `ordinal` | long | Position of the row in the section's list, from 0 |
+| `kind` | string | What the row is: `turn`, `minute`, `subagent`, `file`, `command`, `commit`, `failure`, ... |
+| `ts` | datetime | The time the row is about, UTC (the start of the turn, the commit, the first use); null for a row with none |
+| `name` | string | What the row names: the file path, the command key, the commit hash, the turn number as text; "" for a row with none |
+| `agent_id` | string | The subagent the row is about; "" for the main agent or for a row about every agent |
+| `run` | long | The run of the investigation that wrote this row |
+| `detail` | dynamic | The row's figures as the report shows them |
+| `project` | string | Part of the key. The project the session was filed under when the investigation was started (its `project_path`) |
+| `node_id` | string | Part of the key. The node that wrote the row: the node that holds the session. Set by the writer |
+| `_v` | datetime | Version of the row: the UTC time the writer made it, strictly increasing per writer process. The current row of a key has the largest `_v` |
 
 ## Tables: Model calls and tool calls
 

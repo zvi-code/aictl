@@ -70,7 +70,7 @@ GET_ROUTES = {
         "/api/board/mcp", "/api/board/mcp/server", "/api/board/convergence", "/api/board/session/convergence",
         "/api/board/memory/diff", "/api/board/memory/versions", "/api/board/agent/recalls",
         "/api/board/agent/checkpoint/files", "/api/board/projects", "/api/board/settings", "/api/board/thinking",
-        "/api/board/thinking/search", *INSIGHT_ROUTES,
+        "/api/board/thinking/search", "/api/board/investigation", *INSIGHT_ROUTES,
     ), "_serve_board"),
     "/api/samples": "_serve_samples",
     "/api/context-audit": "_serve_context_audit",
@@ -100,6 +100,7 @@ POST_ROUTES = {
     "/api/hooks": "_receive_hook",
     "/api/session-kill": "_serve_session_kill",
     "/api/board/action": "_serve_board_action",
+    "/api/board/investigations/start": "_serve_investigation_start",
     "/v1/metrics": "_receive_otel_metrics",
     "/v1/logs": "_receive_otel_logs",
     "/v1/traces": "_receive_otel_traces",
@@ -272,7 +273,8 @@ class _DashboardHandler(SessionRoutes, SettingsRoutes, MetricsRoutes, RequestMet
         if self._reject_cross_origin():
             return
         path = urlparse(self.path).path
-        if path in ("/api/board/action", "/api/session-kill", "/api/board/nodes") and self._reject_scoped_action():
+        if path in ("/api/board/action", "/api/session-kill", "/api/board/nodes",
+                    "/api/board/investigations/start") and self._reject_scoped_action():
             return
         # Hooks and telemetry need only the stores and are taken at once; the rest waits.
         if path not in _TAKEN_WHILE_STARTING and not self._wait_ready():

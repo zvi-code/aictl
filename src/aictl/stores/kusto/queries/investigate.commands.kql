@@ -1,0 +1,100 @@
+declare query_parameters(
+    all_nodes:bool = true, requested_node:string = '', requested_session:string, from_at:string = '', to_at:string = '',
+    agent_scope:string = '', requested_agent:string = '', after_row:string = '', row_limit:long
+);
+// The tool calls of one session by what they ran, for an investigation (investigations/analyzers.py). from_at and
+// to_at (times as text) keep the calls from the first up to, not including, the second; agent_scope keeps the main
+// agent's ('main'), one subagent's ('agent', requested_agent) or every agent's ('').
+// Rows, each with row_type, row_key (the page cursor) and its figures in d:
+// - 'key': per tool name, detail kind and detail (call_detail: the program a shell command ran and its subcommand,
+//   the subagent type, the skill, the host fetched, what an MCP call did), with program and sub apart: calls,
+//   main_calls (of the main agent), failed, blocked (refused by a permission rule), interrupted, agents (distinct
+//   subagents), timed calls with their duration_ms (sum), p50_ms, p90_ms (nearest rank, exact) and max_ms,
+//   input_bytes and output_bytes (sums; main_output_bytes of the main agent: what its results added to its
+//   context), targets (distinct targets), exit_codes (calls per recorded exit code), tests (test runs), first_ts
+//   and last_ts;
+// - 'target': per key, its 5 most used targets (the command line, file, URL or search text as stored; an identifier
+//   only while text is not kept): calls, failed, duration_ms, cut (the stored target is cut short), first_ts, last_ts;
+// - 'member': per program and subcommand that a command line ran anywhere in its chain (command_chain): lines (the
+//   calls whose line runs it), main_lines (it is the line's main program), failed (lines that failed).
+let range_start = todatetime(from_at);
+let range_end = todatetime(to_at);
+let wanted_agent = requested_agent;
+let cursor_row = after_row;
+let scoped = materialize(tool_invocations_current
+    | where session_id == requested_session
+    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
+    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
+    | invoke current_rows()
+    | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke call_detail()
+    | project ts, key=dedup_key, agent_id, tool_name, detail_kind, detail, program=command_name, sub=command_sub,
+              chain=command_chain, target, cut=coalesce(target_truncated, false), exit_code, duration_ms,
+              failed=coalesce(failed, false) or coalesce(is_error, false), test=coalesce(is_test_run, false),
+              interrupted=coalesce(interrupted, false), confirm, input_bytes=coalesce(input_bytes, long(0)),
+              output_bytes=coalesce(output_bytes, long(0)));
+let ranked = scoped
+    | where duration_ms > 0
+    | project tool_name, detail_kind, detail, duration_ms
+    | order by tool_name asc, detail_kind asc, detail asc, duration_ms asc
+    | extend rank=row_number(1, tool_name != prev(tool_name) or detail_kind != prev(detail_kind) or detail != prev(detail));
+let timed_counts = ranked | summarize n=todouble(count()) by tool_name, detail_kind, detail;
+let timed_ranks = ranked
+    | lookup timed_counts on tool_name, detail_kind, detail
+    | summarize p50_ms=maxif(duration_ms, rank == max_of(1, tolong(ceiling(0.50 * n)))),
+                p90_ms=maxif(duration_ms, rank == max_of(1, tolong(ceiling(0.90 * n)))) by tool_name, detail_kind, detail;
+let exit_codes = scoped
+    | where isnotnull(exit_code)
+    | summarize calls=count() by tool_name, detail_kind, detail, exit_code
+    | summarize exit_codes=make_bag(bag_pack(tostring(exit_code), calls)) by tool_name, detail_kind, detail;
+let by_target = materialize(scoped
+    | where isnotempty(target)
+    | summarize calls=count(), failed=countif(failed), duration_ms=sumif(duration_ms, duration_ms > 0), cut=max(cut),
+                first_ts=min(ts), last_ts=max(ts) by tool_name, detail_kind, detail, target);
+let target_counts = by_target | summarize targets=count() by tool_name, detail_kind, detail;
+let key_rows = scoped
+    | summarize calls=count(), main_calls=countif(isempty(agent_id)), failed=countif(failed),
+                blocked=countif(confirm == 'blocked'), interrupted=countif(interrupted), tests=countif(test),
+                agents=count_distinctif(agent_id, isnotempty(agent_id)), timed=countif(duration_ms > 0),
+                duration_ms=sumif(duration_ms, duration_ms > 0), max_ms=maxif(duration_ms, duration_ms > 0),
+                input_bytes=sum(input_bytes), output_bytes=sum(output_bytes),
+                main_output_bytes=sumif(output_bytes, isempty(agent_id)), first_ts=min(ts), last_ts=max(ts),
+                program=take_any(program), sub=take_any(sub)
+        by tool_name, detail_kind, detail
+    | lookup kind=leftouter timed_ranks on tool_name, detail_kind, detail
+    | lookup kind=leftouter exit_codes on tool_name, detail_kind, detail
+    | lookup kind=leftouter target_counts on tool_name, detail_kind, detail
+    | extend row_type='key',
+             row_key=strcat('a:', tostring(9000000000 - calls), ':', tool_name, ':', detail_kind, ':', detail),
+             d=bag_pack('tool_name', tool_name, 'detail_kind', detail_kind, 'detail', detail, 'program', program, 'sub', sub,
+                'calls', calls, 'main_calls', main_calls, 'failed', failed, 'blocked', blocked, 'interrupted', interrupted,
+                'tests', tests, 'agents', agents, 'timed', timed, 'duration_ms', duration_ms, 'p50_ms', p50_ms,
+                'p90_ms', p90_ms, 'max_ms', max_ms, 'input_bytes', input_bytes, 'output_bytes', output_bytes,
+                'main_output_bytes', main_output_bytes, 'targets', coalesce(targets, long(0)), 'exit_codes', exit_codes,
+                'first_ts', (first_ts - datetime(1970-01-01)) / 1s, 'last_ts', (last_ts - datetime(1970-01-01)) / 1s);
+let target_rows = by_target
+    | order by tool_name asc, detail_kind asc, detail asc, calls desc, target asc
+    | extend rank=row_number(1, tool_name != prev(tool_name) or detail_kind != prev(detail_kind) or detail != prev(detail))
+    | where rank <= 5
+    | extend row_type='target',
+             row_key=strcat('b:', tool_name, ':', detail_kind, ':', detail, ':', tostring(rank)),
+             d=bag_pack('tool_name', tool_name, 'detail_kind', detail_kind, 'detail', detail, 'target', target,
+                'calls', calls, 'failed', failed, 'duration_ms', duration_ms, 'cut', cut,
+                'first_ts', (first_ts - datetime(1970-01-01)) / 1s, 'last_ts', (last_ts - datetime(1970-01-01)) / 1s);
+let member_rows = scoped
+    | where isnotempty(chain)
+    | extend main=iff(isnotempty(sub), strcat(program, ' ', sub), program)
+    | mv-expand member=split(chain, '|') to typeof(string)
+    | where isnotempty(member)
+    | summarize lines=count_distinct(key), main_lines=count_distinctif(key, member == main),
+                failed=count_distinctif(key, failed) by member
+    | extend row_type='member', row_key=strcat('c:', tostring(9000000000 - lines), ':', member),
+             d=bag_pack('member', member, 'lines', lines, 'main_lines', main_lines, 'failed', failed);
+union (key_rows | project row_type, row_key, d), (target_rows | project row_type, row_key, d),
+      (member_rows | project row_type, row_key, d)
+| where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
+| order by row_key asc
+| take row_limit
+| project row_type, _page_cursor=row_key, d

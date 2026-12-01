@@ -47,7 +47,7 @@ PROJECT_TABLES = (
     "tool_invocations_text", "skill_uses", "context_events",
     "file_write_events", "session_steps", "text_payloads", "copilot_session_messages",
     "vscode_chat_messages", "cursor_session_messages", "events", "hook_calls",
-    "memory_snapshots",
+    "memory_snapshots", "investigations", "investigation_sections", "investigation_items",
 )
 # The current views of those tables (current.py) are filed the same way. `project` is a group-by key
 # of their materialized views, so the filter reaches the stored rows.

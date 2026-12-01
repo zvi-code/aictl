@@ -354,6 +354,7 @@ BOUNDED = {
     "analytics.requests": "one row per model, a hidden count and the newest page_size requests",
     "analytics.tools": "one row per tool name (and per tool name and CLI tool) and a hidden count",
     "board.activity_facts": "the distinct (tool, fact) pairs",
+    "investigate.inputs": "one row per input table of an investigation and one for the session",
     "tools.details": "one row per tool name, detail kind and detail (program › subcommand, subagent type, skill, host or "
                      "MCP action), at most MAX_DETAIL_GROUPS; the board says when it cut them (details_cut)",
     "board.history_start": "one row: the earliest session start and the number of sessions",

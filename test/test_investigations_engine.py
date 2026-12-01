@@ -1,0 +1,182 @@
+"""A session investigation: what its analyzers make of a view's rows, what a re-run recomputes, and its two routes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from aictl.investigations import engine, routes, storage
+
+SID = "session-1"
+
+
+class Store:
+    """The views an investigation reads, answered from rows, and the writer its sections go to."""
+
+    node_id = "node-1"
+
+    def __init__(self) -> None:
+        self.versions = {"requests": 4, "tool_invocations": 6, "session_prompts": 2, "file_write_events": 2,
+                         "session_commits": 1, "agents": 1, "context_events": 0, "session_turns": 2, "sessions": 1}
+        self.written: dict[str, dict[tuple, dict]] = {"investigations": {}, "investigation_sections": {},
+                                                      "investigation_items": {}}
+        self.reads: list[str] = []
+        self.writer = self
+
+    # The writer.
+    def upsert(self, table: str, rows: list[dict]) -> None:
+        for row in rows:
+            key = (row["investigation_id"], row.get("section", ""), row.get("ordinal", -1))
+            self.written[table][key] = dict(row)
+
+    # The history scope.
+    def read(self, view: str, *, sid: str = "", limit: int = 20_000, page: bool = False, **params: Any) -> list[dict]:
+        self.reads.append(view)
+        if view == "investigate.inputs":
+            rows = [{"table_name": name, "versions": count, "max_v": f"v{count}"} for name, count in self.versions.items()]
+            return [*rows, {"table_name": "", "tool": "claude-code", "session_project": "/repo", "newest_ts": 500.0,
+                            "main_prompts": 2, "ended_ts": None}]
+        if view == "investigate.summary":
+            return [{"row_type": "session", "d": {"tool": "claude-code", "model": "m1"}}]
+        if view == "investigate.turns":
+            return [{"row_type": "turn", "d": turn} for turn in (
+                {"turn": 0, "first_ts": 90.0, "last_ts": 95.0, "requests": 1, "calls": 0},
+                {"turn": 1, "ts": 100.0, "first_ts": 100.0, "last_ts": 160.0, "requests": 2, "calls": 4, "failures": 1,
+                 "cost_usd": 0.5, "commits": 0, "writes": 1},
+                {"turn": 2, "ts": 200.0, "first_ts": 200.0, "last_ts": 500.0, "requests": 1, "calls": 2, "failures": 0,
+                 "cost_usd": 2.0, "commits": 1, "writes": 1})]
+        if view == "investigate.commands":
+            return [
+                {"row_type": "key", "d": {"tool_name": "Bash", "detail_kind": "program", "detail": "git › commit",
+                                          "program": "git", "sub": "commit", "calls": 3, "failed": 1}},
+                {"row_type": "key", "d": {"tool_name": "Read", "detail_kind": "", "detail": "", "calls": 3, "failed": 0}},
+                {"row_type": "target", "d": {"tool_name": "Bash", "detail_kind": "program", "detail": "git › commit",
+                                             "target": "git commit -m x", "calls": 2}},
+                {"row_type": "member", "d": {"member": "git commit", "lines": 3, "main_lines": 3, "failed": 1}}]
+        if view == "investigate.files":
+            return [{"row_type": "file", "d": {"path": "/repo/a.py", "reads": 2, "writes": 2, "repeat_reads": 1,
+                                               "lines_added": 10, "lines_removed": 3, "first_write_ts": 120.0}},
+                    {"row_type": "file", "d": {"path": "/repo/b.py", "reads": 1, "writes": 0, "first_read_ts": 110.0}},
+                    {"row_type": "hour", "d": {"ts": 0.0, "writes": 2, "reads": 3}}]
+        if view == "investigate.subagents":
+            return [{"row_type": "agent", "d": {"agent_id": "a1", "label": "explore", "completed": True, "cost_usd": 0.4,
+                                                "requests": 2, "calls": 3, "writes": 0, "started_ts": 130.0}}]
+        if view == "sessions.commits":
+            return [{"sha": "abc123", "ts": 450.0, "subject": "a subject"}]
+        if view == "memory.changes":
+            return [{"ts": 140.0, "path": "/repo/CLAUDE.md", "mechanism": "edit", "operation": "edit", "agent_id": "",
+                     "turn_index": 1, "lines_added": 2, "lines_removed": 1}]
+        if view == "investigations.list":
+            headers = sorted(self.written["investigations"].values(), key=lambda h: -h["updated_at"])
+            wanted = params.get("requested_investigation")
+            return [h for h in headers if (not sid or h["session_id"] == sid)
+                    and (not wanted or h["investigation_id"] == wanted)][:limit]
+        if view == "investigations.sections":
+            return sorted((s for s in self.written["investigation_sections"].values()
+                           if s["investigation_id"] == params["requested_investigation"]), key=lambda s: s["section"])
+        if view == "investigations.items":
+            return sorted((i for i in self.written["investigation_items"].values()
+                           if i["investigation_id"] == params["requested_investigation"]
+                           and i["section"] == params["requested_section"]), key=lambda i: i["ordinal"])
+        raise AssertionError(f"unexpected view {view}")
+
+
+def _sections(result: dict) -> dict[str, dict]:
+    return {section["section"]: section for section in result["sections"]}
+
+
+def test_an_investigation_stores_a_section_per_analyzer_with_its_rows_named():
+    store = Store()
+    result = engine.run(store, store, SID, keep_text=True)
+    sections = _sections(result)
+    assert sorted(sections) == ["commands", "commits", "files", "memory", "subagents", "summary", "turns"]
+    assert {s["outcome"] for s in sections.values()} == {"computed"}
+    assert (result["status"], result["sections_computed"], result["sections_reused"], result["run"]) == ("done", 7, 0, 1)
+    assert (result["covered_requests"], result["covered_tool_calls"], result["covered_turns"]) == (4, 6, 2)
+    # The focus picks name a turn and the value that picked it; turn 0 (before the first prompt) is never one.
+    focus = sections["turns"]["data"]["focus"]
+    assert focus["costliest"] == {"turn": 2, "value": 2.0, "ts": 200.0}
+    assert focus["most_failures"] == {"turn": 1, "value": 1, "ts": 100.0}
+    assert focus["most_commits"]["turn"] == 2 and focus["longest"] == {"turn": 2, "value": 300.0, "ts": 200.0}
+    assert sections["turns"]["data"]["turns"] == 2 and sections["turns"]["items"] == 3
+    # Commands are grouped by the shared call key, tool › program › subcommand, with their most used targets.
+    commands = storage.read_items(store, result["investigation_id"], "commands", sections["commands"]["items"])
+    assert [item["name"] for item in commands] == ["Bash › git › commit", "Read"]
+    assert commands[0]["detail"]["top_targets"][0]["target"] == "git commit -m x"
+    assert sections["commands"]["data"]["chain_members"][0]["member"] == "git commit"
+    # Files, subagents, commits and memory updates are one named row each.
+    files = storage.read_items(store, result["investigation_id"], "files", sections["files"]["items"])
+    assert [item["name"] for item in files] == ["/repo/a.py", "/repo/b.py"]
+    assert sections["files"]["data"]["written"] == 1 and sections["files"]["data"]["repeat_reads"] == 1
+    assert sections["subagents"]["data"]["subagents"] == 1 and sections["commits"]["data"]["commits"] == 1
+    memory = storage.read_items(store, result["investigation_id"], "memory", sections["memory"]["items"])
+    assert (memory[0]["name"], memory[0]["detail"]["lines_added"], memory[0]["detail"]["turn_index"]) == ("/repo/CLAUDE.md", 2, 1)
+
+
+def test_a_rerun_recomputes_only_the_sections_whose_rows_changed():
+    store = Store()
+    first = engine.run(store, store, SID, keep_text=True)
+    store.reads.clear()
+    again = engine.run(store, store, SID, keep_text=True)
+    assert again["investigation_id"] == first["investigation_id"] and again["run"] == 2
+    assert (again["sections_reused"], again["sections_computed"]) == (7, 0)
+    assert not [view for view in store.reads if view.startswith(("investigate.", "sessions.", "memory.")) and view != "investigate.inputs"]
+    # A new commit row: only the sections that read session_commits are computed again.
+    store.versions["session_commits"] = 2
+    third = _sections(engine.run(store, store, SID, keep_text=True))
+    assert {name for name, s in third.items() if s["outcome"] == "computed"} == {"commits", "summary", "turns"}
+    # Text kept or not is part of what a section read.
+    fourth = engine.run(store, store, SID, keep_text=False)
+    assert fourth["sections_computed"] == 7
+    commits = storage.read_items(store, fourth["investigation_id"], "commits", 1)
+    assert commits[0]["detail"]["subject"] == ""
+
+
+def test_a_failed_analyzer_keeps_the_other_sections(monkeypatch):
+    store = Store()
+
+    def broken(history, sid, keep_text):
+        raise ValueError("no rows")
+
+    analyzers = tuple(engine.Analyzer(a.name, a.version, a.tables, broken) if a.name == "files" else a for a in engine.ANALYZERS)
+    monkeypatch.setattr(engine, "ANALYZERS", analyzers)
+    result = engine.run(store, store, SID, keep_text=True)
+    assert (result["status"], result["sections_failed"], result["sections_computed"]) == ("failed", 1, 6)
+    assert _sections(result)["files"]["error"] == "ValueError: no rows"
+
+
+def test_a_session_with_no_stored_rows_is_not_investigated():
+    store = Store()
+    store.versions = dict.fromkeys(store.versions, 0)
+    with pytest.raises(LookupError):
+        engine.run(store, store, SID, keep_text=True)
+    assert not store.written["investigations"]
+
+
+def test_a_section_over_the_size_bound_fails_loudly():
+    with pytest.raises(storage.SectionTooLarge):
+        storage.section_row({"investigation_id": "i", "session_id": SID}, {"section": "s", "data": {"x": "y" * 300_000}})
+
+
+def test_the_routes_start_an_investigation_and_read_it(monkeypatch):
+    store = Store()
+    monkeypatch.setattr(routes, "store_for", lambda db: store)
+    monkeypatch.setattr(routes, "capture_mode", lambda db: "full")
+    monkeypatch.setattr(routes, "_RUNS", {})
+    assert routes.start(store, store, {})[0] == 400
+    assert routes.start(store, store, {"session_id": SID, "mode": "agentic"})[0] == 400
+    status, payload = routes.start(store, store, {"session_id": SID}, wait=True)
+    assert (status, payload) == (202, {"session_id": SID, "status": "running"})
+    params = {"session_id": SID}
+    status, body = routes.read(store, lambda key: params.get(key, ""))
+    assert status == 200 and body["source"] == "process" and body["investigation"]["status"] == "done"
+    # From the store, with one section's rows.
+    params = {"id": body["investigation"]["investigation_id"], "section": "turns"}
+    status, stored = routes.read(store, lambda key: params.get(key, ""))
+    assert status == 200 and stored["source"] == "store" and len(stored["investigation"]["sections"]) == 7
+    assert [item["name"] for item in stored["items"]] == ["0", "1", "2"]
+    # A second start while one runs is refused.
+    routes._RUNS[SID] = {"session_id": SID, "status": "running"}
+    assert routes.start(store, store, {"session_id": SID})[0] == 409
+    assert routes.read(store, lambda key: "")[0] == 400

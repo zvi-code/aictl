@@ -168,6 +168,7 @@ SESSION_TABLES = frozenset({
     "session_commits", "session_processes", "session_folders", "session_artifacts", "session_sources", "session_loaded_files",
     "session_context_items", "context_lists", "events", "hook_calls", "session_turns", "session_files", "session_outcomes",
     "session_digests", "session_thinking", "session_totals",
+    "investigations", "investigation_sections", "investigation_items",
 })
 
 

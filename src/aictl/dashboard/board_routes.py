@@ -90,6 +90,10 @@ def handle_get(
             from .scoped_history import published_settings
 
             status, payload = 200, published_settings(history, time.time() if now is None else now)
+        elif path == "/api/board/investigation":
+            from ..investigations import routes as investigation_routes
+
+            status, payload = investigation_routes.read(history, one)
         elif path in memory_views.ROUTES:
             status, payload = memory_views.handle(path, one, db, history, now)
         elif path in thinking.ROUTES:
@@ -304,6 +308,32 @@ class BoardRoutes:
             self._json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
             return
         self._json_response_raw(body)
+
+    def _serve_investigation_start(self) -> None:
+        """Start the investigation of one session of this node (investigations/routes.py). This machine only."""
+        from ..investigations import routes as investigation_routes
+
+        if not _local_request(self.client_address[0], self.headers.get("Host")):
+            self._json_response({"error": "This route answers requests from this machine only."}, status=403)
+            return
+        content_length = self._content_length()
+        if content_length is None:
+            return
+        if content_length > 100_000:
+            self.send_error(413, "Payload too large")
+            return
+        try:
+            data = json.loads(self.rfile.read(content_length) or b"{}")
+        except (json.JSONDecodeError, OSError):
+            self._json_response({"error": "Invalid JSON"}, status=400)
+            return
+        if not isinstance(data, dict):
+            self._json_response({"error": "Invalid JSON"}, status=400)
+            return
+        if self._reject_scoped_action(data):
+            return
+        status, payload = investigation_routes.start(self._db, HistoryScope.local(self._db), data)
+        self._json_response(payload, status=status)
 
     def _serve_board_action(self) -> None:
         """Run one maintenance action of the panel dashboard. This machine only."""

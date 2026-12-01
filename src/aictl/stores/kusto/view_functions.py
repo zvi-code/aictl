@@ -31,6 +31,11 @@ utils.estimate_tokens_from_size) and ``whole`` (false where only the stored, cut
 groups by beside ``tool_name`` (tool_targets.call_detail is the same rule; test/tool_detail_cases.json the cases)::
 
     tool_calls | invoke call_detail() | summarize calls=count() by tool_name, detail_kind, detail
+
+``call_category``: on tool_invocations rows, ``category``, the kind of step a call is in a session investigation
+(investigations/): the first that holds of tests, edits, reads, searches, shell, spawns, web, skills, mcp, other::
+
+    tool_calls | invoke call_category() | summarize calls=count() by category
 """
 
 from __future__ import annotations
@@ -117,6 +122,19 @@ FUNCTIONS: dict[str, str] = {
         "        detail_kind == 'program', program,\n"
         "        detail_kind == 'host', url_host, '')\n"
         "    | project-away program\n"
+        "};"
+    ),
+
+    "call_category": (
+        "// The kind of step each tool call is, the first that holds: a test run, an edit, a read of a file, a search,"
+        " another shell\n"
+        "// command, the start of a subagent, a fetch, a skill, an MCP call, or other.\n"
+        "let call_category = (rows:(is_test_run:bool, is_edit:bool, target_kind:string, mcp_server:string)) {\n"
+        "    rows\n"
+        "    | extend category = case(coalesce(is_test_run, false), 'tests', coalesce(is_edit, false), 'edits',\n"
+        "        target_kind == 'file', 'reads', target_kind == 'query', 'searches', target_kind == 'command', 'shell',\n"
+        "        target_kind == 'agent', 'spawns', target_kind == 'url', 'web', target_kind == 'skill', 'skills',\n"
+        "        isnotempty(mcp_server), 'mcp', 'other')\n"
         "};"
     ),
 
