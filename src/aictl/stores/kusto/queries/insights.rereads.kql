@@ -1,7 +1,8 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real, until:real, row_limit:long);
 // File reads of a file the same session and agent already read in the period. A read is a call of a
-// file-read tool (the names tools.detail uses for skill reads); files compare by a hash of their path,
-// so no path leaves the cluster. A read with no recorded path cannot be compared and is counted apart.
+// file-read tool (the names tools.detail uses for skill reads); files compare by a hash of their path. Only the
+// paths of the 10 files read again the most leave the cluster (rows file), so the view can name and open them.
+// A read with no recorded path cannot be compared and is counted apart.
 // Split by repository (rows repo_split): each tool's bars by the repository of the session (the repository rank
 // block); the most reads of one file is a maximum and is not split.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
@@ -17,13 +18,14 @@ let read_calls = materialize(tool_invocations_secs
     | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false),
              target=column_ifexists('target', '')
     | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, tool_name, output_bytes,
-              has_target=isnotempty(target), target_hash=hash(target)
+              has_target=isnotempty(target), target_hash=hash(target), target
     | where not(coalesce(deleted, false)) and ts >= since and ts < until
     | where tolower(tool_name) in ('read', 'view', 'read_file', 'readfile', 'view_file', 'open_file')
-    | project node_id, session_id, agent_id, ts, tool, output_bytes, has_target, target_hash);
+    | project node_id, session_id, agent_id, ts, tool, output_bytes, has_target, target_hash, target);
 let per_file = materialize(read_calls
     | where has_target
-    | summarize reads=count(), bytes=sum(output_bytes), sized=countif(isnotnull(output_bytes)), tool=take_any(tool)
+    | summarize reads=count(), bytes=sum(output_bytes), sized=countif(isnotnull(output_bytes)), tool=take_any(tool),
+                path=take_any(target)
           by node_id, session_id, agent_id, target_hash);
 // The requests of the period, for the repository rank only, read as insights.repo_rank reads them.
 let rank_requests = requests_secs
@@ -135,6 +137,13 @@ union
         | where repeat_reads > 0
         | top 10 by repeat_reads desc
         | extend row_type='session'),
+    // The 10 files read again the most, over every session and agent: their path, for their name and detail.
+    (per_file
+        | where reads > 1
+        | summarize repeat_reads=sum(reads - 1), reads=sum(reads), sessions=dcount(strcat(node_id, '/', session_id)),
+                    tool=take_any(tool), node_id=take_any(node_id), nodes=dcount(node_id), path=take_any(path) by target_hash
+        | top 10 by repeat_reads desc
+        | project row_type='file', tool, node_id, nodes, path, reads, repeat_reads, sessions),
     (read_calls
         | summarize first_ts=min(ts), last_ts=max(ts)
         | extend row_type='meta', computed_at=todouble(datetime_diff('millisecond', now(), datetime(1970-01-01))) / 1000)

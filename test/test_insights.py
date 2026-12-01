@@ -386,6 +386,10 @@ def test_repeated_reads_compare_files_within_one_session_and_agent(kusto_store):
     assert copilot["repeat_bytes"] is None
     assert body["summary"]["repeat_reads"] == 6 and body["summary"]["repeat_bytes"] == pytest.approx(200.0)
     assert [row["session_id"] for row in body["sessions"]] == ["c1", "s1"]
+    # The files read again the most name themselves by their path: five read 5 times in c1, p 3 times by s1's main agent;
+    # a file read once by an agent (q, p by the subagent and in s2) is not read again.
+    assert [(row["path"], row["reads"], row["repeat_reads"], row["sessions"]) for row in body["files"]] == [
+        ("five", 5, 4, 1), ("p", 3, 2, 1)]
 
 
 DAY_MS = 86_400_000.0
@@ -693,6 +697,10 @@ def test_fixed_context_counts_each_item_once_as_of_its_last_reset(kusto_store):
     assert [(row["file"], row["tool"], row["sessions"], row["max_tokens"]) for row in body["files"]] == [
         ("CLAUDE.md", "claude-code", 1, 1000.0), ("custom instruction (no file)", "copilot-cli", 1, 700.0),
         ("AGENTS.md", "claude-code", 1, 50.0)]
+    # Each file carries its whole path (its name opens its detail) and what the store recorded it as (its colour): an
+    # instruction with no file has no path.
+    assert [(row["path"], row["kind"]) for row in body["files"]] == [
+        ("/home/u/proj/CLAUDE.md", "memory_file"), (None, "instruction_file"), ("/work/AGENTS.md", "memory_file")]
     assert body["summary"] == {
         "sessions": 3, "heaviest": {"tool": "copilot-cli", "p50_tokens": 2700.0}, "listed": 3, "never_used": 2,
         "never_used_share": pytest.approx(2 / 3), "listing_tokens": 800.0, "unused_tokens": 600.0,

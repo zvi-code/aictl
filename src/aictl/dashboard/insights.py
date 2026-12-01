@@ -614,6 +614,11 @@ def rereads(rows: list[dict], order: list[dict] | None = None) -> dict:
         },
         "sessions": sorted(_sessions(rows, ("repeat_reads", "reads", "files_5plus", "most_reads")),
                            key=lambda row: -_n(row["repeat_reads"])),
+        # The files read again the most, every session and agent: their path names them and opens their detail.
+        "files": sorted(({"path": row.get("path"), "tool": row.get("tool"), "node_id": row.get("node_id"), "nodes": _int(row.get("nodes")),
+                          "reads": _int(row.get("reads")), "repeat_reads": _int(row.get("repeat_reads")),
+                          "sessions": _int(row.get("sessions"))} for row in _of(rows, "file") if row.get("path")),
+                        key=lambda row: (-row["repeat_reads"], str(row["path"]))),
     }
 
 
@@ -888,10 +893,13 @@ def fixed_context(rows: list[dict], order: list[dict] | None = None) -> dict:
     top_skills = sorted(({"tool": row.get("tool"), "name": row.get("name"), "sessions": _int(row.get("sessions")),
                           "tokens": _n(row.get("sum_tokens")), "uses": _int(row.get("uses"))} for row in _of(rows, "skill")),
                         key=lambda row: (-row["tokens"], str(row["name"])))
-    files = sorted(({"tool": row.get("tool"), "file": row.get("file"), "sessions": _int(row.get("sessions")),
+    # A file is one path (its name, its whole path for the detail, and whether the store recorded it as an instruction or a
+    # memory file).
+    files = sorted(({"tool": row.get("tool"), "file": row.get("file"), "path": row.get("file_path") or None,
+                     "kind": row.get("file_kind") or None, "sessions": _int(row.get("sessions")),
                      "loads": _int(row.get("loads")), "avg_tokens": _cost(row.get("avg_tokens")),
                      "max_tokens": _cost(row.get("max_tokens")), "tokens": _n(row.get("sum_tokens"))}
-                    for row in _of(rows, "file")), key=lambda row: (-row["tokens"], str(row["file"])))
+                    for row in _of(rows, "file")), key=lambda row: (-row["tokens"], str(row["file"]), str(row["path"] or "")))
     splits = repo_splits(rows)
     for tool in tools:
         name = str(tool["tool"] or "")

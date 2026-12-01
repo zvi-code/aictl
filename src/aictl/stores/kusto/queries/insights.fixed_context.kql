@@ -65,7 +65,10 @@ let fixed = materialize(items
     | extend file=iff(['kind'] in ('memory_file', 'instruction_file'),
         iff(isempty(path) and not(name matches regex @'[/\\]'), 'custom instruction (no file)',
             extract(@'([^/\\]+)[/\\]*$', 1, iff(isempty(path), name, path))), '')
-    | project node_id, session_id, tool, ['kind'], name, file, tokens=coalesce(tokens, 0), estimated, ts);
+    // The file's whole path, for its detail; none for an instruction with no file.
+    | extend file_path=iff(['kind'] in ('memory_file', 'instruction_file') and file != 'custom instruction (no file)',
+        iff(isempty(path), name, path), '')
+    | project node_id, session_id, tool, ['kind'], name, file, file_path, tokens=coalesce(tokens, 0), estimated, ts);
 let per_session = materialize(fixed
     | summarize started=min(ts), tool=take_any(tool), tokens=sum(tokens), estimated=max(estimated),
                 skills=countif(['kind'] == 'skills') by node_id, session_id
@@ -197,8 +200,8 @@ union
     (in_period
         | where ['kind'] in ('memory_file', 'instruction_file')
         | summarize sessions=dcount(strcat(node_id, '/', session_id)), loads=count(), avg_tokens=avg(tokens),
-                    max_tokens=max(tokens), sum_tokens=sum(tokens) by tool, file
-        | order by sum_tokens desc, file asc
+                    max_tokens=max(tokens), sum_tokens=sum(tokens) by tool, file, file_path, file_kind=['kind']
+        | order by sum_tokens desc, file asc, file_path asc
         | take 10
         | extend row_type='file'),
     // Split by repository, by the repository of the session; the 8 ranked repositories, the rest as ''. Per tool
