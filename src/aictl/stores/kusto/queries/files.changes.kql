@@ -1,7 +1,8 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real=0.0, until:real=1.0e20,
     requested_session:string='', session_keys:dynamic=dynamic([]), restrict_sessions:bool=false,
-    requested_paths:dynamic=dynamic([]), row_limit:long);
+    requested_paths:dynamic=dynamic([]), after_row:string='', row_limit:long);
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
+let cursor_row = parse_json(after_row);
 let file_write_events_secs = file_write_events_current
     | invoke current_rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
@@ -21,5 +22,11 @@ file_write_events_secs
     by node_id,path
 | project node_id,path,project_path,session_id,edits,sessions,last_ts,tool,
     added=iff(added_n==0,long(null),added),removed=iff(removed_n==0,long(null),removed)
+// The rows after after_row, the continuation of the row a page ended with, in the order below.
+| where isempty(after_row) or case(
+    last_ts != toreal(cursor_row[0]), last_ts < toreal(cursor_row[0]),
+    node_id != tostring(cursor_row[1]), strcmp(node_id,tostring(cursor_row[1])) > 0,
+    strcmp(path,tostring(cursor_row[2])) > 0)
 | order by last_ts desc,node_id asc,path asc
 | take row_limit
+| extend _page_cursor=tostring(pack_array(last_ts,node_id,path))

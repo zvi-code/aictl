@@ -294,16 +294,16 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         if wants("tests") else list,
         (lambda: typed_rows(history.read("sequence.context", sid=sid, requested_agent=requested_agent)))
         if need & {"context", "record"} else dict,
-        (lambda: history.read("tools.detail", limit=MAX_DETAIL_ROWS, page=True, query_mode="errors", **detail_scope))
-        if wants("errors") else list,
+        (lambda: history.read_page("tools.detail", limit=MAX_DETAIL_ROWS, query_mode="errors", **detail_scope))
+        if wants("errors") else _no_page,
         # The call list is capped, so the figures per tool come from all calls.
         (lambda: _tool_totals(history.read("tools.totals", **detail_scope)))
         if need & {"tool_totals", "otel", "sources"} else list,
-        (lambda: history.read("files.changes", sid=sid, limit=MAX_DETAIL_ROWS, page=True) if root else [])
-        if wants("files") else list,
+        (lambda: history.read_page("files.changes", sid=sid, limit=MAX_DETAIL_ROWS) if root else _no_page())
+        if wants("files") else _no_page,
         (lambda: _lm_by_extension(history, sid) if root else None) if wants("resources") else none,
-        (lambda: history.read("requests.errors", limit=MAX_DETAIL_ROWS, page=True, **detail_scope))
-        if wants("errors") else list,
+        (lambda: history.read_page("requests.errors", limit=MAX_DETAIL_ROWS, **detail_scope))
+        if wants("errors") else _no_page,
         (lambda: _session_row(history, sid)) if need & {"git", "runs", "record"} else dict,
         (lambda: _agent_skills(history, sid, bare, root)) if wants("skills") else list,
         (lambda: history.read("memory.changes", sid=sid, requested_agent=requested_agent))
@@ -324,8 +324,8 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
             activity, titles = _gather(_CLUSTER_READS, [
                 lambda: board._activity_for(keys),
                 lambda: board._titles(keys, requested_agent=requested_agent if own_row else None)])
-        (otel_facts, page, by_model, turns, test_rows, context_facts, error_rows, tool_totals, write_summary,
-         lm_by_extension, api_error_rows, session, skills, memory_rows, checkpoint_rows, config_rows, total_rows) = (
+        (otel_facts, page, by_model, turns, test_rows, context_facts, tool_failures, tool_totals, file_page,
+         lm_by_extension, request_failures, session, skills, memory_rows, checkpoint_rows, config_rows, total_rows) = (
             reads.result(i) for i in range(17))
     # Without the board, a part that needs the session's project for its record reads it from the session row.
     row = (board._agent_row(sid, agent, titles.get((sid, agent), _short(agent)), activity.get((sid, agent), [0] * SPARK_POINTS))
@@ -380,10 +380,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         for r in page if r["row_type"] == "item"
         for ts, name, target, duration, failed, confirm, in_bytes, out_bytes in (tuple(r[k] for k in fields),)
     ]
-    files = [
-        {"path": path, "lines_added": _maybe_int(added), "lines_removed": _maybe_int(removed), "edits": edits}
-        for path, added, removed, edits in ((r["path"], r["added"], r["removed"], r["edits"]) for r in write_summary)
-    ]
+    files = [_changed_file(r) for r in file_page[0]]
     tests = []
     for r in test_rows:
         ts, name, target, is_error, exit_code, duration = (
@@ -400,20 +397,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
             )
         if len(tests) >= MAX_DETAIL_ROWS:
             break
-    errors = []
-    for r in error_rows:
-        ts, name, summary = r["ts"], r["tool_name"], r["result_summary"]
-        errors.append({"ts": ts, "key": _tool_error_key(name, summary), "detail": _one_line(summary, 500)})
-    for r in api_error_rows:
-        ts, error_type, status = r["ts"], r["error_type"], r["http_status"]
-        errors.append(
-            {
-                "ts": ts,
-                "key": _api_error_key(error_type, status),
-                "detail": " ".join(str(p) for p in (error_type, status) if p),
-            }
-        )
-    errors.sort(key=lambda e: e["ts"], reverse=True)
+    errors, errors_next = _failures_page({"tool": tool_failures, "request": request_failures}, {})
     otel = _agent_otel(conn, sid, root, [t.get("mcp_server") or t["name"] for t in tool_totals], facts=otel_facts) \
         if otel_needed else None
     own_loops = [loop for loop in board.loops if loop["agent_id"] == agent or (root and loop["session_id"] == sid)] \
@@ -451,7 +435,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         "files": lambda: files,
         "tests": lambda: tests,
         "loop": lambda: loop,
-        "errors": lambda: errors[:MAX_DETAIL_ROWS],
+        "errors": lambda: errors,
         "git": lambda: git,
         "runs": lambda: runs,
         "resources": lambda: _agent_resources(db, conn, board, sid, row, root, now, otel_facts=otel_facts,
@@ -463,7 +447,140 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     }
     out = {name: make() for name, make in makers.items() if name in need}
     out = {**out, **record} if "record" in need else out
-    return 200, {"counts": detail_counts(out)} if part == "counts" else out
+    if part == "counts":
+        return 200, {"counts": detail_counts(out)}
+    # The continuation of each list that stops at MAX_DETAIL_ROWS rows (None when it is whole): detail_page reads on.
+    pages = {"files": _last_cursor(file_page) if "files" in out else _ABSENT,
+             "errors": errors_next if "errors" in out else _ABSENT,
+             "artifacts": record.get("pages", {}).get("artifacts") if "artifacts" in out else _ABSENT}
+    out.pop("pages", None)
+    shown = {name: cursor for name, cursor in pages.items() if cursor is not _ABSENT}
+    return 200, {**out, "pages": shown} if shown else out
+
+
+_ABSENT = object()
+
+
+def _no_page() -> tuple[list[dict], tuple[str | None, ...], bool]:
+    """The page of a list the detail does not read: no rows and nothing after them."""
+    return [], (), False
+
+
+def _last_cursor(page: tuple[list[dict], tuple[str | None, ...], bool]) -> str | None:
+    """The continuation after a page's last row, when more rows follow it."""
+    _rows, cursors, more = page
+    return cursors[-1] if more and cursors else None
+
+
+def _changed_file(row: dict) -> dict:
+    return {"path": row["path"], "lines_added": _maybe_int(row["added"]), "lines_removed": _maybe_int(row["removed"]),
+            "edits": row["edits"]}
+
+
+# The lists of the detail that stop at MAX_DETAIL_ROWS rows and that detail_page reads on, page by page.
+PAGED_LISTS = ("files", "errors", "artifacts")
+# The sources of the Failures list, each read newest first: failed tool calls and failed model requests.
+_FAILURE_VIEWS = {"tool": "tools.detail", "request": "requests.errors"}
+
+
+def _failure(row: dict, source: str) -> dict:
+    if source == "tool":
+        summary = row["result_summary"]
+        return {"ts": row["ts"], "key": _tool_error_key(row["tool_name"], summary), "detail": _one_line(summary, 500)}
+    error_type, status = row["error_type"], row["http_status"]
+    return {"ts": row["ts"], "key": _api_error_key(error_type, status),
+            "detail": " ".join(str(p) for p in (error_type, status) if p)}
+
+
+def _failures_page(pages: dict[str, tuple[list[dict], tuple[str | None, ...], bool]],
+                   starts: dict[str, str]) -> tuple[list[dict], str | None]:
+    """The newest MAX_DETAIL_ROWS failures of the sources' pages, newest first, and the continuation of the list:
+    for each source with rows left, the continuation after its last row kept ("" for its start). None when every
+    source is done.
+
+    *starts*: the continuation each page was read after (none for a first page). A source's rows past the cut are
+    read again by the next page, so a list of pages holds every failure newer than its oldest row: a tool failure
+    is not missing between two request failures that are listed."""
+    entries = sorted(
+        ((row["ts"] is None, -(row["ts"] or 0.0), order, i, source, row)
+         for order, (source, (rows, _cursors, _more)) in enumerate(pages.items())
+         for i, row in enumerate(rows)),
+        key=lambda entry: entry[:4])
+    kept = entries[:MAX_DETAIL_ROWS]
+    state: dict[str, str] = {}
+    for source, (rows, cursors, more) in pages.items():
+        count = sum(1 for entry in kept if entry[4] == source)
+        if count < len(rows) or more:
+            at = count - 1
+            cursor = starts.get(source, "") if at < 0 else cursors[at] if at < len(cursors) else None
+            if cursor is not None:
+                state[source] = cursor
+    return [_failure(entry[5], entry[4]) for entry in kept], json.dumps(state, sort_keys=True) if state else None
+
+
+def _cursor(text: str, size: int) -> str:
+    """*text* when it is a continuation of *size* values that a paged view gave, else ValueError."""
+    try:
+        values = json.loads(text)
+    except ValueError:
+        values = None
+    if not isinstance(values, list) or len(values) != size:
+        raise ValueError("Invalid continuation")
+    return text
+
+
+def _failure_starts(text: str) -> dict[str, str]:
+    try:
+        state = json.loads(text)
+    except ValueError:
+        state = None
+    if not isinstance(state, dict) or not state or not set(state) <= set(_FAILURE_VIEWS):
+        raise ValueError("Invalid continuation")
+    sizes = {"tool": 6, "request": 5}
+    return {source: _cursor(cursor, sizes[source]) if cursor else "" for source, cursor in state.items()}
+
+
+def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: HistoryScope | None = None,
+                resolved: tuple[str, str] | None = None, snapshot: Any = None, now: float | None = None) -> tuple[int, dict]:
+    """The next page of the detail's list *name* (one of PAGED_LISTS) after the continuation *after* that the
+    detail's ``pages`` or an earlier page gave: ``{"rows", "next"}``, the rows as the detail lists them and the
+    continuation after them (None at the end of the list)."""
+    if name not in PAGED_LISTS:
+        return 400, {"error": f"Unknown list: {name}"}
+    if not after:
+        return 400, {"error": "Missing after"}
+    history = history or HistoryScope.local(db)
+    sid, bare = resolved or _resolve_agent(history, agent_id)
+    root = _agent_key(sid, bare) == sid
+    try:
+        if name == "errors":
+            starts = _failure_starts(after)
+            scope = {"sid": sid, "requested_agent": "" if root else history.split(bare)[1]}
+            pages = {source: history.read_page(_FAILURE_VIEWS[source], limit=MAX_DETAIL_ROWS, after=starts[source] or None,
+                                               **({"query_mode": "errors"} if source == "tool" else {}), **scope)
+                     for source in _FAILURE_VIEWS if source in starts}
+            rows, following = _failures_page(pages, starts)
+            return 200, {"rows": rows, "next": following}
+        if not root:
+            # A subagent lists no files or artifacts: its session's are on the main agent's detail.
+            return 200, {"rows": [], "next": None}
+        if name == "files":
+            page = history.read_page("files.changes", sid=sid, limit=MAX_DETAIL_ROWS, after=_cursor(after, 3))
+            return 200, {"rows": [_changed_file(r) for r in page[0]], "next": _last_cursor(page)}
+        from .session_record import artifacts_after
+
+        session = _session_row(history, sid)
+        project = str(session.get("project_path") or "")
+        if not project:
+            # As the detail's record: the board row of the session knows a project its session row does not.
+            now = time.time() if now is None else now
+            board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history)
+            project = str(board._agent_row(sid, sid, _short(sid), [0] * SPARK_POINTS).get("project") or "") \
+                if sid in board.scope else ""
+        rows, following = artifacts_after(session, sid, project, after, history=history)
+        return 200, {"rows": rows, "next": following}
+    except ValueError as exc:
+        return 400, {"error": str(exc)}
 
 
 def _detail_totals(rows: list[dict], root: bool) -> dict | None:

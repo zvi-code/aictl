@@ -328,6 +328,9 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 if not history.split(resolved[0])[1]:
                     return result(404, {"error": "No such agent"})
             reported = _REPORTED
+            if endpoint == "agent" and one("list"):
+                return result(*session_details.detail_page(_REPORTED, aid, one("list"), one("after"), history=history,
+                                                           resolved=resolved, now=now))
             if endpoint == "agent":
                 part = one("part") or None
                 # The status in the drawer is the one the agent's board row shows: its node's runtime report, if

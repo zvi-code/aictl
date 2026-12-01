@@ -2001,10 +2001,17 @@ class TestDetailParts:
         assert status == 200
         status, piece = agent_detail(db, agent, None, NOW, part=part)
         assert status == 200
-        record = set(whole) - session_details.DETAIL_FIELDS
-        assert set(piece) == (session_details.DETAIL_PARTS[part] - {"record"}) | (
+        record = set(whole) - session_details.DETAIL_FIELDS - {"pages"}
+        fields = (session_details.DETAIL_PARTS[part] - {"record"}) | (
             record if "record" in session_details.DETAIL_PARTS[part] else set())
+        # A part with a list that stops at its first rows has the continuation of that list, as the whole detail.
+        paged = fields & set(session_details.PAGED_LISTS)
+        assert set(piece) == fields | ({"pages"} if paged else set())
+        if paged:
+            assert piece["pages"] == {name: whole["pages"][name] for name in paged}
         for name, value in piece.items():
+            if name == "pages":
+                continue
             if name == "tool_calls" and "agent" not in session_details.DETAIL_PARTS[part]:
                 # Without the board a call's agent has its address, not its name; the Context tab shows neither.
                 assert [{**c, "agent": None} for c in value] == [{**c, "agent": None} for c in whole[name]]

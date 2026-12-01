@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: 6cc8f30c0fdc42f75318388fc773365b2aae4841f16e61186b75093c376bbcf7
+// Schema digest: 3aa033fd449bb610c6588d721eb0e1a921dd9d7d7e9296e198528c67935f1023
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -1031,6 +1031,11 @@ export type DetailAgent = {
     lines_added: number | null;
     lines_removed: number | null;
   } | null;
+  pages?: {
+    files?: string | null;
+    errors?: string | null;
+    artifacts?: string | null;
+  };
   artifacts_bytes: number;
   prs_note: string | null;
   artifacts: Array<Record<string, Record<string, unknown> | Array<unknown> | string | number | boolean | null>>;

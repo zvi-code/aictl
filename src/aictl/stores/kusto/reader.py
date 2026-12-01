@@ -206,7 +206,8 @@ _VIEWS = {
         f"{_BOARD_ID} row_type total ts tool tool_name target project_path duration_ms is_error confirm input_bytes output_bytes result_summary exit_code",
     ),
     "requests.errors": (
-        f"{_TIME} requested_session requested_agent requested_model requested_error restrict_error restrict_sessions session_keys",
+        f"{_TIME} requested_session requested_agent requested_model requested_error restrict_error restrict_sessions session_keys "
+        "after_row",
         f"{_BOARD_ID} ts error_type http_status",
     ),
     "tools.totals": (
@@ -287,7 +288,7 @@ _VIEWS = {
     "sequence.otel": (f"{_TIME} requested_session after_row", "row_type values"),
     "sequence.context": (f"{_TIME} requested_session requested_agent after_row", "row_type values"),
     "files.changes": (
-        f"{_TIME} requested_session session_keys restrict_sessions requested_paths",
+        f"{_TIME} requested_session session_keys restrict_sessions requested_paths after_row",
         "node_id path project_path session_id edits sessions added removed last_ts tool",
     ),
     "files.inventory": (
@@ -591,7 +592,8 @@ _CACHE_SIZE = 64
 # These views had lower measured peaks with reduced fanout; other reads keep the service default.
 _LOW_FANOUT_VIEWS = {"health.totals", "nodes.reports", "tools.activity_rows"}
 _PAGED_VIEWS = {
-    "files.artifacts", "files.inventory", "prompts.page", "requests.long", "sequence.context", "sequence.flow", "sequence.otel",
+    "files.artifacts", "files.changes", "files.inventory", "prompts.page", "requests.errors", "requests.long", "sequence.context",
+    "sequence.flow", "sequence.otel",
     "sequence.skills", "sessions.commits", "skills.detail", "skills.window", "tools.activity_rows", "tools.detail",
     "memory.changes", "memory.versions", "memory.recalls", "checkpoints.session", "checkpoints.files", "sessions.config",
     "index.stored_sessions", "index.disk_sessions",
@@ -752,11 +754,9 @@ def _read_result(view: str, table: Any, limit: int) -> ReadResult:
     ]
     more = len(rows) > limit
     page = rows[:limit]
-    cursor = None
-    if view in _PAGED_VIEWS:
-        for row in page:
-            cursor = row.pop("_page_cursor", None)
-    return ReadResult(page, truncated=more, next_page=cursor if more else None)
+    cursors = tuple(row.pop("_page_cursor", None) for row in page) if view in _PAGED_VIEWS else ()
+    cursor = cursors[-1] if cursors else None
+    return ReadResult(page, truncated=more, next_page=cursor if more else None, cursors=cursors)
 
 
 class KustoReader:

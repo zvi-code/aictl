@@ -11,6 +11,7 @@ when a person opens it through ``/api/file``.
 
 from __future__ import annotations
 
+import bisect
 import json
 import logging
 import math
@@ -218,37 +219,59 @@ def artifact_folders(entries: dict[str, dict], stored: dict[str, int], total: in
     return out
 
 
+def _artifact_key(path: str, entry: dict) -> tuple[float, str]:
+    """Where an artifact is in the list: the newest change (written or modified) first, then by path."""
+    return -max(entry["_mtime"] or 0.0, entry["last_ts"] or 0.0), path
+
+
+def _artifact_row(path: str, entry: dict, stored: dict[str, int]) -> dict:
+    return {
+        "path": path,
+        "name": _basename(path),
+        "ext": _ext(path),
+        "kind": entry["kind"],
+        "folder": entry["folder"],
+        "size_bytes": stored.get(path),
+        "mtime": entry["_mtime"],
+        "exists": None,
+        "writes": entry["writes"],
+        "first_ts": entry["first_ts"],
+        "last_ts": entry["last_ts"],
+        "viewable": False,
+        "source": "kusto.queryable",
+    }
+
+
+def artifact_page(entries: dict[str, dict], stored: dict[str, int], after: str | None = None) -> tuple[list[dict], str | None]:
+    """The MAX_DETAIL_ROWS artifacts after the one *after* names, in the list's order, and the continuation after
+    the last of them when more follow (None when the page ends the list).
+
+    *after*: a continuation this function gave. A continuation names an artifact by its place in the order, not
+    by a count, so a file the session writes between two pages neither repeats a row nor skips one."""
+    ordered = sorted(entries.items(), key=lambda kv: _artifact_key(*kv))
+    start = 0
+    if after:
+        try:
+            key, path = json.loads(after)
+            mark = (float(key), str(path))
+        except (ValueError, TypeError) as exc:
+            raise ValueError("Invalid artifacts continuation") from exc
+        start = bisect.bisect_right([_artifact_key(*kv) for kv in ordered], mark)
+    page = ordered[start:start + MAX_DETAIL_ROWS]
+    more = start + MAX_DETAIL_ROWS < len(ordered)
+    return ([_artifact_row(path, entry, stored) for path, entry in page],
+            json.dumps(list(_artifact_key(*page[-1]))) if more and page else None)
+
+
 def _listed_artifacts(entries: dict[str, dict], stored: dict[str, int], total: int,
                       bytes_total: int) -> tuple[list[dict], int, int]:
-    ordered = sorted(entries.items(), key=lambda kv: (-max(kv[1]["_mtime"] or 0.0, kv[1]["last_ts"] or 0.0), kv[0]))
-    listed = ordered[:MAX_DETAIL_ROWS]
-    out = []
-    size_sum = 0
-    for path, entry in listed:
-        size, mtime = stored.get(path), entry["_mtime"]
-        if size is not None:
-            size_sum += size
-        out.append(
-            {
-                "path": path,
-                "name": _basename(path),
-                "ext": _ext(path),
-                "kind": entry["kind"],
-                "folder": entry["folder"],
-                "size_bytes": size,
-                "mtime": mtime,
-                "exists": None,
-                "writes": entry["writes"],
-                "first_ts": entry["first_ts"],
-                "last_ts": entry["last_ts"],
-                "viewable": False,
-                "source": "kusto.queryable",
-            }
-        )
-    # Files not listed count with their indexed size; files past the index cap with the folder's total.
-    size_sum += sum(stored[path] for path, _entry in ordered[MAX_DETAIL_ROWS:])
-    size_sum += max(0, bytes_total - sum(size for path, size in stored.items() if entries[path]["kind"] == "session-folder"))
-    return out, total, size_sum
+    return artifact_page(entries, stored)[0], total, _artifacts_size(entries, stored, bytes_total)
+
+
+def _artifacts_size(entries: dict[str, dict], stored: dict[str, int], bytes_total: int) -> int:
+    """Every artifact with its indexed size, listed or not, and the files past the index cap with the folder's total."""
+    indexed = sum(size for path, size in stored.items() if entries[path]["kind"] == "session-folder")
+    return sum(stored.values()) + max(0, bytes_total - indexed)
 
 
 # ─── Commits and pull requests ────────────────────────────────────
@@ -446,10 +469,18 @@ def record_section(db: Any, session: dict, sid: str, project: str, *, history: H
     """The artifacts and commits fields of the agent detail."""
     sids = _artifact_sids(sid, session)
     found = _artifact_entries(sids, project, history=history)
-    artifacts, total, size = _listed_artifacts(*found)
+    entries, stored, total, bytes_total = found
+    artifacts, more = artifact_page(entries, stored)
+    size = _artifacts_size(entries, stored, bytes_total)
     commits, note = session_commits(db, session, sid, history=history)
     return {"artifacts": artifacts, "artifacts_total": total, "artifacts_bytes": size,
-            "artifacts_folders": artifact_folders(*found), "commits": commits, "prs_note": note}
+            "artifacts_folders": artifact_folders(*found), "commits": commits, "prs_note": note,
+            "pages": {"artifacts": more}}
+
+
+def artifacts_after(session: dict, sid: str, project: str, after: str, *, history: HistoryScope) -> tuple[list[dict], str | None]:
+    """The next page of a session's artifacts after the continuation *after* (``artifact_page``)."""
+    return artifact_page(*_artifact_entries(_artifact_sids(sid, session), project, history=history)[:2], after)
 
 
 def empty_record() -> dict:

@@ -147,6 +147,16 @@
       },
       "required": ["turns", "tool_failures", "request_errors", "changed_files", "lines_added", "lines_removed"]
     },
+    "pages": {
+      "description": "The continuation of each list the detail holds that stops at its first rows: the next page is list=<name>&after=<continuation>; null when the list is whole.",
+      "type": "object",
+      "properties": {
+        "files": {"type": ["string", "null"]},
+        "errors": {"type": ["string", "null"]},
+        "artifacts": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
     "artifacts_bytes": {"type": "integer"},
     "prs_note": {"type": ["string", "null"]},
     "artifacts": {

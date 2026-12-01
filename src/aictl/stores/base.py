@@ -38,6 +38,8 @@ class ReadResult:
     truncated: bool = False
     stale: bool = False
     next_page: str | None = None
+    # A paged view's continuation after each row (``rows[i]`` continues at ``cursors[i]``); empty for other views.
+    cursors: tuple[str | None, ...] = ()
 
 
 class Reader(Protocol):

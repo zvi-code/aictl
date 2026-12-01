@@ -175,6 +175,16 @@ class HistoryScope:
             rows.extend(result.rows)
         return self.identify(rows, view)
 
+    def read_page(self, view: str, *, sid: str = "", limit: int, after: str | None = None,
+                  **params) -> tuple[list[dict], tuple[str | None, ...], bool]:
+        """One page of a paged view: its rows, the continuation after each row, and whether more rows follow.
+
+        *after*: the continuation a page ended with; the page then starts after that row. The first page is read
+        with the parameters ``read(..., page=True)`` sends, so a read made ahead answers it."""
+        query = self.params(sid=sid, limit=limit, **params, **({"after_row": after} if after else {}))
+        result = self.require_reader().read(view, query)
+        return self.identify(result.rows, view), result.cursors, result.truncated
+
     def identify(self, rows: list[dict], view: str = "") -> list[dict]:
         """The rows with ``session_id`` and ``agent_id`` qualified by their node, in a qualified scope.
 

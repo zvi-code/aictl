@@ -85,6 +85,25 @@ def _tests(seed):
     return {"item": 8}
 
 
+def _file_changes(seed):
+    # Files changed at one time on two nodes: the rows tie on their time, and two of them on their path.
+    for project in ("p", "q"):
+        for node in ("test-node", "n2"):
+            for path in ("/r/a.py", "/r/b.py"):
+                seed("file_write_events", project=project, node_id=node, session_id=SID, ts=TIE, path=path,
+                     dedup_key=f"w{project}{path}")
+    return {None: 4}
+
+
+def _request_errors(seed):
+    for project in ("p", "q"):
+        for node in ("test-node", "n2"):
+            for i in range(2):
+                seed("requests", project=project, node_id=node, session_id=SID, ts=TIE, dedup_key=f"e{i}", id=7,
+                     model="m", is_error=1, error_type="overloaded", http_status=529)
+    return {None: 8}
+
+
 def _prompts(seed):
     for project in ("p", "q"):
         for node in ("test-node", "n2"):
@@ -196,6 +215,8 @@ KEYS = [f"{len(node)}:{node}{SID}" for node in ("test-node", "n2")]
     ("sessions.commits", {"sid": SID}, _commits),
     ("files.artifacts", {"session_keys": KEYS}, _artifacts),
     ("tools.detail", {"sid": SID, "query_mode": "tests", "real_calls": False}, _tests),
+    ("files.changes", {"sid": SID}, _file_changes),
+    ("requests.errors", {"sid": SID}, _request_errors),
     ("prompts.page", {"session_keys": KEYS}, _prompts),
     ("skills.detail", {"requested_skill": "review", "query_mode": "starts", "session_keys": KEYS}, _skill_uses),
     ("skills.window", {"since": 0.0, "until": 1e10, "session_keys": KEYS}, _skill_window),
@@ -251,6 +272,66 @@ def test_the_drawer_of_a_session_longer_than_the_read_limit_opens(kusto_store, m
     assert body["context"]["calls"] == 4
 
 
+
+def _read_on(detail_page, first, cursor, name):
+    """Every row of a list: the detail's first rows, then each page after the continuation the last one gave."""
+    rows, pages = list(first), 0
+    while cursor is not None:
+        status, body = detail_page(name, cursor)
+        assert status == 200, body
+        assert body["rows"] or body["next"] is None, "a page with no rows must end the list"
+        rows += body["rows"]
+        cursor, pages = body["next"], pages + 1
+    return rows, pages
+
+
+def test_the_drawer_reads_each_list_of_a_long_session_to_its_end(kusto_store, monkeypatch):
+    """Changes, Failures and Artifacts said "200 of 513 listed" and could not show the rest. Each list now gives a
+    continuation, and the pages after it hold every row once: the failures in time order across their two sources
+    (a request failure older than the listed tool failures waits for the page that reaches its time)."""
+    from kusto_replay import NOW
+
+    from aictl.dashboard import session_details, session_record
+
+    monkeypatch.setattr(session_details, "MAX_DETAIL_ROWS", 2)
+    monkeypatch.setattr(session_record, "MAX_DETAIL_ROWS", 2)
+    seed = kusto_store.insert
+    seed("sessions", session_id=SID, tool="claude-code", project_path="/p", started_at=NOW - 100, ended_at=NOW - 10)
+    seed("requests", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 95, dedup_key="ok", model="m",
+         input_tokens=10, output_tokens=1, source="transcript")
+    for i in range(5):
+        seed("file_write_events", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 90 + i,
+             path=f"/p/f{i}.py", dedup_key=f"w{i}")
+    for i in range(3):
+        # Written outside the project: artifacts, and changed files too.
+        seed("file_write_events", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 80 + i,
+             path=f"/tmp/out{i}.txt", dedup_key=f"o{i}")
+    for i in range(4):
+        seed("tool_invocations", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 60 + i, id=i + 1,
+             dedup_key=f"t{i}", tool_name="Bash", is_error=1)
+    for ts in (NOW - 50, NOW - 70):
+        seed("requests", session_id=SID, tool="claude-code", project_path="/p", ts=ts, dedup_key=f"e{ts}", model="m",
+             is_error=1, error_type="overloaded", http_status=529, source="transcript")
+
+    status, body = session_details.agent_detail(kusto_store, SID, None, NOW)
+    assert status == 200, body
+    assert len(body["files"]) == len(body["errors"]) == len(body["artifacts"]) == 2
+    assert all(body["pages"][name] for name in ("files", "errors", "artifacts"))
+
+    def page(name, after):
+        return session_details.detail_page(kusto_store, SID, name, after, now=NOW)
+
+    files, _ = _read_on(page, body["files"], body["pages"]["files"], "files")
+    assert sorted(row["path"] for row in files) == sorted([f"/p/f{i}.py" for i in range(5)] + [f"/tmp/out{i}.txt" for i in range(3)])
+    errors, pages = _read_on(page, body["errors"], body["pages"]["errors"], "errors")
+    assert [row["ts"] for row in errors] == sorted([NOW - 60 + i for i in range(4)] + [NOW - 50, NOW - 70], reverse=True)
+    assert pages == 2
+    artifacts, _ = _read_on(page, body["artifacts"], body["pages"]["artifacts"], "artifacts")
+    assert [row["path"] for row in artifacts] == [f"/tmp/out{i}.txt" for i in (2, 1, 0)]
+    # A continuation the server did not give is refused, not read as the start of the list.
+    assert page("files", "[1]")[0] == page("errors", "{}")[0] == page("artifacts", "x")[0] == page("turns", "[]")[0] == 400
+
+
 # Views that HistoryScope.read reads without page=True and that have no continuation, each with the
 # reason its result cannot outgrow the read limit, whatever the length of a session. A view whose rows
 # can grow with a session needs after_row (see sequence.flow.kql) instead of an entry here.
@@ -270,7 +351,6 @@ BOUNDED = {
     "context.daily": "one row per node, calendar day, model and tool",
     "context.growth": "one row per node and growth bucket (growth_points)",
     "context.telemetry": "one row per node and tool",
-    "files.changes": "one row per node and path changed",
     "files.detail": "edit_limit edits and two revisions of one path",
     "files.loaded": "one row per node and requested path",
     "memory.diff": "at most two rows, one per requested content hash",
