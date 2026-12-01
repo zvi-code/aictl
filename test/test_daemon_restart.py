@@ -213,3 +213,27 @@ def test_the_command_line_of_an_older_daemon_gives_its_start_arguments(home):
     assert args["root"] == str((home / "proj").resolve()) and args["port"] == 8485 and args["headless"]
     assert args["interval"] == 30.0 and args["monitor"] is False and args["kusto_table_ingestion"] == ["events=inline"]
     assert json.loads(json.dumps(record)) == record
+
+
+def test_a_posix_daemon_is_a_new_interpreter_not_a_fork(tmp_path, monkeypatch):
+    """A forked child of a process that opened the Kusto client dies at once on macOS, with an empty log."""
+    from aictl import platforms as P
+
+    monkeypatch.setattr(daemon, "IS_WINDOWS", False)
+    monkeypatch.setattr(os, "fork", lambda: pytest.fail("no fork: the parent has Kusto client threads"))
+    seen = {}
+
+    def popen(argv, **kw):
+        seen.update(kw, argv=argv)
+        kw["env"] and (tmp_path / "aictl.pid").write_text("7", encoding="utf-8")
+        return types.SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(P.subprocess, "Popen", popen)
+    cfg = types.SimpleNamespace(effective_log_file=lambda: tmp_path / "aictl.log", capture="full")
+    daemon._start_daemon(".", "127.0.0.1", 18995, 5.0, False, tmp_path / "aictl.pid", cfg, headless=True,
+                         receiver=False)
+    assert seen["start_new_session"] is True and seen["env"]["AICTL_DAEMON_PID_FILE"] == str(tmp_path / "aictl.pid")
+    assert seen["argv"][1:5] == ["-m", "aictl.cli", "daemon", "serve"] and "--daemon" not in seen["argv"]
+    parsed = daemon.serve.make_context("serve", seen["argv"][5:]).params
+    assert (parsed["port"], parsed["headless"], parsed["receiver"], parsed["include_live_monitor"]) == (
+        18995, True, False, False)

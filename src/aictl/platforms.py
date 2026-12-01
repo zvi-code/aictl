@@ -326,6 +326,25 @@ def spawn_detached_windows(argv: list[str], log_file: Path, pid_file: Path) -> s
         )
 
 
+def spawn_detached_posix(argv: list[str], log_file: Path, pid_file: Path) -> subprocess.Popen:
+    """Start *argv* in the background on POSIX, in its own session, with output in *log_file*.
+
+    A new process rather than a fork (see ``commands/daemon._start_daemon_windows``); the child records its own
+    pid in *pid_file*.
+    """
+    env = {**os.environ, DAEMON_PID_ENV: str(pid_file)}
+    with open(log_file, "ab") as log:
+        return subprocess.Popen(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            env=env,
+            close_fds=True,
+            start_new_session=True,
+        )
+
+
 def harden_stdio() -> None:
     """Stop non-ASCII output from raising on Windows when stdout is piped to a legacy code page."""
     if not IS_WINDOWS:

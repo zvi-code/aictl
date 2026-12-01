@@ -197,7 +197,8 @@ def stop(record: dict, pid_file: Path, *, run: Runner = subprocess.run, clock=ti
 
 
 def start(record: dict, *, run: Runner = subprocess.run) -> subprocess.CompletedProcess:
-    """Start the daemon of *record*: ``aictl daemon serve --daemon`` forks (POSIX) or starts it with no window (Windows)."""
+    """Start the daemon of *record*: ``aictl daemon serve --daemon`` starts it in a new interpreter, in its own
+    session (POSIX) or with no window (Windows)."""
     return run(aictl_argv("daemon", "serve", *serve_argv(record["args"])), capture_output=True, text=True,
                env=restart_env(record, os.environ), check=False)
 

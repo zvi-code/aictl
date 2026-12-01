@@ -32,6 +32,7 @@ from ..platforms import (
     listening_pids,
     load_config,
     pid_alive,
+    spawn_detached_posix,
     spawn_detached_windows,
     terminate_pid,
 )
@@ -339,76 +340,29 @@ def _start_daemon(
     pid_file.parent.mkdir(parents=True, exist_ok=True)
     log_file.parent.mkdir(parents=True, exist_ok=True)
 
-    if IS_WINDOWS:
-        _start_daemon_windows(
-            root_dir, host, port, interval, include_live_monitor, pid_file, log_file,
-            headless=headless, receiver=receiver,
-        )
-        return
-
-    # Double-fork to detach from terminal
-    pid = os.fork()
-    if pid > 0:
-        # Parent — wait briefly to confirm child started
-        click.echo(f"  aictl daemon starting (PID {pid})")
-        if headless:
-            click.echo("  reporting node (no web UI) — view from a machine that runs the dashboard")
-        else:
-            click.echo(f"  dashboard at http://{host}:{port}")
-        click.echo(f"  log: {log_file}")
-        click.echo(f"  pid: {pid_file}")
-        click.echo("  stop: aictl serve --stop")
-        return
-
-    # Child — detach
-    os.setsid()
-    pid2 = os.fork()
-    if pid2 > 0:
-        os._exit(0)
-
-    # Grandchild — daemon process
-    sys.stdin.close()
     # capture=off keeps nothing on disk, including the daemon's log.
-    log_fd = open(os.devnull if cfg.capture == "off" else log_file, "a", encoding="utf-8")
-    os.dup2(log_fd.fileno(), sys.stdout.fileno())
-    os.dup2(log_fd.fileno(), sys.stderr.fileno())
-
-    # Write PID
-    pid_file.write_text(str(os.getpid()), encoding="utf-8")
-
-    # Run server (or headless collector)
-    try:
-        root = Path(root_dir).resolve()
-        if headless:
-            from ..orchestrator import start_collector
-
-            start_collector(
-                root,
-                interval=interval,
-                include_live_monitor=include_live_monitor,
-                receive_at=(host, port) if receiver else None,
-            )
-        else:
-            from ..orchestrator import start_server
-
-            start_server(
-                root,
-                host=host,
-                port=port,
-                interval=interval,
-                open_browser=False,
-                include_live_monitor=include_live_monitor,
-            )
-    finally:
-        pid_file.unlink(missing_ok=True)
+    if cfg.capture == "off":
+        log_file = Path(os.devnull)
+    _start_daemon_windows(
+        root_dir, host, port, interval, include_live_monitor, pid_file, log_file,
+        headless=headless, receiver=receiver,
+        spawn=spawn_detached_windows if IS_WINDOWS else spawn_detached_posix,
+    )
 
 
 def _start_daemon_windows(
     root_dir, host, port, interval, include_live_monitor, pid_file, log_file, *, headless=False,
-    receiver=True,
+    receiver=True, spawn=None,
 ):
-    """Windows has no fork: start ``aictl daemon serve`` again as a background process."""
+    """Start ``aictl daemon serve`` again as a background process, in a new interpreter (Windows and POSIX).
+
+    Windows has no fork. On POSIX a fork is not safe either: the parent has opened the Kusto client (the layout
+    check) and its threads, and on macOS the forked child of such a process dies at once, with nothing in its
+    log. A new interpreter also runs the code on disk now, which a restart after ``git pull`` needs.
+    """
     import time
+
+    spawn = spawn or spawn_detached_windows
 
     argv = [sys.executable, "-m", "aictl.cli", "daemon", "serve", "--root", str(Path(root_dir).resolve())]
     argv += ["--port", str(port), "--host", host, "--interval", str(interval), "--no-open"]
@@ -417,7 +371,7 @@ def _start_daemon_windows(
         argv.append("--headless")
         if not receiver:
             argv.append("--no-receiver")
-    proc = spawn_detached_windows(argv, log_file, pid_file)
+    proc = spawn(argv, log_file, pid_file)
     for _ in range(100):
         if pid_file.is_file() or proc.poll() is not None:
             break
