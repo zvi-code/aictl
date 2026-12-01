@@ -132,15 +132,15 @@ PENDING_CONFIRM_MAX_AGE_S = 6 * 3600.0
 _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
 READER_VERSIONS: dict[str, int] = {
-    "claude-transcript": 11,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
-    "codex-rollout": 4,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 9,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "claude-transcript": 12,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
+    "codex-rollout": 5,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
+    "copilot-events": 10,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
-    "copilot-store-content": 6,
+    "copilot-store-content": 7,
     # Version 2 of both VS Code kinds: a request whose source does not report the cached part of the
     # prompt is stored with no cost (cost_usd null), not priced as all uncached input.
-    "vscode-debug-log": 6,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
+    "vscode-debug-log": 7,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
     "vscode-chat-session": 7,  # chatSessions/<id>.jsonl: VSCodeChatSessionAccumulator, VSCodeChatFacts
     # Claude workflows/wf_*.json, Copilot session.db todos and session-store.db checkpoints:
     # session_outcomes.MetadataReaders. Small files, read again at once, not paced.
@@ -191,6 +191,12 @@ READER_VERSIONS: dict[str, int] = {
     # Version 9 of copilot-events and 6 of copilot-store-content: a sql call stores its statement kind, tables and
     # statements (target_kind 'sql'), and from the events the rows it changed and returned; a call a preToolUse
     # hook denied is confirm 'blocked'.
+    # Version 10 of copilot-events, 12 of claude-transcript, 5 of codex-rollout, 7 of copilot-store-content and 7 of
+    # vscode-debug-log (test runs read from the whole command): a
+    # shell call's exit code from telemetry or its result's trailer; refused calls blocked; quiet commits found
+    # from a git log line or a removed worktree's branch reflog, with the whole sha. With 10 of copilot-events, a
+    # message under an open turn's interactionId is no new turn, a turn's origin is the message's source (empty
+    # when none), and each message and system.notification is a context event.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.

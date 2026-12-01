@@ -1029,6 +1029,8 @@ COPILOT_READ_EVENTS = frozenset({
     "subagent.started", "subagent.completed", "subagent.failed", "tool.execution_start", "tool.execution_complete",
     "permission.requested", "permission.completed", "session.truncation", "session.snapshot_rewind",
     "instruction.update", "session.tool_baseline",
+    # A notice of the client to the main agent (a subagent went idle): context_events kind notification.
+    "system.notification",
     # Configuration the session ran under (context_events kinds config.*, see CopilotFacts._config).
     "session.permissions_changed", "session.context_changed", "subagent.configured",
     "model.captured_assignment_context",
@@ -1103,7 +1105,6 @@ COPILOT_IGNORED_EVENTS = {
     "skill.context_delivered_ref": "a skill's text reached the model; the use is read from skill.invoked",
     "skill.invoked_ref": "a reference to a skill use; the use is read from skill.invoked",
     "subagent.deselected": "a custom agent was deselected; selection is read from subagent.selected",
-    "system.notification": "a notice of the client",
 }
 AGENT_LABEL_MAX = 200
 _COPILOT_SHELLS = frozenset({"bash", "powershell"})
@@ -2273,6 +2274,8 @@ class CopilotFacts:
         self._api_tools: dict[str, list[str]] = {}
         self._tool_rows: dict[str, fact_rows.ToolInvocationRow] = {}
         self._turn_rows: dict[str, fact_rows.SessionTurnRow] = {}
+        # Whether the main agent's last turn event was its end: a notice then wakes it.
+        self._main_idle = False
 
     def reset(self) -> None:
         """The file was rewritten and is read again from the start, so counting starts over."""
@@ -2340,9 +2343,18 @@ class CopilotFacts:
             self._api_error(data, ts, agent_id, event_id)
         elif kind == "user.message":
             if not agent_id:
-                self.turn += 1
-                self._open_turn(data, ts)
+                # A message under the interactionId of a turn already open (a steering message, one the runtime
+                # injects with no text) adds to that turn; only a new interactionId, or none, starts one.
+                new_turn = not self.interaction or self.interaction not in self._turn_rows
+                if new_turn:
+                    self.turn += 1
+                    self._open_turn(data, ts)
+                self._user_message(data, ts, event_id, new_turn)
             self._prompt(data, ts, agent_id, event_id)
+        elif kind == "system.notification":
+            self._notification(data, ts, agent_id, event_id)
+        elif kind in ("assistant.turn_start", "assistant.turn_end") and not agent_id:
+            self._main_idle = kind == "assistant.turn_end"
         elif kind == "session.mode_changed" and data.get("newMode"):
             if (part := self._outcome(ts)) is not None:
                 _add_unique(part.setdefault("modes", []), str(data["newMode"])[:40])
@@ -2670,13 +2682,34 @@ class CopilotFacts:
                 if call_id not in self._running:
                     self.buffer.add_tool(row)
 
+    def _user_message(self, data: dict, ts: float, event_id: str, new_turn: bool) -> None:
+        """Each message to the main agent: a user_message event with how Copilot delivered it (trigger: idle, queued
+        behind a running turn, steering a running turn), its source, and whether it started a turn."""
+        detail: dict[str, Any] = {"new_turn": new_turn}
+        if isinstance(data.get("source"), str) and data["source"]:
+            detail["source"] = data["source"][:40]
+        self._event("user_message", event_id or str(ts), ts, "", trigger=str(data.get("delivery") or "")[:40],
+                    prompt_id=self.interaction, detail=detail)
+
+    def _notification(self, data: dict, ts: float, agent_id: str, event_id: str) -> None:
+        """A ``system.notification`` (a subagent went idle): a notification event, trigger its type, with the agent
+        it names and whether it reached the main agent while that was idle (it then starts the agent's next work,
+        which no person's message started). Its text is not kept."""
+        notice = data.get("kind") if isinstance(data.get("kind"), dict) else {}
+        detail = {"agent_id": str(notice.get("agentId") or "")[:120], "agent_type": agent_label(notice.get("agentType")),
+                  "woke": self._main_idle and not agent_id}
+        self._event("notification", event_id or str(ts), ts, agent_id, trigger=str(notice.get("type") or "")[:40],
+                    prompt_id=self.interaction, detail={k: v for k, v in detail.items() if v not in ("", None)})
+
     def _open_turn(self, data: dict, ts: float) -> None:
-        """A person's message opens a turn, keyed by its interactionId (Copilot's own turn id)."""
+        """A message opens a turn, keyed by its interactionId (Copilot's own turn id). Its origin is the message's
+        source (autopilot, system, another agent); a message with none may be typed by a person or delivered by
+        another program, which Copilot does not tell apart, so its origin is not recorded ("")."""
         if not self.interaction or self.interaction in self._turn_rows:
             return
         origin = str(data.get("source") or "")[:40]
         turn = fact_rows.SessionTurnRow(session_id=self.sid, prompt_id=self.interaction, ts=ts, turn_index=self.turn,
-                                        tool="copilot-cli", project_path=self.cwd, origin=origin or "human")
+                                        tool="copilot-cli", project_path=self.cwd, origin=origin)
         self._turn_rows[self.interaction] = turn
         self._touch_turn(turn, ts)
 

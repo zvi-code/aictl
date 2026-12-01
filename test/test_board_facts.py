@@ -919,6 +919,42 @@ class TestCopilot:
         got = {r["source_event_id"]: (r["confirm"], r["is_error"]) for r in rows(db, "tool_invocations")}
         assert got == {"h1": ("blocked", 1), "r1": ("blocked", 1), "r2": ("blocked", 1), "f1": ("auto", 1)}
 
+    def test_turns_their_origin_and_how_each_message_and_notice_reached_the_agent(self, db, tmp_path):
+        """A message under the interactionId of an open turn (steering, or one the runtime injects with no text) is
+        no new turn. A message with no source has no recorded origin (Copilot does not say whether a person typed
+        it); each message's delivery is a user_message event; a notice that reached an idle main agent woke it."""
+        write_lines(
+            copilot_events(tmp_path),
+            [
+                ev("session.start", 500, {"context": {"cwd": "/work/cli"}}),
+                ev("user.message", 490, {"content": "first", "interactionId": "i1", "delivery": "idle"}),
+                ev("assistant.turn_start", 489, {}),
+                ev("user.message", 480, {"content": "", "interactionId": "i1", "source": "system", "delivery": "steering"}),
+                ev("assistant.turn_end", 470, {}),
+                ev("system.notification", 465, {"content": "agent idle", "kind": {
+                    "type": "agent_idle", "agentId": "sub-1", "agentType": "task", "description": "d"}}),
+                ev("assistant.turn_start", 464, {}),
+                ev("system.notification", 462, {"content": "agent idle", "kind": {"type": "agent_idle", "agentId": "sub-2"}}),
+                ev("user.message", 460, {"content": "second", "interactionId": "i2", "delivery": "queued"}),
+                ev("tool.execution_start", 455, {"toolCallId": "c1", "toolName": "bash", "arguments": {"command": "ls"}}),
+                ev("tool.execution_complete", 454, {"toolCallId": "c1", "success": True}),
+                ev("user.message", 450, {"content": "", "interactionId": "i3", "source": "autopilot", "delivery": "idle"}),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        turns = {r["prompt_id"]: (r["turn_index"], r["origin"]) for r in rows(db, "session_turns")}
+        assert turns == {"i1": (1, ""), "i2": (2, ""), "i3": (3, "autopilot")}
+        assert rows(db, "tool_invocations", source_event_id="c1")[0]["turn_index"] == 2
+        messages = [(r["trigger"], r["prompt_id"], json.loads(r["detail"]))
+                    for r in rows(db, "context_events", kind="user_message", order="ts")]
+        assert messages == [("idle", "i1", {"new_turn": True}),
+                            ("steering", "i1", {"new_turn": False, "source": "system"}),
+                            ("queued", "i2", {"new_turn": True}),
+                            ("idle", "i3", {"new_turn": True, "source": "autopilot"})]
+        notices = [(r["trigger"], json.loads(r["detail"])) for r in rows(db, "context_events", kind="notification", order="ts")]
+        assert notices == [("agent_idle", {"agent_id": "sub-1", "agent_type": "task", "woke": True}),
+                           ("agent_idle", {"agent_id": "sub-2", "woke": False})]
+
     def test_compaction_is_a_call_unless_it_has_a_record(self, db, tmp_path):
         used = {"inputTokens": 500, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0, "model": MODEL}
         write_lines(
