@@ -6,7 +6,7 @@ declare query_parameters(
 // - 'prompt': each prompt to the main agent: ts, prompt_id and key (its dedup_key: prompts of one time are numbered
 //   in key order, as investigate.turns numbers its turns);
 // - 'call': each tool call: ts, agent_id, tool_name, detail_kind and detail (call_detail), category (call_category),
-//   failed, exit_code, confirm;
+//   failed, exit_code, confirm, duration_ms (the call's own run time as the tool recorded it; Copilot's durationMs);
 // - 'write': each recorded write: ts, agent_id, path, tool_name, lines_added, lines_removed;
 // - 'model': per agent (agent_id, '' for the main agent) and model, its requests and the cost_usd of the priced ones.
 // Stored times are UTC datetimes; this view returns them as epoch seconds.
@@ -26,7 +26,8 @@ let call_rows = tool_invocations_current
     | extend row_type='call', row_key=strcat('b:', node_id, ':', dedup_key),
              d=bag_pack('ts', (ts - datetime(1970-01-01)) / 1s, 'agent_id', agent_id, 'tool_name', tool_name,
                 'detail_kind', detail_kind, 'detail', detail, 'category', category,
-                'failed', coalesce(failed, false) or coalesce(is_error, false), 'exit_code', exit_code, 'confirm', confirm);
+                'failed', coalesce(failed, false) or coalesce(is_error, false), 'exit_code', exit_code, 'confirm', confirm,
+                'duration_ms', duration_ms);
 let write_rows = file_write_events_current
     | where session_id == requested_session
     | invoke current_rows()

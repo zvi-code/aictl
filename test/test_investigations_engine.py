@@ -231,6 +231,42 @@ def test_a_subagent_names_its_turn_model_commit_and_steps_and_the_section_its_sp
     assert data["cost_share"] == pytest.approx(0.375)
 
 
+class TimedStore(Store):
+    """Copilot's rows: each call carries the run time the tool recorded (durationMs, stored as duration_ms), and a
+    subagent the run time its subagent.completed event recorded (recorded_ms)."""
+
+    def read(self, view: str, **kwargs: Any) -> list[dict]:
+        rows = super().read(view, **kwargs)
+        if view == "investigate.steps":
+            for row in rows:
+                d = row["d"]
+                if row["row_type"] == "call" and (d["ts"], d["tool_name"]) == (210.0, "Bash"):
+                    d["duration_ms"] = 400_000  # the commit runs 210 to 610, past the turn's last stored event (500)
+                if row["row_type"] == "call" and d.get("agent_id") == "a1" and d["ts"] == 220.0:
+                    d["duration_ms"] = 30_000  # a1's last call ends at 250, past its last stored event (230)
+        if view == "investigate.subagents":
+            for row in rows:
+                if row["d"]["agent_id"] == "a2":
+                    row["d"]["recorded_ms"] = 50_000  # the tool recorded 50 s; its start and end stamps say 64 s
+        return rows
+
+
+def test_a_copilot_turn_and_subagent_last_as_long_as_their_recorded_run_times():
+    store = TimedStore()
+    result = engine.run(store, store, SID, keep_text=True)
+    turns = _details(store, result, "turns")
+    # Turn 2 ends when its last call ended (210 + 400 s), not when that call started or the last request was sent.
+    assert (turns["2"]["last_ts"], turns["2"]["duration_s"]) == (610.0, 410.0)
+    assert turns["2"]["activity"]["step_s"] == pytest.approx(410.0 / engine.ACTIVITY_BUCKETS)
+    # A call with no recorded run time ends when it started: turn 1 keeps its stored span.
+    assert turns["1"]["duration_s"] == 60.0
+    agents = _details(store, result, "subagents")
+    # a2: the recorded 50 s from its start, not its start and end stamps (64 s); a1: no recorded end, so its span runs
+    # to its last call's recorded end (130 to 250).
+    assert (agents["plan"]["duration_s"], agents["plan"]["run_end_ts"]) == (50.0, 176.0)
+    assert agents["explore"]["duration_s"] == 120.0
+
+
 def test_a_file_lists_its_edits_in_time_order_with_their_turns():
     store = Store()
     files = _details(store, engine.run(store, store, SID, keep_text=True), "files")

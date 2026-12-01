@@ -8,7 +8,8 @@ declare query_parameters(
 //   type and the description of the call that started it, when a call of the session did), spawn_tool, spawned_by
 //   (the agent that made that call; parent_agent_id as the tool recorded it), depth, status, completed, model, cwd,
 //   git_branch, worktree_path;
-// - when: started_ts and ended_ts as the tool recorded them, first_ts and last_ts of its requests and calls;
+// - when: started_ts and ended_ts as the tool recorded them, first_ts and last_ts of its requests and calls,
+//   recorded_ms (its run time as the tool recorded it: Copilot's durationMs on subagent.completed / failed);
 // - the prompt it was given: prompts, prompt_bytes (all of them), first_prompt_ts, first_prompt_bytes, and preview
 //   (the first 300 characters of the first) while keep_text;
 // - what it cost: requests, request_errors, tokens by kind, priced requests and their cost_usd, model_ms (request
@@ -66,6 +67,11 @@ let write_rows = file_write_events_current
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id) and actor != 'outside_session'
     | summarize writes=count(), files_written=count_distinct(path), lines_added=sum(coalesce(lines_added, long(0))),
                 lines_removed=sum(coalesce(lines_removed, long(0))), last_write=max(ts) by agent_id;
+let end_rows = context_events
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | summarize arg_max(_v, kind, agent_id, duration_ms) by ['project'], node_id, dedup_key
+    | where kind == 'subagent_end' and isnotempty(agent_id) and duration_ms > 0
+    | summarize recorded_ms=max(duration_ms) by agent_id;
 let prompt_rows = session_prompts_current
     | where session_id == requested_session
     | invoke current_rows()
@@ -82,6 +88,7 @@ union (agent_rows | project agent_id), (request_rows | project agent_id), (call_
 | lookup kind=leftouter call_rows on agent_id
 | lookup kind=leftouter write_rows on agent_id
 | lookup kind=leftouter prompt_rows on agent_id
+| lookup kind=leftouter end_rows on agent_id
 | lookup kind=leftouter spawn_rows on $left.parent_tool_use_id == $right.source_event_id
 | extend first_ts=min_of(coalesce(first_request, first_call), coalesce(first_call, first_request)),
          last_ts=max_of(coalesce(last_request, last_call), coalesce(last_call, last_request))
@@ -97,7 +104,7 @@ union (agent_rows | project agent_id), (request_rows | project agent_id), (call_
     'worktree_path', worktree_path,
     'started_ts', (started_at - datetime(1970-01-01)) / 1s, 'ended_ts', (ended_at - datetime(1970-01-01)) / 1s,
     'first_ts', (first_ts - datetime(1970-01-01)) / 1s, 'last_ts', (last_ts - datetime(1970-01-01)) / 1s,
-    'spawn_ts', (spawn_ts - datetime(1970-01-01)) / 1s, 'spawn_ms', spawn_ms,
+    'spawn_ts', (spawn_ts - datetime(1970-01-01)) / 1s, 'spawn_ms', spawn_ms, 'recorded_ms', recorded_ms,
     'prompts', coalesce(prompts, long(0)), 'prompt_bytes', coalesce(prompt_bytes, long(0)),
     'first_prompt_ts', (first_prompt - datetime(1970-01-01)) / 1s, 'first_prompt_bytes', first_prompt_bytes, 'preview', preview,
     'requests', coalesce(requests, long(0)), 'request_errors', coalesce(request_errors, long(0)),

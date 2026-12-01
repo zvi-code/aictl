@@ -131,6 +131,24 @@ def _steps(calls: Rows) -> Rows:
     return steps
 
 
+def _call_end(call: dict[str, Any]) -> float | None:
+    """When *call* ended: its start plus the run time the tool recorded (Copilot's durationMs, stored as
+    duration_ms); its start when none is recorded. A call's ts is when it started, so the last call's start is not
+    the end of the work."""
+    ts, ms = call.get("ts"), call.get("duration_ms")
+    if ts is None:
+        return None
+    return ts + ms / 1000 if isinstance(ms, (int, float)) and ms > 0 else ts
+
+
+def _ended(last: float | None, calls: Rows) -> float | None:
+    """*last* moved to the end of the last of *calls* to end, as recorded."""
+    ends = [end for end in map(_call_end, calls) if end is not None]
+    if last is not None:
+        ends.append(last)
+    return max(ends, default=None)
+
+
 def _failed(call: dict[str, Any]) -> bool:
     return bool(call.get("failed")) or call.get("confirm") in ("blocked", "denied")
 
@@ -218,9 +236,6 @@ def _summary(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], R
 
 def _turns(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Rows]:
     turns = _typed(history.read("investigate.turns", sid=sid, keep_text=keep_text), "turn")
-    for turn in turns:
-        first, last = turn.get("first_ts"), turn.get("last_ts")
-        turn["duration_s"] = (last - first) if first is not None and last is not None else None
     placed = _Calls(history, sid)
     calls_by_turn = placed.by_turn(placed.calls)
     writes_by_turn = placed.by_turn(placed.writes)
@@ -229,6 +244,10 @@ def _turns(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Row
         turn["prompt_id"] = placed.prompt_ids[number - 1] if 0 < number <= len(placed.prompt_ids) else None
         turn.setdefault("compactions", 0)
         calls = calls_by_turn.get(number, [])
+        # The turn runs until its last call ended, as the tool recorded the call's run time, not until it started.
+        first = turn.get("first_ts")
+        turn["last_ts"] = last = _ended(turn.get("last_ts"), calls)
+        turn["duration_s"] = (last - first) if first is not None and last is not None else None
         turn["failures_by_key"] = _failures_by_key(calls)
         turn["steps"] = _steps([c for c in calls if not c.get("agent_id")])
         turn["activity"] = _activity(turn.get("first_ts"), turn.get("last_ts"), calls, writes_by_turn.get(number, []))
@@ -314,11 +333,17 @@ def _subagents(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any],
         # model: the model of most of its requests; the agent's recorded model when no request names one.
         if agent_id in top_model:
             a["model"] = top_model[agent_id][1]
-        first, last = a.get("first_ts"), a.get("last_ts")
-        # Its run as the tool recorded it (start to end); its requests' and calls' span only when the tool recorded no
-        # end: a subagent prompted again after it finished would otherwise count the idle gap as running time.
-        begun, ended = a.get("started_ts"), a.get("ended_ts")
-        a["run"] = (begun, ended) if begun is not None and ended is not None and ended >= begun else (first, last)
+        first, last = a.get("first_ts"), _ended(a.get("last_ts"), own)
+        # Its run as the tool recorded it: its start and recorded run time (Copilot's durationMs) when there is one,
+        # else start to end; its requests' and calls' span (to its last call's recorded end) only when the tool
+        # recorded no end: a subagent prompted again after it finished would otherwise count the idle gap as running.
+        begun, ended, recorded = a.get("started_ts"), a.get("ended_ts"), a.get("recorded_ms")
+        if begun is not None and isinstance(recorded, (int, float)) and recorded > 0:
+            a["run"] = (begun, begun + recorded / 1000)
+        elif begun is not None and ended is not None and ended >= begun:
+            a["run"] = (begun, ended)
+        else:
+            a["run"] = (first, last)
         a["duration_s"] = (a["run"][1] - a["run"][0]) if None not in a["run"] else None
         a["tokens"] = sum(a.get(f) or 0 for f in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens"))
         # A result came back in the call that started it only when that call ran to the subagent's end; a background
@@ -384,12 +409,12 @@ def _memory(history: Any, sid: str, keep_text: bool) -> tuple[dict[str, Any], Ro
 ANALYZERS: tuple[Analyzer, ...] = (
     Analyzer("summary", 1, ("sessions", "requests", "tool_invocations", "session_prompts", "agents", "file_write_events",
                             "session_commits"), _summary),
-    Analyzer("turns", 4, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
+    Analyzer("turns", 5, ("session_prompts", "requests", "tool_invocations", "file_write_events", "session_commits",
                           "context_events", "agents", "session_turns"), _turns),
     Analyzer("commands", 2, ("tool_invocations",), _commands),
     Analyzer("files", 2, ("tool_invocations", "file_write_events", "context_events", "session_prompts", "requests"), _files),
-    Analyzer("subagents", 3, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts",
-                              "session_commits"), _subagents),
+    Analyzer("subagents", 4, ("agents", "requests", "tool_invocations", "file_write_events", "session_prompts",
+                              "session_commits", "context_events"), _subagents),
     Analyzer("commits", 2, ("session_commits",), _commits),
     Analyzer("memory", 1, ("file_write_events",), _memory),
 )
