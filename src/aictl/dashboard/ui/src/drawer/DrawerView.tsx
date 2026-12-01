@@ -198,7 +198,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
       <SaveOffline class={styles.iconButton} target={() => ({
         session: props.entry.id, title: name(), node: node() ?? null, scope: ctx.scope(), startedAt: ctx.startedAt,
         tabs: items.filter(([id]) => !tabUnavailable(id, ctx.scope())).map(([id, label]) => ({ id, label })),
-        tab: tab(), changeTab: props.shell.changeTab, navigate: ctx.navigate,
+        tab: tab(), changeTab: props.shell.changeTab, navigate: ctx.navigate, ctx, sessionId: session(),
       })} />
       <Tooltip class={styles.iconButton} label={`Copy session ID ${props.entry.id}`} text="Copy session ID"
         onClick={() => ctx.copy(session() ?? props.entry.id)}><Icon glyph="copy" /></Tooltip>

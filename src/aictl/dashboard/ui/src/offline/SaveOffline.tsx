@@ -50,11 +50,11 @@ export function SaveOfflineDialog() {
       <p class={styles.lead}>The file holds what this session window shows: every tab, each read to its end, and the
         session's investigation report when it has one. Prompt and response text is in it when the node keeps text.
         Anyone who has the file can read it.</p>
-      <p class={styles.note}>Each tab opens in turn while it is read; a long session takes a few minutes.</p>
+      <p class={styles.note}>Each tab opens in turn while it is read, then what each step opens; a long session takes a few minutes.</p>
     </Show>
     <Show when={reading()}>{job => <div data-save-progress>
       <progress class={styles.progress} max={job().of} value={job().step} />
-      <p class={styles.figures}>{job().step ? `Reading tab ${fmtNum(job().step)} of ${fmtNum(job().of)}: ${job().label}` : 'Starting'} ·{' '}
+      <p class={styles.figures}>{job().step ? `Reading ${fmtNum(job().step)} of ${fmtNum(job().of)}: ${job().label}` : 'Starting'} ·{' '}
         {fmtBytes(job().size)} so far · {elapsed(job().started)}</p>
       <Show when={job().failed}><p class={styles.problem}>{fmtNum(job().failed)} {job().failed === 1 ? 'read' : 'reads'} failed so far; the copy says so where they are shown.</p></Show>
     </div>}</Show>

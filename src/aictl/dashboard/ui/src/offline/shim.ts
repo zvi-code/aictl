@@ -1,4 +1,5 @@
 import type { Answers, SavedAnswer } from './bundle'
+import { derive } from './derive'
 import { answerKey, looseKey, urlOf } from './urlKey'
 
 export const NOT_SAVED = 'This view was not saved in the offline copy.'
@@ -17,6 +18,12 @@ const refusal = (status: number, error: string) => reply(status, 'application/js
 export function offlineFetch(answers: Answers): typeof fetch {
   const loose = new Map<string, SavedAnswer>()
   for (const [key, answer] of Object.entries(answers)) loose.set(looseKey(key), answer)
+  // Derived answers are made once per key: a filter chosen again, or a step opened again, reads the same answer.
+  const made = new Map<string, SavedAnswer | undefined>()
+  const derived = (key: string) => {
+    if (!made.has(key)) made.set(key, derive(key, answers))
+    return made.get(key)
+  }
   return async (input, init) => {
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     if (signal?.aborted) throw signal.reason ?? new DOMException('The read was stopped.', 'AbortError')
@@ -24,7 +31,10 @@ export function offlineFetch(answers: Answers): typeof fetch {
     const url = urlOf(input)
     await Promise.resolve()
     if (method !== 'GET' && method !== 'HEAD') return refusal(405, READ_ONLY)
-    const answer = answers[answerKey(url)] ?? loose.get(looseKey(url))
+    const key = answerKey(url)
+    // A read the copy saved, else one it answers from the session's whole data (derive.ts), else the same read of
+    // another clock window.
+    const answer = answers[key] ?? derived(key) ?? loose.get(looseKey(url))
     return answer ? reply(answer.status, answer.type, answer.body) : refusal(404, NOT_SAVED)
   }
 }

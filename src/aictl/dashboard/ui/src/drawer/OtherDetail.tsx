@@ -31,8 +31,7 @@ export function File(props: Props) {
   const local = () => ctx.scope() === 'local'
   const [editing, edit] = createSignal(false)
   // Opened from a session, the file shows every recorded edit: the board's range would hide the session's own.
-  const read = ctx.detail<DetailFile>(createMemo(() => path(ctx, '/api/board/file',
-    { ...(props.entry.record ? {} : rangeQuery(ctx)), path: props.entry.path, record: props.entry.record })))
+  const read = ctx.detail<DetailFile>(createMemo(() => filePath(ctx, props.entry.path, props.entry.record)))
   const excerpt = ctx.detail<DetailExcerpt>(createMemo(() => local() && props.entry.line ? path(ctx, '/api/board/excerpt', { path: props.entry.path, line: props.entry.line }) : undefined))
   const boxes = createBoxes('aictl-pref-file-boxes')
   return <>
@@ -100,6 +99,13 @@ function Prompt(props: Props) {
   </>}</Resource>
 }
 
+/** The routes of the detail drawers (an offline copy reads the ones a session window can open). */
+export const errorPath = (ctx: PanelContext, key: string | undefined) => path(ctx, '/api/board/error', { ...rangeQuery(ctx), key })
+export const skillPath = (ctx: PanelContext, name: string | undefined) => path(ctx, '/api/board/skill', { ...rangeQuery(ctx), name })
+// Opened from a session, the file shows every recorded edit: the board's range would hide the session's own.
+export const filePath = (ctx: PanelContext, file: string | undefined, record: string | undefined) =>
+  path(ctx, '/api/board/file', { ...(record ? {} : rangeQuery(ctx)), path: file, record })
+
 /** The route of a tool's detail, kept to one group of its calls: `detail=` may be empty (no command recorded), which
  * `path` would leave out. */
 export function toolPath(ctx: PanelContext, name: string | undefined, group?: ToolGroup) {
@@ -142,7 +148,7 @@ function Tool(props: Props) {
 
 function Failure(props: Props) {
   const ctx = untrack(() => props.shell.ctx)
-  const read = ctx.detail<DetailError>(createMemo(() => path(ctx, '/api/board/error', { ...rangeQuery(ctx), key: props.entry.key })))
+  const read = ctx.detail<DetailError>(createMemo(() => errorPath(ctx, props.entry.key)))
   return <Resource read={read}>{data => <Section title="Recorded failures">
     <Stats items={[{ label: 'Failures shown', value: data().items.length }]} />
     <Rows label="Recorded failures" rows={data().items} identity={['ts', 'agent_id']} columns={[[ 'ts', 'Time', 'time' ], 'title', 'detail']}
@@ -171,7 +177,7 @@ export function skillSearchNote(counts: { uses: number; total_uses: number }, se
 
 export function Skill(props: Props) {
   const ctx = untrack(() => props.shell.ctx)
-  const read = ctx.detail<DetailSkill>(createMemo(() => path(ctx, '/api/board/skill', { ...rangeQuery(ctx), name: props.entry.name })))
+  const read = ctx.detail<DetailSkill>(createMemo(() => skillPath(ctx, props.entry.name)))
   const [picked, inspect] = createSignal<string>()
   // The text of the first file is shown without a click: a reader who opens a skill wants to read it.
   const location = () => picked() ?? read()?.data?.locations?.[0]?.path

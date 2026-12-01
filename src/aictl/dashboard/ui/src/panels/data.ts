@@ -362,6 +362,10 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
     board<K extends keyof BoardFields>(field: K, wholeRange = false) {
       return read({ field, wholeRange }).value as BoardFields[K] | undefined
     },
+    boardSections(fields: readonly string[]) {
+      const ids = new Set(fields.flatMap(field => sectionsOf(field)))
+      return [...ids].flatMap(id => sectionPath('shown', id) ?? [])
+    },
     agentsPage(after: string) {
       const path = sectionPath('shown', 'agents')
       return path && `${path}&after=${encodeURIComponent(after)}`

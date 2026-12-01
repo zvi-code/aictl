@@ -75,7 +75,7 @@ export function StepMemory(props: { tab: TabProps; marks: readonly MemoryMark[] 
         </div>
         <Show when={shown() === key}>
           <MemoryDiff ctx={ctx} label={`Diff of ${row.path}`} first={row.before_hash} second={row.after_hash}
-            absent={row.before_source === 'absent' ? 'first' : row.after_source === 'absent' ? 'second' : undefined}
+            absent={absentSide(row)}
             sources={{ first: row.before_source, second: row.after_source }} />
         </Show>
       </div>
@@ -98,6 +98,13 @@ export function BoxSection(props: { boxes: Boxes; id: string; label: string; hea
     head={<h3 class={styles.boxHead}>{props.heading ?? props.label}</h3>}>{props.children}</Box>
 }
 
+export const memoryDiffPath = (ctx: PanelContext, first: string, second: string, absent?: 'first' | 'second') =>
+  path(ctx, '/api/board/memory/diff', { first, second, absent })
+
+/** The side a memory change has no content for, as the step's diff names it. */
+export const absentSide = (row: { before_source?: string | null; after_source?: string | null }) =>
+  row.before_source === 'absent' ? 'first' as const : row.after_source === 'absent' ? 'second' as const : undefined
+
 /** The diff of two contents by hash, fetched when shown. Each side without content says why. */
 export function MemoryDiff(props: {
   ctx: PanelContext; label: string; first: string; second: string; absent?: 'first' | 'second'
@@ -106,8 +113,7 @@ export function MemoryDiff(props: {
   single?: boolean
 }) {
   const ctx = untrack(() => props.ctx)
-  const read = ctx.detail<DetailMemoryDiff>(createMemo(() => path(ctx, '/api/board/memory/diff',
-    { first: props.first, second: props.second, absent: props.absent })))
+  const read = ctx.detail<DetailMemoryDiff>(createMemo(() => memoryDiffPath(ctx, props.first, props.second, props.absent)))
   const names = () => props.names ?? ['Before', 'After']
   return <Resource read={read} part>{data => {
     const missing = () => (props.single ? ['first'] as const : ['first', 'second'] as const).filter(side => data()[side].text == null)

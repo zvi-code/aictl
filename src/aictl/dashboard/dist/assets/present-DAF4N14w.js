@@ -1,1 +1,5 @@
+<<<<<<<< HEAD:src/aictl/dashboard/dist/assets/present-DAF4N14w.js
 import{L as e,P as t}from"./format-BE-BF0Je.js";import{r as n}from"./model-UaZ8KoKc.js";function r(r,i){let a=n(r,i),o=r.metadata(i.datapoint??i.path),s=o?.format===`datetime`||a.unit===`epoch_s`||!o?.format&&i.format===`timestamp`,c=i.format===`path`,l=s?e=>typeof e==`number`?t(e*(i.scale??1)):String(e):c?t=>typeof t==`string`?e(t,2):a.format(t):a.format;return{...a,format:l,path:c,describe:o?.description}}export{r as t};
+========
+import{L as e,P as t}from"./format-iRD3KSNL.js";import{r as n}from"./model-BdIWkBfs.js";function r(r,i){let a=n(r,i),o=r.metadata(i.datapoint??i.path),s=o?.format===`datetime`||a.unit===`epoch_s`||!o?.format&&i.format===`timestamp`,c=i.format===`path`,l=s?e=>typeof e==`number`?t(e*(i.scale??1)):String(e):c?t=>typeof t==`string`?e(t,2):a.format(t):a.format;return{...a,format:l,path:c,describe:o?.description}}export{r as t};
+>>>>>>>> 53f460119 (Answer every Flow step and the drawers it opens in an offline copy):src/aictl/dashboard/dist/assets/present-CLdTc6MG.js

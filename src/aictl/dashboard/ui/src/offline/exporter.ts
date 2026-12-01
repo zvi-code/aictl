@@ -1,10 +1,15 @@
 import { createSignal } from 'solid-js'
 import { fileStamp } from '../design/format'
+import { withProjects } from '../data/filters'
 import { defaultNodeScope, type UrlPatch } from '../data/urlState'
+import { path } from '../drawer/shared'
 import { shortSessionId } from '../panels/insights/sessionName'
+import type { PanelContext } from '../panels/types'
 import { offlinePage, packAnswers, type Answers } from './bundle'
+import { detailReads } from './detailReads'
 import { nextExportEpoch, setRecording, type OfflineMeta } from './mode'
 import { createRecorder, settled, type Recorder } from './recorder'
+import { answerKey } from './urlKey'
 
 /** The session window a copy is saved from: its tabs, and how to open each of them and the investigation screen. */
 export interface ExportTarget {
@@ -20,6 +25,10 @@ export interface ExportTarget {
   tab: string
   changeTab(id: string): void
   navigate(patch: UrlPatch): void
+  /** The page's context: the paths the drawer's reads take. */
+  ctx: PanelContext
+  /** The session id the session routes take, when it is known. */
+  sessionId?: string
 }
 
 export type ExportJob =
@@ -32,6 +41,16 @@ export type ExportJob =
 /** The node names (the board reads them when the page starts) and the session's report, read beside the tabs. */
 const NODES_ROUTE = '/api/board/nodes?view=nodes&scope=fleet'
 const INVESTIGATION_ROUTE = '/api/board/investigation'
+/** The session's whole-session reads (the server's offline_details): every model call's thinking and every step's
+ * source evidence, from which the copy answers each step's own read (derive.ts). */
+const OFFLINE_PARTS = ['thinking', 'evidence'] as const
+/** The board fields the drawer's header and detail windows read: the tool's label, the board's range. */
+const BOARD_FIELDS = ['tool_labels', 'range']
+/** The skill evidence Flow's skill filters read (category=skills): all of it in one read (the flow route's maximum). */
+const SKILLS_LIMIT = 10000
+/** Detail reads in flight at once, and the rounds of reads that name further reads (the context pane's files). */
+const DETAIL_READERS = 6
+const DETAIL_ROUNDS = 3
 /** The address parameters of a screen: the investigation screen sets them, and they are set back after it. */
 const SCREEN_KEYS = ['screen', 'session', 'turn'] as const
 
@@ -81,29 +100,72 @@ function download(name: string, blob: Blob) {
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 
-/** Open each tab in turn and wait until its reads settle; then the investigation screen when there is a report. */
+/** Read *urls* through the page's fetch (the recorder while saving), *readers* at a time. */
+async function readAll(urls: readonly string[], signal: AbortSignal, readers = DETAIL_READERS) {
+  let next = 0
+  const reader = async () => {
+    while (!signal.aborted && next < urls.length) {
+      const url = urls[next++]
+      await fetch(url).then(answer => answer.text()).catch(() => undefined)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(readers, urls.length) }, reader))
+}
+
+/** The reads of the whole session beside the tabs: the node names, the board fields the drawer reads, the bulk parts
+ * and the skill evidence. */
+export function wholeReads(at: Pick<ExportTarget, 'ctx' | 'session'>) {
+  const { ctx } = at
+  const scoped = (route: string, values: Parameters<typeof path>[2]) => withProjects(path(ctx, route, values), ctx.filters())
+  return [
+    NODES_ROUTE,
+    ...ctx.boardSections?.(BOARD_FIELDS) ?? [],
+    ...OFFLINE_PARTS.map(part => scoped('/api/board/agent/offline', { id: at.session, part })),
+    scoped('/api/board/agent/flow', { id: at.session, category: 'skills', limit: SKILLS_LIMIT }),
+  ]
+}
+
+/** Open each tab in turn and wait until its reads settle, with the whole-session reads going on beside them (a tab
+ * mounted out of sight would render all its rows at once); then what each step and the context pane open; then the
+ * investigation screen when there is a report. */
 async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSignal, started: number) {
-  const tabs: OfflineMeta['tabs'] = []
   let investigation = false
-  const report = (step: number, of: number, label: string) =>
+  const of = at.tabs.length + 2
+  const report = (step: number, label: string) =>
     setJob({ phase: 'reading', step, of, label, size: recorder.size(), failed: recorder.failed().length, started })
   const timer = setInterval(() => {
     const now = job()
     if (now?.phase === 'reading') setJob({ ...now, size: recorder.size(), failed: recorder.failed().length })
   }, 500)
   try {
-    void fetch(NODES_ROUTE).catch(() => undefined)
+    const whole = readAll(wholeReads(at), signal, Infinity)
+    const tabs: OfflineMeta['tabs'] = []
     for (const [index, tab] of at.tabs.entries()) {
-      report(index + 1, at.tabs.length, tab.label)
+      report(index + 1, tab.label)
       recorder.touch()
       at.changeTab(tab.id)
       const complete = await settled(recorder, signal)
       if (signal.aborted) return
       tabs.push({ ...tab, complete })
     }
+    await whole
+    if (signal.aborted) return
+
+    report(at.tabs.length + 1, 'What each step opens')
+    const source = { ctx: at.ctx, entry: at.session, session: at.sessionId }
+    const asked = new Set<string>()
+    for (let round = 0; round < DETAIL_ROUNDS && !signal.aborted; round++) {
+      const fresh = detailReads(source, recorder.answers).filter(url => !asked.has(url) && !recorder.answers[answerKey(url)])
+      if (!fresh.length) break
+      fresh.forEach(url => asked.add(url))
+      report(at.tabs.length + 1, `What each step opens: ${fresh.length} reads`)
+      await readAll(fresh, signal)
+    }
+    if (signal.aborted) return
+
     const session = investigatedSession(recorder.answers)
     if (session) {
-      report(at.tabs.length + 1, at.tabs.length + 1, 'Investigation screen')
+      report(of, 'Investigation screen')
       const before = new URLSearchParams(location.search)
       recorder.touch()
       at.navigate({ screen: 'investigations', session, turn: null })
@@ -126,7 +188,7 @@ export async function saveCopy() {
   const search = location.search
   const live = globalThis.fetch
   const recorder = createRecorder(live.bind(globalThis))
-  setJob({ phase: 'reading', step: 0, of: at.tabs.length, label: '', size: 0, failed: 0, started })
+  setJob({ phase: 'reading', step: 0, of: at.tabs.length + 2, label: '', size: 0, failed: 0, started })
   globalThis.fetch = recorder.fetch
   setRecording(true)
   // The drawer opens again with reads of its own: what it showed before is read again, and recorded.

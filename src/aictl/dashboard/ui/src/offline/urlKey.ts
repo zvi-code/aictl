@@ -25,8 +25,9 @@ export const answerKey = (url: string) => parts(url, VOLATILE)
 /** The key without the clock's window: what an offline copy falls back to when the exact key was not saved. */
 export const looseKey = (url: string) => parts(url, new Set([...VOLATILE, ...CLOCK]))
 
-/** The reads an offline copy holds: the dashboard's own GET routes, not the live stream or the board behind the drawer. */
+/** The reads an offline copy holds: the dashboard's own GET routes and the board's sections (the drawer names tools
+ * and reads windows by them), not the live stream or this node's whole board. */
 export function recordable(url: string) {
   const path = new URL(url, 'http://offline.invalid').pathname
-  return path.startsWith('/api/') && !path.startsWith('/api/live/') && !path.startsWith('/api/history/board')
+  return path.startsWith('/api/') && !path.startsWith('/api/live/') && path !== '/api/history/board'
 }

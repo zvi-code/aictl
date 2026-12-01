@@ -110,6 +110,8 @@ export interface PanelContext {
   /** The path of the agents section's page after *after* (the cursor a page gave), or undefined on this node's
    * own board, whose list comes whole from the live stream. */
   agentsPage?(after: string): string | undefined
+  /** The reads of the board sections that hold *fields* on this page (an offline copy saves them for the drawer's names). */
+  boardSections?(fields: readonly string[]): string[]
   /** A catalog datapoint from the build (datapoints.gen.ts): its unit, range aggregation and `description`, what it
    * is and counts. */
   metadata(key: string): { label?: string; unit?: string; aggregate?: Aggregate; format?: string; description?: string } | undefined

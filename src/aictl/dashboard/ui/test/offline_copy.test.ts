@@ -28,11 +28,12 @@ describe('OFFLINE · the key of a saved answer', () => {
     expect(answerKey('/api/x?since=1&until=2&id=a')).toBe('/api/x?id=a&since=1&until=2')
   })
 
-  it('records the dashboard routes, not the live stream or the board behind the drawer', () => {
+  it('records the dashboard routes and the board sections, not the live stream or this node\'s whole board', () => {
     expect(recordable('/api/board/agent?id=a')).toBe(true)
     expect(recordable('/api/board/investigation?session_id=s')).toBe(true)
     expect(recordable('/api/live/stream')).toBe(false)
-    expect(recordable('/api/history/board/section?section=kpis')).toBe(false)
+    expect(recordable('/api/history/board/section?section=kpis')).toBe(true)
+    expect(recordable('/api/history/board?view=charts')).toBe(false)
     expect(recordable('/offline.html')).toBe(false)
   })
 })
@@ -127,9 +128,9 @@ describe('OFFLINE · the recorder', () => {
     const { base, seen } = server({})
     const recorder = createRecorder(base)
     await recorder.fetch('/api/board/action', { method: 'POST', body: '{}' })
-    await recorder.fetch('/api/history/board/section?section=kpis')
+    await recorder.fetch('/api/history/board?view=charts')
     expect(recorder.count()).toBe(0)
-    expect(seen).toEqual(['POST /api/board/action', 'GET /api/history/board/section?section=kpis'])
+    expect(seen).toEqual(['POST /api/board/action', 'GET /api/history/board?view=charts'])
   })
 
   it('is idle only when no read is in flight and the quiet time has passed', async () => {
