@@ -7,7 +7,8 @@ import { LANE_ORDER } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
 import { GAP_S, stepsOf } from '../src/drawer/flowSteps'
 import {
-  axisOf, binsOf, contextPath, contextPoints, failureMarks, labelMarks, placeSteps, skillMarks, skillsUsed, stepAt, ticksOf, turnsOf, workTotals,
+  axisOf, binsOf, commitMarks, commitsOf, contextPath, contextPoints, failureMarks, labelMarks, placeSteps, skillMarks, skillsUsed, stepAt, ticksOf,
+  tokensIn, turnsOf, usageBins, usageCount, workTotals,
 } from '../src/drawer/mapModel'
 
 const event = (type: string, ts: number, extra: Partial<FlowEvent> = {}): FlowEvent =>
@@ -161,5 +162,75 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
     const css = readFileSync(new URL('../src/drawer/flow.module.css', import.meta.url), 'utf8')
     for (const work of [...WORK_ORDER, ...LANE_ORDER, 'failed', 'pause']) expect(css, work).toContain(`[data-work="${work}"]`)
     expect(css).not.toContain('[data-work="first"]')
+  })
+})
+
+describe('DRW-FL-25 · The session map: cost, tokens in and out, and commits on the same axis', () => {
+  const usage = (input: number, output: number, cacheRead: number, cacheWrite: number) => ({ input, output, cache_read: cacheRead, cache_creation: cacheWrite })
+  /** Two turns 1000 s apart; the requests have a price and token counts, but one has no price and one no counts. */
+  const priced = () => steps([
+    event('user_message', 1000, { step: 1, message: 'Commit the fix' }),
+    event('api_call', 1010, { step: 2, model: 'm', duration_ms: 10_000, cost_usd: 0.25, tokens: usage(10, 5, 1000, 100) }),
+    event('api_call', 1011, { step: 3, model: 'm', duration_ms: 1000, cost_usd: 0.5, tokens: usage(20, 7, 2000, 0) }),
+    event('tool_use', 1011, { step: 3, to: 'Bash', target: 'git commit -m fix', duration_ms: 3000 }),
+    event('api_call', 1100, { step: 4, model: 'm', duration_ms: 5000 }),
+    event('user_message', 2100, { step: 5, message: 'Again' }),
+    event('api_call', 2150, { step: 6, model: 'm', duration_ms: 50_000, tokens: usage(1, 2, 3, 4) }),
+  ])
+
+  it('sums each request into the column of its reply: cost over the priced ones, tokens in as input + cache read + cache write', () => {
+    const list = priced()
+    const axis = axisOf(list)
+    const bins = usageBins(list, axis, 50)
+    // Every request is in exactly one column, and the columns hold the totals of the loaded steps.
+    expect(bins.reduce((total, bin) => total + bin.requests, 0)).toBe(4)
+    expect(bins.reduce((total, bin) => total + bin.cost, 0)).toBeCloseTo(0.75)
+    expect(bins.reduce((total, bin) => total + bin.priced, 0)).toBe(2)
+    expect(bins.reduce((total, bin) => total + tokensIn(bin), 0)).toBe(10 + 1000 + 100 + 20 + 2000 + 1 + 3 + 4)
+    expect(bins.reduce((total, bin) => total + bin.output, 0)).toBe(5 + 7 + 2)
+    // The requests at 1010 and 1011 share a column: two requests, both priced, replies from 1010 to 1011.
+    const first = bins.find(bin => bin.requests === 2)!
+    expect([first.from, first.to, first.priced, first.cost, first.input, first.cacheRead, first.cacheWrite, first.output]).toEqual([1010, 1011, 2, 0.75, 30, 3000, 100, 12])
+    // A request with no price and no token counts is counted as a request, and adds nothing else.
+    const bare = bins.find(bin => bin.from === 1100)!
+    expect([bare.requests, bare.priced, bare.counted, bare.cost, tokensIn(bare)]).toEqual([1, 0, 0, 0, 0])
+    // Each column is placed where its replies are on the axis.
+    for (const bin of bins) expect(Math.min(49, Math.floor(axis.x(bin.from) * 50))).toBe(Math.round(bin.x * 50))
+  })
+
+  it('bins a session of days into a bounded number of columns, and a single turn into a column per request', () => {
+    // 2000 requests a minute apart over about 33 hours, with a pause of a night in the middle.
+    const many = steps(Array.from({ length: 2000 }, (_, n) => event('api_call', 1000 + n * 60 + (n >= 1000 ? 40_000 : 0),
+      { step: n + 1, model: 'm', duration_ms: 1000, cost_usd: 0.01, tokens: usage(1, 1, 1, 1) })))
+    const count = usageCount(760)
+    const bins = usageBins(many, axisOf(many), count)
+    expect(bins.length).toBeLessThanOrEqual(count)
+    expect(bins.reduce((total, bin) => total + bin.requests, 0)).toBe(2000)
+    expect(bins.reduce((total, bin) => total + bin.cost, 0)).toBeCloseTo(20)
+    // One turn of three requests a few seconds apart: each request is a column of its own.
+    const turn = steps([0, 20, 40].map((at, n) => event('api_call', 1000 + at, { step: n + 1, model: 'm', duration_ms: 1000, cost_usd: 0.1 })))
+    expect(usageBins(turn, axisOf(turn), count).map(bin => bin.requests)).toEqual([1, 1, 1])
+    expect(usageCount(100)).toBe(24)
+    expect(usageCount(5000)).toBe(200)
+  })
+
+  it('places each commit at its time, on the shell call that made it, and leaves out those outside the loaded steps', () => {
+    const list = priced()
+    const axis = axisOf(list)
+    const commits = commitsOf([
+      { sha: 'abcdef1234', ts: 1014, subject: 'Fix it' },
+      { sha: 'beforeall0', ts: 10, subject: 'Older' },
+      { sha: '', ts: 1014 }, { sha: 'nots', ts: 'x' },
+      { sha: 'fedcba9876', ts: 2140 },
+    ])
+    expect(commits.map(commit => commit.sha)).toEqual(['beforeall0', 'abcdef1234', 'fedcba9876'])
+    const { marks, outside } = commitMarks(commits, list, axis)
+    expect(outside).toBe(1)
+    expect(marks.map(mark => [mark.commits.map(commit => commit.sha), mark.step])).toEqual([[['abcdef1234'], 'step:3'], [['fedcba9876'], 'step:6']])
+    expect(marks[0].x).toBeCloseTo(axis.x(1014))
+    // Commits closer than a mark's width are one mark with both.
+    const joined = commitMarks(commitsOf([{ sha: 'a1', ts: 1013 }, { sha: 'b2', ts: 1014 }]), list, axis, 0.05).marks
+    expect(joined.map(mark => mark.commits.length)).toEqual([2])
+    expect(commitMarks(commits, [], axisOf([])).marks).toEqual([])
   })
 })

@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
 import { FlowMap } from '../../src/drawer/FlowMap'
@@ -23,9 +25,10 @@ const events = [
   skill(2150, 6, 'plain-writing'),
 ]
 
-function render(list: FlowEvent[] = events) {
+function render(list: FlowEvent[] = events, commits?: Record<string, unknown>[]) {
   const picked: string[] = [], opened: string[] = []
-  const view = mount(() => <FlowMap steps={stepsOf(flowModel(list).events)} scopeAgent="" pick={id => picked.push(id)} openSkill={name => opened.push(name)} />)
+  const view = mount(() => <FlowMap steps={stepsOf(flowModel(list).events)} scopeAgent="" pick={id => picked.push(id)} openSkill={name => opened.push(name)}
+    commits={commits} />)
   return { ...view, picked, opened }
 }
 const all = (host: Element, selector: string) => Array.from(host.querySelectorAll<HTMLElement>(selector))
@@ -35,7 +38,7 @@ beforeEach(() => { installDom() })
 describe('DRW-FL-19 · The session map', () => {
   it('draws a lane for the turns, the skills, the time spent, the context and the failures, and names each', () => {
     const { host, dispose } = render()
-    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Skills', 'Time spent', 'Context', 'Failed'])
+    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Skills', 'Time spent', 'Context', 'Tokens in', 'Tokens out', 'Failed'])
     expect(all(host, '[data-map-turn]').map(turn => turn.textContent)).toEqual(['1Review the design', '2Now fix it'])
     // Each kind of work in the band is one of the colours of the key under it.
     const drawn = new Set(all(host, 'rect[data-work]').map(rect => rect.getAttribute('data-work')))
@@ -122,6 +125,112 @@ describe('DRW-FL-24 · The session map names the day of its times', () => {
     for (const tick of ticks) expect(tick.getAttribute('title') ?? '').toMatch(/^[A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2}$/)
     expect(host.querySelector('[data-map-turn]')?.getAttribute('title')).toContain(fullTime(1000))
     expect(host.querySelector('[data-map-fail]')?.getAttribute('title') ?? '').toMatch(/at [A-Z][a-z]{2} \d{1,2} /)
+    dispose()
+  })
+})
+
+describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commits', () => {
+  const usage = (input: number, output: number, cacheRead: number, cacheWrite: number) => ({ input, output, cache_read: cacheRead, cache_creation: cacheWrite })
+  const priced = [
+    event('user_message', 1000, { step: 1, message: 'Commit the fix' }),
+    event('api_call', 1010, { step: 2, model: 'm', duration_ms: 10_000, cost_usd: 0.25, tokens: usage(10, 5, 1000, 100) }),
+    event('api_call', 1010, { step: 3, model: 'm', duration_ms: 200, cost_usd: 0.5, tokens: usage(20, 7, 2000, 0) }),
+    event('tool_use', 1010, { step: 3, to: 'Bash', target: 'git commit -m fix', duration_ms: 3000 }),
+    event('api_call', 1100, { step: 4, model: 'm', duration_ms: 5000 }),
+    event('user_message', 2100, { step: 5, message: 'Again' }),
+    event('api_call', 2150, { step: 6, model: 'm', duration_ms: 50_000, cost_usd: 0.125, tokens: usage(1, 2, 3, 4) }),
+  ]
+  const commits = [{ sha: 'abcdef1234', ts: 1014, subject: 'Fix it' }, { sha: '0123456789', ts: 10, subject: 'Before' }]
+
+  it('adds a lane each for cost, tokens in, tokens out and commits on the same axis, in order', () => {
+    const { host, dispose } = render(priced, commits)
+    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Time spent', 'Context', 'Cost', 'Tokens in', 'Tokens out', 'Commits'])
+    // Every lane named on the left is drawn on the plot, in the same order.
+    expect(all(host, '[data-map-plot] > [data-lane]').map(lane => lane.dataset.lane)).toEqual(['turns', 'work', 'context', 'cost', 'tokens-in', 'tokens-out', 'commits'])
+    dispose()
+  })
+
+  it('gives each column its exact value and what it counts on hover', () => {
+    const { host, dispose } = render(priced, commits)
+    const titles = (lane: string) => all(host, `[data-usage-lane="${lane}"] [data-usage-bin] title`).map(title => title.textContent ?? '')
+    const cost = titles('cost')
+    expect(cost).toHaveLength(2)
+    expect(cost[0]).toContain('Cost $0.75: the price of 2 priced requests')
+    expect(cost[0]).toContain('2 requests, replies from')
+    // A cost below a dollar keeps three significant digits: $0.125 is not rounded to $0.13.
+    expect(cost[1]).toContain('Cost $0.125: the price of 1 priced request\n1 request, its reply at')
+    // The request with no price is in its own column with no cost: the Cost lane draws no column for it.
+    expect(cost.some(title => title.includes('without a price'))).toBe(false)
+    const tokensIn = titles('in')
+    expect(tokensIn[0]).toContain('Tokens in 3,130 = input 30 + cache read 3,000 + cache write 100')
+    expect(titles('out')[0]).toContain('Tokens out 12: output tokens the model wrote, tool calls included')
+    // Each lane is scaled to its own largest column, written at its end.
+    expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('max $0.75')
+    dispose()
+  })
+
+  it('names each lane in the key with its total over the loaded steps', () => {
+    const { host, dispose } = render(priced, commits)
+    const key = all(host, '[data-usage-key] li').map(item => item.textContent?.replace(/\s+/g, ' ').trim())
+    expect(key).toEqual(['Requests of the loaded steps:', 'cost $0.88· 3 of 4 priced', 'tokens in 3.1 k', 'tokens out 14', 'commits 1· 1 outside the loaded steps'])
+    expect(host.querySelector('[data-usage-total="in"]')?.getAttribute('title')).toBe(
+      'Tokens in 3,138 = input 31 + cache read 3,003 + cache write 104, summed over the 4 model requests in the loaded steps, every agent\'s.')
+    expect(host.querySelector('[data-usage-total="cost"]')?.getAttribute('title')).toContain('1 requests have no price and are not counted.')
+    dispose()
+  })
+
+  it('marks a commit at its time and goes to the step of the shell call that made it on a click', () => {
+    const { host, dispose, picked } = render(priced, commits)
+    const marks = all(host, '[data-map-commit]')
+    expect(marks).toHaveLength(1)
+    expect(marks[0].getAttribute('title')).toContain('abcdef1 · ')
+    expect(marks[0].getAttribute('title')).toContain('· Fix it')
+    marks[0].click()
+    expect(picked).toEqual(['step:3'])
+    dispose()
+  })
+
+  it('draws no commit lane and no commits in the key while the commits are not read', () => {
+    const { host, dispose } = render(priced)
+    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).not.toContain('Commits')
+    expect(host.querySelector('[data-usage-total="commits"]')).toBeNull()
+    dispose()
+  })
+
+  it('draws no usage lane for a flow whose requests report no price or tokens', () => {
+    const { host, dispose } = render(events.map(item => item.type === 'api_call' ? { ...item, tokens: undefined } : item))
+    expect(all(host, '[data-usage-lane]')).toEqual([])
+    expect(host.querySelector('[data-usage-key]')).toBeNull()
+    dispose()
+  })
+})
+
+// "The grayed-out area for no activity ... should be transparent and not aggressively override the entire chart; it hides
+// overlapping data when using a large time range." The pause was an opaque hatch over the lanes' charts.
+describe('DRW-FL-26 · A pause on the map is drawn under the marks, see-through', () => {
+  const css = readFileSync(resolve(__dirname, '../../src/drawer/flow.module.css'), 'utf8')
+  const rule = (selector: string) => css.match(new RegExp(`(?:^|\\n)\\${selector}\\s*\\{([^}]*)\\}`))?.[1] ?? ''
+  const z = (selector: string) => Number(rule(selector).match(/z-index:\s*(-?\d+)/)?.[1] ?? NaN)
+
+  it('stacks the pause over the lane backgrounds and under every chart and mark', () => {
+    expect(rule('.mapPlot')).toContain('isolation: isolate')
+    expect(z('.mapBreak')).toBe(0)
+    expect(z('.mapSvg')).toBeGreaterThan(z('.mapBreak'))
+    expect(css).toMatch(/\.mapTurn, \.mapSkill, \.mapSpan, \.mapFail, \.mapCommit \{ z-index: 1; \}/)
+    // Its fill lets what is under it show: no opaque colour, only a low-alpha hatch.
+    const fill = rule('.mapBreak')
+    expect(fill).not.toContain('var(--color-surface)')
+    expect(fill).toMatch(/transparent 0/)
+    expect(fill).toMatch(/var\(--color-muted\) (\d|1\d|2\d)%, transparent/)
+  })
+
+  it('comes after the lanes in the plot, so a later sibling at z-index 0 sits over their backgrounds only', () => {
+    const { host, dispose } = render()
+    const plot = host.querySelector('[data-map-plot]')!
+    const children = Array.from(plot.children)
+    const pause = children.findIndex(child => child.hasAttribute('data-map-break'))
+    const lastLane = children.map(child => child.hasAttribute('data-lane')).lastIndexOf(true)
+    expect(pause).toBeGreaterThan(lastLane)
     dispose()
   })
 })

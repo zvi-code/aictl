@@ -117,6 +117,10 @@ export default function Flow(props: TabProps) {
     ? agentPath(props, '', { part: 'memory' }) : undefined), undefined, { settled: () => props.ended?.() ?? false })
   const changes = createMemo(() => memoryRead()?.data?.memory_changes)
   const memory = createMemo(() => memoryMarks(steps(), changes(), { complete: !pages.more() }))
+  // The session's commits for the map, from the record part the Commits tab reads (one read for both), after the memory
+  // read has answered. A subagent's record holds none (its session's are the main agent's): not read for one.
+  const recordRead = untrack(() => props.shell.ctx).detail<DetailAgent>(createMemo(() => memoryRead() && memoryRead()!.status !== 'loading'
+    && flowScope() && !flowScope()!.subagent ? agentPath(props, '', { part: 'record' }) : undefined), undefined, { settled: () => props.ended?.() ?? false })
   const [memoryAt, setMemoryAt] = createSignal<MemoryChange>()
   // In a subagent's own flow every step is the subagent's: no span to draw.
   const scopeAgent = () => agentScope() ? steps()[0]?.agent ?? '' : ''
@@ -446,7 +450,7 @@ export default function Flow(props: TabProps) {
         <Show when={steps().length}>
           <Box boxes={boxes} id="map" label="Session map" class={styles.cornerBox} controls={['fold', 'hide']} corner>
             <FlowMap steps={steps()} scopeAgent={scopeAgent()} visible={visible()} selected={selected()} partial={pages.more()} memory={memory().placed}
-              pick={id => { uncover(id); select(id); setReveal({ id }) }} openSkill={name => props.shell.open({ type: 'skill', name })} />
+              commits={recordRead()?.data?.commits} pick={id => { uncover(id); select(id); setReveal({ id }) }} openSkill={name => props.shell.open({ type: 'skill', name })} />
           </Box>
         </Show>
         {/* The turns of the whole flow, to reach one whose steps are not loaded yet. */}

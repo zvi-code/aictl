@@ -5,6 +5,7 @@
  */
 import { contextOf, timingOf, WORK_ORDER, type Segment, type Work } from './chartModel'
 import { GAP_S, promptLine, spansOf, type Step } from './flowSteps'
+import { isShellTool } from './shellCommand'
 
 /** A stretch of time with no pause longer than GAP_S in it. */
 export interface Piece { from: number; to: number; x: number; w: number }
@@ -243,6 +244,104 @@ export function contextPath(points: readonly ContextPoint[], max: number, width 
   })
   return `${path} L${x(1)},${height} Z`
 }
+
+/**
+ * One column of the Cost and Tokens lanes: the model requests whose reply arrived in it, every agent's, and what they
+ * cost and read and wrote. `from` and `to` are the first and last reply in the column. Tokens in is what a request read:
+ * input (not served from the cache) + cache read + cache write.
+ */
+export interface UsageBin {
+  x: number; w: number; from: number; to: number
+  requests: number; priced: number; cost: number
+  /** Requests that report token counts: a request without them adds nothing to the tokens. */
+  counted: number; input: number; cacheRead: number; cacheWrite: number; output: number
+}
+
+/** Tokens in of a column or a total: what the requests read, from the cache or not. */
+export const tokensIn = (usage: { input: number; cacheRead: number; cacheWrite: number }) => usage.input + usage.cacheRead + usage.cacheWrite
+
+/** The number of usage columns for a plot `widthPx` wide: about 5 px each, so a column stays a readable bar. */
+export const usageCount = (widthPx: number) => Math.min(200, Math.max(24, Math.round(widthPx / 5)))
+
+/**
+ * The Cost and Tokens lanes: `count` columns over the axis, each summing the requests whose reply arrived in it. A
+ * request is counted at its reply, so a day of work is a few hundred columns, not one mark per request.
+ */
+export function usageBins(steps: readonly Step[], axis: Axis, count = 120): UsageBin[] {
+  const bins = new Map<number, UsageBin>()
+  for (const step of steps) {
+    for (const event of step.events) {
+      if (event.type !== 'api_call') continue
+      const index = Math.min(count - 1, Math.max(0, Math.floor(axis.x(event.ts) * count)))
+      const bin = bins.get(index) ?? { x: index / count, w: 1 / count, from: event.ts, to: event.ts, requests: 0, priced: 0, cost: 0,
+        counted: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+      bin.from = Math.min(bin.from, event.ts)
+      bin.to = Math.max(bin.to, event.ts)
+      bin.requests += 1
+      if (event.cost_usd != null) { bin.priced += 1; bin.cost += event.cost_usd }
+      const tokens = event.tokens
+      if (tokens && [tokens.input, tokens.output, tokens.cache_read, tokens.cache_creation].some(value => value != null)) {
+        bin.counted += 1
+        bin.input += tokens.input ?? 0
+        bin.cacheRead += tokens.cache_read ?? 0
+        bin.cacheWrite += tokens.cache_creation ?? 0
+        bin.output += tokens.output ?? 0
+      }
+      bins.set(index, bin)
+    }
+  }
+  return [...bins.values()].sort((a, b) => a.x - b.x)
+}
+
+/** A commit of the session, as the session's record gives it. */
+export interface MapCommit { sha: string; ts: number; subject: string }
+
+/** The commits of the session's record (the rows the Commits tab lists), with a time: what the map can place. */
+export function commitsOf(rows: readonly Record<string, unknown>[] | null | undefined): MapCommit[] {
+  return (rows ?? []).flatMap(row => {
+    const ts = Number(row.ts), sha = typeof row.sha === 'string' ? row.sha : ''
+    return sha && Number.isFinite(ts) && ts > 0 ? [{ sha, ts, subject: typeof row.subject === 'string' ? row.subject : '' }] : []
+  }).sort((a, b) => a.ts - b.ts)
+}
+
+/** A commit's time is the end of the call that made it, or its reflog time, in whole seconds: this much either side. */
+const COMMIT_SLACK_S = 2
+
+/** Commit marks: one or more commits at one place of the axis, and the step a click goes to. */
+export interface CommitMark { step: string; x: number; ts: number; commits: MapCommit[] }
+
+/**
+ * Each commit at its time, joined with the commits closer than `near` (a share of the axis). Its step is the shell call
+ * that ran while it was made: the shortest loaded step whose time holds the commit's, a shell call first; else the
+ * nearest step. A commit outside the time of the loaded steps is not drawn: `outside` counts them.
+ */
+export function commitMarks(commits: readonly MapCommit[], steps: readonly Step[], axis: Axis, near = NEAR): { marks: CommitMark[]; outside: number } {
+  const first = axis.pieces[0], last = axis.pieces.at(-1)
+  if (!first || !last) return { marks: [], outside: commits.length }
+  const inside = commits.filter(commit => commit.ts >= first.from - COMMIT_SLACK_S && commit.ts <= last.to + COMMIT_SLACK_S)
+  const shell = (step: Step) => step.tools.some(tool => isShellTool(tool.to ?? tool.name))
+  const stepOf = (ts: number) => {
+    let best: Step | undefined, score = Infinity
+    for (const step of steps) {
+      const end = Math.max(step.start, activeEnd(step))
+      const holds = ts >= step.start - COMMIT_SLACK_S && ts <= end + COMMIT_SLACK_S
+      // A step that holds the commit scores below every step that does not; among them a shell call, then the shortest.
+      const distance = holds ? (shell(step) ? 0 : 1) + (end - step.start) / 1e9 : 2 + Math.min(Math.abs(ts - step.start), Math.abs(ts - end))
+      if (distance < score) { best = step; score = distance }
+    }
+    return best?.id ?? ''
+  }
+  const marks: CommitMark[] = []
+  for (const commit of inside) {
+    const x = axis.x(commit.ts), mark = marks.at(-1)
+    if (mark && x - mark.x <= Math.max(NEAR, near)) mark.commits.push(commit)
+    else marks.push({ step: stepOf(commit.ts), x, ts: commit.ts, commits: [commit] })
+  }
+  return { marks, outside: commits.length - inside.length }
+}
+
+/** The share of the axis a commit mark with a count takes, in px, as FAIL_MARK_PX for failures. */
+export const COMMIT_MARK_PX = 36
 
 /** A subagent on the map: from its first loaded step to its last. */
 export interface MapSpan { agent: string; step: string; x: number; w: number; outcome: string; text: string }

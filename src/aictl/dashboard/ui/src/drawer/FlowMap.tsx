@@ -1,15 +1,15 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
-import { fmtDur, fmtN, stampSec } from '../design/format'
+import { fmtDur, fmtMoney, fmtN, fmtNum, fmtUsdEach, stampSec } from '../design/format'
 import { Icon } from '../ui/Icon'
 import { workLabels } from './chartModel'
 import { laneText } from './diagramModel'
 import { stepKindLabels } from './FlowParts'
 import { clockTime } from './flowModel'
 import {
-  axisOf, binsOf, contextPath, contextPoints, FAIL_MARK_PX, failureMarks, labelMarks, placeSteps, skillMarks, skillsUsed, spanBars, stepAt, ticksOf, turnsOf,
-  workTotals, type WorkTotal,
+  axisOf, binsOf, COMMIT_MARK_PX, commitMarks, commitsOf, contextPath, contextPoints, FAIL_MARK_PX, failureMarks, labelMarks, placeSteps, skillMarks,
+  skillsUsed, spanBars, stepAt, ticksOf, tokensIn, turnsOf, usageBins, usageCount, workTotals, type CommitMark, type UsageBin, type WorkTotal,
 } from './mapModel'
-import { stepTitle, waitLabel, type Step } from './flowSteps'
+import { stepTitle, totalsOf, waitLabel, type Step } from './flowSteps'
 import styles from './flow.module.css'
 
 const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFixed(3)}%`
@@ -29,10 +29,36 @@ export function tickRoom(labelChars: number, widthPx: number) {
   return { room, end: Math.max(room, 2 * label) }
 }
 
+/** The usage lanes: what each column sums, and what its hover says it counted. */
+type UsageLane = 'cost' | 'in' | 'out'
+const usageValue: Record<UsageLane, (bin: UsageBin) => number> = { cost: bin => bin.cost, in: tokensIn, out: bin => bin.output }
+const usageMax: Record<UsageLane, (value: number) => string> = { cost: fmtUsdEach, in: fmtN, out: fmtN }
+
+/** The hover of one column of a usage lane: its exact value, what it counts and the requests it holds. */
+export function usageTitle(lane: UsageLane, bin: UsageBin, time: (ts: number) => string) {
+  const when = bin.requests === 1 ? `1 request, its reply at ${time(bin.from)}` : `${fmtNum(bin.requests)} requests, replies from ${time(bin.from)} to ${time(bin.to)}`
+  if (lane === 'cost') {
+    const unpriced = bin.requests - bin.priced
+    return `Cost ${fmtUsdEach(bin.cost)}: the price of ${fmtNum(bin.priced)} priced ${bin.priced === 1 ? 'request' : 'requests'}${unpriced ? `; ${fmtNum(unpriced)} without a price, not counted` : ''}\n${when}`
+  }
+  const uncounted = bin.requests - bin.counted
+  const missing = uncounted ? `\n${fmtNum(uncounted)} ${uncounted === 1 ? 'request reports' : 'requests report'} no token counts, not counted` : ''
+  return lane === 'in'
+    ? `Tokens in ${fmtNum(tokensIn(bin))} = input ${fmtNum(bin.input)} + cache read ${fmtNum(bin.cacheRead)} + cache write ${fmtNum(bin.cacheWrite)}\n${when}${missing}`
+    : `Tokens out ${fmtNum(bin.output)}: output tokens the model wrote, tool calls included\n${when}${missing}`
+}
+
+/** The hover of a commit mark: each commit's short sha, time and subject. */
+export function commitTitle(mark: CommitMark, time: (ts: number) => string) {
+  const lines = mark.commits.map(commit => `${commit.sha.slice(0, 7)} · ${time(commit.ts)}${commit.subject ? ` · ${commit.subject}` : ''}`)
+  return `${mark.commits.length === 1 ? 'Commit' : `${fmtNum(mark.commits.length)} commits`}\n${lines.join('\n')}\nClick: go to the step that made it`
+}
+
 /**
  * The session map: the loaded steps on one time axis. Lanes, top to bottom: the turns with their prompts, the skills
- * used, the subagents, who had the clock (the model or a kind of tool), the context of each request, and the
- * failures. The pointer reads the step under it; a click selects that step in the rows below.
+ * used, the subagents, who had the clock (the model or a kind of tool), the context of each request, the cost and the
+ * tokens in and out of the requests, the commits, and the failures. The pointer reads the step under it; a click
+ * selects that step in the rows below.
  */
 export function FlowMap(props: {
   steps: readonly Step[]; scopeAgent: string; visible?: readonly [number, number]; selected?: string
@@ -41,6 +67,8 @@ export function FlowMap(props: {
   partial?: boolean
   /** The memory and instruction file updates marked on the loaded steps: the key names their colour. */
   memory?: number
+  /** The session's commits, as its record lists them (the Commits tab's rows); not given while they are not read. */
+  commits?: readonly Record<string, unknown>[] | null
 }) {
   const axis = createMemo(() => axisOf(props.steps))
   const bins = createMemo(() => binsOf(props.steps, axis()))
@@ -55,6 +83,16 @@ export function FlowMap(props: {
   const contextMax = createMemo(() => Math.max(0, ...context().map(point => point.value)))
   const placed = createMemo(() => placeSteps(props.steps, axis()))
   const used = createMemo(() => skillsUsed(props.steps))
+  const usage = createMemo(() => usageBins(props.steps, axis(), usageCount(width())))
+  const loaded = createMemo(() => totalsOf(props.steps))
+  const knownCommits = createMemo(() => props.commits == null ? undefined : commitsOf(props.commits))
+  const commits = createMemo(() => commitMarks(knownCommits() ?? [], props.steps, axis(), COMMIT_MARK_PX / width()))
+  // A usage lane shows when some request reports its figure; each lane is scaled to its own largest column.
+  const usageLanes = createMemo(() => (['cost', 'in', 'out'] as const).flatMap(lane => {
+    const max = Math.max(0, ...usage().map(usageValue[lane]))
+    return max > 0 ? [{ lane, max }] : []
+  }))
+  const usageLane = (lane: UsageLane) => usageLanes().find(item => item.lane === lane)
   const oneDay = () => {
     const first = axis().pieces[0], last = axis().pieces.at(-1)
     return !first || !last || new Date(first.from * 1000).toDateString() === new Date(last.to * 1000).toDateString()
@@ -96,6 +134,10 @@ export function FlowMap(props: {
     ...spans().length ? [{ id: 'agents', name: 'Subagents', title: 'Each subagent from its first loaded step to its last.' }] : [],
     ...bins().length ? [{ id: 'work', name: 'Time spent', title: 'Who had the clock: the share of each moment spent waiting for the model and inside each kind of tool call. Empty height is time with nothing running.' }] : [],
     ...context().length ? [{ id: 'context', name: 'Context', title: 'Tokens the model read for each request (input, cache read and cache write). A drop is a compaction.' }] : [],
+    ...usageLane('cost') ? [{ id: 'cost', name: 'Cost', title: 'The price of the model requests, every agent\'s, summed per column at the time each reply arrived. Requests without a price are not counted. The tallest column is the largest sum.' }] : [],
+    ...usageLane('in') ? [{ id: 'tokens-in', name: 'Tokens in', title: 'Tokens the model read, every agent\'s requests summed per column at the time each reply arrived: input + cache read + cache write.' }] : [],
+    ...usageLane('out') ? [{ id: 'tokens-out', name: 'Tokens out', title: 'Output tokens the model wrote (tool calls included), every agent\'s requests summed per column at the time each reply arrived.' }] : [],
+    ...commits().marks.length ? [{ id: 'commits', name: 'Commits', title: 'The session\'s commits, each at its time: what each git commit call printed or wrote in the reflog. Select one to go to the step that made it.' }] : [],
     ...failures().length ? [{ id: 'failed', name: 'Failed', title: 'Failed model requests and tool calls.' }] : [],
   ])
   const pauses = () => axis().breaks.length
@@ -192,6 +234,32 @@ export function FlowMap(props: {
             <span class={styles.mapMax} title="The largest context of a request in the loaded steps">max {fmtN(contextMax())}</span>
           </div>
         </Show>
+        {/* Cost, tokens in and tokens out: a column per stretch of the axis, its hover the exact sum and what it counts. */}
+        <For each={usageLanes()}>{item =>
+          <div class={styles.lane} data-lane={item.lane === 'cost' ? 'cost' : `tokens-${item.lane}`} data-usage-lane={item.lane}>
+            <svg class={styles.mapSvg} viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+              <For each={usage().filter(bin => usageValue[item.lane](bin) > 0)}>{bin => {
+                const x = +(bin.x * 1000).toFixed(2), w = +(bin.w * 1000).toFixed(2)
+                // A column with a value keeps a visible height however small; its hover gives the value.
+                const height = +Math.max(6, usageValue[item.lane](bin) / item.max * 100).toFixed(2)
+                return <g data-usage-bin><title>{usageTitle(item.lane, bin, time)}</title>
+                  <rect class={styles.mapHit} x={x} y={0} width={w} height={100} />
+                  <rect class={styles.mapBar} x={x + 0.15 * w} y={+(100 - height).toFixed(2)} width={+(0.7 * w).toFixed(2)} height={height} /></g>
+              }}</For>
+            </svg>
+            <span class={styles.mapMax}>max {usageMax[item.lane](item.max)}</span>
+          </div>
+        }</For>
+        <Show when={commits().marks.length}>
+          <div class={styles.lane} data-lane="commits">
+            <For each={commits().marks}>{mark =>
+              <button type="button" class={styles.mapCommit} data-map-commit style={{ 'inset-inline-start': pct(mark.x) }}
+                title={commitTitle(mark, time)}
+                aria-label={`${mark.commits.length === 1 ? 'Commit' : `${mark.commits.length} commits`} at ${time(mark.ts)}: ${mark.commits.map(commit => commit.sha.slice(0, 7)).join(', ')}`}
+                onClick={() => props.pick(mark.step)}><Icon glyph="commit" small /><Show when={mark.commits.length > 1}><span>{mark.commits.length}</span></Show></button>
+            }</For>
+          </div>
+        </Show>
         <Show when={failures().length}>
           <div class={styles.lane} data-lane="failed">
             <For each={failures()}>{mark =>
@@ -202,8 +270,10 @@ export function FlowMap(props: {
             }</For>
           </div>
         </Show>
-        {/* A pause is drawn under the lanes' marks and takes no pointer: the turn, skill and failure marks keep their hover
-            and click. Its own hover is on the axis below. */}
+        {/* A pause is a see-through hatch over the lanes' backgrounds and under their marks (the plot's stacking: lane
+            backgrounds, then the pause, then the marks and charts at z-index 1), so a mark in or near a pause stays in
+            full view at any time range. It takes no pointer: the marks keep their hover and click; its own hover is on
+            the axis below. */}
         <For each={axis().breaks}>{pause =>
           <span class={styles.mapBreak} data-map-break aria-hidden="true" style={{ 'inset-inline-start': pct(pause.x), 'inline-size': pct(pause.w) }} />
         }</For>
@@ -233,6 +303,28 @@ export function FlowMap(props: {
       <Show when={props.memory}><li data-memory-key title="Steps that updated a memory or instruction file (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) carry a mark in this colour with the file name and the lines added and removed. A dashed mark: no tool call of the flow made the change, so it is shown at its time.">
         <span class={styles.memorySwatch} />memory update <strong>{fmtN(props.memory)}</strong></li></Show>
     </ul>
+    <Show when={usageLanes().length || knownCommits()}>
+      <ul class={styles.workKey} aria-label="Cost, tokens and commits of the loaded steps" data-usage-key>
+        <Show when={usageLanes().length}>
+          <li class={styles.keyLead} title="The amount lanes (Context, Cost, Tokens in, Tokens out) are drawn in this one ink, each to the scale of its own largest value.">
+            <span class={styles.swatch} data-usage="amount" />Requests of the loaded steps:</li>
+        </Show>
+        <Show when={usageLane('cost')}><li data-usage-total="cost"
+          title={`Cost: cost_usd summed over the ${fmtNum(loaded().costCalls)} priced of the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's. ${loaded().requests - loaded().costCalls ? `${fmtNum(loaded().requests - loaded().costCalls)} requests have no price and are not counted.` : 'Every request has a price.'}`}>
+          cost <strong>{fmtMoney(loaded().cost)}</strong><span class={styles.keyCount}>· {fmtNum(loaded().costCalls)} of {fmtNum(loaded().requests)} priced</span></li></Show>
+        <Show when={usageLane('in')}><li data-usage-total="in"
+          title={`Tokens in ${fmtNum(tokensIn(loaded()))} = input ${fmtNum(loaded().input)} + cache read ${fmtNum(loaded().cacheRead)} + cache write ${fmtNum(loaded().cacheWrite)}, summed over the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's.`}>
+          tokens in <strong>{fmtN(tokensIn(loaded()))}</strong></li></Show>
+        <Show when={usageLane('out')}><li data-usage-total="out"
+          title={`Tokens out ${fmtNum(loaded().output)}: output tokens the model wrote, tool calls included, summed over the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's.`}>
+          tokens out <strong>{fmtN(loaded().output)}</strong></li></Show>
+        <Show when={knownCommits()}>{list =>
+          <li data-usage-total="commits" title={`The session's commits (the Commits tab's rows), each marked at its time${commits().outside ? `; ${fmtNum(commits().outside)} of them fall outside the time of the loaded steps and are not drawn` : ''}.`}>
+            <span class={styles.commitKey}><Icon glyph="commit" small /></span>commits <strong>{fmtNum(list().length - commits().outside)}</strong>
+            <Show when={commits().outside}><span class={styles.keyCount}>· {fmtNum(commits().outside)} outside the loaded steps</span></Show></li>
+        }</Show>
+      </ul>
+    </Show>
     <Show when={used().length}>
       <div class={styles.skillLine} data-skills-used>
         <strong title="Each skill used in the loaded steps. A use is counted once, whatever number of records the tool wrote for it.">
