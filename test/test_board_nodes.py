@@ -1163,7 +1163,7 @@ BASE_VIEWS = {"requests.cells", "requests.long", "tools.agent_totals", "prompts.
 CALL_ROWS = {"tools.activity_rows:tests", "tools.activity_rows:failures", "tools.activity_rows:loops", "requests.ended"}
 SECTION_VIEWS = {
     "usage": set(),
-    "tools": {"board.activity_facts", "tools.series"},
+    "tools": {"board.activity_facts", "tools.series", "tools.details"},
     "status": CALL_ROWS,
     "speed": {"requests.latency"},
     "options": {"board.sources"},
@@ -1173,9 +1173,9 @@ SECTION_VIEWS = {
     "projects": CALL_ROWS | {"board.activity_facts", "requests.latency", "requests.error_series", "files.changes"},
     "prompts": {"skills.window", "prompts.page", "requests.intervals"},
     "project_prompts": {"prompts.files"},
-    "confirms": {"tools.activity_rows:pending", "tools.confirm_counts", "tools.series"},
+    "confirms": {"tools.activity_rows:pending", "tools.confirm_counts", "tools.series", "tools.details"},
     "errors": {"tools.activity_rows:failures", "requests.error_series"},
-    "latency": CALL_ROWS | {"requests.latency", "tools.series", "skills.window", "prompts.page", "requests.intervals"},
+    "latency": CALL_ROWS | {"requests.latency", "tools.series", "skills.window", "prompts.page", "requests.intervals", "tools.details"},
     "loops": CALL_ROWS | {"prompts.titles", "requests.loop_models"},
     "changes": {"files.changes"},
     "tests": {"tools.activity_rows:tests"},

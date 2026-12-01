@@ -252,7 +252,8 @@ def test_pause_tax_names_the_cause_of_each_long_pause_in_order(kusto_store):
     assert running["buckets"] == [{"bucket": "5_60m", "requests": 2, "sessions": 2, "cost_usd": pytest.approx(12.0)}]
     # The call that ran longest in each tool_running pause, by tool name and program.
     assert _bare(body["cause_tools"]) == [
-        {"tool": "claude-code", "tool_name": "Bash", "program": name, "requests": 1, "cost_usd": pytest.approx(cost),
+        {"tool": "claude-code", "tool_name": "Bash", "program": name, "program_kind": "program", "requests": 1,
+         "cost_usd": pytest.approx(cost),
          "p50_call_s": pytest.approx(seconds), "max_call_s": pytest.approx(seconds)}
         for name, cost, seconds in (("cargo", 7.0, 250.0), ("pytest", 5.0, 300.0))]
 

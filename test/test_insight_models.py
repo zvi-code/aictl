@@ -228,7 +228,8 @@ def test_the_lead_is_the_busiest_tool_with_a_priced_model_and_leaves_out_a_tagge
     models = {model["model"]: model for tool in body["tools"] for model in tool["models"]}
     assert models["helper"]["helper"] is True and models["dear"]["helper"] is False
     assert [(item["effort"], item["cost_per_request"]) for item in models["dear"]["efforts"]] == [("high", 0.5), ("low", 0.35)]
-    assert models["dear"]["failing"] == [{"tool_name": "bash", "failures": 1, "share": 1.0}]
+    # The stand-in row carries no detail_kind or detail: the card names it with empty ones, never drops it.
+    assert models["dear"]["failing"] == [{"tool_name": "bash", "kind": "", "detail": "", "failures": 1, "share": 1.0}]
     assert models["big"]["cost_usd"] is None
 
 
