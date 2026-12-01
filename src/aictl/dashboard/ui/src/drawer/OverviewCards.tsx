@@ -78,13 +78,15 @@ export function OutputsCard(props: Props) {
       }))
     return [...changed, ...written]
   })
+  // The Overview part reads the session's totals, not its lists: the figures are the session's, as its tabs count them.
+  const counts = () => props.tab.counts?.() ?? {}
   return <Section title="Outputs">
     <Stats items={[
-      { label: 'Files changed', value: props.data.files?.length },
-      { label: 'Artifacts', value: props.data.artifacts_total, detail: bytes(props.data.artifacts_bytes) },
-      { label: 'Commits', value: props.data.commits?.length },
+      { label: 'Files changed', value: props.data.totals?.changed_files ?? props.data.files?.length },
+      { label: 'Artifacts', value: props.data.artifacts_total ?? counts().artifacts, detail: bytes(props.data.artifacts_bytes) },
+      { label: 'Commits', value: props.data.commits?.length ?? counts().commits },
     ]} />
-    <Rows label="Output files" rows={rows()} identity={['kind', 'path']}
+    <Show when={rows()}>{list => <Rows label="Output files" rows={list()} identity={['kind', 'path']}
       columns={[[ 'name', 'File' ], 'kind', ['lines_added', 'Added', 'number'], ['lines_removed', 'Removed', 'number'],
         ['size_bytes', 'Artifact size', 'bytes']]} empty="No changed file or artifact was recorded."
       action={{ label: row => row.kind === 'Changed' || (row.viewable && local())
@@ -93,7 +95,7 @@ export function OutputsCard(props: Props) {
         if (row.kind === 'Changed') props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id))
         else if (row.viewable && local()) props.tab.shell.open({ type: 'file', path: row.path })
         else props.tab.shell.changeTab('artifacts')
-      } }} />
+      } }} />}</Show>
     <div class={styles.bar}><For each={[['changes', 'Changes'], ['artifacts', 'Artifacts'], ['commits', 'Commits']]}>
       {([tab, label]) => <button type="button" class={styles.button} onClick={() => props.tab.shell.changeTab(tab)}>{label}</button>}
     </For></div>
@@ -121,14 +123,14 @@ export function InstructionsCard(props: Props) {
     path: row.path, name: row.name, ts: row.ts, how: [...row.methods].join(', ') || undefined,
   })))
   return <Section title="Instructions">
-    <Stats items={[{ label: 'Observed files', value: files()?.length },
-      { label: 'Applicable files', value: sources()?.read ? sources()?.total : undefined }]} />
-    <Rows label="Observed instruction loads" rows={visible()} identity={['path']}
+    <Stats items={[{ label: 'Observed files', value: files()?.length ?? props.tab.counts?.()?.instructions },
+      ...(sources() ? [{ label: 'Applicable files', value: sources()?.read ? sources()?.total : undefined }] : [])]} />
+    <Show when={visible()}>{list => <Rows label="Observed instruction loads" rows={list()} identity={['path']}
       columns={[[ 'name', 'File' ], [ 'how', 'Load method' ], [ 'ts', 'First observed', 'time' ]]}
       empty="No instruction load was recorded."
       actionColumn="name" action={{
         label: row => `Open ${row.name}`, run: row => props.tab.shell.open(fileDetail(props.tab.shell.ctx, row.path, props.tab.entry.id, 1)),
-      }} />
+      }} />}</Show>
     <div class={styles.bar}><button type="button" class={styles.button} onClick={() => props.tab.shell.changeTab('instructions')}>
       Open Instructions
     </button></div>

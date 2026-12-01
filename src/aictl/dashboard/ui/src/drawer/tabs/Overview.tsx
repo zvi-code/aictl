@@ -1,5 +1,5 @@
 import { createSignal, For, Show } from 'solid-js'
-import { fmtDur, fmtUsd, stamp } from '../../design/format'
+import { fmtDur, fmtN, fmtUsd, stamp } from '../../design/format'
 import { Meter } from '../../ui/Meter'
 import { OtelSections } from '../OtelSections'
 import { ContextCards, GitCard, InstructionsCard, OutputsCard } from '../OverviewCards'
@@ -114,8 +114,9 @@ export default function Overview(props: TabProps) {
         <Show when={prior().length >= 2}>
           <Stats items={(['duration_s', 'tokens', 'file_churn'] as const).map((field, index) => {
             const value = current()?.[field], base = median(prior().map(run => run[field]))
-            return { label: ['Duration', 'Tokens', 'Changed files'][index], unit: index === 0 ? 's' : undefined,
-              value, detail: runDelta(value, base) }
+            const format = index === 0 ? fmtDur : fmtN
+            return { label: ['Duration', 'Tokens', 'Changed files'][index],
+              value: index === 0 && value != null ? fmtDur(value) : value, detail: runDelta(value, base, format) }
           })} />
         </Show>
         <Show when={data().runs?.some(row => row.started_at != null)}>

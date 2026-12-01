@@ -177,7 +177,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
     content: () => <Loading fallback={pending()}>
       <div class={styles.body}><SessionReading value={reading}>
-        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended}
+        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} counts={counts}
           onAnswer={() => setAnswered(true)} />
       </SessionReading></div>
     </Loading>,

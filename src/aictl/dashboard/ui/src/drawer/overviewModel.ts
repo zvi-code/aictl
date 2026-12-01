@@ -1,3 +1,4 @@
+import { fmtNum, fmtPct } from '../design/format'
 /** The call each point of a sampled context series stands for: point *i* is the highest of calls i·step+1 to
  * (i+1)·step, drawn at its first call, so the axis reads model calls (402), not points (200). */
 export function contextCalls(series: readonly unknown[] | null | undefined, step?: number | null): number[] {
@@ -11,10 +12,17 @@ export function median(values: readonly (number | null | undefined)[]) {
   return !sorted.length ? undefined : sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
-export function runDelta(value?: number | null, base?: number | null) {
+/**
+ * A run's figure against the median of the project's earlier runs, as the median (*format*ted) and how far from it:
+ * a percentage within twice the median, a multiple past it ("+318972%" read as nothing).
+ */
+export function runDelta(value?: number | null, base?: number | null, format: (value: number) => string = fmtNum) {
   if (value == null || !base) return undefined
   const delta = (value - base) / base
-  return Math.abs(delta) < .05 ? 'Within 5% of median' : `${delta > 0 ? '+' : ''}${Math.round(delta * 100)}% vs median`
+  const median = `median ${format(base)}`
+  if (Math.abs(delta) < .05) return `Within 5% of the ${median}`
+  if (value >= 2 * base) return `${fmtNum(Number((value / base).toPrecision(3)))}× the ${median}`
+  return `${delta > 0 ? '+' : ''}${fmtPct(delta * 100)} vs the ${median}`
 }
 
 export function buckets(

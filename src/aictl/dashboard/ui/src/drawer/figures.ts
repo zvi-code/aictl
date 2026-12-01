@@ -1,3 +1,4 @@
+import { fmtNum } from '../design/format'
 import type { Measure } from './shared'
 
 /** The two token figures of a session have different scopes: each is named for what it counts. */
@@ -23,5 +24,5 @@ export function modelCalls(agent?: { msgs?: { assistant?: number | null } | null
   const all = agent?.msgs?.assistant
   if (all == null) return { label: 'Model calls', value: mainAgentCalls }
   return { label: 'Model calls', value: all,
-    detail: agent?.includes_subagents && mainAgentCalls != null ? `${mainAgentCalls} by the main agent` : undefined }
+    detail: agent?.includes_subagents && mainAgentCalls != null ? `${fmtNum(mainAgentCalls)} by the main agent` : undefined }
 }

@@ -6,6 +6,7 @@ import { sessionProcesses, treeOrder } from '../src/drawer/hierarchy'
 import { kustoLink } from '../src/drawer/kqlLink'
 import { drawerStack } from '../src/drawer/navigation'
 import { buckets, median, runDelta } from '../src/drawer/overviewModel'
+import { fmtDur } from '../src/design/format'
 import { slotsOf, tokensFor } from '../src/drawer/timelineModel'
 import { mcpTotals } from '../src/drawer/toolModel'
 import { responseOf, tokenParts, transcriptIdentity } from '../src/drawer/transcriptModel'
@@ -48,8 +49,11 @@ it('DRW-TL-01 · folds only pauses over 30 s and keeps unmeasured token classes 
 
 it('DRW-OV-03 · compares only measured runs and leaves sparse series gaps unfilled', () => {
   expect(median([null, 8, 4, Number.NaN, 10, 6])).toBe(7)
-  expect(runDelta(102, 100)).toBe('Within 5% of median')
-  expect(runDelta(110, 100)).toBe('+10% vs median')
+  expect(runDelta(102, 100)).toBe('Within 5% of the median 100')
+  expect(runDelta(110, 100)).toBe('+10% vs the median 100')
+  // fcfdd9b0's run said "+318972% vs median" of its 574 k s: a multiple past twice the median, both in its unit.
+  expect(runDelta(574_000, 180, fmtDur)).toBe('3,190× the median 3 min')
+  expect(runDelta(50, 100)).toBe('-50% vs the median 100')
   expect(runDelta(0, undefined)).toBeUndefined()
   const points = [{ ts: 12, value: 0 }, { ts: 12.5, value: 4 }, { ts: 14, value: null }]
   expect(buckets(points, 12, 35, false).values.slice(0, 3)).toEqual([2, null, null])

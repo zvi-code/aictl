@@ -65,7 +65,13 @@ describe('DRW-LONG-02 · Counts past the 200 rows listed', () => {
     const data = { turns: Array.from({ length: 200 }, (_, i) => ({ ts: i })), errors: Array.from({ length: 200 }, () => ({})),
       files, memory_changes: [{ path: '/p/f0' }, { path: '/home/u/CLAUDE.md' }], loop: { pattern: 'x' }, totals } as unknown as DetailAgent
     expect(listCounts(data)).toEqual({ turns: 1_068, errors: 394 + 1, changes: 514 })
-    expect(listCounts({ ...data, totals: undefined } as DetailAgent)).toEqual({ turns: 200, errors: 201, changes: 201 })
+    // A part without the totals (Overview) holds lists cut at 200 rows: its 200 failures replaced the 394 on the tab.
+    expect(listCounts({ ...data, totals: undefined } as DetailAgent)).toEqual({ turns: undefined, errors: undefined, changes: undefined })
+    // A list its continuation says is whole, or shorter than a page, counts.
+    expect(listCounts({ ...data, totals: undefined, pages: { errors: null, files: null } } as DetailAgent))
+      .toEqual({ turns: undefined, errors: 201, changes: 201 })
+    expect(listCounts({ ...data, totals: undefined, turns: data.turns.slice(0, 68), errors: data.errors.slice(0, 7) } as DetailAgent))
+      .toEqual({ turns: 68, errors: 8, changes: undefined })
   })
 
   it('numbers the turns read page by page from the session’s start', () => {

@@ -130,8 +130,9 @@ DETAIL_PARTS: dict[str, frozenset[str]] = {
     "header": frozenset({"agent", "loop"}),
     # The numbers on the tabs, as detail_counts gives them: the drawer reads them beside the tab it opens.
     "counts": frozenset({"checkpoints", "record", "turns", "errors", "files", "memory_changes", "totals"}),
+    # And the whole-session totals: the turns and failures it lists stop at 200 rows, and its Outputs card counts files.
     "overview": frozenset({"agent", "by_model", "context", "errors", "loop", "otel", "process", "runs", "skills",
-                           "sources", "subagents", "turns"}),
+                           "sources", "subagents", "totals", "turns"}),
     "turns": frozenset({"turns", "totals"}),
     # A session's subagent rows, read when its row in the agents list opens.
     "subagents": frozenset({"agent", "subagents"}),

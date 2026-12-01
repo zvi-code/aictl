@@ -40,6 +40,8 @@ export type TabProps = {
   agent: Accessor<BoardAgentRow | undefined>
   runtime: Accessor<TopicRuntimeAgent | undefined>
   session: Accessor<string | undefined>
+  /** The numbers on the drawer's tabs (the counts part and each part read): a tab shows them for what it did not read. */
+  counts?: Accessor<Partial<Record<string, number>>>
   /** The session's recorded status is ended, failed or stopped: a read of it is settled (see DetailOptions). */
   ended?: Accessor<boolean>
   /** A tab with a route of its own (Flow, Timeline, Transcript) says its first answer arrived: the drawer reads its
