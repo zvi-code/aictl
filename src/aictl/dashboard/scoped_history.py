@@ -110,7 +110,9 @@ def bare_candidates(reader, scope: Scope, raw: str) -> list[dict]:
         agents = reader.read("agents.resolve", {**node_scope(scope.node), "requested_agent": raw, "limit": _BARE_CANDIDATES})
         best = min((r["priority"] for r in agents.rows), default=None)
         pairs = {(r["node_id"] or "", agent_address(r["session_id"], raw)) for r in agents.rows if r["priority"] == best}
-    return [{"node_id": label(node), "id": identity(node, value)} for node, value in sorted(pairs)]
+    # Named nodes by name, untagged (legacy) history last, as the node lists order them.
+    ordered = sorted(pairs, key=lambda pair: (pair[0] == "", pair[0], pair[1]))
+    return [{"node_id": label(node), "id": identity(node, value)} for node, value in ordered]
 
 
 def resolve_identity(reader, scope: Scope, value: str) -> tuple[str, str]:

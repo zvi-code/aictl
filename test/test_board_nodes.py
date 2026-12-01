@@ -616,7 +616,15 @@ def test_scoped_drilldowns_and_search_pagination(history):
     aid, sid = identity("host-b", "child"), identity("host-b", history.sid)
     assert history.call("/agent", id=aid)[1]["agent"]["parent_id"] == sid
     assert history.call("/agent", id=aid, scope="node", node_id="host-a")[0] == 400
-    assert history.call("/agent", id="child")[0] == 400
+    # A bare id in All nodes scope names the nodes that hold it (here a subagent recorded on three nodes), never a 400:
+    # several are a 409 with the candidates to choose from, none is a 404, one node's scope reads that node's.
+    status, resolved = history.call("/agent/resolve", id="child")
+    assert status == 200 and [c["id"] for c in resolved["candidates"]] == [
+        identity(node, f"{history.sid}/child") for node in ("host-a", "host-b", "")]
+    status, ambiguous = history.call("/agent", id="child")
+    assert status == 409 and len(ambiguous["candidates"]) == 3
+    assert history.call("/agent", id="child", scope="node", node_id="host-b")[1]["agent"]["parent_id"] == sid
+    assert history.call("/agent", id="no-such-session")[0] == 404
     assert history.call("/agent", id=sid, scope="local")[0] == 400
     assert history.call("/agent/flow", id=aid)[1]["session_id"] == sid
     # A thinking search result opens the flow at its model call (here a subagent call): the fleet route states its position.
