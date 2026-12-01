@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import session_lifecycle
-from ..ingesters.session_titles import best_title
+from ..ingesters.session_titles import best_title, title_text
 from ..platforms import IS_WINDOWS, run_bounded
 from ..records import _session_uuid
 from ..stores.base import StoreError
@@ -789,7 +789,7 @@ def _unread_row(data, sid, q) -> dict:
     name, source = str(data.get("name") or ""), str(data.get("name_source") or "")
     row = {
         "id": sid, "tool": tool,
-        "title": _one_line(name, STORED_TITLE_CHARS) if name else f"{_label(tool) or 'Session'} · {_basename(path) or _short(sid)}",
+        "title": _one_line(title_text(name), STORED_TITLE_CHARS) if name else f"{_label(tool) or 'Session'} · {_basename(path) or _short(sid)}",
         "title_source": source if name else "",
         "project": str(data.get("project") or ""), "model": "",
         "started_at": None, "ended_at": None, "last_activity_at": data.get("src_mtime"), "duration": None,
@@ -890,9 +890,9 @@ def _project_search_page(page, groups, base, first_prompt):
         name, name_source = best_title((k["name"], k["name_source"]) for k in known if k.get("name"))
         title_source = ""
         if name:
-            title, title_source = _one_line(name, STORED_TITLE_CHARS), name_source
+            title, title_source = _one_line(title_text(name), STORED_TITLE_CHARS), name_source
         elif texts:
-            title, title_source = _one_line(texts[0][1], TITLE_CHARS), "prompt"
+            title, title_source = _one_line(title_text(texts[0][1]), TITLE_CHARS), "prompt"
         else:
             title = " · ".join(p for p in (_label(head["tool"]), _basename(project)) if p) or _short(rep)
         ended = [k["ended_at"] for k in known if k["ended_at"]]

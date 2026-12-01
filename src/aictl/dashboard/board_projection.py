@@ -25,6 +25,7 @@ from ..data.model_pricing import canonical_model_id, request_cost_usd, resolve_p
 from ..data.model_vendor import model_vendor
 from ..data.provenance import CACHE_NOT_REPORTED, NO_LIST_PRICE
 from ..ingesters._common import project_key, project_root
+from ..ingesters.session_titles import title_text
 from ..tool_scope import is_unattributed, stored_ids_for
 from . import subagents
 from .analytics import _day_span, _span_outside
@@ -1520,8 +1521,9 @@ class _Board:
         titles = {}
         for sid, agent in keys:
             text = firsts.get((sid, agent))
+            text = title_text(text) if text else text
             meta = (getattr(self, "meta", {}).get(sid) or {}) if agent == sid else {}
-            stored = meta.get("title")
+            stored = title_text(meta["title"]) if meta.get("title") else None
             if agent != sid:
                 sub = subs.get((sid, agent)) or {}
                 titles[(sid, agent)], source = subagents.subagent_name(

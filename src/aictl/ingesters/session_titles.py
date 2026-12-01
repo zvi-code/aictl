@@ -44,6 +44,27 @@ CLAUDE_TITLE_TYPES = frozenset(kind.encode() for kind in CLAUDE_TITLE_LINES)
 _CLAUDE_TITLE_HEAD = re.compile(rb'\{\s*"type"\s*:\s*"(?:custom-title|agent-name|ai-title|last-prompt)"')
 
 
+# A prompt a scheduler or another agent sent can come wrapped in its own markup: "<wake reason=... time=...>
+# ...</wake>", "<project id=...>...</project>", "<system_notification>...". A title shows what is inside.
+_WRAPPER = re.compile(r"\s*<([A-Za-z][\w.-]*)(?:\s[^<>]*)?>")
+
+
+def title_text(text: str) -> str:
+    """*text* without the markup tags that wrap it: the inner text of each leading wrapper, or the text
+    after it when it wraps nothing. Text that is only markup is kept as it is. The board's rows, the agent
+    drawer's header and the session finder name a session with this text."""
+    rest = text
+    for _ in range(8):
+        opened = _WRAPPER.match(rest)
+        if not opened:
+            break
+        inner = rest[opened.end():]
+        closed = re.search(rf"</{re.escape(opened[1])}\s*>", inner)
+        rest = inner if closed is None else (inner[:closed.start()] if inner[:closed.start()].strip()
+                                             else inner[closed.end():])
+    return rest.strip() or text
+
+
 def clean_title(text: Any) -> str:
     """One line of at most TITLE_MAX characters; anything that is not text is no title."""
     return clean(text, TITLE_MAX) if isinstance(text, str) else ""

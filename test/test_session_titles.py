@@ -436,3 +436,36 @@ def test_the_search_query_matches_the_stored_name_and_the_session_id_and_returns
     assert "'name',stored_name,'name_source',stored_source" in seen["text"]
     assert not re.search(r"(?<![\w'])title(?![\w'])", seen["text"].replace("'title'", ""))
     assert rows[0]["data"][0]["name"] == "Found by name"
+
+
+# ── A title shows what a wrapped prompt says, not its markup ──
+
+WAKE = '<wake reason="scheduled" time="2026-11-30T10:00">\nCheck the nightly build and report failures.\n</wake>'
+
+
+def test_a_title_drops_the_markup_that_wraps_a_prompt():
+    from aictl.ingesters.session_titles import title_text
+
+    assert title_text(WAKE) == "Check the nightly build and report failures."
+    assert title_text('<project id="aictl">\n  <system_notification>Fix the board</system_notification>\n</project>') == \
+        "Fix the board"
+    assert title_text('<project id="x"></project>\nRename the column') == "Rename the column"
+    assert title_text("<wake reason=x>no closing tag") == "no closing tag"
+    # Plain text and text that is only markup stay as they are; a tag inside the text is the text's own.
+    assert title_text("Explain why a < b in Python") == "Explain why a < b in Python"
+    assert title_text("Use <b>bold</b> here") == "Use <b>bold</b> here"
+    assert title_text("<br>") == "<br>"
+
+
+def test_the_board_and_the_drawer_name_a_wrapped_session_by_its_prompt():
+    """The board's rows and the agent drawer's header name a session with _Board._format_titles; the finder
+    (session_record) with the same title_text."""
+    from aictl.dashboard.board_projection import _Board
+
+    board = _Board.__new__(_Board)
+    board.meta, board.sub_rows, board.spawns = {SID: {}, OTHER: {"title": WAKE, "title_source": "prompt"}}, {}, []
+    board.session_tool, board.session_project = {SID: "claude-code", OTHER: "claude-code"}, {}
+    names = board._format_titles([(SID, SID), (OTHER, OTHER)], {(SID, SID): WAKE})
+    assert names == {(SID, SID): "Check the nightly build and report failures.",
+                     (OTHER, OTHER): "Check the nightly build and report failures."}
+    assert board.name_meta[(SID, SID)]["prompt_line"] == "Check the nightly build and report failures."
