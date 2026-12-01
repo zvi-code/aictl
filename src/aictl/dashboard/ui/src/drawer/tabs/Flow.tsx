@@ -4,6 +4,7 @@ import { fmtDur, fmtN, fmtUsd } from '../../design/format'
 import { Box, BoxControls, createBoxes, HiddenBoxes } from '../../ui/Box'
 import { Icon } from '../../ui/Icon'
 import { Menu } from '../../ui/Menu'
+import { Resizable } from '../../ui/Resizable'
 import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
@@ -509,6 +510,10 @@ export default function Flow(props: TabProps) {
         <Show when={pages.problem()}><p class={styles.problem} role="alert">Could not load older events: {pages.problem()}</p></Show>
         <Show when={missing()}><p class={styles.notice} role="status">No event matches this reference.</p></Show>
         <Show when={mode() === 'diagram' && rows().length}><p class={styles.dCaption} data-diagram-caption>{DIAGRAM_CAPTION}</p></Show>
+        {/* The reader sets the height of the steps (the list or chart scroll box takes --size-block); the width is the
+            drawer's own grip. While the box is expanded or full screen it fills that room, and its grip is away. */}
+        <Resizable id="flow-steps" label="Steps" target={`.${styles.list}, .${styles.chartList}`}
+          disabled={boxes.is('expand', 'chart') || boxes.full('chart')} block={{ min: 160, max: () => Math.max(640, innerHeight * 4) }}>
         <FlowContextPane shell={props.shell} agentId={props.entry.id} session={props.session()} events={model().events} ready={read()?.data != null}>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
           <Show when={mode() !== 'timeline' && rows().length} fallback={
@@ -530,6 +535,7 @@ export default function Flow(props: TabProps) {
           }</Show>
         </div>
         </FlowContextPane>
+        </Resizable>
         </Box>
       </>}</Resource>
     </div>

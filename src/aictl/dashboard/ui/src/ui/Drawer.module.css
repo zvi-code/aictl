@@ -24,5 +24,4 @@
 .actions { display: flex; align-items: center; gap: var(--space-1); }
 .body { composes: focus from "./control.module.css"; overflow: auto; padding: var(--space-6); }
 .close { composes: iconButton focus from "./control.module.css"; }
-.grip { position: absolute; inset: 0 auto 0 0; inline-size: var(--space-4); cursor: ew-resize; touch-action: none; }
-.grip:hover, .grip:focus-visible { background: var(--color-accent); }
+.grip { position: absolute; z-index: 1; inset: 0 auto 0 0; inline-size: var(--space-4); }

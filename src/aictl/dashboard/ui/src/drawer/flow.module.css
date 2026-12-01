@@ -96,7 +96,7 @@
 @container (max-width: 52rem) { .body[data-inspecting="true"] { grid-template-columns: minmax(0, 1fr); } }
 
 .list {
-  overflow: auto; overflow-anchor: none; min-block-size: 0; block-size: var(--box-fill, min(70dvh, var(--overlay-lg)));
+  overflow: auto; overflow-anchor: none; min-block-size: 0; block-size: var(--box-fill, var(--size-block, min(70dvh, var(--overlay-lg))));
   border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-md); background: var(--color-surface);
 }
 .list:focus-visible { outline: var(--focus-size) solid var(--color-focus); }
@@ -290,7 +290,7 @@
 [data-work="failed"] { --work: var(--work-failed); }
 .chartList {
   position: relative; overflow: auto; overflow-anchor: none; min-block-size: 0; border-radius: var(--radius-md);
-  block-size: var(--box-fill, min(70dvh, var(--overlay-lg)));
+  block-size: var(--box-fill, var(--size-block, min(70dvh, var(--overlay-lg))));
 }
 .chartList:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: calc(var(--focus-size) * -1); }
 .chartHeader {
@@ -310,10 +310,9 @@
 .colGrip { inset-inline-start: 0; cursor: grab; }
 .colHide { inset-inline-end: var(--space-3); cursor: pointer; }
 .colHead:hover .colGrip, .colHead:hover .colHide, .colGrip:focus-visible, .colHide:focus-visible { opacity: 1; }
-.colGrip:focus-visible, .colHide:focus-visible, .resizer:focus-visible { outline: var(--focus-size) solid var(--color-focus); }
-.resizer { position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 2; inline-size: var(--space-3); cursor: col-resize; touch-action: none; }
-.resizer::after { content: ''; position: absolute; inset-block: var(--space-2); inset-inline-end: 0; inline-size: var(--focus-size); border-radius: var(--radius-pill); background: transparent; }
-.resizer:hover::after, .resizer:focus-visible::after { background: var(--color-accent); }
+.colGrip:focus-visible, .colHide:focus-visible { outline: var(--focus-size) solid var(--color-focus); }
+/* A column or lane edge: the one grip look of the dashboard. */
+.resizer { composes: grip inline from "../ui/Resizable.module.css"; position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 2; inline-size: var(--space-3); }
 .chartRows { position: relative; min-inline-size: var(--chart-width); }
 .chartItem { position: absolute; inset-block-start: 0; inset-inline: 0; min-inline-size: var(--chart-width); box-sizing: border-box; }
 .chartItem > .gap, .chartItem > .spanRow {

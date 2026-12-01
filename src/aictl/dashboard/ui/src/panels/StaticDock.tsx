@@ -2,6 +2,7 @@ import { createEffect, For, Show, untrack } from 'solid-js'
 import { moveFocus } from '../ui/keyboard'
 import { crossAxis, isBranch, isLeaf, splitSizes, type Axis, type DockNode, type GroupState } from './layout'
 import styles from './DockScreen.module.css'
+import grip from '../ui/Resizable.module.css'
 
 export type Drop = { group: string; position: 'left' | 'right' | 'top' | 'bottom' | 'center'; index?: number }
 type Actions = {
@@ -26,7 +27,7 @@ function Sash(props: { offset?: number; axis: Axis; resize: (delta: number) => v
   let start: number | undefined
   const horizontal = () => props.axis === 'HORIZONTAL'
   const at = (event: PointerEvent) => horizontal() ? event.clientX : event.clientY
-  return <button type="button" class={styles.sash} data-axis={props.axis} aria-label={props.label}
+  return <button type="button" class={`${styles.sash} ${grip.grip} ${horizontal() ? grip.inline : grip.block}`} data-axis={props.axis} aria-label={props.label}
     style={props.offset == null ? undefined : horizontal() ? { left: `${props.offset}px` } : { top: `${props.offset}px` }}
     onPointerDown={event => {
       if (event.button !== 0 || !event.isPrimary) return

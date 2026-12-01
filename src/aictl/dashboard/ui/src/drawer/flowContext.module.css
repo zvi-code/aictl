@@ -33,7 +33,7 @@
   .pane { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: 0; }
   .main { grid-column: 1; grid-row: 1; }
   .layout[data-open="true"] .summary { display: none; }
-  .body { max-block-size: var(--box-fill, min(70dvh, var(--overlay-lg))); }
+  .body { max-block-size: var(--box-fill, var(--size-block, min(70dvh, var(--overlay-lg)))); }
   .layout[data-open="false"] .toggle {
     flex-direction: column; block-size: auto; padding-block: var(--space-3); padding-inline: var(--space-2);
   }

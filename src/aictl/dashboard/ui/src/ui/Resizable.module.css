@@ -1,0 +1,50 @@
+/* The one look of every resize grip in the dashboard: a hit area with a thin line in the border colour, the whole edge
+   in the accent colour on hover, focus and drag. The look sets no place; each grip positions itself (absolute).
+   Other grips compose it: `composes: grip inline from "../ui/Resizable.module.css"`. */
+.grip { touch-action: none; user-select: none; }
+.grip::after {
+  content: ''; position: absolute; border-radius: var(--radius-pill); background: var(--color-border);
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.grip:hover::after, .grip:focus-visible::after, .grip[data-dragging]::after { background: var(--color-accent); }
+.grip:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: calc(-1 * var(--focus-size)); }
+
+/* An edge that moves along the inline axis: a vertical line, short at rest (a handle on a tall edge). */
+.inline { cursor: col-resize; }
+.inline::after {
+  inset-block: max(20%, calc(50% - var(--space-7))); inset-inline-start: calc(50% - var(--border-size) / 2); inline-size: var(--border-size);
+}
+.inline:is(:hover, :focus-visible, [data-dragging])::after {
+  inset-block: 0; inset-inline-start: calc(50% - var(--focus-size) / 2); inline-size: var(--focus-size);
+}
+
+/* An edge that moves along the block axis: a horizontal line. */
+.block { cursor: row-resize; }
+.block::after {
+  inset-inline: max(20%, calc(50% - var(--space-7))); inset-block-start: calc(50% - var(--border-size) / 2); block-size: var(--border-size);
+}
+.block:is(:hover, :focus-visible, [data-dragging])::after {
+  inset-inline: 0; inset-block-start: calc(50% - var(--focus-size) / 2); block-size: var(--focus-size);
+}
+
+/* The corner that moves both edges: an angle at the corner. */
+.both { cursor: nwse-resize; }
+.both:dir(rtl) { cursor: nesw-resize; }
+.both::after {
+  inset: var(--space-1); border-radius: 0; border-end-end-radius: var(--radius-sm); background: transparent;
+  border-inline-end: var(--focus-size) solid var(--color-border); border-block-end: var(--focus-size) solid var(--color-border);
+}
+.both:hover::after, .both[data-dragging]::after { background: transparent; border-color: var(--color-accent); }
+
+/* The resizable box: its grips sit in a strip of their own at the bottom and end edges, over no content. */
+.frame { position: relative; min-inline-size: 0; box-sizing: border-box; }
+.frame[data-grips~="block"] { padding-block-end: var(--space-4); }
+.frame[data-grips~="inline"] { padding-inline-end: var(--space-4); }
+.content { min-inline-size: 0; }
+/* Sized by itself: the content takes the sizes and scrolls; the grips stay on its edges. */
+.frame[data-self] > .content {
+  box-sizing: border-box; block-size: var(--size-block, auto); inline-size: var(--size-inline, auto); max-inline-size: 100%; overflow: auto;
+}
+.bottom { position: absolute; z-index: 2; inset-inline: 0; inset-block-end: 0; block-size: var(--space-4); }
+.end { position: absolute; z-index: 2; inset-block: 0; inset-inline-end: 0; inline-size: var(--space-4); }
+.cornerAt { position: absolute; z-index: 3; inset-block-end: 0; inset-inline-end: 0; inline-size: var(--space-5); block-size: var(--space-5); }
