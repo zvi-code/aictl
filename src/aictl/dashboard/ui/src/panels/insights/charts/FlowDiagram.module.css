@@ -9,4 +9,12 @@
 .node { fill: var(--color-text); }
 .ribbon { opacity: .45; }
 .arrow { opacity: .9; }
-.band:hover .ribbon { opacity: .8; }
+/* The marks' buttons lie over the drawing; a band's button is cut to the band's own shape (--shape) for hover and focus. */
+.plot { position: relative; max-inline-size: 52rem; }
+.plot .svg { max-inline-size: none; }
+.mark { position: absolute; display: block; }
+.mark > span { inline-size: 100%; block-size: 100%; }
+.markButton { all: unset; flex: 1; position: relative; pointer-events: none; }
+.markButton::before { content: ''; position: absolute; inset: 0; pointer-events: auto; clip-path: var(--shape, none); background: var(--color-text); opacity: 0; }
+.markButton:hover::before, .markButton:focus-visible::before { opacity: .15; }
+.markButton:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: 1px; }

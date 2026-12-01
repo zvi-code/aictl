@@ -221,6 +221,30 @@ describe('INS-MARK · a flow band points the way it goes', () => {
   })
 })
 
+describe('INS-MARK · the flow diagram shows its figures in the shared tooltip', () => {
+  const draw = () => mount(() => <FlowDiagram name="f" title="F" axis="sessions" leftHead="Last step" rightHead="Ending"
+    left={[{ key: 'a', name: 'a', text: '2', hover: 'Last step a: 2 of 5 sessions' }]} right={[{ key: 'x', name: 'x', text: '2', hover: 'Ended x: 2 sessions' }]}
+    links={[{ from: 'a', to: 'x', value: 2, hover: 'a to x: 2 sessions (40%)', colour: 'red' }]} />)
+
+  it('leaves no SVG title in the drawing and gives each mark a tooltip button with its figures', () => {
+    const { host, dispose } = draw()
+    expect(host.querySelectorAll('svg title')).toHaveLength(0)
+    const marks = [...host.querySelectorAll('[data-mark]')]
+    expect(marks.map(mark => mark.getAttribute('data-mark'))).toEqual(['band:a:x', 'left:a', 'right:x'])
+    expect(marks[0].querySelector('button')!.getAttribute('aria-label')).toBe('a to x: 2 sessions (40%)')
+    expect(marks[0].querySelector('[role="tooltip"]')!.textContent).toBe('a to x: 2 sessions (40%)')
+    expect(marks[1].querySelector('[role="tooltip"]')!.textContent).toBe('Last step a: 2 of 5 sessions')
+    expect(marks[2].querySelector('[role="tooltip"]')!.textContent).toBe('Ended x: 2 sessions')
+    dispose()
+  })
+
+  it('cuts a band button to the band, not to its box', () => {
+    const { host, dispose } = draw()
+    expect((host.querySelector('[data-mark="band:a:x"]') as HTMLElement).style.getPropertyValue('--shape')).toMatch(/^polygon\(/)
+    dispose()
+  })
+})
+
 describe('INS-MARK · the calls still running after a long pause, by cost', () => {
   it('ranks the calls by the cost after the pauses, highest first', () => {
     const body = { cause_tools: [{ tool_name: 'a', cost_usd: 1, pauses: 9 }, { tool_name: 'b', cost_usd: 7, pauses: 1 }, { tool_name: 'c', cost_usd: 3, pauses: 2 }] } as unknown as PauseBody

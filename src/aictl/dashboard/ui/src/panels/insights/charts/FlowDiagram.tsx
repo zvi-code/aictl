@@ -1,7 +1,9 @@
 // ─── A flow between two sets of states: nodes at the left and at the right, a band per pair, thickness by count ─
 // Both columns share one linear scale: a node's height is the sum of its bands. Every node and band carries its own
-// hover text (an SVG title); a node's name and its written value sit beside it.
+// hover text, shown by the shared Tooltip (on hover and on focus) from a button laid over the mark; a node's name and
+// its written value sit beside it.
 import { For, Show } from 'solid-js'
+import { Tooltip } from '../../../ui/Tooltip'
 import styles from './FlowDiagram.module.css'
 
 /** `colour`: a CSS colour from the tokens: the tone of what the node or band is (tones.ts). */
@@ -70,32 +72,68 @@ export const arrowhead = (y1: number, thick: number) => {
   return `M${X1 - ARROW},${centre - half} L${X1},${centre} L${X1 - ARROW},${centre + half} Z`
 }
 
+const TOP = -18
+type Box = { x: number; y: number; w: number; h: number }
+/** The place of a mark in the figure as percentages of the drawing, so a button laid over the svg follows its scale. */
+const place = (box: Box, height: number) => ({
+  left: `${(box.x / W * 100).toFixed(3)}%`, top: `${((box.y - TOP) / (height - TOP) * 100).toFixed(3)}%`,
+  width: `${(box.w / W * 100).toFixed(3)}%`, height: `${(box.h / (height - TOP) * 100).toFixed(3)}%`,
+})
+const STEPS = 12
+/** A band's outline as a polygon of percentages of its own box, so that only the band itself answers the pointer. */
+export function bandShape(band: { y0: number; y1: number; thick: number }) {
+  const a = X0 + NODE, b = X1 - ARROW, mid = (a + b) / 2
+  const edge = (from: number, to: number) => Array.from({ length: STEPS + 1 }, (_, i) => {
+    const t = i / STEPS, u = 1 - t
+    return [u ** 3 * a + 3 * u * u * t * mid + 3 * u * t * t * mid + t ** 3 * b, u ** 3 * from + 3 * u * u * t * from + 3 * u * t * t * to + t ** 3 * to]
+  })
+  const centre = band.y1 + band.thick / 2, half = Math.max(ARROW_HALF, band.thick / 2)
+  const top = edge(band.y0, band.y1), bottom = edge(band.y0 + band.thick, band.y1 + band.thick).reverse()
+  const points = [...top, [b, centre - half], [X1, centre], [b, centre + half], ...bottom]
+  const ys = points.map(point => point[1])
+  const box = { x: a, y: Math.min(...ys), w: X1 - a, h: Math.max(...ys) - Math.min(...ys) }
+  const clip = `polygon(${points.map(([x, y]) => `${((x - box.x) / box.w * 100).toFixed(2)}% ${((y - box.y) / box.h * 100).toFixed(2)}%`).join(', ')})`
+  return { box, clip }
+}
+
 export function FlowDiagram(props: { name: string; title: string; axis: string; left: readonly FlowNode[]; right: readonly FlowNode[]
   links: readonly FlowLink[]; empty?: string; leftHead: string; rightHead: string }) {
   const layout = () => flowLayout(props.left, props.right, props.links)
+  const height = () => layout().height
+  /** A button over one mark: the shared tooltip shows its figures on hover and on focus, and its label carries them for a screen reader. */
+  const mark = (key: string, box: Box, hover: string, clip?: string) =>
+    <span class={styles.mark} style={{ ...place(box, height()), ...(clip ? { '--shape': clip } : {}) }} data-mark={key}>
+      <Tooltip class={styles.markButton} label={hover} text={hover} onClick={() => undefined}><span /></Tooltip>
+    </span>
   return <figure class={styles.figure} data-flow={props.name}>
     <figcaption class={styles.title}>{props.title}</figcaption>
     <Show when={layout().bands.length} fallback={<p class={styles.note}>{props.empty ?? 'Nothing to draw in this period.'}</p>}>
-      <svg class={styles.svg} viewBox={`0 -18 ${layout().width} ${layout().height + 18}`} role="img" aria-label={props.title}>
+      <div class={styles.plot}>
+      <svg class={styles.svg} viewBox={`0 ${TOP} ${layout().width} ${height() - TOP}`} role="img" aria-label={props.title}>
         <text class={styles.head} x={X0 - 6} y={-6} text-anchor="end">{props.leftHead}</text>
         <text class={styles.head} x={X1 + NODE + 6} y={-6}>{props.rightHead}</text>
         <For each={layout().bands}>{band => <g class={styles.band} data-band={`${band.from}:${band.to}`}>
-          <path class={styles.ribbon} d={ribbon(band.y0, band.y1, band.thick)} style={{ fill: band.colour }}><title>{band.hover}</title></path>
-          <path class={styles.arrow} d={arrowhead(band.y1, band.thick)} style={{ fill: band.colour }} data-arrow><title>{band.hover}</title></path>
+          <path class={styles.ribbon} d={ribbon(band.y0, band.y1, band.thick)} style={{ fill: band.colour }} />
+          <path class={styles.arrow} d={arrowhead(band.y1, band.thick)} style={{ fill: band.colour }} data-arrow />
         </g>}</For>
         <For each={layout().left}>{node => <g data-node={`left:${node.key}`}>
-          <rect class={styles.node} x={X0} y={node.y} width={NODE} height={node.h} style={node.colour ? { fill: node.colour } : undefined}>
-            <title>{node.hover}</title></rect>
-          <text x={X0 - 6} y={node.y + Math.max(node.h, SLOT) / 2 - 2} text-anchor="end">{node.name}<title>{node.hover}</title></text>
+          <rect class={styles.node} x={X0} y={node.y} width={NODE} height={node.h} style={node.colour ? { fill: node.colour } : undefined} />
+          <text x={X0 - 6} y={node.y + Math.max(node.h, SLOT) / 2 - 2} text-anchor="end">{node.name}</text>
           <text class={styles.dim} x={X0 - 6} y={node.y + Math.max(node.h, SLOT) / 2 + 10} text-anchor="end" data-value>{node.text}</text>
         </g>}</For>
         <For each={layout().right}>{node => <g data-node={`right:${node.key}`}>
-          <rect class={styles.node} x={X1} y={node.y} width={NODE} height={node.h} style={node.colour ? { fill: node.colour } : undefined}>
-            <title>{node.hover}</title></rect>
-          <text x={X1 + NODE + 6} y={node.y + Math.max(node.h, SLOT) / 2 - 2}>{node.name}<title>{node.hover}</title></text>
+          <rect class={styles.node} x={X1} y={node.y} width={NODE} height={node.h} style={node.colour ? { fill: node.colour } : undefined} />
+          <text x={X1 + NODE + 6} y={node.y + Math.max(node.h, SLOT) / 2 - 2}>{node.name}</text>
           <text class={styles.dim} x={X1 + NODE + 6} y={node.y + Math.max(node.h, SLOT) / 2 + 10} data-value>{node.text}</text>
         </g>}</For>
       </svg>
+      <For each={layout().bands}>{band => {
+        const shape = bandShape(band)
+        return mark(`band:${band.from}:${band.to}`, shape.box, band.hover, shape.clip)
+      }}</For>
+      <For each={layout().left}>{node => mark(`left:${node.key}`, { x: 0, y: node.y, w: X0 + NODE, h: Math.max(node.h, SLOT) }, node.hover)}</For>
+      <For each={layout().right}>{node => mark(`right:${node.key}`, { x: X1, y: node.y, w: W - X1, h: Math.max(node.h, SLOT) }, node.hover)}</For>
+      </div>
       <p class={styles.note}>{props.axis}</p>
     </Show>
   </figure>

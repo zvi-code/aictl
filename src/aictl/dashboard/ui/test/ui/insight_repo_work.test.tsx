@@ -103,7 +103,7 @@ describe('INS-RW · Flows split by repository', () => {
     expect([...box.querySelectorAll('[data-chart="projects"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['committed', 'changed', 'none'])
     expect(box.querySelector('[data-chart="projects"] [data-value]')!.textContent).toBe('20 · 2 · 8')
     // The flow names each band's sessions per repository in its hover, whatever the colour.
-    expect(box.querySelector('[data-band="finish:committed"] title')!.textContent).toBe('Last step report done → committed: 28 of 28 ' +
+    expect(box.querySelector('[data-mark="band:finish:committed"] [role="tooltip"]')!.textContent).toBe('Last step report done → committed: 28 of 28 ' +
       'sessions (100%), 70% of all 40 sessions; $150 at list price. By repository: app 20 (71% of these, 80% of its own; $120), ' +
       'docs 8 (29% of these; $30.00).')
     dispose()
@@ -161,7 +161,7 @@ describe('INS-RW · Flows split by repository', () => {
     expect(box.querySelector('[data-chart="projects-repos"]')).toBeNull()
     expect([...box.querySelectorAll('[data-chart="tools"] [data-part]')].map(part => part.getAttribute('data-part'))).toEqual(['measure'])
     expect(box.querySelector('[data-chart="tools"] p')!.textContent).not.toContain('repository')
-    expect(box.querySelector('[data-band="finish:committed"] title')!.textContent).not.toContain('By repository')
+    expect(box.querySelector('[data-mark="band:finish:committed"] [role="tooltip"]')!.textContent).not.toContain('By repository')
     dispose()
   })
 })

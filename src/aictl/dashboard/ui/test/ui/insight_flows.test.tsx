@@ -100,7 +100,7 @@ describe('INS-20 · Flows', () => {
       .toEqual(['finish:committed', 'read:no_change', 'mcp:no_change'])
     expect([...box.querySelectorAll('[data-flow="endings"] [data-node^="right:"] [data-value]')].map(node => node.textContent))
       .toEqual(['28 · 70% · $150', '12 · 30% · $50.00'])
-    expect(box.querySelector('[data-flow="endings"] [data-node="right:no_change"] rect title')!.textContent)
+    expect(box.querySelector('[data-flow="endings"] [data-mark="right:no_change"] [role="tooltip"]')!.textContent)
       .toBe('Changed no file: 12 of 40 sessions (30%), $50.00 at list price (25% of $200).')
     expect(box.querySelector('[data-chart^="last-"]:not([data-chart="last-paths"])')).toBeNull()
     const cell = box.querySelector('[data-heat="transitions"] [data-cell="edit:test"]')!

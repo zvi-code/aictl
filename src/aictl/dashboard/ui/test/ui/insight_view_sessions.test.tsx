@@ -158,7 +158,7 @@ describe('Flows view', () => {
     const box = host.querySelector('#insight-flows')!
     expect(box.querySelector('[data-colour-by]')).toBeNull()
     expect(box.querySelectorAll('[data-flow="endings"] [data-band]').length).toBe(4)
-    expect(box.querySelector('[data-node="right:committed"] rect title')!.textContent).not.toContain('By repository')
+    expect(box.querySelector('[data-mark="right:committed"] [role="tooltip"]')!.textContent).not.toContain('By repository')
     dispose()
   })
 })
