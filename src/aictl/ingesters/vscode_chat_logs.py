@@ -58,8 +58,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any
 
-from ._common import coerce_ts, record_quality
 from ..state_file import StateFile
+from ._common import coerce_ts, record_quality
 from .message_facts import MessageFacts, load_checkpoint, save_checkpoint
 
 log = logging.getLogger(__name__)

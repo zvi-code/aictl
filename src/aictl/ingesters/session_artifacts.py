@@ -22,7 +22,6 @@ import re
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 from ..session_evidence import SessionEvidence
 
