@@ -1001,6 +1001,9 @@ class _Board:
                 sid, {"pids": set(), "cpu_percent": None, "started_at": None, "matched_by": "project"})
             if known:
                 merged["matched_by"] = "evidence"
+            if live.get("reported_running"):
+                # A node's runtime report: the session's process runs, its ids are not in the report.
+                merged["reported_running"] = True
             if not live.get("ended"):
                 merged["pids"].update(int(p) for p in live.get("pids") or [])
                 if live.get("native_state") not in (None, "", "unknown"):
@@ -1262,7 +1265,10 @@ class _Board:
                 pending=bool(pending_by_root[sid]), looping=sid in roots_looping, turn_ended=sid in turn_ended,
                 failed=last_failed(sid, agents),
             )
-            lifecycle = session_lifecycle.session_status(pids=live.get("pids") or (), **decided)
+            reported = bool(live.get("reported_running")) and not live.get("pids")
+            lifecycle = session_lifecycle.session_status(pids=live.get("pids") or (), assume_process=reported, **decided)
+            if reported:
+                lifecycle = replace(lifecycle, evidence=f"{session_lifecycle.REPORTED_RUNNING}; {lifecycle.evidence}")
             self.lifecycle[sid] = lifecycle
             # The status this history gives once the runtime report shows the session's process.
             self.process_status[sid] = session_lifecycle.session_status(assume_process=True, **decided)

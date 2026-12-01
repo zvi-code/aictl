@@ -101,6 +101,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
         flow_projection,
         insights,
         memory_views,
+        node_views,
         projection_utils,
         session_details,
         thinking,
@@ -278,8 +279,14 @@ def route(db, scope, path, query, params, now, *, reader=None):
                     return result(404, {"error": "No such agent"})
             reported = _REPORTED
             if endpoint == "agent":
-                return result(*session_details.agent_detail(reported, aid, now=now, history=history, resolved=resolved,
-                                                            part=one("part") or None))
+                part = one("part") or None
+                # The status in the drawer is the one the agent's board row shows: its node's runtime report, if
+                # it reports the session running, over the history.
+                status_part = part is None or "agent" in session_details.DETAIL_PARTS.get(part, ())
+                session = history.split(resolved[0])[1]
+                snapshot = node_views.runtime_snapshot(reader, node, session, now, resolved[0]) if status_part else None
+                return result(*session_details.agent_detail(reported, aid, snapshot, now=now, history=history,
+                                                            resolved=resolved, part=part))
             if endpoint == "agent/flow":
                 failed = one("failed")
                 if failed not in {"", "0", "1"}:

@@ -183,7 +183,7 @@ export default function AgentsTree(props: PanelProps) {
                 ].filter(Boolean).join(' · ')
               const noHistory = () => text(row().no_history)
               const action = () => open(row())
-              const dur = () => duration(row(), now())
+              const dur = () => duration(row())
               const last = () => num(row().last_activity_at)
               const calls = () => num(row().tool_calls)
               const requests = () => num((row().msgs as { assistant?: unknown } | undefined)?.assistant)
@@ -246,7 +246,7 @@ export default function AgentsTree(props: PanelProps) {
                   duration: () => <td data-col="duration" data-numeric="">
                     <Show when={!group()}>
                       <Show when={dur() !== undefined} fallback={<Missing why={durationMissing(row())} />}>
-                        <span title={isLive(row().status) ? 'Running time so far' : 'Start to last line'}>{elapsed(dur()!)}</span>
+                        <span title="From the first to the last activity it recorded">{elapsed(dur()!)}</span>
                       </Show>
                     </Show>
                   </td>,

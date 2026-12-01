@@ -7,6 +7,7 @@ import math
 import os
 import threading
 import time
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from ..stores import NODE_ENV, has_history, local_node_id, normalize_node_id, reader_feature
@@ -177,6 +178,33 @@ def _agent_sample(row, now):
         return None
     return {"captured_at": agents["captured_at"], "total": agents["total"],
             "rows": _agent_rows(agents["rows"][:MAX_RUNTIME_AGENTS])}
+
+
+def runtime_snapshot(reader, node, session_id, now, key=None):
+    """The session's record in its node's latest runtime report, as a snapshot the agent detail reads.
+
+    The board's agent rows of a node or fleet show that record over the history (runtimeAgents.ts
+    overlayAgents); the agent detail applies the same record, so a session the node reports running
+    reads the same status in its row and in its drawer. None when the node has no fresh report, the
+    report does not hold the session, or it does not report the session running: the history decides.
+    *session_id* is the node's own id of the session; *key* the id the history keys it by (default the same).
+    """
+    try:
+        answer = reader.read("nodes.reports", node_scope(node) | {
+            "report_mode": "runtime", "include_unreported": False, "limit": 1, "since": now - STALE_AFTER})
+    except StoreError:
+        return None
+    for report in answer.rows:
+        sample = _agent_sample(report, now)
+        for row in (sample or {}).get("rows") or ():
+            if (row.get("native_session_id") or row.get("session_id")) == session_id and row.get("running") is True:
+                return SimpleNamespace(tools=[], sessions=[{
+                    "native_session_id": key or session_id, "session_id": key or session_id, "pids": [],
+                    "reported_running": True,
+                    "native_state": row.get("native_activity"), "started_at": row.get("started_at"),
+                    "cpu_percent": row.get("cpu_percent"),
+                }])
+    return None
 
 
 def _local_health_row(runtime, node, now):

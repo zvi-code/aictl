@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { overlayAgents, runtimeSummary, unlinkedProcesses } from '../../../src/data/runtimeAgents'
+import { overlayAgents, REPORTED_RUNNING, runtimeSummary, unlinkedProcesses } from '../../../src/data/runtimeAgents'
 import { agentsCounts, agentsHeader, runningDetail, unlinkedText, type TreeAgent } from '../../../src/panels/overview/agentTree'
 import { storeHarness } from '../../data/harness'
 import { liveCapabilities, liveEntity } from '../../fixtures/live.fixture'
@@ -90,5 +90,17 @@ describe('Overview and Agents panel agree', () => {
     expect([counts.recorded, counts.liveOnly, counts.sessions]).toEqual([1, 1, 2])
     expect(agentsHeader(counts, 0)).toBe(
       '1 session with activity in the selected time · 1 more live now with none in it · 1 subagents (1 running)')
+  })
+})
+
+describe('A node report over a recorded row', () => {
+  // The fields a node or fleet board takes from a node's runtime report (agentRows.tsx).
+  const fleetFields = ['node_id', 'tool', 'status', 'native_activity', 'running', 'cpu_percent', 'mem_mb', 'started_at', 'status_evidence']
+  it('gives the status the report gives and the evidence the agent detail gives for it, never the history\'s words', () => {
+    // The row once read "idle" beside "no activity for 15 min (inferred)" while its drawer said "ended (inferred)".
+    const recorded = [{ id: 's', kind: 'main', status: 'ended', end_reason: 'idle', status_evidence: 'no activity for 15 min (inferred)' }]
+    const report = [{ id: 'r', data: { session_id: 's', native_session_id: 's', running: true, status: 'idle', native_activity: 'idle' } }]
+    const [row] = overlayAgents(recorded, report, fleetFields) as TreeAgent[]
+    expect([row.status, row.status_evidence, row.end_reason]).toEqual(['idle', `${REPORTED_RUNNING}; session file reports idle`, ''])
   })
 })

@@ -113,6 +113,11 @@ def assess(
     return Lifecycle(False, IDLE, end_words(IDLE, None, now, idle_window))
 
 
+# The evidence head of a session whose process its node's runtime report shows running: the
+# report names the session, not its process ids. The board's agent rows (runtimeAgents.ts) and
+# the agent detail say the same words.
+REPORTED_RUNNING = "reported running by its node"
+
 # What a tool's own session file or log says the session is doing, as a status.
 _NATIVE_STATUS = {"working": "running", "running": "running", "idle": "idle", "waiting": "waiting"}
 

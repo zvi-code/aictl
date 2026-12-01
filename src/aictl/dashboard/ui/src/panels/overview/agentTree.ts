@@ -1,6 +1,7 @@
 // The agents list as a tree: sessions with their subagents under them.
 // Pure functions only, so naming, order and the parent summary are tested without a DOM.
 import { fmtUsd } from '../../design/format'
+import { sessionSpan } from '../../drawer/sessionSpan'
 
 export type TreeAgent = {
   id: string
@@ -190,13 +191,15 @@ export function elapsed(seconds: number) {
   return h ? `${h}:${pad(m)}:${pad(r)}` : `${m}:${pad(r)}`
 }
 
-/** A row's duration: live rows count up to now; ended rows run from start to their end or last line. */
-export function duration(row: TreeAgent, now: number): number | undefined {
+/** A row's duration: the span its own records give, from its first to its last activity, as the agent drawer's
+ * header gives it (drawer/sessionSpan.ts). It does not count up to now: an idle session's span, and an end
+ * inferred from the idle window, end at the last activity. A row with no last activity (a subagent) ends at its
+ * recorded end. */
+export function duration(row: TreeAgent): number | undefined {
+  const span = sessionSpan(row)
+  if (span.seconds !== undefined) return span.seconds
   const begin = start(row)
-  if (begin === undefined) return undefined
-  if (isLive(row.status)) return Math.max(0, now - begin)
-  const end = typeof row.ended_at === 'number' ? row.ended_at : typeof row.last_activity_at === 'number' ? row.last_activity_at : undefined
-  return end === undefined ? undefined : Math.max(0, end - begin)
+  return begin !== undefined && typeof row.ended_at === 'number' && row.ended_at >= begin ? row.ended_at - begin : undefined
 }
 
 const sourceWords: Record<string, string> = {
@@ -227,7 +230,7 @@ export function nameHint(row: TreeAgent) {
 /** Why a row has no duration. */
 export function durationMissing(row: TreeAgent) {
   if (typeof row.started_at !== 'number') return 'No start time recorded'
-  return 'No end time or last line recorded, and the status does not say it still runs'
+  return 'No last activity or end time recorded'
 }
 
 /** Why a row has no last activity time. */

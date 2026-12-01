@@ -14,6 +14,9 @@ function matchesStatus(agent: Values, status = 'all') {
 
 const nativeStatus = (status: unknown) => status === 'running' || status === 'idle' || status === 'waiting' || status === 'looping';
 
+/** The evidence head of a session its node reports running: aictl.session_lifecycle.REPORTED_RUNNING. */
+export const REPORTED_RUNNING = 'reported running by its node';
+
 /** The status as shown: an end aictl only inferred from the idle window says so. */
 export function statusText<T>(status: T, endReason: unknown): T | string {
   if ((status === 'ended' || status === 'failed') && endReason === 'idle') return `${status} (inferred)`;
@@ -142,6 +145,12 @@ export function overlayAgents(historical: readonly Agent[], entities: readonly E
       row.no_history = 'No activity recorded in the selected time: its transcript lines are older or not imported yet';
     }
     const once = previous?.process_status as { status?: unknown; activity?: unknown; basis?: unknown } | null | undefined
+    if (data.running === true && typeof runtime.status === 'string' && runtime.status !== 'unknown' && !Object.hasOwn(runtime, 'status_evidence')) {
+      // A node's report names the session's status, not why: the evidence is the one the agent detail gives for the
+      // same report, never the history's words for another status ("idle" beside "no activity for 15 min (inferred)").
+      row.status_evidence = `${REPORTED_RUNNING}; session file reports ${runtime.status}`;
+      row.end_reason = '';
+    }
     if (data.running === true && data.status === 'unknown' && typeof once?.status === 'string' && typeof once.activity === 'string') {
       // The tool's file does not report the activity: the history decides it, by the rule of
       // aictl.session_lifecycle.session_status, from the time of the session's last line.

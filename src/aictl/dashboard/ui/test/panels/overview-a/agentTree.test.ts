@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   ago, buildTree, costBasisHint, costBasisText, duration, durationMissing, elapsed, lastMissing, missingReason, nameHint, subagentText, summarize, type TreeAgent,
 } from '../../../src/panels/overview/agentTree'
+import { sessionSpan } from '../../../src/drawer/sessionSpan'
 
 const T = 1_800_000_000
 const session = (id: string, status: string, started: number, extra: Partial<TreeAgent> = {}): TreeAgent =>
@@ -77,9 +78,21 @@ describe('row text', () => {
   it('formats ages and running time', () => {
     expect([ago(12), ago(600), ago(4 * 3600), ago(3 * 86400)]).toEqual(['12 s', '10 min', '4 h', '3 d'])
     expect([elapsed(65), elapsed(3725)]).toEqual(['1:05', '1:02:05'])
-    expect(duration(session('a', 'running', T), T + 90)).toBe(90)
-    expect(duration(session('a', 'ended', T, { ended_at: T + 30 }), T + 999)).toBe(30)
-    expect(duration({ id: 'x', status: 'ended' }, T)).toBeUndefined()
+    expect(duration(session('a', 'running', T, { last_activity_at: T + 90 }))).toBe(90)
+    expect(duration(sub('s', 'a', 'ended', T, { ended_at: T + 30 }))).toBe(30)
+    expect(duration({ id: 'x', status: 'ended' })).toBeUndefined()
+  })
+
+  it('gives a row the duration its drawer header gives: first to last activity, whatever the status says', () => {
+    // A board row once read "idle · 6:00:22" (counted to now) while its drawer said "29 min" (to the last activity).
+    const header = (row: TreeAgent) => sessionSpan(row).seconds
+    const rows = [
+      session('idle', 'idle', T, { last_activity_at: T + 29 * 60 }),
+      session('inferred', 'ended', T, { last_activity_at: T + 29 * 60, ended_at: T + 29 * 60, end_reason: 'idle' }),
+      session('running', 'running', T, { last_activity_at: T + 5 }),
+    ]
+    expect(rows.map(row => duration(row))).toEqual(rows.map(header))
+    expect(rows.map(row => duration(row))).toEqual([29 * 60, 29 * 60, 5])
   })
 
   it('names where a name comes from and keeps the prompt as secondary text', () => {
@@ -108,6 +121,6 @@ describe('row text', () => {
     expect(lastMissing({ id: 'old' })).toBe('Not reported by this data source')
     expect(lastMissing({ id: 'new', last_activity_at: null })).toMatch(/No line or call recorded/)
     expect(durationMissing({ id: 'x' })).toBe('No start time recorded')
-    expect(durationMissing({ id: 'x', started_at: T, status: 'unknown' })).toMatch(/No end time/)
+    expect(durationMissing({ id: 'x', started_at: T, status: 'unknown' })).toMatch(/No last activity/)
   })
 })
