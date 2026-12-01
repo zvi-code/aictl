@@ -182,12 +182,14 @@ export const toolDisplayName = (name: unknown) => {
 };
 // ─── The detail of a tool call ─────────────────────────────────────
 // One step below the tool name: the program a shell command ran, the subagent type, the skill, the host fetched, or
-// what an MCP call did. The store computes it (KQL call_detail, tool_targets.call_detail); callDetail is the same rule
+// what an MCP call did, or the kind and tables of a statement on a tool's own database. The store computes it (KQL call_detail, tool_targets.call_detail); callDetail is the same rule
 // for a stored row, and test/tool_detail_cases.json the cases all three pass.
 const AGENT_TOOLS = new Set(['agent', 'task', 'runsubagent', 'run_subagent'])
 const SKILL_TOOLS = new Set(['skill'])
+/** Tools whose query is SQL on the tool's own database: Copilot CLI's `sql` (session.db). */
+const SQL_TOOLS = new Set(['sql'])
 const MCP_NAME = /^mcp(__|_|\.|:)|^[\w.-]+\/[\w.-]+$/
-export type DetailKind = '' | 'program' | 'agent' | 'skill' | 'host' | 'mcp'
+export type DetailKind = '' | 'program' | 'agent' | 'skill' | 'host' | 'mcp' | 'statement'
 export interface StoredCall {
   tool_name: string; target_kind?: string; target?: string; command_name?: string; url_host?: string; mcp_server?: string; mcp_tool?: string
   command_sub?: string
@@ -202,12 +204,15 @@ export function callDetail(row: StoredCall): { kind: DetailKind; detail: string 
   }
   if (kind === 'agent' || AGENT_TOOLS.has(lower)) return { kind: 'agent', detail: target }
   if (kind === 'skill' || SKILL_TOOLS.has(lower)) return { kind: 'skill', detail: target }
+  // A statement on a tool's own database: its kind and tables, "insert › todos".
+  if (kind === 'sql' || SQL_TOOLS.has(lower)) return { kind: 'statement', detail: program }
   if (kind === 'command' || isShellTool(name)) return { kind: 'program', detail: program }
   if (kind === 'url' || row.url_host) return { kind: 'host', detail: row.url_host ?? '' }
   return { kind: '', detail: '' }
 }
 const NOT_RECORDED: Record<string, string> = {
   program: 'no command recorded', agent: 'no agent type recorded', skill: 'no skill recorded', host: 'no host recorded', mcp: 'other calls',
+  statement: 'no statement recorded',
 }
 /** The detail of a group of a tool's calls, for a row under the tool: "git", "no command recorded", "other calls". */
 export const detailText = (kind: unknown, detail: unknown) =>
@@ -216,7 +221,7 @@ export const detailText = (kind: unknown, detail: unknown) =>
 export function detailNoun(rows: readonly { kind: string }[]) {
   const kinds = new Set(rows.map(row => row.kind).filter(Boolean))
   const only = kinds.size === 1 ? [...kinds][0] : ''
-  return ({ program: 'program', agent: 'subagent type', skill: 'skill', host: 'host' } as Record<string, string>)[only] ?? 'detail'
+  return ({ program: 'program', agent: 'subagent type', skill: 'skill', host: 'host', statement: 'statement' } as Record<string, string>)[only] ?? 'detail'
 }
 /** A tool and the detail of its calls: "Bash › git", "terminal › run_in_terminal › git", "Agent › no agent type recorded";
  * the tool alone for a tool with no detail ("Read") and an MCP call that named none. */

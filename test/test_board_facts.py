@@ -810,6 +810,62 @@ class TestCopilot:
         assert e4["path"] == "/work/cli/e.py"
         assert e1["dedup_key"] == fact_rows._dedup_key("copilot-edit", COPILOT_SID, "e1", "/work/cli/src/a.py")
 
+    def test_a_sql_call_records_its_statement_tables_rows_and_failure(self, db, tmp_path):
+        """Copilot CLI's sql tool runs SQL on the session's own session.db. Each call keeps its statement kind and
+        tables (sql › insert › todos), the rows the tool says it changed and returned, and why it failed; a call a
+        preToolUse hook refused is blocked, not auto."""
+        def start(call_id, ago, query):
+            return ev("tool.execution_start", ago, {"toolCallId": call_id, "toolName": "sql",
+                                                    "arguments": {"description": "invented", "query": query}})
+
+        def metrics(**counts):
+            return {"toolTelemetry": {"metrics": counts, "properties": {"queryType": "BATCH"}}}
+
+        write_lines(
+            copilot_events(tmp_path),
+            [
+                ev("session.start", 500, {"context": {"cwd": "/work/cli"}}),
+                start("q1", 440, "INSERT INTO todos (id, title) VALUES ('a', 'b'), ('c', 'd')"),
+                ev("tool.execution_complete", 439, {"toolCallId": "q1", "success": True,
+                                                    "result": {"content": "2 row(s) inserted."},
+                                                    **metrics(rowsAffected=2, rowsReturned=0)}),
+                start("q2", 430, "UPDATE todos SET status = 'done' WHERE id = 'a'; SELECT id FROM todos"),
+                ev("tool.execution_complete", 429, {"toolCallId": "q2", "success": True,
+                                                    **metrics(rowsAffected=1, rowsReturned=2, statementCount=2)}),
+                start("q3", 420, "SELECT * FROM todos"),
+                ev("tool.execution_complete", 419, {"toolCallId": "q3", "success": False,
+                                                    "error": {"code": "denied", "message": "Denied by preToolUse hook"}}),
+                start("q4", 410, "INSERT INTO missing VALUES (1)"),
+                ev("tool.execution_complete", 409, {"toolCallId": "q4", "success": False,
+                                                    "error": {"code": "failure", "message": "no such table: missing"}}),
+            ],
+        )
+        make_ingester(db, tmp_path).poll()
+        got = {r["source_event_id"]: r for r in rows(db, "tool_invocations")}
+        fields = ("target_kind", "command_name", "command_sub", "command_chain", "is_error", "confirm")
+        assert {k: got["q1"][k] for k in fields} == {
+            "target_kind": "sql", "command_name": "insert", "command_sub": "todos", "command_chain": "insert todos",
+            "is_error": 0, "confirm": "auto"}
+        assert {k: got["q2"][k] for k in fields} == {
+            "target_kind": "sql", "command_name": "update", "command_sub": "todos",
+            "command_chain": "update todos|select todos", "is_error": 0, "confirm": "auto"}
+        assert (got["q3"]["is_error"], got["q3"]["confirm"]) == (1, "blocked")
+        assert (got["q4"]["is_error"], got["q4"]["confirm"], got["q4"]["error_summary"]) == (1, "auto", "no such table: missing")
+        assert got["q4"]["command_sub"] == "missing"
+        assert not got["q1"]["is_edit"]
+        # Each call is a session_db event beside it, keyed by the call, with what it did in identifiers and counts.
+        events = {r["tool_call_id"]: r for r in rows(db, "context_events", kind="session_db")}
+        assert sorted(events) == ["q1", "q2", "q3", "q4"]
+        assert {k: (events[k]["trigger"], json.loads(events[k]["detail"])) for k in events} == {
+            "q1": ("completed", {"statements": ["insert"], "tables": ["todos"], "rows_affected": 2, "rows_returned": 0}),
+            "q2": ("completed", {"statements": ["update", "select"], "tables": ["todos"], "rows_affected": 1,
+                                 "rows_returned": 2, "statement_count": 2}),
+            "q3": ("blocked", {"statements": ["select"], "tables": ["todos"], "code": "denied"}),
+            "q4": ("failed", {"statements": ["insert"], "tables": ["missing"], "code": "failure"}),
+        }
+        # No SQL and no message is kept outside the call's text.
+        assert "no such table" not in json.dumps(rows(db, "context_events"))
+
     def test_compaction_is_a_call_unless_it_has_a_record(self, db, tmp_path):
         used = {"inputTokens": 500, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0, "model": MODEL}
         write_lines(

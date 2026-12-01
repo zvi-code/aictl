@@ -60,7 +60,7 @@ from ..memory_changes import (
 )
 from ..records import THINKING_TEXT_MAX
 from ..stores.base import StoreError
-from ..tool_targets import AGENT, FILE, describe_call, redact_secrets, split_mcp
+from ..tool_targets import AGENT, FILE, SQL_TOOLS, describe_call, redact_secrets, split_mcp
 from ..utils import estimate_tokens_from_size
 from . import context_items, loaded_files
 from ._common import claude_line_finishes, coerce_ts, decode_file_uri, project_root
@@ -2426,6 +2426,36 @@ class CopilotFacts:
                     prompt_id=str(data.get("interactionId") or ""), path=path,
                     detail={"bytes": len(args["content"].encode())} if isinstance(args.get("content"), str) else {})
 
+    def _session_db(self, row: fact_rows.ToolInvocationRow, data: dict, error: dict) -> None:
+        """A ``sql`` call on the session's own ``session.db`` (its todos, and tables the agent makes): an event of
+        its own beside the call, keyed by the call, with what its statements were and did as identifiers and
+        counts only. The statements and tables are read from the call's query (``command_chain``); the counts are
+        the tool's telemetry, which a batch that failed part way reports for what ran."""
+        telemetry = data.get("toolTelemetry") if isinstance(data.get("toolTelemetry"), dict) else {}
+        metrics = telemetry.get("metrics") if isinstance(telemetry.get("metrics"), dict) else {}
+        properties = telemetry.get("properties") if isinstance(telemetry.get("properties"), dict) else {}
+        statements = [part.split(" ", 1) for part in row.command_chain.split("|") if part]
+        tables: list[str] = []
+        for part in statements:
+            for name in part[1].split(",") if len(part) > 1 else ():
+                if name not in tables:
+                    tables.append(name)
+        detail: dict[str, Any] = {"statements": [part[0] for part in statements], "tables": tables}
+        for key, name in (("rows_affected", "rowsAffected"), ("rows_returned", "rowsReturned"),
+                          ("statement_count", "statementCount"), ("completed_statements", "completedStatements")):
+            if (count := to_count(metrics.get(name))) is not None:
+                detail[key] = count
+        failed = properties.get("failedStatementType")
+        if isinstance(failed, str) and failed.isalpha():
+            detail["failed_statement"] = failed.lower()[:20]
+        code = error.get("code")
+        if isinstance(code, str) and code.replace("_", "").isalnum():
+            detail["code"] = code[:40]
+        trigger = "blocked" if row.confirm == "blocked" else "failed" if row.is_error else "completed"
+        self._event("session_db", row.source_event_id, row.ts, row.agent_id, trigger=trigger,
+                    tool_call_id=row.source_event_id, prompt_id=str(data.get("interactionId") or ""),
+                    duration_ms=row.duration_ms, detail=detail)
+
     def read_rewind_index(self, path: Path) -> None:
         """``rewind-file-snapshots/index.json``: one rewind point per snapshot (a user message), with
         its files. Hashes are SHA-256 of the raw bytes, so their first 32 digits are file_blobs hashes;
@@ -2983,6 +3013,9 @@ class CopilotFacts:
             row.exit_code = shell["exitCode"]
         # The runtime records a permission event whenever it asks, so no event means nobody was asked.
         row.confirm, row.confirm_wait_ms = self._confirms.pop(call_id, ("auto", 0.0))
+        if error.get("code") == "denied" and row.confirm == "auto":
+            # A preToolUse hook or rule refused the call and nobody was asked: no permission event says so.
+            row.confirm = "blocked"
         if row.confirm_wait_ms:
             row.duration_ms = max(0.0, row.duration_ms - row.confirm_wait_ms)
         if row.tool_name in _PERSON_TOOLS:
@@ -3003,6 +3036,8 @@ class CopilotFacts:
             self._memory_tool(row, data)
         elif row.tool_name in COPILOT_CONTEXT_EVENT_TOOLS:
             self._context_tool(row, data)
+        elif row.tool_name in SQL_TOOLS:
+            self._session_db(row, data, error)
 
     def _file_edits(self, row: fact_rows.ToolInvocationRow, data: dict, patch_counts: dict[str, tuple[int, int]],
                     done: float = 0.0, written: tuple[str, str] | None = None) -> None:

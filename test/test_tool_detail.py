@@ -58,6 +58,17 @@ def test_an_mcp_call_stores_what_it_did(case):
     assert call_detail(case["tool_name"], **row, mcp_server=server, mcp_tool=tool)[0] == "mcp"
 
 
+@pytest.mark.parametrize("case", CASES["sql_args"], ids=lambda case: case["query"][:40])
+def test_a_sql_call_stores_its_statement_kind_and_tables(case):
+    found = describe_call("sql", {"query": case["query"], "description": "invented"}, keep_text=False)
+    assert (found["target_kind"], found["command_name"], found["command_sub"], found["command_chain"]) == (
+        "sql", case["kind"], case["tables"], case["chain"])
+    # Without text the target is the statement kind only, never the SQL; with text it is the SQL.
+    assert found["target"] == case["kind"]
+    assert describe_call("sql", {"query": case["query"]}, keep_text=True)["target"] == " ".join(case["query"].split())
+    assert call_detail("sql", **{k: found[k] for k in ("target_kind", "target", "command_name", "command_sub")})[0] == "statement"
+
+
 def _seed_cases(store) -> None:
     for i, case in enumerate(CASES["calls"]):
         store.insert("tool_invocations", ts=NOW - 1000.0 + i, session_id="cases", tool="claude-code",

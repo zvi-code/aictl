@@ -134,10 +134,10 @@ _CODEX_FILE_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 READER_VERSIONS: dict[str, int] = {
     "claude-transcript": 11,  # projects/**/<session>.jsonl and subagents: ClaudeAccumulator, ClaudeFacts
     "codex-rollout": 4,  # sessions/**/rollout-*.jsonl[.zst]: CodexAccumulator
-    "copilot-events": 8,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
+    "copilot-events": 9,  # session-state/<id>/events.jsonl: CopilotAccumulator, CopilotFacts
     "copilot-store": 1,  # session-store.db assistant_usage_events: CopilotStoreReader
     # session-store.db sessions, turns, forge_trajectory_events of sessions with no events.jsonl: CopilotStoreContent
-    "copilot-store-content": 5,
+    "copilot-store-content": 6,
     # Version 2 of both VS Code kinds: a request whose source does not report the cached part of the
     # prompt is stored with no cost (cost_usd null), not priced as all uncached input.
     "vscode-debug-log": 6,  # GitHub.copilot-chat/debug-logs/<id>/*.jsonl: VSCodeDebugLogAccumulator, VSCodeDebugFacts
@@ -188,6 +188,9 @@ READER_VERSIONS: dict[str, int] = {
     # Version 10 of claude-transcript: each skill an invoked_skills attachment carries back into the context (after
     # a compaction) is a skill_uses row with trigger context-load, as Copilot's skill.invoked loads are.
     # Version 11 of claude-transcript and 4 of codex-rollout: TodoWrite and write_stdin are no edit (is_edit).
+    # Version 9 of copilot-events and 6 of copilot-store-content: a sql call stores its statement kind, tables and
+    # statements (target_kind 'sql'), and from the events the rows it changed and returned; a call a preToolUse
+    # hook denied is confirm 'blocked'.
 }
 # The order in which the tools' backlogs share the bytes of a poll: Copilot CLI and the Copilot app
 # (one session folder), VS Code, Claude Code, then Codex.

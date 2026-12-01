@@ -1,5 +1,5 @@
 {
-  "description": "One step below a tool name: the cases the Python rule (tool_targets.call_detail, shell_program.first_program, tool_targets.program_name), the KQL function call_detail (test_tool_detail.py through the replay store) and the UI (ui/test/tool_detail.test.ts: programOf, callDetail, toolDetailLabel) all pass. Command lines are invented. In 'commands', program is what first_program and programOf read (null: not a plain program) and stored what program_name keeps (it falls back to the first word). In 'chains', chain is every program the line runs with its subcommand in order (command_chain), main and sub the main program and its subcommand (command_name, command_sub).",
+  "description": "One step below a tool name: the cases the Python rule (tool_targets.call_detail, shell_program.first_program, tool_targets.program_name), the KQL function call_detail (test_tool_detail.py through the replay store) and the UI (ui/test/tool_detail.test.ts: programOf, callDetail, toolDetailLabel) all pass. Command lines are invented. In 'commands', program is what first_program and programOf read (null: not a plain program) and stored what program_name keeps (it falls back to the first word). In 'chains', chain is every program the line runs with its subcommand in order (command_chain), main and sub the main program and its subcommand (command_name, command_sub). In 'sql_args', the query of a sql call is read as describe_call stores it: kind (command_name), tables (command_sub) and chain (command_chain); the SQL is invented.",
   "commands": [
     {
       "command": "git status",
@@ -378,6 +378,51 @@
       "kind": "mcp",
       "detail": "",
       "label": "mcp_tool"
+    },
+    {
+      "row": {
+        "tool_name": "sql",
+        "target_kind": "sql",
+        "target": "insert",
+        "command_name": "insert",
+        "command_sub": "todos"
+      },
+      "kind": "statement",
+      "detail": "insert › todos",
+      "label": "sql › insert › todos"
+    },
+    {
+      "row": {
+        "tool_name": "sql",
+        "target_kind": "sql",
+        "target": "select",
+        "command_name": "select",
+        "command_sub": "todos,todo_deps"
+      },
+      "kind": "statement",
+      "detail": "select › todos,todo_deps",
+      "label": "sql › select › todos,todo_deps"
+    },
+    {
+      "row": {
+        "tool_name": "sql",
+        "target_kind": "sql",
+        "target": "pragma",
+        "command_name": "pragma"
+      },
+      "kind": "statement",
+      "detail": "pragma",
+      "label": "sql › pragma"
+    },
+    {
+      "row": {
+        "tool_name": "sql",
+        "target_kind": "query",
+        "target": ""
+      },
+      "kind": "statement",
+      "detail": "",
+      "label": "sql › no statement recorded"
     }
   ],
   "mcp_args": [
@@ -745,6 +790,62 @@
       ],
       "main": "git",
       "sub": "status"
+    }
+  ],
+  "sql_args": [
+    {
+      "query": "INSERT INTO todos (id, title) VALUES ('a;b', 'from x -- y')",
+      "kind": "insert",
+      "tables": "todos",
+      "chain": "insert todos"
+    },
+    {
+      "query": "UPDATE todos SET status = 'done' WHERE id = 'a'; SELECT * FROM todos",
+      "kind": "update",
+      "tables": "todos",
+      "chain": "update todos|select todos"
+    },
+    {
+      "query": "SELECT t.id FROM todos t JOIN todo_deps d ON d.todo_id = t.id",
+      "kind": "select",
+      "tables": "todos,todo_deps",
+      "chain": "select todos,todo_deps"
+    },
+    {
+      "query": "SELECT * FROM main.\"todos\", todo_deps",
+      "kind": "select",
+      "tables": "todos,todo_deps",
+      "chain": "select todos,todo_deps"
+    },
+    {
+      "query": "CREATE TABLE IF NOT EXISTS findings (id TEXT PRIMARY KEY)",
+      "kind": "create",
+      "tables": "findings",
+      "chain": "create findings"
+    },
+    {
+      "query": "CREATE INDEX ix_status ON todos(status)",
+      "kind": "create",
+      "tables": "todos",
+      "chain": "create todos"
+    },
+    {
+      "query": "WITH open AS (SELECT id FROM todos) INSERT INTO done SELECT id FROM open",
+      "kind": "insert",
+      "tables": "done",
+      "chain": "insert done"
+    },
+    {
+      "query": "-- tidy up\n/* old */ DELETE FROM todos WHERE status = 'done'",
+      "kind": "delete",
+      "tables": "todos",
+      "chain": "delete todos"
+    },
+    {
+      "query": "PRAGMA table_info(todos)",
+      "kind": "pragma",
+      "tables": "",
+      "chain": "pragma"
     }
   ]
 }

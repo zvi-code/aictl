@@ -169,7 +169,8 @@ class TestCallTarget:
         assert (grep["target"], grep["search_path"]) == ("", "/w/src")
         grep = describe_call("grep", {"pattern": "needle", "paths": ["/w"]}, keep_text=True)
         assert (grep["target_kind"], grep["target"], grep["search_path"]) == ("query", "needle", "/w")
-        assert call_target("sql", {"query": "select secret", "description": "d"}) == ("query", "")
+        # A sql call keeps its statement kind only, never its text (tool_targets.sql_detail).
+        assert call_target("sql", {"query": "select secret from todos", "description": "d"}) == ("sql", "select")
 
 
 class TestYearLongCallFields:

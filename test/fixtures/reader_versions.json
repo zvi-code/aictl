@@ -8,8 +8,8 @@
     "version": 4
   },
   "copilot-events": {
-    "hash": "2bcd4a2940f39983",
-    "version": 8
+    "hash": "d074d9d04d480de0",
+    "version": 9
   },
   "copilot-store": {
     "hash": "a4e2ee7a58cd35cf",
@@ -17,7 +17,7 @@
   },
   "copilot-store-content": {
     "hash": "e57337156c756e8c",
-    "version": 5
+    "version": 6
   },
   "session-metadata": {
     "hash": "236def42b9f08db0",

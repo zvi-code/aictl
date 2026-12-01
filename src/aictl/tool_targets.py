@@ -17,6 +17,8 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 FILE, COMMAND, URL, SKILL, AGENT, QUERY, OTHER = "file", "command", "url", "skill", "agent", "query", "other"
+# A statement run on a tool's own database (Copilot CLI's ``sql`` on the session's session.db).
+SQL = "sql"
 TARGET_MAX = 1024
 TEXT_TARGET_MAX = 500  # a command line, URL or search text kept a year (INPUT_VALUE_MAX_CHARS)
 ARG_NAMES_MAX = 300
@@ -95,6 +97,96 @@ def command_detail(command: str) -> tuple[str, str, str]:
 
 
 _WAITING_WORDS = frozenset({"while", "until"})
+
+# Tools whose ``query`` is SQL run on the tool's own database: Copilot CLI's ``sql`` (session-state/<id>/session.db).
+SQL_TOOLS = frozenset({"sql"})
+_SQL_STRING = re.compile(r"'(?:[^']|'')*'")
+_SQL_COMMENT = re.compile(r"--[^\n]*|/\*.*?(?:\*/|$)", re.S)
+_SQL_IDENT = r"(?:\"[^\"]{1,64}\"|`[^`]{1,64}`|\[[^\]]{1,64}\]|[A-Za-z_][\w$]{0,63})"
+_SQL_NAME = rf"{_SQL_IDENT}(?:\s*\.\s*{_SQL_IDENT})?"
+_SQL_VERB = re.compile(r"\b(select|insert|update|delete|replace)\b", re.I)
+# Where a statement names the tables it touches, by its kind.
+_SQL_TABLES = {
+    "insert": re.compile(rf"(?is)\binto\s+({_SQL_NAME})"),
+    "replace": re.compile(rf"(?is)\binto\s+({_SQL_NAME})"),
+    "update": re.compile(rf"(?is)^\s*update\s+(?:or\s+\w+\s+)?({_SQL_NAME})"),
+    "delete": re.compile(rf"(?is)\bfrom\s+({_SQL_NAME})"),
+    "select": re.compile(rf"(?is)\b(?:from|join)\s+({_SQL_NAME})"),
+    "create": re.compile(rf"(?is)^\s*create\s+(?:temp\w*\s+|unique\s+|virtual\s+)*(?:table|view|index|trigger)\s+"
+                         rf"(?:if\s+not\s+exists\s+)?(?:{_SQL_NAME}\s+on\s+)?({_SQL_NAME})"),
+    "drop": re.compile(rf"(?is)^\s*drop\s+(?:table|view|index|trigger)\s+(?:if\s+exists\s+)?({_SQL_NAME})"),
+    "alter": re.compile(rf"(?is)^\s*alter\s+table\s+({_SQL_NAME})"),
+}
+_SQL_TABLES_MAX = 4
+
+
+def _sql_name(name: str) -> str:
+    """A table name without quotes and without its schema (``main.todos`` is ``todos``), lower case."""
+    last = re.split(r"\s*\.\s*", name)[-1]
+    return last.strip("\"`[]").lower()
+
+
+def _top_level(text: str) -> str:
+    """The text outside parentheses."""
+    depth, kept = 0, []
+    for char in text:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            kept.append(char)
+    return "".join(kept)
+
+
+def sql_statements(query: str) -> list[tuple[str, list[str]]]:
+    """(kind, tables) of each statement of a SQL text, in order, identifiers only: the kind is the statement's verb
+    in lower case (``select``, ``insert``, ``update``, ``delete``, ``create``...; a ``WITH`` statement is the verb
+    after its common table expressions) and the tables are the ones it names (a create index its table), at most
+    four each. String literals and comments are left out, so neither a value nor a remark is read as a name."""
+    text = _SQL_COMMENT.sub(" ", _SQL_STRING.sub("''", query or ""))
+    out: list[tuple[str, list[str]]] = []
+    for part in text.split(";"):
+        words = part.split()
+        if not words:
+            continue
+        kind = re.sub(r"\W", "", words[0]).lower()[:20]
+        if kind == "with":
+            # A WITH statement's verb is the first one outside its expressions' parentheses; its tables follow it.
+            top = _top_level(part)
+            verb = _SQL_VERB.search(top)
+            if verb:
+                kind, part = verb.group(1).lower(), top[verb.start():]
+        rule = _SQL_TABLES.get(kind)
+        tables: list[str] = []
+        if rule is not None:
+            for match in rule.finditer(part):
+                name = _sql_name(match.group(1))
+                if name and name not in tables:
+                    tables.append(name)
+            if kind == "select":
+                # A comma list after FROM names more tables: "from a, b".
+                for match in re.finditer(rf"(?is)\bfrom\s+{_SQL_NAME}((?:\s*,\s*{_SQL_NAME})+)", part):
+                    for name in re.findall(_SQL_NAME, match.group(1)):
+                        name = _sql_name(name)
+                        if name and name not in tables:
+                            tables.append(name)
+        out.append((kind, tables[:_SQL_TABLES_MAX]))
+    return out
+
+
+def sql_detail(query: str) -> tuple[str, str, str]:
+    """(kind, tables, chain) of a SQL text, identifiers only, as a command's (main program, subcommand, chain):
+    the kind and tables (joined by ``,``) of its first statement, and every statement's ``kind tables`` joined by
+    ``|``, at most eight (``update todos|select todos``)."""
+    from .dashboard.shell_program import CHAIN_MAX
+
+    statements = sql_statements(query)
+    if not statements:
+        return "", "", ""
+    chain = "|".join(f"{kind} {','.join(tables)}".strip() for kind, tables in statements[:CHAIN_MAX])
+    kind, tables = statements[0]
+    return kind, ",".join(tables), chain
 
 
 def _first_word(command: str) -> str:
@@ -230,6 +322,15 @@ def describe_call(name: str | None, args: Any, *, keep_text: bool, server_hint: 
         out.update(target_kind=AGENT, target=_first_string(args, _AGENT_KEYS)[:TARGET_MAX],
                    agent_label=" ".join(label.split())[:200])
         return out
+    if name.lower() in SQL_TOOLS and isinstance(args.get("query"), str):
+        # Kept a year as identifiers: the statement kind, the tables, every statement; the SQL itself is text.
+        kind, tables, chain = sql_detail(args["query"])
+        out.update(target_kind=SQL, command_name=kind, command_sub=tables[:TARGET_MAX], command_chain=chain[:TARGET_MAX])
+        if keep_text:
+            text(args["query"])
+        else:
+            out["target"] = kind
+        return out
     command = _first_string(args, _COMMAND_KEYS)
     if command:
         main, subcommand, chain = command_detail(command)
@@ -322,8 +423,9 @@ SHELL_TOOLS = frozenset({
 AGENT_TOOLS = frozenset(name.lower() for name in _AGENT_TOOLS)
 SKILL_TOOLS = frozenset(name.lower() for name in _SKILL_TOOLS)
 # The kinds of detail: the program a command ran, the subagent type, the skill, the host fetched, and what an MCP
-# call did (its program, host, repository or action).
-PROGRAM, AGENT_TYPE, SKILL_NAME, HOST, MCP = "program", "agent", "skill", "host", "mcp"
+# call did (its program, host, repository or action), and the statement a call ran on a tool's own database (its
+# kind and tables: "insert › todos").
+PROGRAM, AGENT_TYPE, SKILL_NAME, HOST, MCP, STATEMENT = "program", "agent", "skill", "host", "mcp", "statement"
 
 
 def call_detail(tool_name: str | None, *, target_kind: str | None = "", target: str | None = "",
@@ -345,6 +447,8 @@ def call_detail(tool_name: str | None, *, target_kind: str | None = "", target: 
         return AGENT_TYPE, target
     if kind == SKILL or lower in SKILL_TOOLS:
         return SKILL_NAME, target
+    if kind == SQL or lower in SQL_TOOLS:
+        return STATEMENT, f"{command_name} › {command_sub}" if command_name and command_sub else command_name or ""
     if kind == COMMAND or lower in SHELL_TOOLS:
         # One step further where the program has a subcommand: "git › commit".
         return PROGRAM, f"{command_name} › {command_sub}" if command_name and command_sub else command_name or ""

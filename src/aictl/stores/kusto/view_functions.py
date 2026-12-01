@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import re
 
-from ...tool_targets import _SERVER_TOOL, AGENT_TOOLS, SHELL_TOOLS, SKILL_TOOLS
+from ...tool_targets import _SERVER_TOOL, AGENT_TOOLS, SHELL_TOOLS, SKILL_TOOLS, SQL_TOOLS
 from ...utils import BYTES_PER_TOKEN
 from .current import CURRENT_READ_MARGIN, HOUR
 
@@ -99,9 +99,11 @@ FUNCTIONS: dict[str, str] = {
     "call_detail": (
         "// The detail of each tool call, one step below its tool name (tool_targets.call_detail): detail_kind 'program'"
         " (the program a\n"
-        "// shell command ran), 'agent' (the subagent type), 'skill', 'host' (the host fetched) or 'mcp' (the program,"
+        "// shell command ran), 'agent' (the subagent type), 'skill', 'host' (the host fetched), 'mcp' (the program,"
         " host, repository\n"
-        "// or action of an MCP call); '' for a tool with none. A kind with an empty detail was not recorded.\n"
+        "// or action of an MCP call) or 'statement' (the kind and tables of a statement on a tool's own database);"
+        " '' for a tool\n"
+        "// with none. A kind with an empty detail was not recorded.\n"
         "let call_detail = (rows:(tool_name:string, target_kind:string, target:string, command_name:string,"
         " url_host:string,\n"
         "        mcp_server:string, mcp_tool:string, command_sub:string)) {\n"
@@ -112,6 +114,7 @@ FUNCTIONS: dict[str, str] = {
         f"    | extend detail_kind = case(isnotempty(mcp_server) or tool_name matches regex @'{_MCP_NAME}', 'mcp',\n"
         f"        target_kind == 'agent' or tool_name in~ ({_names(AGENT_TOOLS)}), 'agent',\n"
         f"        target_kind == 'skill' or tool_name in~ ({_names(SKILL_TOOLS)}), 'skill',\n"
+        f"        target_kind == 'sql' or tool_name in~ ({_names(SQL_TOOLS)}), 'statement',\n"
         f"        target_kind == 'command' or tool_name in~ ({_names(SHELL_TOOLS)}), 'program',\n"
         "        target_kind == 'url' or isnotempty(url_host), 'host', '')\n"
         "    | extend detail = case(\n"
@@ -119,7 +122,7 @@ FUNCTIONS: dict[str, str] = {
         "            iff(isempty(target) or target == mcp_tool or tool_name endswith_cs strcat('__', target)\n"
         "                or tool_name endswith_cs strcat('/', target), '', target))),\n"
         "        detail_kind in ('agent', 'skill'), target,\n"
-        "        detail_kind == 'program', program,\n"
+        "        detail_kind in ('program', 'statement'), program,\n"
         "        detail_kind == 'host', url_host, '')\n"
         "    | project-away program\n"
         "};"
