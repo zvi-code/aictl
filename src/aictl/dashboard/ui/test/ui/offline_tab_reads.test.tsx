@@ -95,10 +95,13 @@ describe('OFFLINE · reading the tabs without opening them', () => {
       '/api/board/agent?id=sess-1&part=turns&before=20',
       '/api/board/agent?id=sess-1&part=memory',
       '/api/board/agent/flow?id=sess-1&offset=-9998&limit=10000&load=all',
-      // The failures the Failures tab lists open their kind's failures; every prompt opens its Prompt drawer.
+    ]) expect(saved).toContain(answerKey(url))
+    // Failure and prompt drawers are built in the copy from the saved rows (derive.ts), never read one by one: a read
+    // per drawer grows with the session (a 22k-row session stuck at 1,192 such reads).
+    for (const url of [
       errorPath(shell.ctx, 'tool:Bash:exit #'), errorPath(shell.ctx, 'api:overloaded'),
       promptPath(shell.ctx, 10, 'sess-1'), promptPath(shell.ctx, 20, 'sess-1'), promptPath(shell.ctx, 30, 'sess-1'),
-    ]) expect(saved).toContain(answerKey(url))
+    ]) expect(host.asked).not.toContain(url)
     // The flow's head is read again after its older windows, as Load all's refresh reads it.
     expect(host.asked.filter(url => url === '/api/board/agent/flow?id=sess-1&limit=500').length).toBeGreaterThanOrEqual(2)
   })
