@@ -246,9 +246,10 @@ def _artifact_row(path: str, entry: dict, stored: dict[str, int]) -> dict:
     }
 
 
-def artifact_page(entries: dict[str, dict], stored: dict[str, int], after: str | None = None) -> tuple[list[dict], str | None]:
-    """The MAX_DETAIL_ROWS artifacts after the one *after* names, in the list's order, and the continuation after
-    the last of them when more follow (None when the page ends the list).
+def artifact_page(entries: dict[str, dict], stored: dict[str, int], after: str | None = None,
+                  limit: int | None = None) -> tuple[list[dict], str | None]:
+    """The *limit* (default MAX_DETAIL_ROWS) artifacts after the one *after* names, in the list's order, and the
+    continuation after the last of them when more follow (None when the page ends the list).
 
     *after*: a continuation this function gave. A continuation names an artifact by its place in the order, not
     by a count, so a file the session writes between two pages neither repeats a row nor skips one."""
@@ -261,8 +262,9 @@ def artifact_page(entries: dict[str, dict], stored: dict[str, int], after: str |
         except (ValueError, TypeError) as exc:
             raise ValueError("Invalid artifacts continuation") from exc
         start = bisect.bisect_right([_artifact_key(*kv) for kv in ordered], mark)
-    page = ordered[start:start + MAX_DETAIL_ROWS]
-    more = start + MAX_DETAIL_ROWS < len(ordered)
+    size = MAX_DETAIL_ROWS if limit is None else limit
+    page = ordered[start:start + size]
+    more = start + size < len(ordered)
     return ([_artifact_row(path, entry, stored) for path, entry in page],
             json.dumps(list(_artifact_key(*page[-1]))) if more and page else None)
 
@@ -486,9 +488,10 @@ def record_section(db: Any, session: dict, sid: str, project: str, *, history: H
             "pages": {"artifacts": more}}
 
 
-def artifacts_after(session: dict, sid: str, project: str, after: str, *, history: HistoryScope) -> tuple[list[dict], str | None]:
+def artifacts_after(session: dict, sid: str, project: str, after: str, *, history: HistoryScope,
+                    limit: int | None = None) -> tuple[list[dict], str | None]:
     """The next page of a session's artifacts after the continuation *after* (``artifact_page``)."""
-    return artifact_page(*_artifact_entries(_artifact_sids(sid, session), project, history=history)[:2], after)
+    return artifact_page(*_artifact_entries(_artifact_sids(sid, session), project, history=history)[:2], after, limit)
 
 
 def empty_record() -> dict:

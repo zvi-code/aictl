@@ -12,6 +12,7 @@ from ..stores import UnresolvedObservationsError, has_history
 from ..stores.base import StoreError
 from ..tool_scope import is_selected, normalize_selection, stored_ids_for
 from .history_scope import Scope, ScopeError, identity, label, parse_identity
+from .projection_utils import MAX_LIST_PAGE
 from .projections.history import CALLS_PAGE, HistoryScope, complete_rows, configured_reader, node_scope, scoped_records
 from .reused_answers import ReusedAnswers
 from .session_evidence import EvidenceInputError, session_evidence
@@ -251,7 +252,7 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 raise ScopeError("Unknown session record type")
             try:
                 records = scoped_records(HistoryScope(reader, node), raw, part, until=number("until"), kind=one("kind"),
-                                         after=one("after") or None, limit=integer("limit", CALLS_PAGE, 2000) or CALLS_PAGE)
+                                         after=one("after") or None, limit=integer("limit", CALLS_PAGE, MAX_LIST_PAGE) or CALLS_PAGE)
             except ValueError as exc:
                 raise ScopeError(str(exc)) from None
             if part == "calls":
@@ -373,8 +374,12 @@ def route(db, scope, path, query, params, now, *, reader=None):
                 return result(404, {"error": "No such agent"})
             reported = _REPORTED
             if endpoint == "agent" and one("list"):
+                try:
+                    limit = session_details.list_limit(one("limit"))
+                except ValueError as exc:
+                    raise ScopeError(str(exc)) from None
                 return result(*session_details.detail_page(_REPORTED, aid, one("list"), one("after"), history=history,
-                                                           resolved=resolved, now=now))
+                                                           resolved=resolved, now=now, limit=limit))
             if endpoint == "agent":
                 session = history.split(resolved[0])[1]
                 snapshot = node_views.snapshot_of(reports, session, now, resolved[0]) if status_part else None

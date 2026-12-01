@@ -85,12 +85,12 @@ export default function Integrations(props: TabProps) {
   const tool = () => props.agent()?.tool ?? ''
   const mcp = ctx.detail<DetailSessionMcpUsage | Extract<DetailSessionRecords, { servers: unknown }>>(createMemo(() =>
     local() ? sessionPath(props, '/api/session-mcp-usage') : sessionPath(props, '/api/board/session/records', { part: 'mcp' })))
-  const callsPath = (after?: string) => local() ? sessionPath(props, '/api/api-calls', { since: 0, limit: CALLS_PAGE, after })
-    : sessionPath(props, '/api/board/session/records', { part: 'calls', limit: CALLS_PAGE, after })
+  const callsPath = (after?: string, limit = CALLS_PAGE) => local() ? sessionPath(props, '/api/api-calls', { since: 0, limit, after })
+    : sessionPath(props, '/api/board/session/records', { part: 'calls', limit, after })
   const calls = ctx.detail<DetailApiCalls | Extract<DetailSessionRecords, { calls: unknown }>>(createMemo(() => callsPath()))
   // The stored calls of a long session, past the first page: each page continues after the one before.
-  const callPages = pagesAfter<ModelCall>(createMemo(() => calls()?.data?.calls), createMemo(() => calls()?.data?.next), async after => {
-    const page = await json<{ calls: ModelCall[]; next?: string | null }>(callsPath(after)!)
+  const callPages = pagesAfter<ModelCall>(createMemo(() => calls()?.data?.calls), createMemo(() => calls()?.data?.next), async (after, limit) => {
+    const page = await json<{ calls: ModelCall[]; next?: string | null }>(callsPath(after, limit)!)
     return { rows: page.calls, next: page.next ?? null }
   })
   const resources = () => props.detail()?.data?.resources

@@ -13,6 +13,11 @@ export type ListPage<T> = { rows: T[]; next: string | null }
 
 /** The rows of a page the server reads: its MAX_DETAIL_ROWS. */
 export const DETAIL_PAGE = 200
+/** The rows "Read the next" asks for: a read costs about the same at 200 rows as at thousands, so a page is large. */
+export const NEXT_PAGE = 1000
+/** The rows each read of "Read all" (and of an offline copy) asks for: the server's bound on a continuation
+ * (MAX_LIST_PAGE), so 36,419 tool calls are read in four reads, not 182. */
+export const MAX_LIST_PAGE = 10000
 
 /** A paged list as a tab shows it: every row read so far, and the reads of the next page and of the rest. */
 export type Pages<T> = {
@@ -46,7 +51,7 @@ type Read<T> = { of: readonly T[] | undefined; rows: T[]; next: string | null }
  */
 export function listPages<T>(props: TabProps, name: PagedList, first: Accessor<readonly T[] | null | undefined>,
                              cursor: Accessor<string | null | undefined>): Pages<T> {
-  return pagesAfter(first, cursor, from => json<ListPage<T>>(agentPath(props, '', { list: name, after: from })))
+  return pagesAfter(first, cursor, (from, limit) => json<ListPage<T>>(agentPath(props, '', { list: name, after: from, limit })))
 }
 
 /**
@@ -54,7 +59,7 @@ export function listPages<T>(props: TabProps, name: PagedList, first: Accessor<r
  * the page after a continuation. The pages read belong to the first rows they continue (see listPages).
  */
 export function pagesAfter<T>(first: Accessor<readonly T[] | null | undefined>, cursor: Accessor<string | null | undefined>,
-                              page: (after: string) => Promise<ListPage<T>>): Pages<T> {
+                              page: (after: string, limit: number) => Promise<ListPage<T>>): Pages<T> {
   const [read, setRead] = createSignal<Read<T>>()
   const [reading, setReading] = createSignal(false)
   const [problem, setProblem] = createSignal('')
@@ -67,7 +72,7 @@ export function pagesAfter<T>(first: Accessor<readonly T[] | null | undefined>, 
     try {
       const base = first() ?? undefined
       await readOn(after(), every, async from => {
-        const answer = await page(from)
+        const answer = await page(from, every ? MAX_LIST_PAGE : NEXT_PAGE)
         // The first rows were read again while the page was read: its continuation is of the rows that are gone.
         if ((first() ?? undefined) !== base) return null
         setRead(old => ({ of: base, rows: [...(old && old.of === base ? old.rows : []), ...answer.rows], next: answer.next }))
@@ -91,7 +96,7 @@ export function pagesAfter<T>(first: Accessor<readonly T[] | null | undefined>, 
  */
 export function MoreRows<T>(props: { pages: Pages<T>; noun: string; total?: number | null }) {
   const left = () => props.total != null ? Math.max(0, props.total - props.pages.rows().length) : undefined
-  const page = () => left() != null ? Math.min(DETAIL_PAGE, left()!) : DETAIL_PAGE
+  const page = () => left() != null ? Math.min(NEXT_PAGE, left()!) : NEXT_PAGE
   return <Show when={props.pages.more() || props.pages.problem()}>
     <div class={styles.bar} data-more-rows>
       <Show when={props.pages.more()}>
@@ -99,7 +104,7 @@ export function MoreRows<T>(props: { pages: Pages<T>; noun: string; total?: numb
           title={`Read the ${fmtNum(page())} ${props.noun} after the ${fmtNum(props.pages.rows().length)} listed, older first`}>
           {props.pages.reading() ? `Reading ${props.noun}…` : `Read the next ${fmtNum(page())}`}</button>
         <button type="button" class={styles.button} disabled={props.pages.reading()} onClick={() => void props.pages.all()}
-          title={`Read every ${props.noun.replace(/s$/, '')} of the session, ${fmtNum(DETAIL_PAGE)} at a time`}>
+          title={`Read every ${props.noun.replace(/s$/, '')} of the session, ${fmtNum(MAX_LIST_PAGE)} at a time`}>
           {left() != null ? `Read all ${fmtNum(left()!)} more ${props.noun}` : `Read every remaining ${props.noun.replace(/s$/, '')}`}</button>
       </Show>
       <Show when={props.pages.problem()}><p class={styles.muted} role="alert">Could not read more {props.noun}: {props.pages.problem()}</p></Show>

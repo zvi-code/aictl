@@ -347,6 +347,40 @@ def test_the_drawer_reads_each_list_of_a_long_session_to_its_end(kusto_store, mo
     assert page("files", "[1]")[0] == page("errors", "{}")[0] == page("artifacts", "x")[0] == page("turns", "[]")[0] == 400
 
 
+def test_read_all_reads_the_rest_of_each_list_in_one_continuation(kusto_store, monkeypatch):
+    """"Read all" read a long list 200 rows at a time, a read of the whole session for each page: 182 reads for a
+    session of 36,419 tool calls. A continuation takes a limit of up to MAX_LIST_PAGE rows, so the rest of each list
+    comes in one read; a limit outside it is refused."""
+    from kusto_replay import NOW
+
+    from aictl.dashboard import session_details, session_record
+
+    monkeypatch.setattr(session_details, "MAX_DETAIL_ROWS", 2)
+    monkeypatch.setattr(session_record, "MAX_DETAIL_ROWS", 2)
+    seed = kusto_store.insert
+    seed("sessions", session_id=SID, tool="claude-code", project_path="/p", started_at=NOW - 100, ended_at=NOW - 10)
+    for i in range(7):
+        seed("file_write_events", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 90 + i,
+             path=f"/tmp/out{i}.txt", dedup_key=f"o{i}")
+        seed("tool_invocations", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 60 + i, id=i + 1,
+             dedup_key=f"t{i}", tool_name="Bash", is_error=1)
+    seed("requests", session_id=SID, tool="claude-code", project_path="/p", ts=NOW - 95, dedup_key="ok", model="m",
+         input_tokens=10, output_tokens=1, source="transcript")
+    status, body = session_details.agent_detail(kusto_store, SID, None, NOW)
+    assert status == 200, body
+    for name, total in (("tool_calls", 7), ("files", 7), ("errors", 7), ("artifacts", 7)):
+        assert len(body[name]) == 2
+        status, page = session_details.detail_page(kusto_store, SID, name, body["pages"][name], now=NOW, limit=100)
+        assert status == 200, page
+        assert len(page["rows"]) == total - 2 and page["next"] is None, name
+    for limit in (0, session_details.MAX_LIST_PAGE + 1):
+        status, page = session_details.detail_page(kusto_store, SID, "files", body["pages"]["files"], now=NOW, limit=limit)
+        assert status == 400 and "limit" in page["error"]
+    assert session_details.list_limit(None) == 2 and session_details.list_limit("5000") == 5000
+    with pytest.raises(ValueError):
+        session_details.list_limit("x")
+
+
 def test_the_changes_tab_counts_every_test_run_and_reads_them_on(kusto_store, monkeypatch):
     """Changes said "Tests 200" of a session with 3,527 test runs: the list stopped at 200 rows and the tab counted the
     list. Runs were picked by a target containing 'test'; they are the calls the writer flagged as test runs."""

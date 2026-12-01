@@ -32,7 +32,7 @@ from .projection_utils import _as_number
 from .projections.history import (
     HistoryScope,
 )
-from .session_details import agent_detail, detail_page
+from .session_details import agent_detail, detail_page, list_limit
 
 logger = logging.getLogger(__name__)
 
@@ -108,8 +108,12 @@ def handle_get(
             status, payload = thinking.handle(path, one, db, history, now, query=query)
         elif path == "/api/board/agent" and one("list"):
             # The next page of a list of the detail that stops at its first rows (Changes, Failures, Artifacts).
+            try:
+                limit = list_limit(one("limit"))
+            except ValueError as exc:
+                raise BoardRequestError(str(exc)) from None
             status, payload = detail_page(db, one("id"), one("list"), one("after"), history=history, snapshot=snapshot,
-                                          now=now) if one("id") else (400, {"error": "Missing id"})
+                                          now=now, limit=limit) if one("id") else (400, {"error": "Missing id"})
         elif path == "/api/board/agent":
             try:
                 before = float(one("before")) if one("before") else None

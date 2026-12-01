@@ -36,6 +36,7 @@ from .history_scope import identity, identity_parts
 from .projection_utils import (
     AGENT_SEPARATOR,
     MAX_DETAIL_ROWS,
+    MAX_LIST_PAGE,
     MAX_LIST_ROWS,
     _as_number,
     _basename,
@@ -530,8 +531,8 @@ def _failure(row: dict, source: str) -> dict:
 
 
 def _failures_page(pages: dict[str, tuple[list[dict], tuple[str | None, ...], bool]],
-                   starts: dict[str, str]) -> tuple[list[dict], str | None]:
-    """The newest MAX_DETAIL_ROWS failures of the sources' pages, newest first, and the continuation of the list:
+                   starts: dict[str, str], limit: int | None = None) -> tuple[list[dict], str | None]:
+    """The newest *limit* (default MAX_DETAIL_ROWS) failures of the sources' pages, newest first, and the continuation of the list:
     for each source with rows left, the continuation after its last row kept ("" for its start). None when every
     source is done.
 
@@ -543,7 +544,7 @@ def _failures_page(pages: dict[str, tuple[list[dict], tuple[str | None, ...], bo
          for order, (source, (rows, _cursors, _more)) in enumerate(pages.items())
          for i, row in enumerate(rows)),
         key=lambda entry: entry[:4])
-    kept = entries[:MAX_DETAIL_ROWS]
+    kept = entries[:MAX_DETAIL_ROWS if limit is None else limit]
     state: dict[str, str] = {}
     for source, (rows, cursors, more) in pages.items():
         count = sum(1 for entry in kept if entry[4] == source)
@@ -577,15 +578,33 @@ def _failure_starts(text: str) -> dict[str, str]:
     return {source: _cursor(cursor, sizes[source]) if cursor else "" for source, cursor in state.items()}
 
 
+def list_limit(value: str | None) -> int:
+    """The rows a continuation reads: MAX_DETAIL_ROWS when not asked, else 1 to MAX_LIST_PAGE (ValueError otherwise)."""
+    if not value:
+        return MAX_DETAIL_ROWS
+    try:
+        limit = int(value)
+    except ValueError:
+        limit = 0
+    if not 1 <= limit <= MAX_LIST_PAGE:
+        raise ValueError(f"limit must be an integer from 1 to {MAX_LIST_PAGE}")
+    return limit
+
+
 def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: HistoryScope | None = None,
-                resolved: tuple[str, str] | None = None, snapshot: Any = None, now: float | None = None) -> tuple[int, dict]:
+                resolved: tuple[str, str] | None = None, snapshot: Any = None, now: float | None = None,
+                limit: int | None = None) -> tuple[int, dict]:
     """The next page of the detail's list *name* (one of PAGED_LISTS) after the continuation *after* that the
     detail's ``pages`` or an earlier page gave: ``{"rows", "next"}``, the rows as the detail lists them and the
-    continuation after them (None at the end of the list)."""
+    continuation after them (None at the end of the list). *limit*: the rows of the page, at most MAX_LIST_PAGE: "Read
+    all" reads a long list in a few reads, where pages of MAX_DETAIL_ROWS cost a read of the session each."""
     if name not in PAGED_LISTS:
         return 400, {"error": f"Unknown list: {name}"}
     if not after:
         return 400, {"error": "Missing after"}
+    limit = MAX_DETAIL_ROWS if limit is None else limit
+    if not 1 <= limit <= MAX_LIST_PAGE:
+        return 400, {"error": f"limit must be an integer from 1 to {MAX_LIST_PAGE}"}
     history = history or HistoryScope.local(db)
     sid, bare = resolved or _resolve_agent(history, agent_id)
     root = _agent_key(sid, bare) == sid
@@ -593,10 +612,10 @@ def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: Histo
         if name == "errors":
             starts = _failure_starts(after)
             scope = {"sid": sid, "requested_agent": "" if root else history.split(bare)[1]}
-            pages = {source: history.read_page(_FAILURE_VIEWS[source], limit=MAX_DETAIL_ROWS, after=starts[source] or None,
+            pages = {source: history.read_page(_FAILURE_VIEWS[source], limit=limit, after=starts[source] or None,
                                                **({"query_mode": "errors"} if source == "tool" else {}), **scope)
                      for source in _FAILURE_VIEWS if source in starts}
-            rows, following = _failures_page(pages, starts)
+            rows, following = _failures_page(pages, starts, limit)
             return 200, {"rows": rows, "next": following}
         if name == "tool_calls":
             # A page names the main agent; the drawer names a subagent from the rows it already lists.
@@ -604,12 +623,12 @@ def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: Histo
                 key = _agent_key(sid, raw)
                 return key, "Main agent" if key == sid else None
 
-            page = history.read_page("tools.detail", limit=MAX_DETAIL_ROWS, after=_cursor(after, 6), sid=sid,
+            page = history.read_page("tools.detail", limit=limit, after=_cursor(after, 6), sid=sid,
                                      requested_agent="" if root else history.split(bare)[1])
             return 200, {"rows": [_tool_call(r, call_agent) for r in page[0] if r["row_type"] == "item"],
                          "next": _last_cursor(page)}
         if name == "tests":
-            page = history.read_page("tools.detail", limit=MAX_DETAIL_ROWS, after=_cursor(after, 6), sid=sid,
+            page = history.read_page("tools.detail", limit=limit, after=_cursor(after, 6), sid=sid,
                                      query_mode="tests", real_calls=False,
                                      requested_agent="" if root else history.split(bare)[1])
             return 200, {"rows": [_test_run(r) for r in page[0] if r["row_type"] == "item"], "next": _last_cursor(page)}
@@ -617,7 +636,7 @@ def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: Histo
             # A subagent lists no files or artifacts: its session's are on the main agent's detail.
             return 200, {"rows": [], "next": None}
         if name == "files":
-            page = history.read_page("files.changes", sid=sid, limit=MAX_DETAIL_ROWS, after=_cursor(after, 3))
+            page = history.read_page("files.changes", sid=sid, limit=limit, after=_cursor(after, 3))
             return 200, {"rows": [_changed_file(r) for r in page[0]], "next": _last_cursor(page)}
         from .session_record import artifacts_after
 
@@ -629,7 +648,7 @@ def detail_page(db: Any, agent_id: str, name: str, after: str, *, history: Histo
             board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, history)
             project = str(board._agent_row(sid, sid, _short(sid), [0] * SPARK_POINTS).get("project") or "") \
                 if sid in board.scope else ""
-        rows, following = artifacts_after(session, sid, project, after, history=history)
+        rows, following = artifacts_after(session, sid, project, after, history=history, limit=limit)
         return 200, {"rows": rows, "next": following}
     except ValueError as exc:
         return 400, {"error": str(exc)}

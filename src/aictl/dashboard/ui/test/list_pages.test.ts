@@ -3,19 +3,20 @@ import { describe, expect, it, vi } from 'vitest'
 import { createMemo, createRoot, createSignal, flush } from 'solid-js'
 import type { TabProps } from '../src/drawer/shared'
 
-/** A server list of 450 changed files, newest first, in pages of 200 after a continuation (its last row's index). */
-const files = Array.from({ length: 450 }, (_, i) => ({ path: `/r/f${i}.py` }))
+/** A server list of 2,450 changed files, newest first, in pages of the asked limit after a continuation (its last row's index). */
+const files = Array.from({ length: 2450 }, (_, i) => ({ path: `/r/f${i}.py` }))
 const reads: string[] = []
 let hold: Promise<void> | undefined
 
 vi.mock('../src/panels/data', () => ({
   json: async (url: string) => {
     const params = new URL(url, 'http://x').searchParams
-    reads.push(`${params.get('list')}:${params.get('after')}`)
+    const limit = Number(params.get('limit') ?? 200)
+    reads.push(`${params.get('list')}:${params.get('after')}:${limit}`)
     await hold
     const start = Number(params.get('after')) + 1
-    const rows = files.slice(start, start + 200)
-    return { rows, next: start + 200 < files.length ? String(start + 199) : null }
+    const rows = files.slice(start, start + limit)
+    return { rows, next: start + limit < files.length ? String(start + limit - 1) : null }
   },
 }))
 
@@ -39,13 +40,14 @@ describe('LIST-PAGES · a drawer list read past its first 200 rows', () => {
     expect(list.more()).toBe(true)
     await list.next()
     flush()
-    expect(list.rows()).toHaveLength(400)
+    expect(list.rows()).toHaveLength(1200)
     // Read all does not flush between its pages: each page continues the one before, not the rows shown.
     await list.all()
     flush()
     expect(list.rows().map(row => row.path)).toEqual(files.map(row => row.path))
     expect(list.more()).toBe(false)
-    expect(reads).toEqual(['files:199', 'files:399'])
+    // "Next" reads NEXT_PAGE rows, "Read all" MAX_LIST_PAGE rows a read: a read costs the session's whole list either way.
+    expect(reads).toEqual(['files:199:1000', 'files:1199:10000'])
     dispose()
   })
 
@@ -55,7 +57,7 @@ describe('LIST-PAGES · a drawer list read past its first 200 rows', () => {
     flush()
     await list.next()
     flush()
-    expect(list.rows()).toHaveLength(400)
+    expect(list.rows()).toHaveLength(1200)
     // Refresh: the detail is read again, with its own first rows; the pages read before were of the old ones.
     setDetail({ rows: files.slice(0, 200), next: '199' })
     flush()
@@ -91,7 +93,7 @@ describe('LIST-PAGES · a drawer list read past its first 200 rows', () => {
       flush()
       await vi.waitFor(() => { flush(); expect(list.more()).toBe(false) })
       expect(list.rows().map(row => row.path)).toEqual(files.map(row => row.path))
-      expect(reads).toEqual(['files:199', 'files:399'])
+      expect(reads).toEqual(['files:199:10000'])
       dispose()
     } finally {
       setRecording(false)

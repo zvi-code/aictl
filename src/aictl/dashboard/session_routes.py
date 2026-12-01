@@ -15,6 +15,7 @@ from collections import Counter
 from ..data.token_usage import TokenUsage
 from ..stores import reader_feature, store_for
 from ..stores.base import StoreConfigurationError, StoreError
+from .projection_utils import MAX_LIST_PAGE
 from .otel_receiver import API_ERROR_EVENTS, API_REQUEST_EVENTS, _num
 from .projections.history import (
     HistoryScope,
@@ -260,7 +261,7 @@ class SessionRoutes:
 
         since = self._qs_float("since", time.time() - 3600)
         until = self._qs_float("until", time.time())
-        limit = max(1, min(int(self._qs_get("limit", "500")), 2000))
+        limit = max(1, min(int(self._qs_get("limit", "500")), MAX_LIST_PAGE))
         session_id = self._qs_get("session_id") or None
         scope = local_scope()
 

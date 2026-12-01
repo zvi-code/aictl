@@ -22,6 +22,9 @@ from .projections.history import (
 )
 
 MAX_DETAIL_ROWS = 200
+# The most rows one continuation of a detail list reads (detail_page's limit): "Read all" and an offline save read a
+# long session's list in a few reads of this size, not one read per MAX_DETAIL_ROWS rows.
+MAX_LIST_PAGE = 10_000
 
 
 MAX_LIST_ROWS = 200
