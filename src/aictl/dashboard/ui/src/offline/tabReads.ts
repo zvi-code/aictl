@@ -15,37 +15,73 @@ import type { PanelContext } from '../panels/types'
  * *again*: read it again even when it was read already (the newest answer is the one recorded). */
 export type Read = (url: string, again?: boolean) => Promise<unknown>
 
+/** How long one read of a copy being saved may take (ms): past it the read is given up and the copy says "not saved". */
+export const READ_TIMEOUT = 60000
+
+export interface PoolOptions {
+  /** An answer already recorded for a URL: it is used, and the URL is not read again (unless asked again). */
+  known?: (url: string) => string | undefined
+  /** ms a read may take before it is given up. */
+  timeout?: number
+  /** Called when a read is asked (once per URL) and when it ends. */
+  onAsk?: (url: string) => void
+  onEnd?: (url: string, saved: boolean) => void
+}
+
 /**
  * A pool of reads: at most *size* in flight at once, each URL read once (a second ask waits for the first read)
- * unless asked again. Stops starting reads once *signal* is aborted.
+ * unless asked again. A URL whose answer is already *known* is not read. A read that takes longer than *timeout* is
+ * given up (`missed`), and so is every read once *signal* is aborted: the reads in flight stop at once.
  */
-export function createPool(size: number, signal: AbortSignal, base: (url: string) => Promise<Response> = url => fetch(url)) {
+export function createPool(size: number, signal: AbortSignal,
+  base: (url: string, signal: AbortSignal) => Promise<Response> = (url, stop) => fetch(url, { signal: stop }),
+  options: PoolOptions = {}) {
+  const { known, timeout = READ_TIMEOUT, onAsk, onEnd } = options
   let running = 0
   const waiting: (() => void)[] = []
   const asked = new Map<string, Promise<unknown>>()
+  const missed = new Set<string>()
+  const parse = (text: string) => { try { return JSON.parse(text) as unknown } catch { return text } }
   const slot = async () => {
-    while (running >= size) await new Promise<void>(resume => waiting.push(resume))
+    while (running >= size && !signal.aborted) await new Promise<void>(resume => waiting.push(resume))
     running++
   }
   const release = () => { running--; waiting.shift()?.() }
+  // Waiting readers go on when the pool is stopped: they find the signal aborted and read nothing.
+  signal.addEventListener('abort', () => { while (waiting.length) waiting.shift()?.() }, { once: true })
+  const fetchOne = async (url: string) => {
+    if (signal.aborted) return undefined
+    await slot()
+    const stop = new AbortController()
+    const quit = () => stop.abort()
+    signal.addEventListener('abort', quit, { once: true })
+    const timer = setTimeout(quit, timeout)
+    try {
+      if (signal.aborted) return undefined
+      const answer = await base(url, stop.signal)
+      const text = await answer.text()
+      missed.delete(url)
+      if (!answer.ok) return undefined
+      return parse(text)
+    } catch {
+      // Timed out, failed on the network, or stopped: the copy says the answer was not saved.
+      if (!signal.aborted) missed.add(url)
+      return undefined
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', quit)
+      release()
+    }
+  }
   const read: Read = (url, again = false) => {
     let kept = again ? undefined : asked.get(url)
     if (!kept) {
-      kept = (async () => {
-        if (signal.aborted) return undefined
-        await slot()
-        try {
-          if (signal.aborted) return undefined
-          const answer = await base(url)
-          const text = await answer.text()
-          if (!answer.ok) return undefined
-          try { return JSON.parse(text) as unknown } catch { return text }
-        } catch {
-          return undefined
-        } finally {
-          release()
-        }
-      })()
+      const saved = again ? undefined : known?.(url)
+      onAsk?.(url)
+      kept = (saved !== undefined ? Promise.resolve(parse(saved)) : fetchOne(url)).then(value => {
+        onEnd?.(url, value !== undefined)
+        return value
+      })
       asked.set(url, kept)
     }
     return kept
@@ -54,6 +90,8 @@ export function createPool(size: number, signal: AbortSignal, base: (url: string
     read,
     /** Read every URL of *urls*; resolves when all have answered. */
     all: (urls: readonly string[]) => Promise.all(urls.map(url => read(url))).then(() => undefined),
+    /** The URLs given up: timed out or failed on the network. */
+    missed: () => [...missed],
   }
 }
 export type Pool = ReturnType<typeof createPool>

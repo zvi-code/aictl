@@ -3,12 +3,17 @@ import { answerKey, recordable, urlOf } from './urlKey'
 
 const ok = (status: number) => status >= 200 && status < 300
 
+/** The text a recorder keeps at most (UTF-16 units): past it the oldest answers are dropped, and a save reads them
+ * again. A 22 k-row session's answers are well under it. */
+export const RECORD_BUDGET = 160 * 2 ** 20
+
 /**
  * Records the answer of every GET the page reads through fetch while it runs: one answer per key (answerKey), the
- * newest kept, except that a failed answer never replaces a good one. It counts the reads in flight, so a caller can
- * wait until the page has read what it shows (`settled`).
+ * newest kept, except that a failed answer never replaces a good one. It keeps at most *budget* of text, dropping the
+ * oldest answers past it. It counts the reads in flight, so a caller can wait until the page has read what it shows
+ * (`settled`).
  */
-export function createRecorder(base: typeof fetch, now: () => number = Date.now) {
+export function createRecorder(base: typeof fetch, now: () => number = Date.now, budget = RECORD_BUDGET) {
   const answers: Answers = {}
   let inflight = 0
   let last = now()
@@ -30,10 +35,18 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now)
       if (!before) fresh = now()
       if (!before || ok(response.status) || !ok(before.status)) {
         size += body.length - (before?.body.length ?? 0)
+        // The newest answer goes last: the oldest are the first dropped past the budget.
+        delete answers[key]
         answers[key] = { status: response.status, type: response.headers.get('Content-Type') ?? 'application/json', body }
+        for (const old in answers) {
+          if (size <= budget || old === key) break
+          size -= answers[old].body.length
+          delete answers[old]
+          failed.delete(old)
+        }
       }
       if (ok(response.status)) failed.delete(key)
-      else if (!ok(answers[key].status)) failed.add(key)
+      else if (answers[key] && !ok(answers[key].status)) failed.add(key)
       return response
     } finally {
       inflight--
@@ -46,6 +59,11 @@ export function createRecorder(base: typeof fetch, now: () => number = Date.now)
     /** The saved text, in UTF-16 units (about bytes: the answers are mostly ASCII JSON). */
     size: () => size,
     count: () => Object.keys(answers).length,
+    /** The good answer recorded for *url*, if there is one. */
+    answer(url: string) {
+      const saved = answers[answerKey(url)]
+      return saved && ok(saved.status) ? saved : undefined
+    },
     /** Keys whose only answer is a failure. */
     failed: () => [...failed],
     inflight: () => inflight,

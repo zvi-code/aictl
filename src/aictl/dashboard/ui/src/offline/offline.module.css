@@ -14,6 +14,8 @@
 .lead { margin: 0 0 var(--space-4); }
 .note { margin: var(--space-4) 0 0; color: var(--color-muted); font-size: var(--text-sm); }
 .problem { margin: var(--space-4) 0 0; color: var(--color-danger); font-size: var(--text-sm); }
+.stages { display: grid; gap: var(--space-2); margin: var(--space-3) 0 0; padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
+.stages [data-state="waiting"] { color: var(--color-muted); }
 .progress { inline-size: 100%; accent-color: var(--color-accent); }
 .figures { margin: var(--space-3) 0 0; font-variant-numeric: tabular-nums; }
 .file { font-family: var(--font-mono); overflow-wrap: anywhere; }

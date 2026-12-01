@@ -22,11 +22,16 @@ vi.mock('../src/panels/data', () => ({
 
 const props = { shell: { ctx: { scope: () => 'local', node: () => undefined } }, entry: { id: 'a1' } } as unknown as TabProps
 
-async function pages() {
+async function pages(everything = false) {
   const { listPages } = await import('../src/drawer/listPages')
+  const { ReadAll } = await import('../src/offline/mode')
   return createRoot(dispose => {
     const [detail, setDetail] = createSignal({ rows: files.slice(0, 200), next: '199' as string | null })
-    const list = listPages(props, 'files', createMemo(() => detail().rows), createMemo(() => detail().next))
+    let list!: ReturnType<typeof listPages<(typeof files)[number]>>
+    // The off-screen reader of a copy being saved sets ReadAll around the tab it renders.
+    const make = () => { list = listPages(props, 'files', createMemo(() => detail().rows), createMemo(() => detail().next)); return null }
+    if (everything) ReadAll({ value: true, get children() { return make() } })
+    else make()
     return { list, setDetail, dispose }
   })
 }
@@ -84,20 +89,14 @@ describe('LIST-PAGES · a drawer list read past its first 200 rows', () => {
     expect(starts).toEqual([0, 200, 400, 0])
   })
 
-  it('reads every page without a click while a copy is saved offline, as the copy reads it when opened', async () => {
+  it('reads every page without a click in the off-screen reader of a copy being saved, as the copy reads it when opened', async () => {
     reads.length = 0
-    const { setRecording } = await import('../src/offline/mode')
-    setRecording(true)
-    try {
-      const { list, dispose } = await pages()
-      flush()
-      await vi.waitFor(() => { flush(); expect(list.more()).toBe(false) })
-      expect(list.rows().map(row => row.path)).toEqual(files.map(row => row.path))
-      expect(reads).toEqual(['files:199:10000'])
-      dispose()
-    } finally {
-      setRecording(false)
-    }
+    const { list, dispose } = await pages(true)
+    flush()
+    await vi.waitFor(() => { flush(); expect(list.more()).toBe(false) })
+    expect(list.rows().map(row => row.path)).toEqual(files.map(row => row.path))
+    expect(reads).toEqual(['files:199:10000'])
+    dispose()
   })
 
   it('shows nothing more for a list the detail holds whole', async () => {

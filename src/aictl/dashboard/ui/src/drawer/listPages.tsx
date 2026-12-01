@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, Show, type Accessor } from 'solid-js'
 import { fmtNum } from '../design/format'
 import { json } from '../panels/data'
-import { readEverything } from '../offline/mode'
+import { useReadEverything } from '../offline/mode'
 import { agentPath, type TabProps } from './shared'
 import styles from './drawer.module.css'
 
@@ -84,8 +84,9 @@ export function pagesAfter<T>(first: Accessor<readonly T[] | null | undefined>, 
       setReading(false)
     }
   }
-  // An offline copy holds every row: while one is saved, and when it is opened, the list is read to its end.
-  createEffect(() => readEverything() && first() != null && after() != null && !reading() && !problem(),
+  // An offline copy holds every row: while one is saved (off-screen), and when it is opened, the list is read to its end.
+  const everything = useReadEverything()
+  createEffect(() => everything() && first() != null && after() != null && !reading() && !problem(),
     every => { if (every) void readPages(true) })
   return { rows, more: () => after() != null, reading, problem, next: () => readPages(false), all: () => readPages(true) }
 }

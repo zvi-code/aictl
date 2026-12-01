@@ -4,7 +4,6 @@ import { DATAPOINTS } from '../data/datapoints.gen'
 import { createResourceCache } from '../data/resource'
 import type { AppliedLiveChange } from '../data/store'
 import { boardQuery, windowOf, withProjects, type Screen } from '../data/filters'
-import { exportEpoch } from '../offline/mode'
 import SECTION_PATHS from './boardSections.json'
 import type { DetailOptions, DetailState, PanelContext, Read, Row, Source } from './types'
 
@@ -150,12 +149,12 @@ export function panelData(ctx: Omit<PanelContext, 'board' | 'read' | 'metadata' 
   // A page opened at a session's drawer reads the drawer first: the board's sections wait until it releases them.
   const [held, setHeld] = createSignal(!!options.held)
   // What every answer is read for: a refresh, another node, project, tool, model or period drops the answers kept
-  // for the screens, views and tabs not open now; a read on screen is read again. A copy being saved offline
-  // (exportEpoch) reads every answer of the session again, so each is recorded.
+  // for the screens, views and tabs not open now; a read on screen is read again. Saving a copy offline never moves
+  // it: the copy is made from the answers already recorded (offline/capture.ts), so the window on screen stays as it is.
   const token = createMemo(() => {
     const filters = ctx.filters()
     return JSON.stringify([ctx.revision(), ctx.scope(), ctx.nodeId(), filters.projects, filters.repos, filters.range,
-      filters.model, ctx.tools(), exportEpoch()])
+      filters.model, ctx.tools()])
   })
   // This node's board comes from the live stream; with an interval selected, its whole-range charts are one read.
   const historyCache = createResourceCache({

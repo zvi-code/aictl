@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js'
+import { createContext, createSignal, useContext } from 'solid-js'
 
 /** What an offline copy says about itself: the session it holds and how it was saved. */
 export interface OfflineMeta {
@@ -30,14 +30,18 @@ let copy: OfflineMeta | undefined
 export const offlineCopy = () => copy
 export function enterOffline(meta: OfflineMeta) { copy = meta }
 
-const [recording, setRecording] = createSignal(false)
-export { setRecording }
-export const isRecording = recording
+/** True inside the session window's off-screen reader: a copy being saved renders there, out of sight, a tab the
+ * reader has not opened, and that tab reads every page; the window the reader looks at is not touched. */
+export const ReadAll = createContext(false)
 
-/** Paged readers read every page at once: while a copy is saved, and when one is opened (it holds every page). */
-export const readEverything = () => copy !== undefined || recording()
+/** Called where a reader is set up: whether it reads every page at once (an opened copy holds every page, and the
+ * off-screen reader of a copy being saved reads them). The window on screen reads as the reader asks. */
+export function useReadEverything() {
+  const offscreen = useContext(ReadAll)
+  return () => offscreen || copy !== undefined
+}
 
-/** Moves on when a copy starts to be saved: the drawer's reads are kept per epoch, so each is read again, and recorded. */
-const [epoch, setEpoch] = createSignal(0)
-export const exportEpoch = epoch
-export const nextExportEpoch = () => setEpoch(value => value + 1)
+/** The tab a copy being saved reads now in the session window's off-screen reader, if any. */
+const [offscreen, setOffscreen] = createSignal<string>()
+export const offscreenTab = offscreen
+export const readOffscreen = setOffscreen

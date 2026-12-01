@@ -1,18 +1,19 @@
 import { createSignal } from 'solid-js'
 import { fileStamp } from '../design/format'
 import { withProjects } from '../data/filters'
-import { defaultNodeScope, type UrlPatch } from '../data/urlState'
+import { defaultNodeScope } from '../data/urlState'
 import { path } from '../drawer/shared'
 import { shortSessionId } from '../panels/insights/sessionName'
 import type { PanelContext } from '../panels/types'
 import { offlinePage, packAnswers, type Answers } from './bundle'
+import { captureAnswers, capturedAnswers } from './capture'
 import { detailReads } from './detailReads'
-import { nextExportEpoch, setRecording, type OfflineMeta } from './mode'
-import { createRecorder, settled, type Recorder } from './recorder'
-import { createPool, PREFETCHED, readTab, type Pool, type Read } from './tabReads'
+import { readOffscreen, type OfflineMeta } from './mode'
+import { settled, type Recorder } from './recorder'
+import { createPool, PREFETCHED, readTab, type Read } from './tabReads'
 import { answerKey } from './urlKey'
 
-/** The session window a copy is saved from: its tabs, and how to open each of them and the investigation screen. */
+/** The session window a copy is saved from: its tabs, and the paths its reads take. */
 export interface ExportTarget {
   session: string
   title: string
@@ -22,24 +23,32 @@ export interface ExportTarget {
   startedAt: number
   /** The tabs that show something in this scope, in the drawer's order. */
   tabs: { id: string; label: string }[]
-  /** The tab open now: it is open again at the end. */
+  /** The tab open now. */
   tab: string
-  changeTab(id: string): void
-  navigate(patch: UrlPatch): void
   /** The page's context: the paths the drawer's reads take. */
   ctx: PanelContext
   /** The session id the session routes take, when it is known. */
   sessionId?: string
+  /** The session's tool (claude-code, copilot, ...): the file is named by it. */
+  tool?: string
 }
 
+/** One phase of the reads: how many of its reads (or tabs) have ended of those asked so far. */
+export interface Stage { id: 'tabs' | 'offscreen' | 'drawers'; label: string; unit: string; done: number; of: number;
+  state: 'waiting' | 'running' | 'done' | 'stopped' }
+
+/** What the reads gave: each tab and whether it was read to its end, and the reads given up. */
+export interface Walked { tabs: OfflineMeta['tabs']; investigation: boolean; missed: number; stages: Stage[] }
+
 export type ExportJob =
-  | { phase: 'confirm' }
-  | { phase: 'reading'; step: number; of: number; label: string; size: number; failed: number; started: number }
-  | { phase: 'writing'; size: number; started: number }
-  | { phase: 'done'; file: string; size: number; seconds: number; failed: number; incomplete: string[] }
+  | { phase: 'confirm'; file: string; picker: boolean }
+  | { phase: 'reading'; file: string; stages: Stage[]; label: string; size: number; failed: number; reused: number; started: number }
+  | { phase: 'stopped'; file: string; size: number; failed: number; started: number }
+  | { phase: 'writing'; file: string; size: number; started: number }
+  | { phase: 'done'; file: string; size: number; seconds: number; failed: number; incomplete: string[]; where: string; partial: string | undefined }
   | { phase: 'failed'; message: string }
 
-/** The node names (the board reads them when the page starts) and the session's report, read beside the tabs. */
+/** The node names (the board reads them when the page starts), read beside the tabs. */
 const NODES_ROUTE = '/api/board/nodes?view=nodes&scope=fleet'
 const INVESTIGATION_ROUTE = '/api/board/investigation'
 /** The session's whole-session reads (the server's offline_details): every model call's thinking and every step's
@@ -53,26 +62,43 @@ const SKILLS_LIMIT = 10000
  * detail reads that name further reads (the context pane's files). */
 export const READERS = 6
 const DETAIL_ROUNDS = 3
-/** The address parameters of a screen: the investigation screen sets them, and they are set back after it. */
-const SCREEN_KEYS = ['screen', 'session', 'turn'] as const
+/** How long a save reads at most (ms): then it writes what it has read, and says what is missing. */
+export const TIME_BUDGET = 20 * 60000
+/** How long a tab rendered off-screen may read (ms), and how long without a new answer before it is left. */
+const OFFSCREEN_LIMIT = 120000
+const OFFSCREEN_STALL = 30000
 
 const [job, setJob] = createSignal<ExportJob>()
 export const exportJob = job
 let target: ExportTarget | undefined
-let controller: AbortController | undefined
+let reads: AbortController | undefined
+let stoppedByReader = false
+/** A save stopped by the reader: what was read, waiting for the reader to save it or not. */
+let held: { at: ExportTarget; recorder: Recorder; walked: Walked; started: number; handle: FileHandle | undefined; file: string } | undefined
 
-/** Ask before saving: the copy holds what the session window shows. */
+/** The file a copy is written to, where the browser can ask for its place (File System Access). */
+export interface FileHandle { name: string; createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }> }
+type Picker = (options: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<FileHandle>
+const picker = () => (globalThis as { showSaveFilePicker?: Picker }).showSaveFilePicker
+
+/** Ask before saving: the copy holds what the session window shows. The file is named now. */
 export function askToSave(next: ExportTarget) {
-  if (controller) return
+  if (reads) return
   target = next
-  setJob({ phase: 'confirm' })
+  held = undefined
+  setJob({ phase: 'confirm', file: copyName(next.session, Date.now(), next.tool), picker: !!picker() })
 }
 
-/** Stop a copy being saved; nothing is written. */
-export function cancelSave() { controller?.abort() }
+/** Stop the reads at once; the dialog then offers to save what was read. */
+export function cancelSave() {
+  if (!reads) return
+  stoppedByReader = true
+  reads.abort()
+}
 
-/** Close the dialog; a copy being saved stops. */
+/** Close the dialog; a copy being saved stops, and nothing is written. */
 export function dismissSave() {
+  held = undefined
   cancelSave()
   setJob(undefined)
 }
@@ -89,9 +115,11 @@ export function investigatedSession(answers: Answers) {
   }
 }
 
-/** The file name of a copy: aictl-session-<short id>-<yyyymmdd-hhmm>.html. */
-export const copyName = (session: string, at: number) =>
-  `aictl-session-${shortSessionId(session).replace(/[^\w.-]+/g, '-')}-${fileStamp(at)}.html`
+const slug = (text: string) => text.toLowerCase().replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'session'
+
+/** The file name of a copy: aictl-<tool>-<short session id>-<yyyymmdd-hhmm>.html. */
+export const copyName = (session: string, at: number, tool?: string) =>
+  `aictl-${slug(tool ?? 'session')}-${slug(shortSessionId(session))}-${fileStamp(at)}.html`
 
 function download(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob)
@@ -100,6 +128,32 @@ function download(name: string, blob: Blob) {
   link.click()
   link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 60000)
+}
+
+/** Write the copy: to the file the reader chose, else as a download. Returns the name and where it went, in words. */
+export async function writeCopy(name: string, blob: Blob, handle?: FileHandle) {
+  if (handle) {
+    const out = await handle.createWritable()
+    await out.write(blob)
+    await out.close()
+    return { file: handle.name, where: `Saved as ${handle.name} to the folder you chose` }
+  }
+  download(name, blob)
+  return { file: name, where: `Saved as ${name} to your browser's downloads folder` }
+}
+
+/** Ask where the file goes, where the browser can (in the Save button's gesture). undefined: the browser cannot ask;
+ * null: the reader cancelled. */
+export async function chooseFile(name: string): Promise<FileHandle | null | undefined> {
+  const pick = picker()
+  if (!pick) return undefined
+  try {
+    return await pick({ suggestedName: name, types: [{ description: 'HTML page', accept: { 'text/html': ['.html'] } }] })
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'AbortError') return null
+    // A picker that cannot run here (a page in a frame, a policy): the copy is downloaded.
+    return undefined
+  }
 }
 
 /** The reads of the whole session beside the tabs: the node names, the board fields the drawer reads, the bulk parts
@@ -115,27 +169,45 @@ export function wholeReads(at: Pick<ExportTarget, 'ctx' | 'session'>) {
   ]
 }
 
+const newStages = (): Stage[] => [
+  { id: 'tabs', label: 'Reading tabs', unit: 'reads', done: 0, of: 0, state: 'waiting' },
+  { id: 'offscreen', label: 'Reading tabs off-screen', unit: 'tabs', done: 0, of: 0, state: 'waiting' },
+  { id: 'drawers', label: 'Reading drawers', unit: 'reads', done: 0, of: 0, state: 'waiting' },
+]
+
 /**
- * Read every tab whose reads are known without opening it, many reads at once (a tab rendered out of sight kept the
- * page busy for minutes), with the whole-session reads in the same pool; then open in turn only the tabs whose reads
- * depend on what they render, and wait until their reads settle; then what each step, failure and prompt opens, in
- * the same pool; then the investigation screen when there is a report.
+ * Read what the session window shows that is not recorded yet, without touching the window on screen: every tab whose
+ * reads are known is read by fetch, many reads at once, with the whole-session reads in the same pool; the tabs whose
+ * reads depend on what they render are rendered in turn in the window's off-screen reader; then what each step,
+ * failure and prompt opens. An answer already recorded is not read again. Every phase counts its reads; a read that
+ * times out is given up (the copy says "not saved"). When *signal* is aborted the reads stop at once, and what was
+ * read is returned.
  */
 export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSignal, started: number,
-  pool: Pool = createPool(READERS, signal)) {
-  let investigation = false
-  const prefetched = at.tabs.filter(tab => PREFETCHED.has(tab.id))
-  const opened = at.tabs.filter(tab => !PREFETCHED.has(tab.id))
-  const of = opened.length + 3
-  const report = (step: number, label: string) =>
-    setJob({ phase: 'reading', step, of, label, size: recorder.size(), failed: recorder.failed().length, started })
-  const timer = setInterval(() => {
-    const now = job()
-    if (now?.phase === 'reading') setJob({ ...now, size: recorder.size(), failed: recorder.failed().length })
-  }, 500)
+  base: (url: string, stop: AbortSignal) => Promise<Response> = (url, stop) => recorder.fetch(url, { signal: stop }),
+  file = '') {
+  const stages = newStages()
+  const [tabsStage, offscreenStage, drawersStage] = stages
+  let stage = tabsStage
+  let label = ''
+  let reused = 0
+  const stageOf = new Map<string, Stage>()
+  const pool = createPool(READERS, signal, base, {
+    known: url => { const saved = recorder.answer(url); if (saved) reused++; return saved?.body },
+    onAsk: url => { stageOf.set(url, stage); stage.of++ },
+    onEnd: url => { (stageOf.get(url) ?? stage).done++ },
+  })
+  const report = () => setJob({ phase: 'reading', file, stages: stages.map(item => ({ ...item })), label,
+    size: recorder.size(), failed: recorder.failed().length + pool.missed().length, reused, started })
+  const begin = (next: Stage, words: string) => { stage = next; next.state = 'running'; label = words; report() }
+  const end = (item: Stage) => { item.state = signal.aborted ? 'stopped' : 'done'; report() }
+  const timer = setInterval(report, 500)
+  const complete = new Map<string, boolean>()
   try {
-    const complete = new Map<string, boolean>()
-    report(1, prefetched.length ? `${prefetched.map(tab => tab.label).join(', ')}, ${READERS} reads at a time` : 'The whole session')
+    const prefetched = at.tabs.filter(tab => PREFETCHED.has(tab.id))
+    const opened = at.tabs.filter(tab => !PREFETCHED.has(tab.id))
+    begin(tabsStage, prefetched.length ? `${prefetched.map(tab => tab.label).join(', ')} and the whole session, ${READERS} reads at a time`
+      : 'The whole session')
     const source = { ctx: at.ctx, entry: at.session }
     await Promise.all([
       pool.all(wholeReads(at)),
@@ -146,90 +218,120 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
         return readTab(source, tab.id, read).then(() => { complete.set(tab.id, answered && !signal.aborted) })
       }),
     ])
-    if (signal.aborted) return
-    for (const [index, tab] of opened.entries()) {
-      report(index + 2, tab.label)
+    end(tabsStage)
+
+    offscreenStage.of = opened.length
+    for (const tab of opened) {
+      if (signal.aborted) break
+      begin(offscreenStage, tab.label)
       recorder.touch()
-      at.changeTab(tab.id)
-      complete.set(tab.id, await settled(recorder, signal))
-      if (signal.aborted) return
+      readOffscreen(tab.id)
+      try {
+        complete.set(tab.id, await settled(recorder, signal, { stall: OFFSCREEN_STALL, limit: OFFSCREEN_LIMIT }))
+      } finally {
+        readOffscreen(undefined)
+      }
+      offscreenStage.done++
+    }
+    end(offscreenStage)
+
+    if (!signal.aborted) {
+      begin(drawersStage, 'What each step, failure and prompt opens')
+      const detail = { ctx: at.ctx, entry: at.session, session: at.sessionId }
+      const asked = new Set<string>()
+      for (let round = 0; round < DETAIL_ROUNDS && !signal.aborted; round++) {
+        const fresh = detailReads(detail, recorder.answers).filter(url => !asked.has(url) && !recorder.answers[answerKey(url)])
+        if (!fresh.length) break
+        fresh.forEach(url => asked.add(url))
+        await pool.all(fresh)
+      }
+      end(drawersStage)
     }
     const tabs: OfflineMeta['tabs'] = at.tabs.map(tab => ({ ...tab, complete: complete.get(tab.id) ?? false }))
-
-    report(opened.length + 2, 'What each step, failure and prompt opens')
-    const detail = { ctx: at.ctx, entry: at.session, session: at.sessionId }
-    const asked = new Set<string>()
-    for (let round = 0; round < DETAIL_ROUNDS && !signal.aborted; round++) {
-      const fresh = detailReads(detail, recorder.answers).filter(url => !asked.has(url) && !recorder.answers[answerKey(url)])
-      if (!fresh.length) break
-      fresh.forEach(url => asked.add(url))
-      report(opened.length + 2, `What each step, failure and prompt opens: ${fresh.length} reads`)
-      await pool.all(fresh)
-    }
-    if (signal.aborted) return
-
-    const session = investigatedSession(recorder.answers)
-    if (session) {
-      report(of, 'Investigation screen')
-      const before = new URLSearchParams(location.search)
-      recorder.touch()
-      at.navigate({ screen: 'investigations', session, turn: null })
-      investigation = await settled(recorder, signal)
-      at.navigate(Object.fromEntries(SCREEN_KEYS.map(key => [key, before.get(key)])))
-    }
-    return { tabs, investigation }
+    // The investigation screen is a screen of its own: opening it would move the page the reader looks at. The
+    // Investigation tab (read above) holds the session's report.
+    return { tabs, investigation: false, missed: pool.missed().length, stages } satisfies Walked
   } finally {
     clearInterval(timer)
+    readOffscreen(undefined)
   }
 }
 
-/** Save the open session window as one HTML file: record every answer while each tab is read, then write the file. */
+/**
+ * Save the open session window as one HTML file. The file is named, and where the browser can its place chosen, first
+ * (in the Save button's gesture); then what the window has not recorded yet is read, without touching the window on
+ * screen; then the file is written.
+ */
 export async function saveCopy() {
   const at = target
-  if (!at || controller) return
-  controller = new AbortController()
-  const { signal } = controller
+  const asked = job()
+  if (!at || reads || asked?.phase !== 'confirm') return
+  const name = asked.file
+  const handle = await chooseFile(name)
+  if (handle === null) return
+  const file = handle?.name ?? name
+  reads = new AbortController()
+  stoppedByReader = false
+  const { signal } = reads
   const started = Date.now()
-  const search = location.search
-  const live = globalThis.fetch
-  const recorder = createRecorder(live.bind(globalThis))
-  setJob({ phase: 'reading', step: 0, of: at.tabs.length, label: '', size: 0, failed: 0, started })
-  globalThis.fetch = recorder.fetch
-  setRecording(true)
-  // The drawer opens again with reads of its own: what it showed before is read again, and recorded.
-  nextExportEpoch()
-  let walked: Awaited<ReturnType<typeof walk>>
+  const release = capturedAnswers() ? undefined : captureAnswers()
+  const recorder = capturedAnswers()!
+  let overTime = false
+  const budget = setTimeout(() => { overTime = true; reads?.abort() }, TIME_BUDGET)
+  setJob({ phase: 'reading', file, stages: newStages(), label: '', size: recorder.size(), failed: 0, reused: 0, started })
+  let walked: Walked
   try {
-    walked = await walk(at, recorder, signal, started)
+    walked = await walk(at, recorder, signal, started, undefined, file)
   } catch (error) {
     setJob({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
+    release?.()
     return
   } finally {
-    globalThis.fetch = live
-    setRecording(false)
-    at.changeTab(at.tab)
-    controller = undefined
+    clearTimeout(budget)
+    reads = undefined
   }
-  if (!walked || signal.aborted) { setJob(undefined); return }
+  if (stoppedByReader) {
+    // Stopped by the reader: the dialog offers to save what was read.
+    held = { at, recorder, walked, started, handle, file }
+    if (job()) setJob({ phase: 'stopped', file, size: recorder.size(), failed: recorder.failed().length + walked.missed, started })
+    return
+  }
+  await write(at, recorder, walked, started, handle, file,
+    overTime ? `The save reached its ${TIME_BUDGET / 60000} minutes and wrote what it had read` : undefined)
+  release?.()
+}
+
+/** Save what a stopped save read. */
+export async function saveWhatWasRead() {
+  const kept = held
+  held = undefined
+  if (!kept) return
+  await write(kept.at, kept.recorder, kept.walked, kept.started, kept.handle, kept.file, 'Stopped: the copy holds what was read until then')
+}
+
+async function write(at: ExportTarget, recorder: Recorder, walked: Walked, started: number, handle: FileHandle | undefined,
+  name: string, partial: string | undefined) {
   try {
-    setJob({ phase: 'writing', size: recorder.size(), started })
-    const answer = await live('/offline.html')
+    setJob({ phase: 'writing', file: name, size: recorder.size(), started })
+    const answer = await fetch('/offline.html')
     if (!answer.ok) throw new Error(`The server did not give the offline page (HTTP ${answer.status}).`)
     const template = await answer.text()
     const saved = Date.now()
+    const failed = recorder.failed().length + walked.missed
     const meta: OfflineMeta = {
       format: 1, session: at.session, title: at.title, node: at.node, scope: at.scope, savedAt: saved / 1000,
       startedAt: at.startedAt, version: /<meta name="aictl-version" content="([^"]*)">/.exec(template)?.[1] ?? '',
-      search, defaultScope: defaultNodeScope(), tabs: walked.tabs, investigation: walked.investigation,
-      failed: recorder.failed().length,
+      search: location.search, defaultScope: defaultNodeScope(), tabs: walked.tabs, investigation: walked.investigation, failed,
     }
     const page = offlinePage(template, meta, await packAnswers(recorder.answers))
-    const file = copyName(at.session, saved)
     const blob = new Blob([page], { type: 'text/html' })
-    download(file, blob)
-    setJob({ phase: 'done', file, size: blob.size, seconds: (Date.now() - started) / 1000, failed: meta.failed,
+    const { file, where } = await writeCopy(name, blob, handle)
+    setJob({ phase: 'done', file, size: blob.size, seconds: (Date.now() - started) / 1000, failed, where, partial,
       incomplete: walked.tabs.filter(tab => !tab.complete).map(tab => tab.label) })
   } catch (error) {
     setJob({ phase: 'failed', message: error instanceof Error ? error.message : String(error) })
   }
 }
+
+/** Test seams: the state a save keeps between calls. */
+export const testing = { reset() { target = undefined; reads = undefined; held = undefined; stoppedByReader = false; setJob(undefined) } }

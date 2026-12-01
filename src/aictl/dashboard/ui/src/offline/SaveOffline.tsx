@@ -1,10 +1,12 @@
-import { Show } from 'solid-js'
+import { For, Show } from 'solid-js'
 import { fmtBytes, fmtDur, fmtNum, stamp } from '../design/format'
 import { Dialog } from '../ui/Dialog'
 import { Icon } from '../ui/Icon'
 import { Tooltip } from '../ui/Tooltip'
-import { askToSave, cancelSave, dismissSave, exportJob, saveCopy, type ExportJob, type ExportTarget } from './exporter'
+import { askToSave, cancelSave, dismissSave, exportJob, saveCopy, saveWhatWasRead, TIME_BUDGET, type ExportJob,
+  type ExportTarget, type Stage } from './exporter'
 import { offlineCopy } from './mode'
+import { READ_TIMEOUT } from './tabReads'
 import styles from './offline.module.css'
 
 /** What an offline copy says about itself, in words. */
@@ -37,33 +39,59 @@ const phase = <P extends ExportJob['phase']>(name: P) => () => {
   const job = exportJob()
   return job?.phase === name ? job as Extract<ExportJob, { phase: P }> : undefined
 }
-const confirming = phase('confirm'), reading = phase('reading'), writing = phase('writing'), done = phase('done'), failed = phase('failed')
+const confirming = phase('confirm'), reading = phase('reading'), stopped = phase('stopped'), writing = phase('writing'),
+  done = phase('done'), failed = phase('failed')
 const elapsed = (started: number) => fmtDur((Date.now() - started) / 1000)
+const reads = (count: number) => `${fmtNum(count)} ${count === 1 ? 'read' : 'reads'}`
 
-/** Asks before saving, then shows how far the copy is and lets the reader stop it. */
+/** One phase of the reads, with its real counts: "Reading drawers 120 of 358". */
+export function stageLine(stage: Stage) {
+  const counts = stage.of ? ` ${fmtNum(stage.done)} of ${fmtNum(stage.of)}${stage.unit === 'tabs' ? ' tabs' : ''}` : ''
+  const state = stage.state === 'waiting' ? ' · waiting' : stage.state === 'done' ? ' · done' : stage.state === 'stopped' ? ' · stopped' : ''
+  return `${stage.label}${counts}${state}`
+}
+
+/** Asks before saving and names the file, then shows each phase of the reads and lets the reader stop them. */
 export function SaveOfflineDialog() {
   return <Dialog title="Save offline" open={!!exportJob()} onClose={dismissSave} actions={<>
-    <Show when={confirming()}><button type="button" class={styles.primary} data-save-offline onClick={() => void saveCopy()}>Save</button></Show>
-    <Show when={reading() || writing()}><button type="button" class={styles.secondary} onClick={cancelSave}>Stop</button></Show>
-  </>}>
-    <Show when={confirming()}>
-      <p class={styles.lead}>The file holds what this session window shows: every tab, each read to its end, and the
-        session's investigation report when it has one. Prompt and response text is in it when the node keeps text.
-        Anyone who has the file can read it.</p>
-      <p class={styles.note}>Most tabs are read without opening them, six reads at a time; the rest open in turn. Then what
-        each step, failure and prompt opens is read. A long session takes a few minutes.</p>
+    <Show when={confirming()}><button type="button" class={styles.primary} data-save-offline onClick={() => void saveCopy()}>
+      {confirming()?.picker ? 'Choose where and save' : 'Save'}</button></Show>
+    <Show when={reading()}><button type="button" class={styles.secondary} data-save-stop onClick={cancelSave}>Stop</button></Show>
+    <Show when={stopped()}>
+      <button type="button" class={styles.primary} data-save-partial onClick={() => void saveWhatWasRead()}>Save what was read</button>
+      <button type="button" class={styles.secondary} onClick={dismissSave}>Discard</button>
     </Show>
+  </>}>
+    <Show when={confirming()}>{job => <>
+      <p class={styles.lead}>The file holds what this session window shows: every tab, each read to its end. Prompt and
+        response text is in it when the node keeps text. Anyone who has the file can read it.</p>
+      <p class={styles.lead}>File: <span class={styles.file} data-save-file>{job().file}</span>{job().picker
+        ? ', in the folder you choose next.' : ", in your browser's downloads folder."}</p>
+      <p class={styles.note}>What this window has already read is used as it is; only the rest is read, without changing
+        what you see. A read that takes over {fmtDur(READ_TIMEOUT / 1000)} is left out and marked "not saved" in the copy.
+        The save reads for at most {fmtDur(TIME_BUDGET / 1000)}, then writes what it has.</p>
+    </>}</Show>
     <Show when={reading()}>{job => <div data-save-progress>
-      <progress class={styles.progress} max={job().of} value={job().step} />
-      <p class={styles.figures}>{job().step ? `Reading ${fmtNum(job().step)} of ${fmtNum(job().of)}: ${job().label}` : 'Starting'} ·{' '}
-        {fmtBytes(job().size)} so far · {elapsed(job().started)}</p>
-      <Show when={job().failed}><p class={styles.problem}>{fmtNum(job().failed)} {job().failed === 1 ? 'read' : 'reads'} failed so far; the copy says so where they are shown.</p></Show>
+      <p class={styles.figures}>Saving as <span class={styles.file}>{job().file}</span></p>
+      <ul class={styles.stages}><For each={job().stages}>{stage =>
+        <li data-stage={stage.id} data-state={stage.state}>{stageLine(stage)}
+          <Show when={stage.of}><progress class={styles.progress} max={stage.of} value={stage.done} /></Show></li>}</For></ul>
+      <Show when={job().label}><p class={styles.note}>Now: {job().label}</p></Show>
+      <p class={styles.figures}>{fmtBytes(job().size)} of answers so far · {fmtNum(job().reused)} already read, used as they were ·{' '}
+        {elapsed(job().started)} of at most {fmtDur(TIME_BUDGET / 1000)}</p>
+      <Show when={job().failed}><p class={styles.problem}>{reads(job().failed)} failed or timed out so far; the copy says "not saved" where they are shown.</p></Show>
     </div>}</Show>
-    <Show when={writing()}>{job => <p class={styles.figures}>Writing the file from {fmtBytes(job().size)} of answers · {elapsed(job().started)}</p>}</Show>
+    <Show when={stopped()}>{job => <div data-save-stopped>
+      <p class={styles.lead}>Stopped after {elapsed(job().started)}: {fmtBytes(job().size)} of answers were read.</p>
+      <p class={styles.note}>Save them as <span class={styles.file}>{job().file}</span>? What was not read shows "not saved" in the copy.</p>
+    </div>}</Show>
+    <Show when={writing()}>{job => <p class={styles.figures}>Writing <span class={styles.file}>{job().file}</span> from{' '}
+      {fmtBytes(job().size)} of answers · {elapsed(job().started)}</p>}</Show>
     <Show when={done()}>{job => <div data-save-done>
-      <p class={styles.lead}>Saved <span class={styles.file}>{job().file}</span>: {fmtBytes(job().size)} in {fmtDur(job().seconds)}.</p>
+      <p class={styles.lead} data-save-where>{job().where}: {fmtBytes(job().size)} in {fmtDur(job().seconds)}.</p>
+      <Show when={job().partial}><p class={styles.problem}>{job().partial}.</p></Show>
       <Show when={job().incomplete.length}><p class={styles.problem}>Not read to its end: {job().incomplete.join(', ')}.</p></Show>
-      <Show when={job().failed}><p class={styles.problem}>{fmtNum(job().failed)} {job().failed === 1 ? 'read' : 'reads'} failed; the copy shows their error.</p></Show>
+      <Show when={job().failed}><p class={styles.problem}>{reads(job().failed)} failed or timed out; the copy says "not saved" or shows their error.</p></Show>
     </div>}</Show>
     <Show when={failed()}>{job => <p class={styles.problem} role="alert">Could not save the copy: {job().message}</p>}</Show>
   </Dialog>

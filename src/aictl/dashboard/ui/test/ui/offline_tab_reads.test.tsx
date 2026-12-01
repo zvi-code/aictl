@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
 import { eventIdentity, mergeSplitPrompts } from '../../src/drawer/flowModel'
 import { errorPath, promptPath } from '../../src/drawer/OtherDetail'
@@ -74,16 +74,14 @@ describe('OFFLINE · reading the tabs without opening them', () => {
     const recorder = createRecorder(host.fetch)
     const controller = new AbortController()
     const { shell } = harness({})
-    const changeTab = vi.fn()
     const tabs = [['flow', 'Flow'], ['timeline', 'Timeline'], ['tools', 'Tool calls'], ['errors', 'Failures and loops'], ['turns', 'Turns']]
       .map(([id, label]) => ({ id, label }))
     expect(tabs.every(tab => PREFETCHED.has(tab.id))).toBe(true)
     const at: ExportTarget = { session: 'sess-1', sessionId: 'sess-1', title: 'A session', node: null, scope: 'local', startedAt: 0,
-      tabs, tab: 'flow', changeTab, navigate: vi.fn(), ctx: shell.ctx }
-    const walked = await walk(at, recorder, controller.signal, Date.now(), createPool(6, controller.signal, url => recorder.fetch(url)))
+      tabs, tab: 'flow', ctx: shell.ctx }
+    const walked = await walk(at, recorder, controller.signal, Date.now())
 
     // No tab was opened: each was read through the pool, several reads at once and never more than six.
-    expect(changeTab).not.toHaveBeenCalled()
     expect(host.most()).toBeGreaterThan(1)
     expect(host.most()).toBeLessThanOrEqual(6)
     expect(walked?.tabs.every(tab => tab.complete)).toBe(true)

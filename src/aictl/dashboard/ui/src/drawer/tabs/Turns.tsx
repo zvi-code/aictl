@@ -7,7 +7,7 @@ import { numberedTurns, olderTurns } from '../turnModel'
 import { sessionSpan } from '../sessionSpan'
 import { tokenTotals, TOKEN_PARTS, wallTimes } from '../turnTimeModel'
 import { readOn } from '../listPages'
-import { readEverything } from '../../offline/mode'
+import { useReadEverything } from '../../offline/mode'
 import { agentPath, openAgent, Resource, Section, type TabProps } from '../shared'
 import { changeKey, changeTitle, linesText, memoryFiles, turnMemory, type MemoryChange } from '../memoryMarks'
 import { Icon } from '../../ui/Icon'
@@ -89,8 +89,9 @@ export default function Turns(props: TabProps) {
         setPaging(false)
       }
     }
-    // An offline copy holds every turn: while one is saved, and when it is opened, the older pages are read.
-    createEffect(() => readEverything() && more() && !paging() && !pageProblem() && !all(), every => { if (every) void readOlder(true) })
+    // An offline copy holds every turn: while one is saved (off-screen), and when it is opened, the older pages are read.
+    const everything = useReadEverything()
+    createEffect(() => everything() && more() && !paging() && !pageProblem() && !all(), every => { if (every) void readOlder(true) })
     const largest = createMemo(() => Math.max(1, ...rows().map(tokensOf)))
     const span = () => sessionSpan(props.agent())
     const shown = () => all() ? rows() : rows().slice(0, FIRST)
