@@ -130,7 +130,7 @@ def test_cli_v2_commands_list_and_dry_run_migrate() -> None:
     )
     assert res_mig.exit_code == 0
     plan = json.loads(res_mig.output)
-    assert len(plan) == 8
+    assert len(plan) == 10
     assert all(p["status"] == "dry_run" for p in plan)
 
 
@@ -148,6 +148,8 @@ def test_migration_steps_idempotent_leftanti_and_safe_db_validation() -> None:
         "process_snapshots",
         "session_processes",
         "investigations",
+        "investigation_sections",
+        "investigation_items",
         "historical_sessions",
     ]
     for step in steps:

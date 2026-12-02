@@ -234,7 +234,7 @@ def build_migration_steps(
             kql=f"""
 {cmd_prefix} investigations <|
 {db_ref}.investigations
-| where isnotempty(investigation_id) and not(coalesce(_deleted, false))
+| where isnotempty(investigation_id)
 | summarize arg_max(_v, *) by node_id, investigation_id
 | join kind=leftanti (investigations_current | project node_id, investigation_id) on node_id, investigation_id
 | project
@@ -256,6 +256,38 @@ def build_migration_steps(
 """.strip(),
         ),
         MigrationStep(
+            name="investigation_sections",
+            target_table="investigation_sections",
+            description="Migrate saved session investigation section states",
+            kql=f"""
+{cmd_prefix} investigation_sections <|
+{db_ref}.investigation_sections
+| where isnotempty(investigation_id) and isnotempty(section)
+| summarize arg_max(_v, *) by node_id, investigation_id, section
+| join kind=leftanti (investigation_sections_current | project node_id, investigation_id, section) on node_id, investigation_id, section
+| project
+    node_id, investigation_id, section, session_id, ['kind'],
+    analyzer_version = tolong(analyzer_version), aictl_version, status, outcome,
+    run = tolong(run), computed_at, duration_ms = todouble(duration_ms), covered_through,
+    watermark, items = tolong(items), data, error, _v = now()
+""".strip(),
+        ),
+        MigrationStep(
+            name="investigation_items",
+            target_table="investigation_items",
+            description="Migrate saved session investigation items",
+            kql=f"""
+{cmd_prefix} investigation_items <|
+{db_ref}.investigation_items
+| where isnotempty(investigation_id) and isnotempty(section) and isnotnull(ordinal)
+| summarize arg_max(_v, *) by node_id, investigation_id, section, ordinal
+| join kind=leftanti (investigation_items_current | project node_id, investigation_id, section, ordinal) on node_id, investigation_id, section, ordinal
+| project
+    node_id, investigation_id, section, ordinal = tolong(ordinal), session_id, ['kind'],
+    ts, name, agent_id, run = tolong(run), detail, _v = now()
+""".strip(),
+        ),
+        MigrationStep(
             name="historical_sessions",
             target_table="sessions",
             description="Migrate historical-only sessions absent from aictl_v2 (other nodes or deleted local folders)",
@@ -267,31 +299,36 @@ def build_migration_steps(
 | join kind=leftanti (sessions_current | where not(coalesce(_deleted, false)) | project node_id, session_id) on node_id, session_id
 | project
     node_id, session_id, tool,
-    producer = string(null), cli_version = string(null), client_name = string(null), last_client_name = string(null),
+    producer = "", cli_version = "", client_name = "", last_client_name = "",
     source = "migrated_v1",
     data_quality = "migrated_v1",
     quality_reason = strcat("migrated from ", {kql_literal(src, "string")}),
-    parent_session_id = string(null), parent_agent_task_id = string(null),
-    resumed_from = string(null), merged_into = string(null), fork_count = long(null),
-    mc_session_id = string(null), mc_task_id = string(null), mc_last_event_id = string(null),
+    parent_session_id = "", parent_agent_task_id = "",
+    resumed_from = coalesce(resumed_from, ""),
+    merged_into = coalesce(merged_into, ""),
+    fork_count = long(null),
+    mc_session_id = "", mc_task_id = "", mc_last_event_id = "",
     remote_steerable = bool(null),
-    cwd = project_path, project_path, git_root = string(null), repository = string(null),
-    host_type = string(null), repository_host = string(null),
-    git_branch, head_commit = git_commit, base_commit = string(null),
-    ['title'] = string(null), title_source = string(null), user_named = bool(null),
-    summary = string(null), summary_count = long(null),
+    cwd = project_path, project_path, git_root = "", repository = "",
+    host_type = "", repository_host = "",
+    git_branch, head_commit = git_commit, base_commit = "",
+    ['title'] = coalesce(['title'], ""),
+    title_source = coalesce(title_source, ""),
+    user_named = bool(null),
+    summary = "", summary_count = long(null),
     started_at = iff(started_at > datetime(1970-01-02), started_at, datetime(null)),
     ended_at = iff(ended_at > datetime(1970-01-02), ended_at, datetime(null)),
-    last_activity_at = iff(coalesce(ended_at, started_at) > datetime(1970-01-02), coalesce(ended_at, started_at), datetime(null)),
-    end_reason = string(null), resume_count = long(null),
+    last_activity_at = iff(coalesce(last_activity_at, ended_at, started_at) > datetime(1970-01-02), coalesce(last_activity_at, ended_at, started_at), datetime(null)),
+    end_reason = coalesce(end_reason, ""),
+    resume_count = long(null),
     pid = tolong(pid),
-    initial_model = iff(model == "unknown" or isempty(model), string(null), model),
-    initial_model_raw = iff(model == "unknown" or isempty(model), string(null), model),
-    final_model = iff(model == "unknown" or isempty(model), string(null), model),
-    final_model_raw = iff(model == "unknown" or isempty(model), string(null), model),
-    initial_effort = string(null), initial_context_tier = string(null), auto_tier = string(null),
-    last_mode = string(null), modes = dynamic(null), permission_modes = dynamic(null),
-    sandbox_policy_hash = string(null), events_file_bytes = long(null), task_complete = bool(null),
+    initial_model = iff(model == "unknown" or isempty(model), "", iff(model startswith "claude-", replace_string(tolower(model), ".", "-"), model)),
+    initial_model_raw = iff(model == "unknown" or isempty(model), "", model),
+    final_model = iff(model == "unknown" or isempty(model), "", iff(model startswith "claude-", replace_string(tolower(model), ".", "-"), model)),
+    final_model_raw = iff(model == "unknown" or isempty(model), "", model),
+    initial_effort = "", initial_context_tier = "", auto_tier = "",
+    last_mode = "", modes = dynamic(null), permission_modes = dynamic(null),
+    sandbox_policy_hash = "", events_file_bytes = long(null), task_complete = bool(null),
     request_count = tolong(request_count), turn_count = long(null),
     tool_call_count = tolong(tool_call_count), subagent_count = long(null),
     workflow_run_count = long(null), workflow_failed_count = long(null),
@@ -311,7 +348,7 @@ def build_migration_steps(
     ext = pack("migrated_from_db", {kql_literal(src, "string")}),
     _v = now(),
     _deleted = false,
-    surface = string(null),
+    surface = "",
     observed_sources = pack_array("migrated_v1"),
     capabilities = pack("token_accounting", "migrated_v1"),
     rate_limits = dynamic(null)
