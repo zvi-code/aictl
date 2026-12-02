@@ -395,6 +395,73 @@ file_events
 | order by ts asc
 """.strip(),
     ),
+    QuerySpecV2(
+        name="session.fusion",
+        description="Fused-reply runs and phase waterfall for one session",
+        params=(("sid", "string"),),
+        kql="""
+declare query_parameters(sid:string);
+let phases =
+    fusion_phases
+    | where session_id == sid
+    | order by ts asc
+    | summarize phases = make_list(pack(
+        "phase_id", phase_id, "phase_kind", phase_kind, "role", role,
+        "model", model, "effort", effort, "status", status, "verdict", verdict,
+        "duration_ms", duration_ms, "request_count", request_count,
+        "nano_aiu", nano_aiu, "error_reason", error_reason
+    )) by fusion_id;
+fusion_runs
+| where session_id == sid
+| join kind=leftouter phases on fusion_id
+| project
+    ts, fusion_id, interaction_id, turn_id, synthetic_model, policy, pattern,
+    route_source, primary_model, primary_effort, secondary_model, judge_model,
+    final_source_model, outcome, degraded_reason, routing_latency_ms,
+    phase_count, duration_ms, request_count, input_tokens, output_tokens,
+    cached_tokens, cache_write_tokens, nano_aiu,
+    ai_credits = round(todouble(coalesce(nano_aiu, long(0))) / 1e9, 4),
+    lines_added, lines_removed, phases
+| order by ts asc
+""".strip(),
+    ),
+    QuerySpecV2(
+        name="session.hooks",
+        description="Hook executions, latency, overhead, decisions, and errors for one session",
+        params=(("sid", "string"), ("limit_rows", "long")),
+        kql="""
+declare query_parameters(sid:string, limit_rows:long = 200);
+hook_executions
+| where session_id == sid
+| project
+    ts, hook_call_id, hook_type, tool, source, agent_id, turn_index,
+    tool_call_id, tool_name, duration_ms, overhead_ms, success, decision,
+    exit_code, stop_reason, error_message, error_source,
+    payload_bytes, stdout_bytes, stderr_bytes
+| order by ts asc
+| take limit_rows
+""".strip(),
+    ),
+    QuerySpecV2(
+        name="session.aliases",
+        description="Cross-surface session aliases and spawn lineage (ahp-chat:// <-> copilotcli:/, OTel trace links)",
+        params=(("sid", "string"), ("limit_rows", "long")),
+        kql="""
+declare query_parameters(sid:string = "", limit_rows:long = 200);
+session_aliases
+| where isempty(sid) or session_id == sid or alias_id has sid
+| project node_id, session_id, alias_type, alias_id, tool, first_seen_at, detail
+| order by first_seen_at desc
+| take limit_rows
+""".strip(),
+    ),
+    QuerySpecV2(
+        name="ops.mv_health",
+        description="Live health, enablement, and materialization lag of all Layout 15 native materialized views",
+        params=(),
+        is_mgmt=True,
+        kql=".show materialized-views | project Name, SourceTable, IsEnabled, IsHealthy, MaterializedTo, LastRun, LastRunResult, EffectiveDateTime | order by Name asc",
+    ),
     # ── Daily MV Rollups (skills, fusion, hooks) ──
     QuerySpecV2(
         name="skills.daily",

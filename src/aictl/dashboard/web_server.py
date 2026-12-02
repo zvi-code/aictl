@@ -19,8 +19,8 @@ from .board_routes import BoardRoutes
 from .http_assets import AssetRoutes
 from .http_request import RequestMethods, _local_request
 from .http_response import ResponseMethods
-from .insights import ROUTES as INSIGHT_ROUTES
 from .ingest_http import IngestRoutes
+from .insights import ROUTES as INSIGHT_ROUTES
 from .live import stream as live_stream
 from .metrics_routes import MetricsRoutes
 from .otel_receiver import OtelReceiver
@@ -353,6 +353,14 @@ class _DashboardHTTPServer(ThreadingHTTPServer):
         from ..analysis.analyzer import SessionAnalyzer
 
         self.session_analyzer: SessionAnalyzer = SessionAnalyzer()
+        # Layout 15 v2 query reader for /api/v2/* routes
+        kusto_reader = getattr(getattr(store, "history_store", None), "reader", None)
+        if kusto_reader is not None and getattr(kusto_reader, "_client", None) is not None:
+            from ..stores.kusto.v2.reader import KustoV2Reader
+
+            self.v2_reader: KustoV2Reader | None = KustoV2Reader(kusto_reader._client, kusto_reader._database)
+        else:
+            self.v2_reader = None
         self.store.session_facts.event_listener = self.session_analyzer.ingest_event
         # Periodic local-store ingesters (Slice 3.2 Copilot, 3.3 Cursor).
         from .ingester_runner import start_ingesters

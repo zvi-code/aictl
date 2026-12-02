@@ -165,3 +165,26 @@ def test_migration_steps_idempotent_leftanti_and_safe_db_validation() -> None:
     out = run_migration(client, "aictl_v2", "aictl_current", steps=["otel_traces", "system_snapshots"])
     assert len(out) == 2
     assert all(r["status"] == "ok" for r in out)
+
+
+def test_v2_enriched_routes_and_since_until_parsing() -> None:
+    client = _FakeKustoClient()
+    reader = KustoV2Reader(client, "aictl_v2")
+    for route in ("/api/v2/session/fusion", "/api/v2/session/hooks"):
+        status_missing, _ = handle_v2_get(route, "", reader)
+        assert status_missing == 400
+        status_ok, body = handle_v2_get(route, "session_id=s1", reader)
+        assert status_ok == 200
+        assert json.loads(body)["view"].startswith("session.")
+
+    status_aliases, _ = handle_v2_get("/api/v2/session/aliases", "session_id=s1&limit=25", reader)
+    assert status_aliases == 200
+    status_mv, body_mv = handle_v2_get("/api/v2/mv-health", "", reader)
+    assert status_mv == 200
+    assert json.loads(body_mv)["view"] == "ops.mv_health"
+
+    # Epoch seconds and ISO timestamps both bind cleanly
+    status_epoch, _ = handle_v2_get("/api/v2/overview", "since=1760000000&until=1760086400&tool=copilot-cli", reader)
+    assert status_epoch == 200
+    status_iso, _ = handle_v2_get("/api/v2/models", "since=2026-11-01T00:00:00Z&until=2026-12-01T00:00:00Z", reader)
+    assert status_iso == 200

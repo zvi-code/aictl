@@ -776,12 +776,12 @@ class IngestRoutes:
                     now = time.time()
                     alias_rows = [
                         {
+                            "alias_type": "otel_trace",
                             "alias_id": f"trace:{trace_id}",
-                            "alias_kind": "otel_trace",
-                            "canonical_session_id": sid,
+                            "session_id": sid,
                             "tool": "otel",
-                            "source": "otlp",
                             "first_seen_at": now,
+                            "detail": {"source": "otlp"},
                         }
                         for trace_id, sid in links
                         if trace_id and sid

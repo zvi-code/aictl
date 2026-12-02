@@ -28,13 +28,34 @@ V2_ROUTE_MAP: dict[str, str] = {
     "/api/v2/session/permissions": "session.permission_audit",
     "/api/v2/session/compactions": "session.compactions",
     "/api/v2/session/files": "session.files",
+    "/api/v2/session/fusion": "session.fusion",
+    "/api/v2/session/hooks": "session.hooks",
+    "/api/v2/session/aliases": "session.aliases",
     "/api/v2/skills": "skills.daily",
     "/api/v2/fusion": "fusion.daily",
     "/api/v2/hooks": "hooks.daily",
     "/api/v2/live": "live.inflight",
     "/api/v2/schema-drift": "ops.schema_drift",
+    "/api/v2/mv-health": "ops.mv_health",
     "/api/v2/verify": "verify.ground_truth",
 }
+
+
+def _parse_dt(raw: str) -> datetime | None:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        epoch = float(text)
+        if epoch > 86_400.0:
+            return datetime.fromtimestamp(epoch, timezone.utc)
+    except ValueError:
+        pass
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
 
 
 def _json_bytes(payload: Any) -> bytes:
@@ -79,8 +100,8 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[
 
     days = _int_param(qs, "days", 30, low=1, high=3650)
     limit_rows = _int_param(qs, "limit", 100, low=1, high=2000)
-    until = datetime.now(timezone.utc)
-    since = until - timedelta(days=days)
+    until = _parse_dt(_one("until")) or datetime.now(timezone.utc)
+    since = _parse_dt(_one("since")) or (until - timedelta(days=days))
 
     param_names = {p for p, _ in spec.params}
     params: dict[str, Any] = {}
@@ -102,7 +123,11 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[
         params["only_unknown"] = _one("all").lower() not in ("1", "true", "yes")
     if "sid" in param_names:
         sid = _one("session_id") or _one("sid")
-        if view_name in {"sessions.detail", "session.waterfall", "session.turns", "session.timeline", "session.workflow_dag", "session.cache_timeline", "session.files"} and not sid:
+        if view_name in {
+            "sessions.detail", "session.waterfall", "session.turns", "session.timeline",
+            "session.workflow_dag", "session.cache_timeline", "session.files",
+            "session.fusion", "session.hooks",
+        } and not sid:
             return 400, _json_bytes({"error": "session_id query parameter is required"})
         params["sid"] = sid
 
