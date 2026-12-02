@@ -54,6 +54,9 @@ The CLI is a self-contained binary (bundles Node.js internally). On Windows it i
 | `files/` | Persistent artifacts (plan.md, context files) |
 | `research/` | Research report outputs |
 
+See the [anonymized session-state information map](copilot-session-state-information-map.md)
+for file layouts, schema keys, and cross-file relationships.
+
 ### Repo-level LSP
 
 | Path | Purpose |
