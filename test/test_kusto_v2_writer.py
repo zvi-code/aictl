@@ -194,3 +194,44 @@ def test_capture_off_is_noop():
     writer.append("requests", rows())
     writer.flush()
     writer.close()
+
+
+def test_tolerant_sanitize_mode_preserves_unknown_fields_and_coerces_drift():
+    sink = Sink()
+    writer = KustoV2Writer(sink, node_id="node-a", sanitize=True)
+    writer.append(
+        "requests",
+        [
+            {
+                "session_id": "s1",
+                "request_key": "r-drift",
+                "ts": 0.0,  # epoch-0 fallback -> current UTC + _ts_fallback
+                "tool": "copilot-cli",
+                "http_status": 0,  # sentinel -> null
+                "nano_aiu": "11741249710000",  # stringified int64 -> long
+                "duration_ms": "123.5",  # numeric string -> real
+                "is_error": 0,  # 0/1 int -> bool
+                "input_tokens": "not-a-number",  # irreconcilable -> null + ext._coerced
+                "brand_new_future_field": {"v": 42},  # unknown -> swept into ext
+                "node_id": "ignored-spoof",  # writer-owned -> overwritten safely
+            }
+        ],
+    )
+    writer.append(
+        "OTELTraces",
+        [{"RowKey": "rk1", "StartTime": _TS, "SessionId": "", "SpanName": "unattributed"}],
+    )
+    writer.flush()
+    by_table = {tbl: [json.loads(line) for line in lines] for tbl, lines in sink.batches}
+    req = by_table["requests"][0]
+    assert req["node_id"] == "node-a"
+    assert req["http_status"] is None
+    assert req["nano_aiu"] == 11_741_249_710_000
+    assert req["duration_ms"] == 123.5
+    assert req["is_error"] is False
+    assert req["input_tokens"] is None
+    assert req["ts"] and not req["ts"].startswith("1970-")
+    assert req["ext"]["brand_new_future_field"] == {"v": 42}
+    assert req["ext"]["_ts_fallback"] is True
+    assert req["ext"]["_coerced"]["input_tokens"] == "not-a-number"
+    assert by_table["OTELTraces"][0]["SessionId"] == ""

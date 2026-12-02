@@ -135,6 +135,125 @@ def _stored_value(value: Any, kind: str) -> Any:
     return value
 
 
+def _coerce_value(column: str, value: Any, kind: str) -> tuple[bool, Any]:
+    """Attempt safe type/sentinel coercion for tolerant ingestion. Returns ``(ok, coerced)``."""
+    if value is None:
+        return True, None
+    if _valid_column(column, value, kind):
+        return True, value
+    if kind == "long":
+        if column in _HTTP_STATUS_COLUMNS:
+            # 0 is a common "unreported" sentinel from older tools; treat as null.
+            if value == 0 or value == "0":
+                return True, None
+            if isinstance(value, str) and value.strip().isdigit():
+                parsed = int(value.strip())
+                return (True, parsed) if 100 <= parsed <= 599 else (False, None)
+            return False, None
+        if isinstance(value, str):
+            text = value.strip()
+            if text and (text.isdigit() or (text[0] in "+-" and text[1:].isdigit())):
+                parsed = int(text)
+                if -(2**63) <= parsed < 2**63:
+                    return True, parsed
+        if type(value) is float and math.isfinite(value) and value.is_integer():
+            parsed = int(value)
+            if -(2**63) <= parsed < 2**63:
+                return True, parsed
+        return False, None
+    if kind == "real":
+        if isinstance(value, str):
+            try:
+                parsed_f = float(value.strip())
+            except ValueError:
+                return False, None
+            return (True, parsed_f) if math.isfinite(parsed_f) else (False, None)
+        return False, None
+    if kind == "bool":
+        if type(value) is int and value in (0, 1):
+            return True, bool(value)
+        if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            return True, value.strip().lower() == "true"
+        return False, None
+    if kind == "datetime":
+        if type(value) in (int, float) and math.isfinite(value):
+            num = float(value)
+            if num == 0.0:
+                return True, None
+            if 1e11 <= num <= _EPOCH_MAX * 1000.0:
+                sec = num / 1000.0
+                if _EPOCH_MIN <= sec <= _EPOCH_MAX:
+                    return True, sec
+        return False, None
+    if kind == "string":
+        if isinstance(value, (dict, list)):
+            return True, json.dumps(value, ensure_ascii=False, default=str)
+        return True, str(value)
+    if kind == "dynamic":
+        if isinstance(value, str):
+            return True, {"_raw_text": value}
+        return True, {"_raw": str(value)}
+    return False, None
+
+
+def sanitize_row(spec: TableV2, row: Row, *, fallback_ts: float | None = None) -> dict[str, Any]:
+    """Tolerantly normalize *row* to *spec* without dropping rows on drift or unknown fields.
+
+    Unknown keys are swept into ``ext`` (when the table defines ``ext:dynamic``), sentinels such
+    as ``http_status == 0`` or epoch-0 timestamps normalize to ``None``, stringified numbers are
+    parsed, and irreconcilable non-key mismatches become ``None`` with originals recorded in
+    ``ext._coerced``.
+    """
+    columns = dict(spec.columns)
+    owned = {"node_id"}
+    if spec.version:
+        owned.add(spec.version)
+    if spec.tombstone:
+        owned.add(spec.tombstone)
+    has_ext = "ext" in columns and columns["ext"] == "dynamic"
+    ext: dict[str, Any] = {}
+    if has_ext and isinstance(row.get("ext"), dict):
+        ext = dict(row["ext"])
+    coerced_notes: dict[str, Any] = {}
+    cleaned: dict[str, Any] = {}
+
+    for col, val in row.items():
+        if col in owned:
+            continue
+        if col not in columns:
+            if has_ext and val is not None:
+                ext.setdefault(str(col), val)
+            continue
+        if col == "ext" and has_ext:
+            if isinstance(val, dict):
+                ext.update(val)
+            elif val is not None:
+                coerced_notes["ext"] = str(val)[:500]
+            continue
+        ok, new_val = _coerce_value(col, val, columns[col])
+        if ok:
+            cleaned[col] = new_val
+        else:
+            cleaned[col] = None
+            coerced_notes[col] = val if isinstance(val, (int, float, bool, str)) else str(val)[:500]
+
+    # Ensure partitioned tables always have a valid time_column without failing on missing/epoch-0 ts.
+    if spec.partition in ("time", "session_time") and spec.time_column:
+        if cleaned.get(spec.time_column) is None:
+            cleaned[spec.time_column] = fallback_ts if fallback_ts is not None else time.time()
+            if has_ext:
+                ext["_ts_fallback"] = True
+    if spec.partition == "session_time" and spec.session_column and spec.session_column in spec.empty_key_ok:
+        cleaned.setdefault(spec.session_column, "")
+    if has_ext:
+        if coerced_notes:
+            prev = ext.get("_coerced") if isinstance(ext.get("_coerced"), dict) else {}
+            ext["_coerced"] = {**prev, **coerced_notes}
+        if ext:
+            cleaned["ext"] = ext
+    return cleaned
+
+
 def content_blob_rows(content: str, *, content_kind: str, first_seen_at: float | datetime) -> tuple[str, list[dict[str, Any]]]:
     """Compute SHA-256 ``blob_hash`` and chunked ``content_blobs`` rows for *content*."""
     raw = content.encode("utf-8", errors="replace")
@@ -169,6 +288,7 @@ class KustoV2Writer:
         max_bytes: int = 8_000_000,
         modes: Mapping[str, IngestionMode] | None = None,
         schema_warning: str | None = None,
+        sanitize: bool = False,
     ) -> None:
         if max_rows < 1 or max_bytes < 1:
             raise ValueError("Queue row and byte limits must be positive")
@@ -184,6 +304,7 @@ class KustoV2Writer:
         if modes is not None:
             self._modes.update(modes)
         self._warning = schema_warning
+        self._sanitize = sanitize
         self._queues: dict[str, _Queue] = {}
         self._closed = False
         self._lock = threading.Lock()
@@ -259,13 +380,15 @@ class KustoV2Writer:
     ) -> str:
         if not isinstance(row, dict):
             raise InvalidRowError(f"{name} expects row dictionaries")
+        if self._sanitize and not delete:
+            row = sanitize_row(spec, row)
         if unknown := row.keys() - allowed:
             raise InvalidRowError(f"{name}: unknown or writer-owned columns: {', '.join(sorted(map(str, unknown)))}")
-        # Partitioned tables always require their time_column (and session_column for session_time).
+        # Partitioned tables always require their time_column (and session_column unless explicitly empty-allowed).
         if spec.partition in ("time", "session_time") and spec.time_column:
             if row.get(spec.time_column) is None:
                 raise InvalidRowError(f"{name}: partitioned table requires non-null {spec.time_column}")
-        if spec.partition == "session_time" and spec.session_column:
+        if spec.partition == "session_time" and spec.session_column and spec.session_column not in spec.empty_key_ok:
             if not row.get(spec.session_column):
                 raise InvalidRowError(f"{name}: session_time partitioned table requires non-empty {spec.session_column}")
         # Check natural primary key columns.

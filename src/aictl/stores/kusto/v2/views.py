@@ -133,7 +133,7 @@ def _current_view(
     )
 
 
-# ── 13 entity *_current MVs ────────────────────────────────────────────────
+# ── 14 entity *_current MVs ────────────────────────────────────────────────
 _CURRENT_SPEC: tuple[tuple[str, bool], ...] = (
     ("sessions", False),
     ("agents", False),
@@ -145,6 +145,7 @@ _CURRENT_SPEC: tuple[tuple[str, bool], ...] = (
     ("session_context_items", False),
     ("session_digests", False),
     ("session_sources", False),
+    ("schema_observations", False),
     ("investigations", False),
     ("investigation_sections", False),
     ("investigation_items", False),

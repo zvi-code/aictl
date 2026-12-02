@@ -37,12 +37,20 @@ _META = re.compile(r"- ([A-Za-z ]+): (.+)")
 def test_v2_layout_counts_and_changelog_invariants():
     assert LAYOUT_VERSION == 15
     assert COMPATIBLE_SINCE == 15
-    assert len(TABLES) == 48
-    assert len(VIEWS) == 18
-    assert sum(1 for v in VIEWS.values() if v.kind == "current") == 13
+    assert len(TABLES) == 52
+    assert len(VIEWS) == 19
+    assert sum(1 for v in VIEWS.values() if v.kind == "current") == 14
     assert sum(1 for v in VIEWS.values() if v.kind == "rollup") == 5
     assert CHANGES[-1].version == LAYOUT_VERSION
     assert len(fingerprint()) == 64
+    core_ext = {
+        "sessions", "session_turns", "requests", "session_thinking", "session_messages",
+        "session_timeline", "tool_invocations", "permission_events", "hook_executions",
+        "file_events", "skill_uses", "agents", "workflow_runs", "fusion_runs",
+        "fusion_phases", "autopilot_objectives", "compactions_and_rollovers", "cache_diagnostics",
+    }
+    for name in core_ext:
+        assert dict(TABLES[name].columns).get("ext") == "dynamic", f"{name} must have ext:dynamic"
 
 
 @pytest.mark.parametrize("name", sorted(TABLES))
@@ -192,8 +200,8 @@ def test_ensure_schema_provisions_fresh_db_and_is_idempotent():
 
     client = FakeClient(on_mgmt=mgmt, on_query=query)
     status1 = ensure_schema(client, "aictl_v2", node_id="node-a")
-    assert len(status1.tables_created) == 48
-    assert len(status1.views_created) == 18
+    assert len(status1.tables_created) == 52
+    assert len(status1.views_created) == 19
     assert set(created_tables) == set(TABLES)
     assert set(created_views) == set(VIEWS)
     assert "aictl_nodes" in created_fns

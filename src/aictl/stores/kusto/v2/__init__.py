@@ -6,7 +6,7 @@ from .layout import COMPATIBLE_SINCE, LAYOUT_VERSION, StoredLayout, V2LayoutErro
 from .schema import LayoutStateV2, SchemaStatusV2, check_layout, ensure_schema
 from .tables import RETENTION_CLASSES, RETENTION_DEFAULTS, TABLE_RETENTION_CLASS, TABLES, TableV2, tables_with_retention
 from .views import VIEWS, MaterializedViewV2
-from .writer import KustoV2Writer, content_blob_rows
+from .writer import KustoV2Writer, content_blob_rows, sanitize_row
 
 __all__ = [
     "COMPATIBLE_SINCE",
@@ -28,5 +28,6 @@ __all__ = [
     "content_blob_rows",
     "ensure_schema",
     "fingerprint",
+    "sanitize_row",
     "tables_with_retention",
 ]

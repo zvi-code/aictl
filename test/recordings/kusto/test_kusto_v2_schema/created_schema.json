@@ -1,5 +1,5 @@
 {
- "fingerprint": "dfad50d1579e9200cecada18beb972ade3dec3c6e1accfbcbd9b5a230a055ae9",
+ "fingerprint": "eb00bd684e0044d60d1dd8d926ace4292c5d1eb3e01804e681db99ea31bbddc1",
  "tables": {
   "OTELLogs": [
    [
@@ -873,6 +873,10 @@
    [
     "_deleted",
     "bool"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "autopilot_objectives": [
@@ -951,6 +955,10 @@
    [
     "_v",
     "datetime"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "cache_diagnostics": [
@@ -1017,6 +1025,10 @@
    [
     "cumulative_premium_requests",
     "real"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "compactions_and_rollovers": [
@@ -1186,6 +1198,10 @@
    ],
    [
     "metrics",
+    "dynamic"
+   ],
+   [
+    "ext",
     "dynamic"
    ]
   ],
@@ -1477,6 +1493,14 @@
    [
     "detail",
     "dynamic"
+   ],
+   [
+    "source",
+    "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "fusion_phases": [
@@ -1583,6 +1607,10 @@
    [
     "error_message",
     "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "fusion_runs": [
@@ -1733,6 +1761,60 @@
    [
     "files_modified",
     "dynamic"
+   ],
+   [
+    "ext",
+    "dynamic"
+   ]
+  ],
+  "git_head_moves": [
+   [
+    "node_id",
+    "string"
+   ],
+   [
+    "move_id",
+    "string"
+   ],
+   [
+    "ts",
+    "datetime"
+   ],
+   [
+    "repo",
+    "string"
+   ],
+   [
+    "action",
+    "string"
+   ],
+   [
+    "old_sha",
+    "string"
+   ],
+   [
+    "new_sha",
+    "string"
+   ],
+   [
+    "message",
+    "string"
+   ],
+   [
+    "session_id",
+    "string"
+   ],
+   [
+    "tool_call_id",
+    "string"
+   ],
+   [
+    "attribution_confidence",
+    "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "hook_executions": [
@@ -1839,6 +1921,10 @@
    [
     "output_blob_hash",
     "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "index_breakdowns": [
@@ -2297,6 +2383,10 @@
    [
     "recovery_attempts",
     "dynamic"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "process_snapshots": [
@@ -2697,6 +2787,18 @@
    [
     "error_message",
     "string"
+   ],
+   [
+    "speed",
+    "string"
+   ],
+   [
+    "inference_geo",
+    "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "runtime_metrics": [
@@ -2735,6 +2837,56 @@
    [
     "tags",
     "dynamic"
+   ]
+  ],
+  "schema_observations": [
+   [
+    "node_id",
+    "string"
+   ],
+   [
+    "tool",
+    "string"
+   ],
+   [
+    "cli_version",
+    "string"
+   ],
+   [
+    "source_kind",
+    "string"
+   ],
+   [
+    "entity_type",
+    "string"
+   ],
+   [
+    "observed_keys",
+    "dynamic"
+   ],
+   [
+    "unknown_keys",
+    "dynamic"
+   ],
+   [
+    "key_types",
+    "dynamic"
+   ],
+   [
+    "sample_count",
+    "long"
+   ],
+   [
+    "first_seen_at",
+    "datetime"
+   ],
+   [
+    "last_seen_at",
+    "datetime"
+   ],
+   [
+    "_v",
+    "datetime"
    ]
   ],
   "schema_version": [
@@ -2777,6 +2929,36 @@
    [
     "detail",
     "string"
+   ]
+  ],
+  "session_aliases": [
+   [
+    "node_id",
+    "string"
+   ],
+   [
+    "alias_type",
+    "string"
+   ],
+   [
+    "alias_id",
+    "string"
+   ],
+   [
+    "session_id",
+    "string"
+   ],
+   [
+    "tool",
+    "string"
+   ],
+   [
+    "first_seen_at",
+    "datetime"
+   ],
+   [
+    "detail",
+    "dynamic"
    ]
   ],
   "session_artifacts": [
@@ -3199,6 +3381,14 @@
    [
     "tool_request_ids",
     "dynamic"
+   ],
+   [
+    "prompt_files",
+    "dynamic"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "session_processes": [
@@ -3271,6 +3461,10 @@
    [
     "_v",
     "datetime"
+   ],
+   [
+    "extracted_features",
+    "dynamic"
    ]
   ],
   "session_thinking": [
@@ -3369,6 +3563,18 @@
    [
     "blob_hash",
     "string"
+   ],
+   [
+    "duration_ms",
+    "real"
+   ],
+   [
+    "title",
+    "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "session_timeline": [
@@ -3475,6 +3681,10 @@
    [
     "span_id",
     "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "session_turns": [
@@ -3649,6 +3859,10 @@
    [
     "_deleted",
     "bool"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "sessions": [
@@ -4003,6 +4217,22 @@
    [
     "_deleted",
     "bool"
+   ],
+   [
+    "surface",
+    "string"
+   ],
+   [
+    "observed_sources",
+    "dynamic"
+   ],
+   [
+    "capabilities",
+    "dynamic"
+   ],
+   [
+    "rate_limits",
+    "dynamic"
    ]
   ],
   "skill_uses": [
@@ -4088,6 +4318,10 @@
    ],
    [
     "allowed_tools",
+    "dynamic"
+   ],
+   [
+    "ext",
     "dynamic"
    ]
   ],
@@ -4463,6 +4697,10 @@
    [
     "telemetry_properties",
     "dynamic"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ],
   "tool_io_text": [
@@ -4719,6 +4957,84 @@
    [
     "_v",
     "datetime"
+   ],
+   [
+    "ext",
+    "dynamic"
+   ]
+  ],
+  "workspace_file_changes": [
+   [
+    "node_id",
+    "string"
+   ],
+   [
+    "change_id",
+    "string"
+   ],
+   [
+    "ts",
+    "datetime"
+   ],
+   [
+    "repo",
+    "string"
+   ],
+   [
+    "path",
+    "string"
+   ],
+   [
+    "change",
+    "string"
+   ],
+   [
+    "git_status",
+    "string"
+   ],
+   [
+    "tracked",
+    "bool"
+   ],
+   [
+    "size_bytes",
+    "long"
+   ],
+   [
+    "growth_bytes",
+    "long"
+   ],
+   [
+    "lines_added",
+    "long"
+   ],
+   [
+    "lines_removed",
+    "long"
+   ],
+   [
+    "session_id",
+    "string"
+   ],
+   [
+    "tool_call_id",
+    "string"
+   ],
+   [
+    "attribution_confidence",
+    "string"
+   ],
+   [
+    "tool_hint",
+    "string"
+   ],
+   [
+    "renamed_from",
+    "string"
+   ],
+   [
+    "ext",
+    "dynamic"
    ]
   ]
  },
@@ -4731,6 +5047,7 @@
   "investigation_items_current",
   "investigation_sections_current",
   "investigations_current",
+  "schema_observations_current",
   "session_artifacts_current",
   "session_context_items_current",
   "session_digests_current",

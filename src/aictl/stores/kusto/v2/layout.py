@@ -24,14 +24,14 @@ class Change:
 CHANGES: tuple[Change, ...] = (
     Change(
         15,
-        "Ground-up Kusto v2 backend (aictl_v2): 48 unified shared physical tables across 6 domains with "
+        "Ground-up Kusto v2 backend (aictl_v2): 52 unified shared physical tables across 6 domains with "
         "composite (UniformRange(ts, 1d), Hash(session_id, 64)) partitioning, immutable natural keys without "
-        "mutable project, append-once completed facts paired with a 2h live_inflight table, 18 native Kusto "
-        "materialized views (13 entity *_current + 5 aggregate rollups replacing TotalsKeeper), universal "
-        "SHA-256 content_blobs, dual model/model_raw and separated nano_aiu/billed_cost_usd/estimated_list_usd, "
-        "full Copilot session-state coverage (84 event types, session.db workflows, workspace.yaml, recovery, "
-        "fused replies, cache diagnostics, permissions, hooks), and strict null semantics without legacy SQLite "
-        "columns.",
+        "mutable project, append-once completed facts paired with a 2h live_inflight table, 19 native Kusto "
+        "materialized views (14 entity *_current + 5 aggregate rollups replacing TotalsKeeper), universal "
+        "SHA-256 content_blobs, universal ext:dynamic overflow bags and schema_observations drift discovery, "
+        "external-signal tables (workspace_file_changes, git_head_moves, session_aliases), dual model/model_raw "
+        "and separated nano_aiu/billed_cost_usd/estimated_list_usd, multi-tool capability contracts, and strict "
+        "null semantics without legacy SQLite columns.",
         breaks=True,
     ),
 )
