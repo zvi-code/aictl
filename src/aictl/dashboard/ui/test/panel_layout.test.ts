@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SerializedDockview } from 'dockview-core'
-import { panelOrder, pruneDock, reorderPanel, restoreLayout, sections } from '../src/panels/layout'
+import { defaultSection, panelOrder, pruneDock, reorderPanel, restoreLayout, sections } from '../src/panels/layout'
+import { healthPanels } from '../src/panels/health'
 import { keyedRows, nodeColumn } from '../src/panels/kinds/model'
 
 describe('saved dock layout', () => {
@@ -28,6 +29,18 @@ describe('saved dock layout', () => {
     const saved = sections.board.map(section => ({ id: section.id, open: true, height: 300, tree }))
     expect(restoreLayout(JSON.stringify({ version: 1, screen: 'board', tree: saved }), 'board')).toHaveLength(saved.length)
     expect(restoreLayout(JSON.stringify({ version: 1, screen: 'board', tree: [...saved, saved[0]] }), 'board')).toBeUndefined()
+  })
+
+  it('adds drift to pre-upgrade Health layouts without restoring other hidden panels or overriding a later hide', () => {
+    const defs = new Map(healthPanels.map(d => [d.id, d]))
+    const defaults = () => sections.health.map(s => defaultSection(s, defs, 1200))
+    const before = defaults().map(s => ({ ...s, open: false, tree: pruneDock(s.tree,
+      new Set([...defs.keys()].filter(id => id !== 'schemaDrift' && id !== 'storeHealth')), new Set()) }))
+    const saved = (version: number) => JSON.stringify({ version, screen: 'health', tree: before })
+    const upgraded = restoreLayout(saved(1), 'health', defaults)!
+    expect(panelOrder(upgraded[0].tree)).toEqual(['healthHighlights', 'schemaDrift', ...panelOrder(before[0].tree).slice(1)])
+    expect(upgraded[0].open).toBe(false)
+    expect(panelOrder(restoreLayout(saved(2), 'health', defaults)![0].tree)).not.toContain('schemaDrift')
   })
 
   it('moves a panel across a stack boundary without changing group sizes or panel parameters', () => {

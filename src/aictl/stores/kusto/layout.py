@@ -12,7 +12,7 @@ from typing import Any
 
 from ..base import StoreConfigurationError
 
-LAYOUT_VERSION = 15
+LAYOUT_VERSION = 16
 COMPATIBLE_SINCE = 15
 
 
@@ -37,11 +37,17 @@ CHANGES: tuple[Change, ...] = (
         "null semantics without legacy SQLite columns.",
         breaks=True,
     ),
+    Change(
+        16,
+        "Additive telemetry promotion: requests thinking_dropped_reasons, websocket_fallback_*, "
+        "parent_tool_call_id, max_output_tokens; session_turns.slash_command; requests_transport_hourly_mv rollup MV.",
+        breaks=False,
+    ),
 )
 
 
 def fingerprint() -> str:
-    """Deterministic SHA-256 over all Layout 15 tables, columns, keys, partitioning, write modes, and MVs."""
+    """Deterministic SHA-256 over all tables, columns, keys, partitioning, write modes, and MVs."""
     from .tables import TABLES
     from .views import VIEWS
 

@@ -26,20 +26,20 @@ def seed_calls(store):
     """Two calls of the main agent and one of a subagent in one session, one unlinked block, and another session."""
     seed = store.insert
     for key, ts, agent in (("call-1", NOW - 100, ""), ("call-2", NOW - 60, ""), ("call-sub", NOW - 60, "sub-1")):
-        seed("requests", session_id=SID, ts=ts, dedup_key=key, agent_id=agent, tool="claude-code", model="model-x",
-             project="/work/demo", source="transcript")
+        seed("requests", session_id=SID, ts=ts, request_key=key, agent_id=agent, tool="claude-code", model="model-x",
+             source="transcript")
     seed("session_thinking", session_id=SID, thinking_key="t-1b", ts=NOW - 99, request_key="call-1", block_index=1,
-         model="model-x", chars=24, text="second plan of the first", tool="claude-code", project="/work/demo")
+         model="model-x", chars=24, text="second plan of the first", tool="claude-code")
     seed("session_thinking", session_id=SID, thinking_key="t-1a", ts=NOW - 99, request_key="call-1", block_index=0,
-         model="model-x", chars=23, text="first plan of the first", tool="claude-code", project="/work/demo")
+         model="model-x", chars=23, text="first plan of the first", tool="claude-code")
     seed("session_thinking", session_id=SID, thinking_key="t-2", ts=NOW - 59, request_key="call-2", block_index=0,
-         model="model-x", chars=18, text="the second call's", tool="claude-code", project="/work/demo")
+         model="model-x", chars=18, text="the second call's", tool="claude-code")
     seed("session_thinking", session_id=SID, thinking_key="t-sub", ts=NOW - 59, request_key="call-sub", agent_id="sub-1",
-         block_index=0, model="model-x", chars=15, text="subagent musing", tool="claude-code", project="/work/demo")
+         block_index=0, model="model-x", chars=15, text="subagent musing", tool="claude-code")
     seed("session_thinking", session_id=SID, thinking_key="t-free", ts=NOW - 98, request_key="", block_index=0,
-         model="model-x", chars=9, text="unlinked", tool="claude-code", project="/work/demo")
+         model="model-x", chars=9, text="unlinked", tool="claude-code")
     seed("session_thinking", session_id=OTHER, thinking_key="t-o", ts=NOW - 99, request_key="call-1", block_index=0,
-         model="model-x", chars=5, text="other", tool="claude-code", project="/work/demo")
+         model="model-x", chars=5, text="other", tool="claude-code")
 
 
 def test_a_call_returns_its_own_blocks_in_block_order(kusto_store):
@@ -78,11 +78,10 @@ def test_the_route_reads_a_call_in_local_and_fleet_scope(kusto_store):
 
     seed_calls(kusto_store)
     # The same session id on a second node, with its own call at the same time.
-    kusto_store.insert("requests", node_id=REMOTE, session_id=SID, ts=NOW - 100, dedup_key="call-1", agent_id="",
-                       tool="claude-code", model="model-x", project="/work/demo", source="transcript")
+    kusto_store.insert("requests", node_id=REMOTE, session_id=SID, ts=NOW - 100, request_key="call-1", agent_id="",
+                       tool="claude-code", model="model-x", source="transcript")
     kusto_store.insert("session_thinking", node_id=REMOTE, session_id=SID, thinking_key="t-r", ts=NOW - 99,
-                       request_key="call-1", block_index=0, model="model-x", chars=6, text="remote", tool="claude-code",
-                       project="/work/demo")
+                       request_key="call-1", block_index=0, model="model-x", chars=6, text="remote", tool="claude-code")
 
     def get(query):
         status, body = handle_get("/api/board/thinking", query, kusto_store, kusto_store, now=NOW)
@@ -100,24 +99,21 @@ def test_the_route_reads_a_call_in_local_and_fleet_scope(kusto_store):
 
 
 def seed_search(store):
-    """Blocks of two tools, two models, two days, two projects and two nodes; one block changed its text."""
+    """Append-once blocks of two tools, two models, two days, two projects and two nodes."""
     seed = store.insert
     rows = [
         # node, session, key, ts, tool, model, project, text
-        (LOCAL_NODE, SID, "s-1", NOW - 3600, "claude-code", "model-x", "/work/demo", "check the parser before the release"),
+        (LOCAL_NODE, SID, "s-1", NOW - 3600, "claude-code", "model-x", "/work/demo", "check the parser once more"),
         (LOCAL_NODE, SID, "s-2", NOW - 1800, "claude-code", "model-y", "/work/demo", "the parser needs a test of empty input"),
         (LOCAL_NODE, OTHER, "s-3", NOW - 90_000, "copilot-cli", "model-x", "/work/other", "release notes mention the parser"),
         (REMOTE, SID, "s-4", NOW - 600, "copilot-cli", "model-x", "/work/demo", "remote parser plan"),
     ]
     for node, sid, key, ts, tool, model, project, text in rows:
         seed("session_thinking", node_id=node, session_id=sid, thinking_key=key, ts=ts, request_key="", tool=tool,
-             model=model, project=project, chars=len(text), text=text, block_index=0)
-    # A newer version of s-1 no longer holds "release": the old version must not match.
-    seed("session_thinking", node_id=LOCAL_NODE, session_id=SID, thinking_key="s-1", ts=NOW - 3600, request_key="",
-         tool="claude-code", model="model-x", project="/work/demo", chars=26, text="check the parser once more",
-         block_index=0, _v="2026-01-02")
-    seed("sessions", session_id=SID, tool="claude-code", project_path="/work/demo", started_at=NOW - 4000,
-         project="/work/demo")
+             model=model, chars=len(text), text=text, block_index=0)
+    sessions = {(node, sid, tool, project) for node, sid, _, _, tool, _, project, _ in rows}
+    for node, sid, tool, project in sorted(sessions):
+        seed("sessions", node_id=node, session_id=sid, tool=tool, project_path=project, started_at=NOW - 100000)
 
 
 def search(store, query, status=200):
@@ -176,7 +172,7 @@ def test_one_model_spelled_two_ways_is_one_model(kusto_store):
                                  ("m-2", NOW - 600, "claude-code", "claude-opus-5-5"),
                                  ("m-3", NOW - 300, "claude-code", "model-y")):
         seed("session_thinking", node_id=LOCAL_NODE, session_id=SID, thinking_key=key, ts=ts, request_key="", tool=tool,
-             model=model, project="/work/demo", chars=10, text="plan the parser", block_index=0)
+             model=model, chars=10, text="plan the parser", block_index=0)
     body = search(kusto_store, "")
     assert {item["name"]: item["blocks"] for item in body["by_model"]} == {"claude-opus-5-5": 2, "model-y": 1}
     assert {b["thinking_key"]: b["model"] for b in body["blocks"]} == {
@@ -209,6 +205,31 @@ def test_text_that_is_not_kept_is_not_searched_or_shown(kusto_store):
     assert search(kusto_store, "q=parser")["total"] == 0
     body = search(kusto_store, "")
     assert body["total"] == 3 and not body["text_kept"] and {b["snippet"] for b in body["blocks"]} == {""}
+
+
+def test_long_visible_search_matches_beyond_prefix_and_preserves_provider_metadata(kusto_store):
+    seed = kusto_store.insert
+    content = "q" * 29999 + " deepmatch"
+    seed("session_thinking", session_id=SID, thinking_key="large", ts=NOW-50, provider="p1",
+         block_kind="summary_with_encrypted", chars=len(content), text=content[:4000], blob_hash="hash",
+         encrypted_bytes=17, has_encrypted_content=True, has_signature=True, title="Block heading")
+    for i, chunk in reversed(list(enumerate((content[:20000], content[20000:])))):
+        seed("content_blobs", blob_hash="hash", chunk_no=i, size_bytes=len(content), content=chunk)
+    seed("session_thinking", session_id=SID, thinking_key="opaque", ts=NOW-51, provider="p2",
+         block_kind="encrypted_only", encrypted_bytes=32, has_encrypted_content=True)
+
+    block, = one_block(history(kusto_store), SID, "large", keep=True, floor=0)["blocks"]
+    assert (block["text"], block["text_state"], block["content_state"]) == (content, "kept", "reassembled")
+    result = search(kusto_store, "q=deepmatch&visibility=visible&provider=p1")
+    hit, = result["blocks"]
+    assert hit["snippet_at"] > 4000 and hit["snippet"].endswith("deepmatch")
+    assert (hit["visibility_class"], hit["block_title"], hit["encrypted_bytes"]) == ("visible", "Block heading", 17)
+    assert result["by_provider_kind"] == [{"provider": "p1", "block_kind": "summary_with_encrypted",
+        "visibility_class": "visible", "blocks": 1, "chars": len(content), "encrypted_bytes": 17}]
+    assert search(kusto_store, "visibility=encrypted&provider=p2")["blocks"][0]["content_state"] == "encrypted"
+    assert search(kusto_store, "visibility=other", status=400)["error"]
+    kusto_store.capture = "off"
+    assert search(kusto_store, "q=deepmatch")["total"] == 0
 
 
 def test_a_search_is_split_into_terms_and_phrases_and_bounded():

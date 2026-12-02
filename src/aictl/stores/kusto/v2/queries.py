@@ -16,6 +16,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from ..view_functions import with_functions
+
 
 @dataclass(frozen=True, slots=True)
 class QuerySpecV2:
@@ -26,9 +28,349 @@ class QuerySpecV2:
     params: tuple[tuple[str, str], ...]  # (param_name, kql_type)
     kql: str
     is_mgmt: bool = False
+    native_dynamic: bool = False
+
+
+_FACT_KEYS = {
+    "requests": "session_id,request_key", "tool_invocations": "session_id,tool_call_id",
+    "session_thinking": "session_id,thinking_key,block_index", "permission_events": "session_id,request_id",
+    "hook_executions": "session_id,hook_call_id", "cache_diagnostics": "session_id,event_id",
+    "compactions_and_rollovers": "session_id,event_id", "fusion_runs": "session_id,fusion_id",
+    "fusion_phases": "session_id,fusion_id,phase_id", "workspace_file_changes": "change_id", "git_head_moves": "move_id",
+}
+
+
+def _window_view(name: str, description: str, body: str, *, limit: int = 100,
+                 extra: tuple[tuple[str, str, str], ...] = ()) -> QuerySpecV2:
+    params = (("since", "datetime", ""), ("until", "datetime", ""), ("node_filter", "string", "''"),
+              *extra, ("limit_rows", "long", str(limit)))
+    declaration = ", ".join(f"{key}:{typ}" + (f"={default}" if default else "") for key, typ, default in params)
+    # A backfill can replay a completed fact. Count an event once at its source timestamp;
+    # some producers reuse IDs at different times. Keep the latest copy and prune before grouping.
+    facts = "\n".join(
+        f"let window_{table}={table} | where in_window(ts,node_id)"
+        f" | summarize arg_max(ingestion_time(),*) by node_id,ts,{keys};"
+        for table, keys in _FACT_KEYS.items() if f"window_{table}" in body
+    )
+    kql = f"""declare query_parameters({declaration});
+let in_window = (t:datetime, n:string) {{ t >= since and t < until and (isempty(node_filter) or n == node_filter) }};
+{facts}
+{body.strip()}"""
+    return QuerySpecV2(name, description, tuple((key, typ) for key, typ, _ in params),
+                       with_functions(kql), native_dynamic=True)
+
+
+_VISIBILITY = """case(block_kind == 'redacted', 'redacted',
+    block_kind == 'encrypted_only', 'encrypted', block_kind == 'empty', 'empty',
+    block_kind in ('visible','summary','summary_with_encrypted') or chars > 0 or isnotempty(['text']), 'visible',
+    has_encrypted_content == true, 'encrypted', 'unknown')"""
+
+
+_NODES = _window_view("ops.nodes_overview", "Activity, cost, latency, failures and live health by node", """
+let S = sessions_current | where not(coalesce(_deleted,false))
+    | where coalesce(last_activity_at,ended_at,started_at) >= since and coalesce(started_at,last_activity_at,ended_at) < until
+    | where isempty(node_filter) or node_id == node_filter
+    | summarize sessions=count(), clients=make_set_if(client_name,isnotempty(client_name),100) by node_id;
+let R = window_requests;
+let Q = R | summarize calls=count(), errors=countif(is_error), input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
+    cache_read_tokens=sum(cache_read_tokens), cache_creation_tokens=sum(cache_creation_tokens), thinking_tokens=sum(thinking_tokens),
+    nano_aiu=sum(nano_aiu), billed_usd=sum(billed_cost_usd), list_usd=sum(estimated_list_usd),
+    percentiles(ttft_ms,50,95), ttft_samples=countif(isnotnull(ttft_ms)) by node_id;
+let M = R | where isnotempty(model) | summarize n=count() by node_id,model
+    | order by node_id asc,n desc,model asc | summarize top_models=make_list(bag_pack('model',model,'calls',n),5) by node_id;
+let T = window_tool_invocations | summarize tool_calls=count(), tool_failures=countif(is_error) by node_id;
+let B = window_session_thinking | extend visibility_class=VISIBILITY
+    | summarize blocks=count(), visible_blocks=countif(visibility_class=='visible'),
+        encrypted_blocks=countif(has_encrypted_content or visibility_class=='encrypted'),redacted_blocks=countif(visibility_class=='redacted'),
+        chars=sum(chars), encrypted_bytes=sum(encrypted_bytes) by node_id;
+let A = agents_current | where not(coalesce(_deleted,false)) and in_window(coalesce(started_at,observed_at),node_id)
+    | summarize agents=count() by node_id;
+let H = window_hook_executions | summarize hook_runs=count(), hook_failures=countif(success==false) by node_id;
+let P = window_permission_events | summarize permission_events=count(),
+    denied=countif(decision startswith 'denied' or decision in~ ('deny','blocked')) by node_id;
+let HB = node_heartbeats | where isempty(node_filter) or node_id==node_filter
+    | summarize arg_max(ts,state,aictl_version) by node_id | project node_id, heartbeat_at=ts,heartbeat_state=state,version=aictl_version;
+let L = live_inflight | where isempty(node_filter) or node_id==node_filter
+    | summarize arg_max(_v,_deleted,updated_at) by node_id,session_id,entity_kind,entity_id
+    | where not(coalesce(_deleted,false)) and updated_at >= ago(1m*max_age_minutes)
+    | summarize inflight=count() by node_id;
+union S,Q,M,T,B,A,H,P,HB,L
+| summarize sessions=sum(sessions), clients=take_any(clients), calls=sum(calls), errors=sum(errors),
+    input_tokens=sum(input_tokens), output_tokens=sum(output_tokens), cache_read_tokens=sum(cache_read_tokens),
+    cache_creation_tokens=sum(cache_creation_tokens), thinking_tokens=sum(thinking_tokens), nano_aiu=sum(nano_aiu),
+    billed_usd=sum(billed_usd), list_usd=sum(list_usd), ttft_p50_ms=max(percentile_ttft_ms_50),
+    ttft_p95_ms=max(percentile_ttft_ms_95), ttft_samples=sum(ttft_samples), top_models=take_any(top_models),
+    tool_calls=sum(tool_calls),tool_failures=sum(tool_failures), blocks=sum(blocks),visible_blocks=sum(visible_blocks),
+    encrypted_blocks=sum(encrypted_blocks),redacted_blocks=sum(redacted_blocks),chars=sum(chars),encrypted_bytes=sum(encrypted_bytes), agents=sum(agents),
+    hook_runs=sum(hook_runs),hook_failures=sum(hook_failures),permission_events=sum(permission_events),denied=sum(denied),
+    heartbeat_at=max(heartbeat_at),heartbeat_state=take_any(heartbeat_state),version=take_any(version),inflight=sum(inflight) by node_id
+| extend ai_credits=nano_aiu/1e9,tokens=input_tokens+output_tokens, error_pct=iff(calls>0,100.0*errors/calls,real(null)),
+    hook_failure_pct=iff(hook_runs>0,100.0*hook_failures/hook_runs,real(null)),
+    denial_pct=iff(permission_events>0,100.0*denied/permission_events,real(null)),
+    top_models=coalesce(top_models,dynamic([])), clients=coalesce(clients,dynamic([])),
+    stale=isnull(heartbeat_at) or heartbeat_at < ago(1m*max_age_minutes), as_of=now()
+| order by calls desc,node_id asc | take limit_rows
+""".replace("VISIBILITY", _VISIBILITY), extra=(("max_age_minutes", "long", "30"),))
+
+
+_LATENCY = _window_view("analytics.latency", "Request latency distributions and TTFT trend anomalies", """
+let R = window_requests | where isempty(tool_filter) or tool==tool_filter
+    | project node_id,model,tool,effort,ts,ttft_ms,inter_token_latency_ms,duration_ms;
+let S = materialize(R | summarize percentiles(ttft_ms,50,90,95,99), percentiles(inter_token_latency_ms,50,90,95),
+    percentiles(duration_ms,50,90,95),ttft_n=countif(isnotnull(ttft_ms)),itl_n=countif(isnotnull(inter_token_latency_ms)),
+    duration_n=countif(isnotnull(duration_ms)),calls=count() by model,tool,effort,node_id
+    | order by calls desc,node_id asc,tool asc,model asc,effort asc | take limit_rows);
+let bucket = max_of(1s,1s * ceiling((until-since)/1s / 48.0));
+let Trend = R | join kind=leftsemi S on node_id,tool,model,effort | where isnotnull(ttft_ms)
+    | make-series p50=percentile(ttft_ms,50) default=double(null), p95=percentile(ttft_ms,95) default=double(null),
+        n=count() default=0 on ts from since to until step bucket by node_id,tool,model,effort
+    | mv-apply samples=n to typeof(long) on (summarize populated=countif(samples>0))
+    | extend axis_start_s=(since-datetime(1970-01-01))/1s, step_s=bucket/1s
+    | project-away ts;
+union (S | extend row_type='summary'),
+    (Trend | where populated >= 12 | extend filled=series_fill_linear(p95)
+        | extend (anomalies,score,baseline)=series_decompose_anomalies(filled)
+        | project-away filled,score,baseline | extend row_type='trend'),
+    (Trend | where populated < 12 | extend anomalies=dynamic(null),row_type='trend')
+""", extra=(("tool_filter", "string", "''"),))
+
+
+_REPO = _window_view("ops.repo_activity", "File changes and HEAD moves by repository and attributed session", """
+let E = materialize(union
+    (window_workspace_file_changes
+        | where not(path has '/session-state/' or path has '\\\\session-state\\\\'
+            or path endswith 'events.jsonl' or path has '/backups/' or path has '\\\\backups\\\\'
+            or path has 'session-store.db' or path endswith '-wal' or path endswith '-shm'
+            or path endswith '.tmp' or path endswith '.lock')
+        | project node_id,session_id,ts,repo,event_id=change_id,
+        event_kind='file',action=change,path,renamed_from,lines_added,lines_removed,growth_bytes,git_status,tool_call_id,attribution_confidence,tool_hint),
+    (window_git_head_moves | project node_id,session_id,ts,repo,event_id=move_id,event_kind='head',
+        action,old_sha,new_sha,message,tool_call_id,attribution_confidence)
+    | join kind=leftouter (sessions_current | where not(coalesce(_deleted,false))
+        | where isempty(node_filter) or node_id==node_filter
+        | project node_id,session_id,git_root,git_branch,tool,['title']) on node_id,session_id
+    | extend repo=coalesce(repo,git_root), tool=coalesce(tool,tool_hint)
+    | where isempty(repo_filter) or repo contains repo_filter
+    | project-away node_id1,session_id1,tool_hint);
+union (E | summarize file_changes=countif(event_kind=='file'),files_changed=dcountif(path,event_kind=='file'),
+    head_moves=countif(event_kind=='head'),lines_added=sum(lines_added),lines_removed=sum(lines_removed),
+    growth_bytes=sum(growth_bytes),last_ts=max(ts),git_root=take_any(git_root),git_branch=take_any(git_branch),
+    tool=take_any(tool),['title']=take_any(['title']) by node_id,session_id,repo
+    | order by last_ts desc,node_id asc,session_id asc,repo asc | take limit_rows | extend row_type='summary'),
+    (E | order by ts desc,node_id asc,event_kind asc,event_id asc | take limit_rows | extend row_type='event')
+""", extra=(("repo_filter", "string", "''"),))
+
+
+_GRAPH = _window_view("graph.lineage", "Weak lineage components, or an undirected two-hop session neighborhood", """
+let vid=(k:string,n:string,s:string,i:string) { tostring(pack_array(k,n,s,i)) };
+let sess=(n:string,s:string) { vid('session',n,s,'') };
+let S=materialize(sessions_current | where not(coalesce(_deleted,false)) and isnotempty(session_id)
+    | where isempty(node_filter) or node_id==node_filter
+    | extend root=isnotempty(requested_session) and session_id==requested_session, last_ts=coalesce(last_activity_at,ended_at,started_at)
+    | where root or (last_ts>=since and coalesce(started_at,last_ts)<until)
+    | order by root desc,last_ts desc,node_id asc,session_id asc | take 4000
+    | project node_id,session_id,id=sess(node_id,session_id),tool,surface,model=coalesce(final_model,initial_model),
+        ['title'],credits=nano_aiu/1e9,tokens=coalesce(input_tokens,0)+coalesce(output_tokens,0),parent_session_id,resumed_from,merged_into);
+let A=materialize(agents_current | where not(coalesce(_deleted,false)) and isnotempty(agent_id)
+    | join kind=leftsemi S on node_id,session_id
+    | order by (session_id==requested_session) desc,started_at desc,node_id asc,agent_id asc | take 6000
+    | project id=vid('agent',node_id,session_id,agent_id),node_id,session_id,tool,model,['title']=coalesce(agent_display_name,agent_name),
+        credits=nano_aiu/1e9,tokens=coalesce(input_tokens,0)+coalesce(output_tokens,0),spawn_depth,parent_agent_id,workflow_run_id);
+let W=materialize(workflow_runs_current | where isnotempty(run_id) | join kind=leftsemi S on node_id,session_id
+    | order by (session_id==requested_session) desc,started_at desc,node_id asc,run_id asc | take 4000
+    | project id=vid('workflow',node_id,session_id,run_id),node_id,session_id,tool,['title']=workflow_name,credits=consumed_nano_aiu/1e9,parent_run_id);
+let X=materialize(session_aliases | where isnotempty(alias_id) | join kind=leftsemi S on node_id,session_id
+    | order by (session_id==requested_session) desc,first_seen_at desc,node_id asc,alias_id asc | take 6000
+    | project id=vid('alias',node_id,alias_type,alias_id),node_id,session_id,tool,alias_type,alias_id,parent=tostring(detail.parent_session_id));
+let E=materialize(union
+    (S | where isnotempty(parent_session_id) | project src=sess(node_id,parent_session_id),dst=id,rel='parent_session'),
+    (S | where isnotempty(resumed_from) | project src=sess(node_id,resumed_from),dst=id,rel='resumed_from'),
+    (S | where isnotempty(merged_into) | project src=id,dst=sess(node_id,merged_into),rel='merged_into'),
+    (A | project src=sess(node_id,session_id),dst=id,rel='session_agent'),
+    (A | where isnotempty(parent_agent_id) | project src=vid('agent',node_id,session_id,parent_agent_id),dst=id,rel='parent_agent'),
+    (A | where isnotempty(workflow_run_id) | project src=vid('workflow',node_id,session_id,workflow_run_id),dst=id,rel='workflow_agent'),
+    (W | project src=sess(node_id,session_id),dst=id,rel='session_workflow'),
+    (W | where isnotempty(parent_run_id) | project src=vid('workflow',node_id,session_id,parent_run_id),dst=id,rel='parent_run'),
+    (X | project src=id,dst=sess(node_id,session_id),rel='alias_session'),
+    (X | where isnotempty(parent) | project src=sess(node_id,parent),dst=sess(node_id,session_id),rel='parent_session'),
+    (X | join kind=inner (S | project node_id,alias_id=session_id,other=id) on node_id,alias_id
+       | where other!=sess(node_id,session_id) | project src=other,dst=sess(node_id,session_id),rel='exact_session_alias')
+    | distinct src,dst,rel);
+let metadata=materialize(union (S | extend node_kind='session'), (A | extend node_kind='agent'),
+    (W | extend node_kind='workflow'), (X | extend node_kind='alias')
+    | project id,node_kind,node_id,session_id,tool,surface,model,['title'],credits,tokens,spawn_depth,alias_type,alias_id
+    | summarize take_any(*) by id);
+let GV=union (metadata | project id),(datatable(id:string)['!0','!1']);
+// A self-loop makes an isolated session visible to graph-match; it never becomes a returned edge.
+let G=union E,(S | project src=id,dst=id,rel='!isolated'),(datatable(src:string,dst:string,rel:string)['!0','!1','!guard'])
+    | make-graph src --> dst with GV on id
+    | graph-mark-components kind=weak with_component_id=cc
+    | graph-match (a)-[e]->(b) where e.rel != '!guard' project src=e.src,dst=e.dst,rel=e.rel,cc=tostring(a.cc);
+let isroot=(id:string) {isnotempty(requested_session) and tostring(parse_json(id)[0])=='session' and tostring(parse_json(id)[2])==requested_session};
+let components=G | summarize sources=make_set(src),targets=make_set(dst),rr=make_set_if(src,isroot(src)),
+    rr2=make_set_if(dst,isroot(dst)),links=make_list_if(bag_pack('src',src,'dst',dst,'rel',rel),rel!='!isolated') by cc
+    | extend ids=set_union(sources,targets), roots=set_union(rr,rr2), edge_count=array_length(links)
+    | where isempty(requested_session) or array_length(roots)>0
+    | order by edge_count desc,array_length(ids) desc,cc asc | where isnotempty(requested_session) or row_number()<=limit_rows;
+let step=(rows:(cc:string,links:dynamic,frontier:dynamic)) {
+    rows | mv-apply e=links on (summarize lefts=make_set_if(tostring(e.src),set_has_element(frontier,tostring(e.dst))),
+        rights=make_set_if(tostring(e.dst),set_has_element(frontier,tostring(e.src))))
+    | extend neighborhood=set_union(lefts,rights) | project-away lefts,rights
+};
+let selected=materialize(components | extend frontier=roots | invoke step() | project-rename hop1=neighborhood
+    | extend frontier=hop1 | invoke step()
+    | extend chosen=iff(isempty(requested_session),ids,set_union(roots,hop1,neighborhood))
+    | mv-apply edge=links on (summarize chosen_links=make_list_if(edge,
+        isempty(requested_session) or (set_has_element(chosen,tostring(edge.src)) and set_has_element(chosen,tostring(edge.dst)))))
+    | project cc,chosen,chosen_links,roots,hop1);
+union (selected | project cc,row_type='component',vertices=array_length(chosen),edges=array_length(chosen_links)),
+    (selected | mv-expand id=chosen to typeof(string)
+        | extend depth=case(isempty(requested_session),int(null),set_has_element(roots,id),0,set_has_element(hop1,id),1,2)
+        | project cc,id,depth | join kind=leftouter metadata on id | extend parts=parse_json(id)
+        | extend node_kind=coalesce(node_kind,tostring(parts[0])),node_id=coalesce(node_id,tostring(parts[1])),
+            session_id=coalesce(session_id,tostring(parts[2])),row_type='vertex' | project-away parts,id1),
+    (selected | mv-expand edge=chosen_links | project cc,src=tostring(edge.src),dst=tostring(edge.dst),rel=tostring(edge.rel),row_type='edge')
+""", extra=(("requested_session", "string", "''"),), limit=60)
+
+
+_DROP_REASONS = 'coalesce(column_ifexists("thinking_dropped_reasons", dynamic(null)), ext.thinkingDroppedReasons)'
+_HAS_REASONS = """tostring(reasons) !in ('','[]','{}','null')"""
+
+
+_PATTERNS = _window_view("analytics.patterns", "Fleet signals, repeating session instances, and twelve-bin occurrence counts", """
+let R=window_requests;
+let P=window_permission_events
+    | extend denied=decision startswith 'denied' or decision in~ ('deny','blocked');
+let C=window_compactions_and_rollovers | where kind startswith 'compaction'
+    | extend failed=(success==false or outcome in~ ('failed','error') or isnotempty(error));
+let T=materialize(window_tool_invocations
+    | project node_id,session_id,ts,tool_call_id,tool_name,error_code,is_error,duration_ms
+    | order by node_id asc,session_id asc,ts asc,tool_call_id asc
+    | extend boundary=(node_id!=prev(node_id) or session_id!=prev(session_id) or tool_name!=prev(tool_name)
+        or error_code!=prev(error_code) or not(coalesce(prev(is_error),false)) or not(coalesce(is_error,false)))
+    | extend streak=row_cumsum(tolong(boundary)) | where is_error);
+let Signals=materialize(union
+    (R | extend reasons=DROP_REASONS
+       | where thinking_dropped_blocks>0 or HAS_REASONS
+       | extend reasons=case(array_length(reasons)>0,set_union(reasons,dynamic([])),gettype(reasons)=='dictionary',bag_keys(reasons),
+            HAS_REASONS,pack_array(tostring(reasons)),dynamic(['unspecified']))
+       | mv-expand raw_reason=reasons | extend reason=coalesce(tostring(raw_reason.reason),tostring(raw_reason.code),tostring(raw_reason))
+       | project node_id,session_id,ts,family='thinking_drop',facet=strcat(reason,' / ',model,' / ',tool),
+            example_id=request_key, detail=bag_pack('reason',reason,'model',model,'tool',tool,'blocks',thinking_dropped_blocks)),
+    (R | extend reason=coalesce(column_ifexists("websocket_fallback_reason", ""), tostring(ext.websocketFallbackReason)),
+            error_kind=coalesce(column_ifexists("websocket_fallback_error_kind", ""), tostring(ext.websocketFallbackErrorKind)),
+            status_code=coalesce(column_ifexists("websocket_fallback_status_code", long(null)), tolong(ext.websocketFallbackStatusCode)),
+            ms=coalesce(column_ifexists("websocket_fallback_after_ms", real(null)), todouble(ext.websocketFallbackAfterMs))
+       | where isnotempty(reason) or isnotempty(error_kind) or isnotnull(ms) or isnotnull(status_code)
+       | project node_id,session_id,ts,family='websocket_fallback',facet=strcat(reason,' / ',error_kind,' / ',status_code),
+            example_id=request_key,ms,detail=bag_pack('reason',reason,'error_kind',error_kind,'status_code',status_code,'fallback_after_ms',ms)),
+    (P | join kind=leftsemi (P | summarize qty=countif(denied) by node_id,session_id | where qty>=3) on node_id,session_id
+       | project node_id,session_id,ts,family='permission_denial_burst',facet='session',hit=denied,failed=denied,
+            decided=isnotempty(decision),ms=wait_ms,example_id=request_id,detail=bag_pack('decision',decision,'kind',kind)),
+    (P | where request_sandbox_bypass==true
+       | project node_id,session_id,ts,family='sandbox_bypass_requested',facet=kind,failed=denied,decided=isnotempty(decision),
+            ms=wait_ms,example_id=request_id,detail=bag_pack('decision',decision,'reason',sandbox_bypass_reason)),
+    (P | where isnotempty(assisted_approval_status)
+       | project node_id,session_id,ts,family='assisted_approval',facet=assisted_approval_status,failed=denied,decided=isnotempty(decision),
+            ms=wait_ms,example_id=request_id,detail=bag_pack('decision',decision,'status',assisted_approval_status)),
+    (window_hook_executions
+       | project node_id,session_id,ts,family='hook_hotspot',facet=hook_type,hit=coalesce(success==false,false),failed=success==false,
+            decided=isnotnull(success),ms=duration_ms,example_id=hook_call_id,detail=bag_pack('exit_code',exit_code,'source',error_source)),
+    (window_cache_diagnostics
+       | extend total=static_prefix_bytes+dynamic_suffix_bytes
+       | extend share=iff(total>0,todouble(static_prefix_bytes)/total,real(null))
+       | where tostring(break_state) !in ('','[]','{}','null') or share<0.25
+       | project node_id,session_id,ts,family='cache_break',facet=model,example_id=event_id,detail=bag_pack('break_state',break_state,'static_share',share)),
+    (R | project node_id,session_id,agent_id,ts,request_key,cache_read_tokens,model
+       | order by node_id asc,session_id asc,agent_id asc,ts asc,request_key asc
+       | extend previous=prev(cache_read_tokens),same=node_id==prev(node_id) and session_id==prev(session_id) and agent_id==prev(agent_id)
+       | where same and previous>20000 and cache_read_tokens<1000
+       | project node_id,session_id,ts,family='cache_read_drop',facet=model,example_id=request_key,
+            detail=bag_pack('before',previous,'after',cache_read_tokens,'agent_id',agent_id)),
+    (T | join kind=inner (T | summarize qty=count() by streak | where qty>=2) on streak
+       | project node_id,session_id,ts,family='tool_failure_streak',facet=strcat(tool_name,' / ',error_code),failed=true,decided=true,
+            ms=duration_ms,example_id=tool_call_id,detail=bag_pack('tool_name',tool_name,'error_code',error_code,'qty',qty)),
+    (window_fusion_runs | where isnotempty(degraded_reason) or outcome!='completed'
+       | project node_id,session_id,ts,family='fusion_degraded',facet=coalesce(degraded_reason,outcome,'unspecified'),failed=true,decided=true,
+            ms=duration_ms,example_id=fusion_id,detail=bag_pack('outcome',outcome,'reason',degraded_reason)),
+    (window_fusion_phases | where status=='failed'
+       | project node_id,session_id,ts,family='fusion_degraded',facet=strcat('phase: ',phase_kind),failed=true,decided=true,
+            ms=duration_ms,example_id=phase_id,detail=bag_pack('fusion_id',fusion_id,'reason',error_reason)),
+    (C | join kind=leftsemi (C | summarize qty=count(),bad=countif(failed) by node_id,session_id | where qty>=2 or bad>0) on node_id,session_id
+       | project node_id,session_id,ts,family='compaction_churn',facet='session',failed,decided=isnotnull(success) or isnotempty(outcome),
+            ms=duration_ms,example_id=event_id,detail=bag_pack('trigger',trigger,'outcome',outcome,'failed',failed))
+    | extend hit=coalesce(hit,true),failed=coalesce(failed,false),decided=coalesce(decided,false));
+let Instances=materialize(Signals | extend example_ts=iff(hit,ts,datetime(null))
+    | summarize observations=count(),affected=countif(hit),failures=countif(failed),decided=countif(decided),
+    p50_ms=percentile(ms,50),p95_ms=percentile(ms,95),arg_max(example_ts,example_id,detail)
+    by family,facet,node_id,session_id
+    | extend failure_pct=iff(decided>0,100.0*failures/decided,real(null)));
+let Leaders=Instances | where affected>0
+    | order by affected desc,failures desc,p95_ms desc,example_ts desc,node_id asc,session_id asc
+    | summarize top_sessions=make_list(bag_pack('node_id',node_id,'session_id',session_id,'affected',affected,'failures',failures,
+        'p95_ms',p95_ms,'example_ts',example_ts,'example_id',example_id,'detail',detail),5),
+        repeating_sessions=countif(affected>=2),max_in_session=max(affected),sessions=count(),nodes=dcount(node_id) by family,facet;
+let Spark=Signals | where hit | extend bucket=toint(12.0*((ts-since)/(until-since)))
+    | make-series spark=count() default=0 on bucket from 0 to 12 step 1 by family,facet | project-away bucket;
+let Fleet=Signals | summarize observations=count(),affected=countif(hit),failures=countif(failed),decided=countif(decided),
+    p50_ms=percentile(ms,50),p95_ms=percentile(ms,95) by family,facet | where affected>0
+    | lookup Leaders on family,facet | lookup Spark on family,facet
+    | extend failure_pct=iff(decided>0,100.0*failures/decided,real(null)),row_type='fleet'
+    | order by affected desc,failures desc,family asc,facet asc | take limit_rows;
+union Fleet,(Instances | where affected>=2 or failures>0 | order by affected desc,failures desc,example_ts desc,node_id asc,session_id asc
+    | take limit_rows | extend row_type='session')
+""".replace("DROP_REASONS", _DROP_REASONS).replace("HAS_REASONS", _HAS_REASONS), limit=80)
+
+
+_TRACE = _window_view("session.thinking_trace", "Policy-filtered reasoning blocks and requests whose reasoning was dropped", """
+let R=materialize(requests | where session_id==sid and (isempty(node_filter) or node_id==node_filter)
+    | summarize arg_max(ingestion_time(),*) by node_id,session_id,request_key,ts
+    | project node_id,session_id,request_key,api_call_id,ts,agent_id,turn_index,tool,model,provider=thinking_provider,
+        thinking_tokens,thinking_dropped_blocks,reasons=DROP_REASONS,effort,ttft_ms,request_duration_ms=duration_ms);
+let B=session_thinking | where session_id==sid and (isempty(node_filter) or node_id==node_filter)
+    | summarize arg_max(ingestion_time(),*) by node_id,session_id,thinking_key,ts,block_index;
+let A=R | where isnotempty(api_call_id) | summarize arg_max(ts,request_key) by node_id,session_id,api_call_id
+    | project node_id,session_id,api_call_id,api_key=request_key;
+let linked=B | lookup A on node_id,session_id,api_call_id | extend request_key=coalesce(request_key,api_key);
+let Blocks=linked | where ts>=since and ts<until | extend visibility_class=VISIBILITY
+    | project row_type='block',node_id,session_id,request_key,api_call_id,ts,agent_id,turn_index,tool,model,provider,
+        thinking_key,block_index,block_kind,chars,encrypted_bytes,has_encrypted_content,has_signature,block_title=['title'],
+        duration_ms,blob_hash,visibility_class,['text']=iff(include_text and keep_text and visibility_class=='visible'
+            and (ts-datetime(1970-01-01))/1s>=text_floor,['text'],'')
+    | lookup (R | where isnotempty(request_key) | summarize arg_max(ts,thinking_tokens,thinking_dropped_blocks,reasons,effort,ttft_ms,request_duration_ms)
+        by node_id,session_id,request_key | project-away ts) on node_id,session_id,request_key;
+let Dropped=R | where ts>=since and ts<until and (thinking_dropped_blocks>0 or HAS_REASONS)
+    | join kind=leftanti (linked | where isnotempty(request_key) | distinct node_id,session_id,request_key) on node_id,session_id,request_key
+    | extend row_type='dropped_request',visibility_class='unknown';
+let prev_row=parse_json(after_row);
+let Page=materialize(union Blocks,Dropped
+    | extend cursor_ts=tostring(ts),ord=coalesce(block_index,-1),item=coalesce(thinking_key,request_key,api_call_id)
+    | where isempty(after_row) or case(ts!=todatetime(prev_row[0]),ts>todatetime(prev_row[0]),
+        node_id!=tostring(prev_row[1]),strcmp(node_id,tostring(prev_row[1]))>0,
+        ord!=tolong(prev_row[2]),ord>tolong(prev_row[2]),
+        row_type!=tostring(prev_row[3]),strcmp(row_type,tostring(prev_row[3]))>0,strcmp(item,tostring(prev_row[4]))>0)
+    | order by ts asc,node_id asc,ord asc,row_type asc,item asc | take limit_rows
+    | extend cursor=tostring(pack_array(cursor_ts,node_id,ord,row_type,item)),
+        shown=include_text and keep_text and (ts-datetime(1970-01-01))/1s>=text_floor);
+let Hashes=toscalar(Page | where shown and visibility_class=='visible' and chars>4000 and isnotempty(blob_hash) | summarize make_set(blob_hash));
+Page | join kind=leftouter (blob_texts(Hashes) | where isnull(size_bytes) or size_bytes==string_size(content)
+    | project blob_hash,content) on blob_hash
+| extend text_state=case(visibility_class=='redacted','redacted',visibility_class=='encrypted','encrypted',
+    visibility_class!='visible','empty',not(shown),'withheld',isnotempty(content) and chars>4000,'reassembled',
+    chars>4000 and strlen(['text'])<chars,'missing_blob',isnotempty(['text']),'inline',chars>0,'missing_blob','empty')
+| extend ['text']=case(text_state=='reassembled',content,text_state in ('inline','missing_blob'),['text'],'')
+| extend block_title=iff(shown,block_title,'')
+| project-rename thinking_dropped_reasons=reasons
+| order by ts asc,node_id asc,ord asc,row_type asc,item asc
+| project-away content,blob_hash1,shown,ord,item
+""".replace("DROP_REASONS", _DROP_REASONS).replace("HAS_REASONS", _HAS_REASONS).replace("VISIBILITY", _VISIBILITY),
+                      limit=120, extra=(("sid", "string", ""), ("after_row", "string", "''"),
+                                        ("include_text", "bool", "true"), ("keep_text", "bool", "true"),
+                                        ("text_floor", "real", "0.0")))
 
 
 _SPECS: tuple[QuerySpecV2, ...] = (
+    _NODES, _GRAPH, _PATTERNS, _LATENCY, _REPO, _TRACE,
     # ── Cross-session fleet analytics (native MVs, zero raw-table full scans) ──
     QuerySpecV2(
         name="overview.kpis",
@@ -198,14 +540,19 @@ s
     QuerySpecV2(
         name="session.waterfall",
         description="Single-session causal call waterfall joining requests, thinking, tools, and fusion phases",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string"), ("limit_rows", "long")),
         kql="""
-declare query_parameters(sid:string);
-requests
-| where session_id == sid
+declare query_parameters(sid:string, node_filter:string = "", limit_rows:long = 600);
+let scoped_reqs = materialize(
+    requests
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
+    | top limit_rows by ts desc
+);
+let api_ids = scoped_reqs | where isnotempty(api_call_id) | distinct api_call_id;
+scoped_reqs
 | join kind=leftouter (
     session_thinking
-    | where session_id == sid and isnotempty(api_call_id)
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter) and api_call_id in (api_ids)
     | summarize
         thinking_block_kinds = make_set(block_kind),
         thinking_providers = make_set(provider),
@@ -215,7 +562,7 @@ requests
 ) on api_call_id
 | join kind=leftouter (
     tool_invocations
-    | where session_id == sid and isnotempty(api_call_id)
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter) and api_call_id in (api_ids)
     | summarize
         tools = make_list(tool_name),
         tool_errors = countif(is_error),
@@ -225,9 +572,14 @@ requests
 ) on api_call_id
 | join kind=leftouter (
     fusion_phases
-    | where session_id == sid
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
     | project fusion_phase_id = phase_id, phase_kind, fusion_verdict = verdict
 ) on fusion_phase_id
+| extend
+    thinking_dropped_reasons = coalesce(column_ifexists("thinking_dropped_reasons", dynamic(null)), ext.thinkingDroppedReasons),
+    websocket_fallback_reason = coalesce(column_ifexists("websocket_fallback_reason", ""), tostring(ext.websocketFallbackReason)),
+    websocket_fallback_error_kind = coalesce(column_ifexists("websocket_fallback_error_kind", ""), tostring(ext.websocketFallbackErrorKind)),
+    websocket_fallback_after_ms = coalesce(column_ifexists("websocket_fallback_after_ms", real(null)), toreal(ext.websocketFallbackAfterMs))
 | project
     ts, request_key, api_call_id, source, agent_id, turn_index, interaction_id,
     phase_kind, fusion_verdict,
@@ -236,6 +588,8 @@ requests
     output_tokens, thinking_tokens, nano_aiu, estimated_list_usd, billed_cost_usd,
     duration_ms, ttft_ms, output_ttft_ms, inter_token_latency_ms,
     thinking_provider, thinking_visible_blocks, thinking_encrypted_only_blocks,
+    thinking_dropped_blocks, thinking_dropped_reasons,
+    websocket_fallback_reason, websocket_fallback_error_kind, websocket_fallback_after_ms,
     thinking_providers, thinking_block_kinds, visible_thinking_chars, encrypted_thinking_bytes,
     tools, tool_errors, tool_duration_ms, permission_wait_ms,
     finish_reason, is_error, http_status, error_type, error_message
@@ -333,11 +687,12 @@ union req_cache, diag
     QuerySpecV2(
         name="session.reasoning_efficiency",
         description="Reasoning provider, block-kind breakdown, and thinking ratio for one session or fleet",
-        params=(("sid", "string"), ("since", "datetime")),
+        params=(("sid", "string"), ("since", "datetime"), ("until", "datetime"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string = "", since:datetime = datetime(2026-01-01));
+declare query_parameters(sid:string = "", since:datetime = datetime(2020-01-01), until:datetime = datetime(9999-12-31), node_filter:string = "");
 session_thinking
-| where (isnotempty(sid) and session_id == sid) or (isempty(sid) and ts >= since)
+| where (isnotempty(sid) and session_id == sid) or (isempty(sid) and ts >= since and ts < until)
+| where isempty(node_filter) or node_id == node_filter
 | summarize
     blocks = count(),
     sessions = dcount(session_id),

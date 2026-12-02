@@ -4,6 +4,23 @@
   "fingerprint": "4fefd8a8eb33bea1a8e1a46727567700f7b6218e9fcae8d76908a0c865196626",
   "table_count": 56,
   "view_count": 20,
+  "expected_additive_upgrade": {
+    "layout_version": 16,
+    "fingerprint": "7fdc18d86c14bbed1aabe4b45e40235e7895a20afaffb6a0d6cdb7ae18f15bbe",
+    "columns": {
+      "requests": [
+        ["thinking_dropped_reasons", "dynamic"],
+        ["websocket_fallback_reason", "string"],
+        ["websocket_fallback_error_kind", "string"],
+        ["websocket_fallback_after_ms", "real"],
+        ["websocket_fallback_status_code", "long"],
+        ["parent_tool_call_id", "string"],
+        ["max_output_tokens", "long"]
+      ],
+      "session_turns": [["slash_command", "string"]]
+    },
+    "views": {"requests_transport_hourly_mv": "requests"}
+  },
   "tables": {
     "OTELLogs": [
       [

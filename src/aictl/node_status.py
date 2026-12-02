@@ -139,8 +139,11 @@ def scan_progress(ing: Any, *, live: bool, history_days: int, now: float) -> dic
     from . import index_breakdown as ib
 
     started = time.perf_counter()
-    cutoff = now - history_days * 86400 if history_days else 0.0
-    locations, _, _ = ib.scan_sessions(ing, ib.reader_state(ing, live), cutoff)
+    if hasattr(ing, "inventory_snapshot"):
+        locations, _, _ = ing.inventory_snapshot(history_days, now=now)
+    else:
+        cutoff = now - history_days * 86400 if history_days else 0.0
+        locations, _, _ = ib.scan_sessions(ing, ib.reader_state(ing, live), cutoff)
     return {**progress_of(locations), "computed_at": now, "scan_ms": round((time.perf_counter() - started) * 1000, 1)}
 
 
@@ -383,7 +386,7 @@ def reader_rows(handles: dict | None, otel: Any, history: dict | None) -> list[d
             "rows_total": row.get("rows_total"),
             "progress": None,
         }
-        if name == "transcript-usage" and history is not None:
+        if name == ("v2-backfill" if handles and "v2-backfill" in handles else "transcript-usage") and history is not None:
             entry["progress"] = {
                 k: history[k]
                 for k in (
@@ -400,7 +403,8 @@ def reader_rows(handles: dict | None, otel: Any, history: dict | None) -> list[d
                     "eta_s",
                 )
             }
-            if history["state"] == "reading" and entry["state"] in ("ok", "running", "waiting"):
+            if history["state"] == "reading" and (entry["state"] in ("ok", "running", "waiting")
+                                                  or (name == "v2-backfill" and entry["state"] == "no source")):
                 entry["state"] = "reading history"
         out.append(entry)
     if otel is not None:
@@ -506,7 +510,8 @@ class NodeStatus:
     # the parts
 
     def _transcript_reader(self) -> Any:
-        handle = (self.ingesters() or {}).get("transcript-usage")
+        handles = self.ingesters() or {}
+        handle = handles.get("v2-backfill") or handles.get("transcript-usage")
         return getattr(handle, "ingester", None)
 
     def _days(self) -> int:
@@ -542,9 +547,10 @@ class NodeStatus:
         if restart is None:
             return
         from .ingesters.transcript_usage import REREAD_REQUEST_GLOB
+        from .ingesters.v2.backfill import V2_REREAD_GLOB
 
         try:
-            waiting = len(list(restart.glob(REREAD_REQUEST_GLOB)))
+            waiting = sum(1 for glob in (V2_REREAD_GLOB, REREAD_REQUEST_GLOB) for _ in restart.glob(glob))
         except OSError:
             return
         task = self.tasks.get("reread")

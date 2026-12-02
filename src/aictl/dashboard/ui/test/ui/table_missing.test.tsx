@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { SummaryTable } from '../../src/drawer/SummaryTable'
 import { Table } from '../../src/ui/Table'
@@ -60,7 +60,7 @@ describe('TBL-NA-11 · table cells come from the shared renderer', () => {
       }
     }
     walk(root)
-    const owners = files.filter(path => /<td[\s>]/.test(readFileSync(path, 'utf8'))).map(path => relative(root, path)).sort()
+    const owners = files.filter(path => /<td[\s>]/.test(readFileSync(path, 'utf8'))).map(path => relative(root, path).split(sep).join('/')).sort()
     expect(owners).toEqual(['drawer/SummaryTable.tsx', 'panels/overview/AgentsTree.tsx', 'ui/Markdown.tsx', 'ui/Table.tsx'])
   })
 })

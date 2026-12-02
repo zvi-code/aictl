@@ -11,19 +11,23 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from ... import platforms
+from ...index_breakdown import FILE_STATES, DiskSession, codex_thread, copilot_databases
+from ...state_file import StateFile
 from .claude import ClaudeSessionReader
 from .codex import CodexSessionReader, read_codex_session_index
 from .copilot import (
     _UUID_DIR_RE,
     CopilotSessionReader,
     CopilotStoreV2Reader,
+    parse_workspace_yaml,
     recursive_folder_signature,
 )
 from .cursor import DEFAULT_CURSOR_DB, CursorSessionReader
@@ -34,6 +38,8 @@ from .vscode import AgentHostReader, VSCodeSessionReader, read_workspace_folder
 log = logging.getLogger(__name__)
 
 ALL_TOOLS = frozenset({"copilot", "vscode", "claude", "codex", "cursor"})
+CHECKPOINT_FILENAME = "v2_backfill_state.json"
+V2_REREAD_GLOB = "v2_reread_*.json"
 
 
 @dataclass(slots=True)
@@ -127,11 +133,267 @@ def _default_vscode_user_dir() -> Path:
 
 
 def _default_claude_home() -> Path:
-    return Path.home() / ".claude"
+    return platforms.claude_global_dir()
 
 
 def _default_codex_home() -> Path:
-    return Path.home() / ".codex"
+    return platforms.codex_global_dir()
+
+
+def _load_checkpoint(path: Path | None) -> dict[str, Any]:
+    state: dict[str, Any] = {}
+    if path is not None and path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                state = data
+        except (OSError, ValueError) as exc:
+            log.warning("v2-backfill: could not read checkpoint %s: %s", path, exc)
+    state.setdefault("files", {})
+    state.setdefault("store_watermarks", {})
+    state.setdefault("event_sessions", [])
+    return state
+
+
+def queue_v2_reread(restart_dir: Path, *, keys: Iterable[str] = (), tools: Iterable[str] = (),
+                    sessions: Iterable[str] = (), since: float = 0.0, all_files: bool = False,
+                    copilot_store: bool = False, legacy_request: Path | None = None) -> Path:
+    """Atomically publish an immutable request; only the polling reader changes its checkpoint."""
+    path = restart_dir / V2_REREAD_GLOB.replace("*", uuid4().hex)
+    StateFile(path).replace({"keys": sorted(set(keys)), "tools": sorted(set(tools)), "sessions": sorted(set(sessions)),
+                             "since": since, "all_files": all_files, "copilot_store": copilot_store,
+                             **({"legacy_request": legacy_request.name} if legacy_request else {})})
+    return path
+
+
+def _roots(opts: BackfillOptions) -> Iterator[tuple[str, Path]]:
+    if "copilot" in opts.tools:
+        yield "copilot", (opts.copilot_home or _default_copilot_home()) / "session-state"
+    if "claude" in opts.tools:
+        yield "claude", (opts.claude_home or _default_claude_home()) / "projects"
+    if "codex" in opts.tools:
+        yield "codex", (opts.codex_home or _default_codex_home()) / "sessions"
+    if "vscode" in opts.tools:
+        user = opts.vscode_user_dir or _default_vscode_user_dir()
+        yield "workspace", user / "workspaceStorage"
+        yield "empty", user / "globalStorage" / "emptyWindowChatSessions"
+
+
+def _workspace_paths(ws: Path, opts: BackfillOptions) -> Iterator[tuple[str, Path]]:
+    ext = ws / "GitHub.copilot-chat"
+    for path in (ws / "chatSessions").glob("*.jsonl"):
+        yield "vsc-chat", path
+    if opts.include_editing_sessions:
+        for path in (ws / "chatEditingSessions").glob("*/state.json"):
+            yield "vsc-edit", path
+    for path in (ext / "transcripts").glob("*.jsonl"):
+        yield "vsc-tr", path
+    if opts.include_debug_logs:
+        for path in (ext / "debug-logs").rglob("*.jsonl"):
+            yield "vsc-dbg", path
+        for path in (ext / "debug-logs").rglob("models.json"):
+            yield "vsc-models", path
+
+
+def _paths(kind: str, root: Path, opts: BackfillOptions) -> Iterator[tuple[str, Path]]:
+    if not root.is_dir():
+        return
+    if kind == "workspace":
+        for ws in sorted(root.iterdir()):
+            if ws.is_dir():
+                yield from _workspace_paths(ws, opts)
+    elif kind == "copilot":
+        for path in root.iterdir():
+            if _UUID_DIR_RE.match(path.name) and not path.is_symlink() and path.is_dir():
+                yield kind, path
+    elif kind == "claude":
+        for path in root.glob("*/*.jsonl"):
+            if _UUID_DIR_RE.match(path.stem):
+                yield kind, path
+    elif kind == "codex":
+        for pattern in ("rollout-*.jsonl", "rollout-*.jsonl.zst"):
+            for path in root.rglob(pattern):
+                yield kind, path
+    elif kind == "empty":
+        for path in root.glob("*.jsonl"):
+            yield "vsc-chat", path
+
+
+def _mtime(kind: str, path: Path) -> float:
+    mtime = path.stat().st_mtime
+    if kind == "copilot" and (events := path / "events.jsonl").is_file():
+        mtime = max(mtime, events.stat().st_mtime)
+    return mtime
+
+
+def _recent(kind: str, root: Path, opts: BackfillOptions, cutoff: float) -> list[Path]:
+    candidates = []
+    for _, path in _paths(kind, root, opts):
+        try:
+            mt = _mtime(kind, path)
+        except OSError:
+            continue
+        if mt >= cutoff:
+            candidates.append((mt, path))
+    candidates.sort(key=lambda c: c[0], reverse=True)
+    return [p for _, p in candidates[:opts.limit_per_tool]]
+
+
+_TOOLS = {"copilot": "copilot-cli", "claude": "claude-code", "codex": "codex-cli",
+          "workspace": "copilot-vscode", "empty": "copilot-vscode"}
+_WINDOWED = frozenset({"copilot", "claude", "codex", "vsc-chat"})
+
+
+@dataclass(frozen=True)
+class _Source:
+    key: str
+    path: Path
+    tool: str
+    sid: str
+    mtime: float
+    size: int
+    count: int
+    signature: str
+
+
+def _header(path: Path) -> dict:
+    with path.open("rb") as stream:
+        try:
+            obj = json.loads(stream.readline(1 << 20))
+            return obj if isinstance(obj, dict) else {}
+        except ValueError:
+            return {}
+
+
+def _source(kind: str, path: Path) -> _Source:
+    st = path.stat()
+    mtime, size, count = st.st_mtime, st.st_size, 1
+    sig = f"{st.st_mtime_ns}:{size}"
+    tool, sid = _TOOLS.get(kind, "copilot-vscode"), path.stem
+    if kind == "copilot":
+        sid = path.name
+        sig, count, size, _ = recursive_folder_signature(path)
+        mtime = _mtime(kind, path)
+        client = parse_workspace_yaml(path / "workspace.yaml").get("client_name")
+        if "desktop" in str(client).lower():
+            tool = "copilot-desktop"
+        elif (events := path / "events.jsonl").is_file():
+            first = _header(events)
+            data = first.get("data") if first.get("type") == "session.start" else None
+            if isinstance(data, dict) and "desktop" in str(data.get("producer", "")).lower():
+                tool = "copilot-desktop"
+    elif kind == "codex":
+        sid = codex_thread(path, st)
+    elif kind == "vsc-chat":
+        initial = _header(path).get("v")
+        if isinstance(initial, dict) and isinstance(initial.get("sessionId"), str):
+            sid = initial["sessionId"].strip() or sid
+    elif kind in ("vsc-edit", "vsc-dbg", "vsc-models"):
+        sid = path.parent.name
+    return _Source(f"{kind}:{path}", path, tool, sid, mtime, size, count, sig)
+
+
+def select_v2_reread(opts: BackfillOptions, *, keys: Iterable[str] = (), tools: Iterable[str] = (),
+                     sessions: Iterable[str] = (), since: float = 0.0, all_files: bool = False) -> list[_Source]:
+    """Resolve intersecting selectors against the reader's own session inputs and history window."""
+    keys, tools, sessions = set(keys), set(tools), set(sessions)
+    if not (keys or tools or sessions or since or all_files):
+        return []
+    cutoff = time.time() - opts.since_days * 86400 if opts.since_days else 0.0
+    found = []
+    for group, root in _roots(opts):
+        family = "vscode" if group in ("workspace", "empty") else group
+        if tools and not (tools & {family, _TOOLS[group]} or (family == "copilot" and "copilot-desktop" in tools)):
+            continue
+        for kind, path in _paths(group, root, opts):
+            if keys and f"{kind}:{path}" not in keys:
+                continue
+            if kind == "copilot" and not any((path / name).is_file() for name in ("events.jsonl", "workspace.yaml", "session.db")):
+                continue
+            try:
+                src = _source(kind, path)
+            except OSError:
+                continue
+            if (src.mtime < since or (kind in _WINDOWED and src.mtime < cutoff)
+                    or (tools and src.tool not in tools and family not in tools)
+                    or (sessions and src.sid not in sessions)):
+                continue
+            found.append(src)
+    return found
+
+
+def _location(tool: str, root: Path) -> dict[str, Any]:
+    return {
+        "tool": tool, "kind": root.name, "path": str(root), "exists": root.is_dir(),
+        "files": 0, "bytes": 0, "sessions": 0, "newest": None, "oldest": None,
+        "states": dict.fromkeys(FILE_STATES, 0), "bytes_read": 0, "bytes_skipped": 0, "unreadable": [],
+        "reader": "v2-backfill", "reader_version": 2, "older_version_files": 0, "unclaimed": 0,
+        "folders_without_transcript": 0,
+    }
+
+
+def scan_v2_inventory(options: BackfillOptions, *, cutoff: float = 0.0) -> tuple[list[dict], dict[str, dict[str, DiskSession]], list[dict]]:
+    """Count checkpointed session inputs without running readers or modifying restart state.
+
+    Copilot checkpoints a whole directory: every file in its recursive signature shares its state.
+    SQLite watermarks are not file signatures and are not counted as file read positions.
+    """
+    checkpoint = _load_checkpoint(options.checkpoint_path)
+    saved = checkpoint["files"]
+    disk: dict[str, dict[str, DiskSession]] = {}
+    locations = []
+    events: set[str] = set()
+    stores: list[tuple[str, Path, bool, int | None]] = []
+    for group, root in _roots(options):
+        if options.include_store_fallback and group == "copilot":
+            stores.append(("copilot-cli", root.parent / "session-store.db", True, None))
+        if options.include_store_fallback and group == "empty":
+            stores.append(("copilot-vscode", root.parent / "github.copilot-chat" / "session-store.db", True, None))
+        default = _TOOLS[group]
+        rows = {default: _location(default, root)}
+        ids: dict[str, set[str]] = {}
+        for kind, path in _paths(group, root, options):
+            try:
+                src = _source(kind, path)
+            except OSError as exc:
+                row = rows[default]
+                row["states"]["unreadable"] += 1
+                row["files"] += 1
+                row["unreadable"].append({"path": str(path), "reason": str(exc)})
+                continue
+            state = ("complete" if saved.get(src.key) == src.signature else
+                     "outside_window" if kind in _WINDOWED and src.mtime < cutoff else
+                     "changed" if src.key in saved else "waiting")
+            if src.tool not in rows:
+                rows[src.tool] = _location(src.tool, root)
+            row = rows[src.tool]
+            ids.setdefault(src.tool, set()).add(src.sid)
+            session = disk.setdefault(src.tool, {}).setdefault(src.sid, DiskSession())
+            session.locations.add(str(root))
+            if kind == "copilot":
+                if (path / "events.jsonl").is_file():
+                    events.add(src.sid)
+                else:
+                    row["folders_without_transcript"] += 1
+                    session.kinds.add("folder")
+                    if not ((path / "workspace.yaml").is_file() or (path / "session.db").is_file()):
+                        continue
+            if src.count:
+                session.add_file(src.size, src.mtime, state, str(root))
+                session.files += src.count - 1
+                session.states[state] += src.count - 1
+            row["states"][state] += src.count
+            row["files"] += src.count
+            row["bytes"] += src.size
+            row["bytes_read"] += src.size if state == "complete" else 0
+            row["bytes_skipped"] += src.size if state == "outside_window" else 0
+            row["newest"] = max(row["newest"] or 0, src.mtime)
+            row["oldest"] = min(row["oldest"], src.mtime) if row["oldest"] is not None else src.mtime
+        for tool, row in rows.items():
+            row["sessions"] = len(ids.get(tool, ()))
+            locations.append(row)
+    databases = copilot_databases(stores, disk, events, set(checkpoint["event_sessions"]), 0.0, surface=lambda tool, _: tool)
+    return locations, disk, databases
 
 
 class V2BackfillRunner:
@@ -147,39 +409,74 @@ class V2BackfillRunner:
         self.sink = sink
         self.options = options or BackfillOptions()
         self.observer = observer if observer is not None else SchemaObserver()
-        self._state: dict[str, Any] = self._load_checkpoint()
+        self._state = _load_checkpoint(self.options.checkpoint_path)
+        self._requests: dict[Path, tuple[set[str], set[Path]]] = {}
+        self._dropped = self._dropped_rows()
 
-    def _load_checkpoint(self) -> dict[str, Any]:
-        cp = self.options.checkpoint_path
-        if cp is None or not cp.is_file():
-            return {"files": {}, "store_watermarks": {}, "event_sessions": []}
-        try:
-            data = json.loads(cp.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                data.setdefault("files", {})
-                data.setdefault("store_watermarks", {})
-                data.setdefault("event_sessions", [])
-                return data
-        except (OSError, ValueError):
-            pass
-        return {"files": {}, "store_watermarks": {}, "event_sessions": []}
+    def _dropped_rows(self) -> int:
+        if isinstance(self.sink, KustoV2Sink) and hasattr(self.sink.writer, "health"):
+            return sum(t.get("rows_dropped", 0) for t in self.sink.writer.health().get("tables", {}).values())
+        return 0
 
-    def _save_checkpoint(self) -> None:
+    def apply_reread_requests(self, restart_dir: Path) -> None:
+        """Claim this poll's immutable requests. Leave them on disk for crash recovery until commit."""
+        for path in sorted(restart_dir.glob(V2_REREAD_GLOB)):
+            try:
+                req = json.loads(path.read_text(encoding="utf-8"))
+                keys, tools, sessions = (set(req.get(field) or ()) for field in ("keys", "tools", "sessions"))
+                since = float(req.get("since") or 0)
+                if keys and not (tools or sessions or since):
+                    matched = keys
+                else:
+                    matched = {s.key for s in select_v2_reread(self.options, keys=keys, tools=tools, sessions=sessions,
+                                                               since=since, all_files=req.get("all_files", False))}
+                for key in matched:
+                    self._state["files"].pop(key, None)
+                stores: set[Path] = set()
+                if req.get("copilot_store"):
+                    if not tools or tools & {"copilot", "copilot-cli", "copilot-desktop"}:
+                        stores.add((self.options.copilot_home or _default_copilot_home()) / "session-store.db")
+                    if tools & {"vscode", "copilot-vscode"}:
+                        user = self.options.vscode_user_dir or _default_vscode_user_dir()
+                        stores.add(user / "globalStorage" / "github.copilot-chat" / "session-store.db")
+                    for store in stores:
+                        self._state["store_watermarks"].pop(str(store), None)
+                if legacy := req.get("legacy_request"):
+                    from ..transcript_usage import REREAD_REQUEST_GLOB
+
+                    companion = Path(legacy)
+                    if companion.name == legacy and companion.match(REREAD_REQUEST_GLOB):
+                        self._requests[restart_dir / legacy] = matched, stores
+                self._requests[path] = matched, stores
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                log.warning("v2-backfill: could not take reread request %s: %s", path, exc)
+
+    def _save_checkpoint(self) -> bool:
         cp = self.options.checkpoint_path
         if cp is None:
-            return
+            return False
         try:
             cp.parent.mkdir(parents=True, exist_ok=True)
             tmp = cp.with_suffix(cp.suffix + ".tmp")
             tmp.write_text(json.dumps(self._state, indent=2, sort_keys=True), encoding="utf-8")
             tmp.replace(cp)
+            return True
         except OSError as exc:
             log.warning("v2-backfill: could not persist checkpoint %s: %s", cp, exc)
+            return False
+
+    def _flush(self) -> None:
+        if isinstance(self.sink, KustoV2Sink):
+            writer = self.sink.writer
+            writer.flush()
+            # The Kusto writer retains failed batches and reports the failure through health(), not flush().
+            health = writer.health() if hasattr(writer, "health") else {}
+            if health.get("status") in ("disabled", "degraded") or self._dropped_rows() > self._dropped:
+                raise OSError("v2-backfill: writer did not flush successfully")
 
     def _maybe_flush(self, processed_since_flush: int) -> int:
         if processed_since_flush >= self.options.flush_every_sessions:
-            if isinstance(self.sink, KustoV2Sink):
-                self.sink.writer.flush()
+            self._flush()
             self._save_checkpoint()
             return 0
         return processed_since_flush
@@ -203,9 +500,15 @@ class V2BackfillRunner:
 
         summary.schema_observations = self.observer.flush_to(self.sink)
         self._state["event_sessions"] = sorted(event_backed)
-        if isinstance(self.sink, KustoV2Sink):
-            self.sink.writer.flush()
-        self._save_checkpoint()
+        self._flush()
+        saved = self._save_checkpoint()
+        if self.options.checkpoint_path and not saved:
+            summary.errors.append("could not save v2 backfill checkpoint")
+        if saved and not summary.errors:
+            for path, (keys, stores) in self._requests.items():
+                if (all(key in self._state["files"] or not Path(key.partition(":")[2]).exists() for key in keys)
+                        and all(str(db) in self._state["store_watermarks"] or not db.is_file() for db in stores)):
+                    path.unlink(missing_ok=True)
         summary.elapsed_s = time.monotonic() - t0
         return summary
 
@@ -220,30 +523,14 @@ class V2BackfillRunner:
         )
         since_flush = 0
         if state_dir.is_dir():
-            candidates: list[tuple[float, str, Path]] = []
             try:
-                for entry in os.scandir(state_dir):
-                    if not entry.is_dir(follow_symlinks=False) or not _UUID_DIR_RE.match(entry.name):
-                        continue
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                        mtime = st.st_mtime
-                        ev = Path(entry.path) / "events.jsonl"
-                        if ev.is_file():
-                            mtime = max(mtime, ev.stat().st_mtime)
-                    except OSError:
-                        continue
-                    if cutoff and mtime < cutoff:
-                        continue
-                    candidates.append((mtime, entry.name, Path(entry.path)))
+                candidates = _recent("copilot", state_dir, self.options, cutoff)
             except OSError as exc:
                 summary.errors.append(f"copilot scan failed: {exc}")
+                candidates = []
 
-            candidates.sort(key=lambda x: x[0], reverse=True)
-            if self.options.limit_per_tool is not None:
-                candidates = candidates[: self.options.limit_per_tool]
-
-            for _, sid, sdir in candidates:
+            for sdir in candidates:
+                sid = sdir.name
                 event_backed.add(sid)
                 sig, _, _, _ = recursive_folder_signature(sdir)
                 ck_key = f"copilot:{sdir}"
@@ -298,64 +585,42 @@ class V2BackfillRunner:
                 if not ws_entry.is_dir():
                     continue
                 ws_folder = read_workspace_folder(ws_entry)
-                cdir = ws_entry / "chatSessions"
-                if cdir.is_dir():
-                    for cf in cdir.glob("*.jsonl"):
+                for kind, path in _workspace_paths(ws_entry, self.options):
+                    if kind == "vsc-chat":
                         try:
-                            mt = cf.stat().st_mtime
+                            mt = path.stat().st_mtime
                         except OSError:
                             continue
-                        if cutoff and mt < cutoff:
-                            continue
-                        chat_candidates.append((mt, cf, ws_folder))
-
-                if self.options.include_editing_sessions and (ed_root := ws_entry / "chatEditingSessions").is_dir():
-                    for ed in ed_root.iterdir():
-                        if not ed.is_dir():
-                            continue
-                        st_json = ed / "state.json"
-                        sig = _file_sig(st_json)
-                        if sig and files_state.get(f"vsc-edit:{st_json}") != sig:
-                            try:
-                                summary.vscode_editing_files += reader.read_editing_session(ed)
-                                files_state[f"vsc-edit:{st_json}"] = sig
-                            except Exception as exc:  # noqa: BLE001
-                                summary.errors.append(f"vscode editing {ed.name}: {exc}")
-
-                ext_dir = ws_entry / "GitHub.copilot-chat"
-                if ext_dir.is_dir():
-                    if (tr_dir := ext_dir / "transcripts").is_dir():
-                        for tf in tr_dir.glob("*.jsonl"):
-                            sig = _file_sig(tf)
-                            if sig and files_state.get(f"vsc-tr:{tf}") != sig:
-                                try:
-                                    if reader.read_extension_transcript(tf, workspace_folder=ws_folder) is not None:
-                                        summary.vscode_transcripts += 1
-                                        files_state[f"vsc-tr:{tf}"] = sig
-                                        since_flush = self._maybe_flush(since_flush + 1)
-                                except Exception as exc:  # noqa: BLE001
-                                    summary.errors.append(f"vscode transcript {tf.name}: {exc}")
-                    if self.options.include_debug_logs and (dbg_dir := ext_dir / "debug-logs").is_dir():
-                        for df in dbg_dir.rglob("*.jsonl"):
-                            sig = _file_sig(df)
-                            if sig and files_state.get(f"vsc-dbg:{df}") != sig:
-                                try:
-                                    summary.vscode_debug_spans += reader.read_debug_log(df, workspace_folder=ws_folder)
-                                    files_state[f"vsc-dbg:{df}"] = sig
-                                except Exception as exc:  # noqa: BLE001
-                                    summary.errors.append(f"vscode debug {df.name}: {exc}")
-                        for mf in dbg_dir.rglob("models.json"):
-                            sig = _file_sig(mf)
-                            if sig and files_state.get(f"vsc-models:{mf}") != sig:
-                                reader.read_models_json(mf, project_path=ws_folder or "")
-                                files_state[f"vsc-models:{mf}"] = sig
+                        if mt >= cutoff:
+                            chat_candidates.append((mt, path, ws_folder))
+                        continue
+                    key, sig = f"{kind}:{path}", _file_sig(path)
+                    if sig is None or files_state.get(key) == sig:
+                        continue
+                    try:
+                        if kind == "vsc-edit":
+                            summary.vscode_editing_files += reader.read_editing_session(path.parent)
+                        elif kind == "vsc-tr":
+                            if reader.read_extension_transcript(path, workspace_folder=ws_folder) is None:
+                                continue
+                            summary.vscode_transcripts += 1
+                        elif kind == "vsc-dbg":
+                            summary.vscode_debug_spans += reader.read_debug_log(path, workspace_folder=ws_folder)
+                        else:
+                            reader.read_models_json(path, project_path=ws_folder or "")
+                        files_state[key] = sig
+                        if kind == "vsc-tr":
+                            since_flush = self._maybe_flush(since_flush + 1)
+                    except Exception as exc:  # noqa: BLE001
+                        summary.errors.append(f"{kind} {path.name}: {exc}")
+                if (ext_dir := ws_entry / "GitHub.copilot-chat").is_dir():
                     summary.vscode_memory_files += reader.read_memory_dir(
                         ext_dir / "memory-tool", project_path=ws_folder or "", scope="workspace_memory"
                     )
 
         empty_dir = vsc_dir / "globalStorage" / "emptyWindowChatSessions"
         if empty_dir.is_dir():
-            for cf in empty_dir.glob("*.jsonl"):
+            for _, cf in _paths("empty", empty_dir, self.options):
                 try:
                     mt = cf.stat().st_mtime
                 except OSError:
@@ -420,26 +685,8 @@ class V2BackfillRunner:
         files_state: dict[str, str] = self._state["files"]
         wf_dir = chome / "workflows" if (chome / "workflows").is_dir() else None
         reader = ClaudeSessionReader(self.sink, observer=self.observer)
-        candidates: list[tuple[float, Path]] = []
-        for proj in proj_root.iterdir():
-            if not proj.is_dir():
-                continue
-            for jf in proj.glob("*.jsonl"):
-                if not _UUID_DIR_RE.match(jf.stem):
-                    continue
-                try:
-                    mt = jf.stat().st_mtime
-                except OSError:
-                    continue
-                if cutoff and mt < cutoff:
-                    continue
-                candidates.append((mt, jf))
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        if self.options.limit_per_tool is not None:
-            candidates = candidates[: self.options.limit_per_tool]
-
         since_flush = 0
-        for _, jf in candidates:
+        for jf in _recent("claude", proj_root, self.options, cutoff):
             sig = _file_sig(jf)
             if sig and files_state.get(f"claude:{jf}") == sig:
                 summary.claude_skipped += 1
@@ -463,21 +710,8 @@ class V2BackfillRunner:
         sess_root = cdx_home / "sessions"
         rollout_sids: set[str] = set()
         if sess_root.is_dir():
-            candidates: list[tuple[float, Path]] = []
-            for rf in list(sess_root.rglob("rollout-*.jsonl")) + list(sess_root.rglob("rollout-*.jsonl.zst")):
-                try:
-                    mt = rf.stat().st_mtime
-                except OSError:
-                    continue
-                if cutoff and mt < cutoff:
-                    continue
-                candidates.append((mt, rf))
-            candidates.sort(key=lambda x: x[0], reverse=True)
-            if self.options.limit_per_tool is not None:
-                candidates = candidates[: self.options.limit_per_tool]
-
             since_flush = 0
-            for _, rf in candidates:
+            for rf in _recent("codex", sess_root, self.options, cutoff):
                 sig = _file_sig(rf)
                 if sig and files_state.get(f"codex:{rf}") == sig:
                     summary.codex_skipped += 1

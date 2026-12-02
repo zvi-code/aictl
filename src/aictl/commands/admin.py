@@ -392,27 +392,56 @@ def _file_bytes(n: float) -> str:
     return f"{n} B"
 
 
-def _queue_reread(ctx, selection: dict[str, list[tuple[Path, int]]], *, copilot_store: bool, dry_run: bool) -> None:
-    """Report *selection* per tool and, unless *dry_run*, hand it to this node's transcript reader."""
-    from ..ingesters.transcript_usage import request_reread
+def _queue_reread(*, tools=(), sessions=(), since: float = 0.0, every: bool = False,
+                  copilot_store: bool, dry_run: bool, list_paths: bool = False) -> None:
+    """Report matches from the active checkpoint format; leave the checkpoint itself to its owner."""
+    from ..ingesters.transcript_usage import TranscriptUsageIngester, request_reread
+    from ..ingesters.v2.backfill import CHECKPOINT_FILENAME, BackfillOptions, queue_v2_reread, select_v2_reread
+    from ..platforms import load_config
     from ..state_file import restart_directory
 
+    settings = kusto_settings()
+    directory = restart_directory(settings.cluster, settings.database, settings.node_id) if settings else None
+    days = load_config().history_days
+    v2 = directory is not None and (directory / CHECKPOINT_FILENAME).is_file()
+    keys: list[str] = []
+    counts: Counter[str] = Counter()
+    selection: dict[str, list[tuple[Path, int]]] = {}
+    if v2:
+        for src in select_v2_reread(BackfillOptions(since_days=days), tools=tools, since=since, sessions=sessions,
+                                    all_files=every):
+            selection.setdefault(src.tool, []).append((src.path, src.size))
+            counts[src.tool] += src.count
+            keys.append(src.key)
+    else:
+        ing = TranscriptUsageIngester(None, backfill_days=days)
+        selection = ing.reread_selection(tools=tools, since=since, sessions=sessions, every=every)
+        counts.update({tool: len(files) for tool, files in selection.items()})
+    if list_paths:
+        for files in selection.values():
+            for path, _ in files:
+                click.echo(f"  {path}")
     for tool in [t for t in REREAD_TOOLS if t in selection] + sorted(selection.keys() - set(REREAD_TOOLS)):
         files = selection[tool]
-        click.echo(f"  {tool:16s} {len(files):>7,} file(s) {_file_bytes(sum(size for _, size in files)):>10s}")
-    total = sum(len(files) for files in selection.values())
+        click.echo(f"  {tool:16s} {counts[tool]:>7,} file(s) {_file_bytes(sum(size for _, size in files)):>10s}")
+    total = sum(counts.values())
     if dry_run:
         click.echo(f"Dry run: {total} file(s) would be read again; nothing was queued.")
         return
     if not total and not copilot_store:
         click.echo("No session file matches; nothing was queued.")
         return
-    settings = _admin_settings(ctx)
-    directory = restart_directory(settings.cluster, settings.database, settings.node_id)
-    request_reread(directory, [path for files in selection.values() for path, _ in files], copilot_store=copilot_store)
+    if directory is None:
+        raise click.ClickException("No store configured")
+    if v2:
+        queue_v2_reread(directory, keys=keys, copilot_store=copilot_store)
+    else:
+        # A first poll or an upgrade may not have created its v2 checkpoint yet.
+        legacy = request_reread(directory, [p for files in selection.values() for p, _ in files], copilot_store=copilot_store)
+        queue_v2_reread(directory, tools=tools, since=since, sessions=sessions, all_files=every,
+                        copilot_store=copilot_store, legacy_request=legacy)
     click.echo(f"Queued {total} file(s){' and the Copilot store rows' if copilot_store else ''}. A running daemon "
-               "reads them again from its next poll, else the next start does; they are read after new and "
-               "changed files, newest first, within each poll's read limit.")
+               "reads them again from its next poll, or at its next start.")
 
 
 def _unlisted_types(ing) -> None:
@@ -437,14 +466,12 @@ def _unlisted_types(ing) -> None:
 @click.option("--dry-run", is_flag=True, help="Report what would be read again; queue nothing")
 @click.option("--types", is_flag=True,
               help="With --dry-run: count the record types in this machine's session files that no reader lists")
-@click.pass_context
-def reread(ctx, tools, since, sessions, every, dry_run, types):
+def reread(tools, since, sessions, every, dry_run, types):
     """Read session files again from their start and store their rows again.
 
-    The files are queued for this node's transcript reader: a running daemon picks them up at its
+    The files are queued for this node's session reader: a running daemon picks them up at its
     next poll, a stopped one at its next start. Rows are stored again under the same keys, so
-    nothing is counted twice; nothing stored is deleted. The reader also does this by itself for
-    every file a lower reader version read (after an upgrade).
+    nothing is counted twice; nothing stored is deleted.
     """
     from ..ingesters.transcript_usage import TranscriptUsageIngester
     from ..platforms import load_config
@@ -453,15 +480,14 @@ def reread(ctx, tools, since, sessions, every, dry_run, types):
         raise click.UsageError("--types reads every session file on this machine; use it with --dry-run")
     if not (tools or since or sessions or every or types):
         raise click.UsageError("Choose the files: --tool, --since, --session or --all")
-    ing = TranscriptUsageIngester(None, backfill_days=load_config().history_days)
     if types:
+        ing = TranscriptUsageIngester(None, backfill_days=load_config().history_days)
         _unlisted_types(ing)
         if not (tools or since or sessions or every):
             return
-    selection = ing.reread_selection(tools=tools, since=since.timestamp() if since else 0.0, sessions=sessions,
-                                     every=every)
-    copilot_store = not sessions and (every or bool({"copilot-cli", "copilot-desktop"} & set(tools)))
-    _queue_reread(ctx, selection, copilot_store=copilot_store, dry_run=dry_run)
+    copilot_store = not sessions and ((every and not tools) or bool({"copilot-cli", "copilot-desktop"} & set(tools)))
+    _queue_reread(tools=tools, since=since.timestamp() if since else 0.0, sessions=sessions, every=every,
+                  copilot_store=copilot_store, dry_run=dry_run)
 
 
 @db.command("index")
@@ -491,15 +517,14 @@ def index_cmd(roots, projects, no_store, ids, as_json):
 @click.option("--resumed", is_flag=True,
               help="Every resumed or forked Claude Code session found, and the session each one replays")
 @click.option("--dry-run", is_flag=True, help="List the files; change nothing")
-@click.pass_context
-def reimport_sessions(ctx, session_ids, resumed, dry_run):
+def reimport_sessions(session_ids, resumed, dry_run):
     """Read the given Claude Code sessions' files again: ``aictl db reread --tool claude-code --session``.
 
     Use it for sessions that an older aictl attributed wrongly, such as a resumed session's copy of
     the session it was resumed from. ``--resumed`` finds those sessions.
     """
     from .. import platforms, tool_homes
-    from ..ingesters.transcript_usage import TranscriptUsageIngester, resumed_claude_sessions
+    from ..ingesters.transcript_usage import resumed_claude_sessions
 
     roots = [platforms.claude_projects_dir(), *tool_homes.session_dirs("claude")]
     roots = [r for i, r in enumerate(roots) if r.is_dir() and r not in roots[:i]]
@@ -510,14 +535,7 @@ def reimport_sessions(ctx, session_ids, resumed, dry_run):
             wanted |= {copy, origin}
     if not wanted:
         raise click.UsageError("Name the sessions to read again, or pass --resumed")
-    from ..platforms import load_config
-
-    ing = TranscriptUsageIngester(None, backfill_days=load_config().history_days)
-    selection = ing.reread_selection(tools=["claude-code"], sessions=wanted)
-    if dry_run:
-        for path, _ in selection.get("claude-code", []):
-            click.echo(f"  {path}")
-    _queue_reread(ctx, selection, copilot_store=False, dry_run=dry_run)
+    _queue_reread(tools=["claude-code"], sessions=wanted, copilot_store=False, dry_run=dry_run, list_paths=dry_run)
 
 
 def confirm_and_reset(settings, *, yes: bool, echo=click.echo, confirm=click.confirm, node: str | None = None,

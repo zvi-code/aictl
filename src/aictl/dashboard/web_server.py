@@ -213,9 +213,22 @@ class _DashboardHandler(SessionRoutes, SettingsRoutes, MetricsRoutes, RequestMet
             serve_bundle(self, url.query)
             return
         if path.startswith("/api/v2/"):
+            import time
+
+            from .projections.history import capture_mode, text_floor
             from .v2_routes import handle_v2_get
 
-            status, body = handle_v2_get(path, url.query, getattr(self.server, "v2_reader", None))
+            store = getattr(self.server, "store", None)
+            now = time.time()
+            keep_text = capture_mode(store, default="full") == "full" if store is not None else True
+            floor = text_floor(store, now) if store is not None else 0.0
+            status, body = handle_v2_get(
+                path,
+                url.query,
+                getattr(self.server, "v2_reader", None),
+                keep_text=keep_text,
+                text_floor=floor,
+            )
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

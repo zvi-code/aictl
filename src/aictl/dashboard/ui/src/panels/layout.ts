@@ -8,6 +8,7 @@ export type LayoutScreen = 'board' | 'health'
 export type Placement = { id: string; span?: number; height?: number; params?: Record<string, unknown> }
 type Section = { id: string; title: string; bands: Placement[][] }
 export const sections: Record<LayoutScreen, Section[]> = { board: board.tree, health: health.tree }
+export const layoutVersion = { board: board.version, health: health.version }
 /** `minHeights` keeps its first name in saved layouts: on the flowing board it is the most room a panel takes. */
 export type SectionState = { id: string; open: boolean; height: number; tree: SerializedDockview; minHeights?: Record<string, number> }
 export type DockNode = SerializedDockview['grid']['root']
@@ -137,11 +138,12 @@ export function reorderPanel(tree: SerializedDockview, id: string, step: -1 | 1)
   return { ...tree, grid: { ...tree.grid, root: visit(tree.grid.root) } }
 }
 
-export function restoreLayout(raw: string | null, screen: LayoutScreen): SectionState[] | undefined {
+export function restoreLayout(raw: string | null, screen: LayoutScreen, defaults?: () => SectionState[]): SectionState[] | undefined {
   if (!raw) return
   try {
     const data = JSON.parse(raw)
-    if (data.version !== 1 || data.screen !== screen || !Array.isArray(data.tree)) return
+    const oldHealth = screen === 'health' && data.version === 1
+    if ((!oldHealth && data.version !== layoutVersion[screen]) || data.screen !== screen || !Array.isArray(data.tree)) return
     const valid = new Set(sections[screen].map(section => section.id))
     for (const section of data.tree) {
       if (!valid.delete(section?.id) || typeof section.open !== 'boolean' || !Number.isInteger(section.height) ||
@@ -149,7 +151,23 @@ export function restoreLayout(raw: string | null, screen: LayoutScreen): Section
         (section.minHeights !== undefined && (!object(section.minHeights) ||
           !Object.values(section.minHeights).every(n => Number.isInteger(n) && Number(n) >= 48 && Number(n) <= 10000)))) return
     }
-    return valid.size ? undefined : data.tree as SectionState[]
+    if (valid.size) return
+    const saved: SectionState[] = data.tree
+    if (oldHealth && !saved.some(s => s.tree.panels.schemaDrift)) {
+      // Older Health layouts predate the panel. Keep all existing groups, hidden panels and sizes.
+      const base = defaults?.().find(s => s.id === 'health'), section = saved.find(s => s.id === 'health')!
+      const root = section.tree.grid.root
+      if (!base || !isBranch(base.tree.grid.root) || !isBranch(root)) return
+      const leaf = base.tree.grid.root.data.find(n => isLeaf(n) && n.data.views.includes('schemaDrift'))
+      if (leaf) {
+        const index = root.data.findIndex(n => isLeaf(n) && n.data.views.includes('healthHighlights'))
+        root.data.splice(index + 1, 0, leaf)
+        section.tree.panels.schemaDrift = base.tree.panels.schemaDrift
+        section.height = Math.min(10000, section.height + (leaf.size ?? 0))
+        section.tree.grid.height = section.height
+      }
+    }
+    return saved
   } catch { return undefined }
 }
 

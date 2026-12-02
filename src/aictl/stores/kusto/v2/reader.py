@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -27,7 +28,16 @@ def _coerce_param(value: Any, kql_type: str) -> Any:
     if kql_type == "real":
         return float(value)
     if kql_type == "bool":
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in ("false", "0", "no", "off"):
+                return False
+            if normalized not in ("true", "1", "yes", "on"):
+                raise ValueError(f"Invalid boolean parameter: {value!r}")
         return bool(value)
+    if kql_type == "dynamic":
+        data = json.loads(value) if isinstance(value, str) else value
+        return f"dynamic({json.dumps(data, allow_nan=False)})"
     return str(value)
 
 
@@ -59,7 +69,8 @@ class KustoV2Reader:
         spec = self.queries.get(view_name)
         if spec is None:
             raise UnknownViewError(f"Unknown v2 view {view_name!r}; available: {', '.join(sorted(self.queries))}")
-        return self.execute_kql(spec.kql, params=params, param_types=dict(spec.params), timeout=timeout, is_mgmt=spec.is_mgmt)
+        return self.execute_kql(spec.kql, params=params, param_types=dict(spec.params), timeout=timeout,
+                                is_mgmt=spec.is_mgmt, native_dynamic=spec.native_dynamic)
 
     def execute_kql(
         self,
@@ -69,6 +80,7 @@ class KustoV2Reader:
         param_types: Mapping[str, str] | None = None,
         timeout: timedelta = QUERY_TIMEOUT,
         is_mgmt: bool = False,
+        native_dynamic: bool = False,
     ) -> list[dict[str, Any]]:
         """Execute a parameterized KQL query or management command and return row dicts."""
         from azure.kusto.data import ClientRequestProperties
@@ -88,7 +100,15 @@ class KustoV2Reader:
             return self.client.execute_query(self.database, kql, props)
 
         resp = retrying(_call, f"v2 query on {self.database}")
-        return Result.from_response(resp).dicts()
+        result = Result.from_response(resp)
+        rows = result.dicts()
+        if native_dynamic:
+            for key, typ in zip(result.names, result.types, strict=True):
+                if typ == "dynamic":
+                    for row in rows:
+                        if row[key] is not None:
+                            row[key] = json.loads(row[key])
+        return rows
 
     # ── Convenience typed accessors ───────────────────────────────────────
 

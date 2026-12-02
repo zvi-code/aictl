@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { DATAPOINTS } from '../src/data/datapoints.gen'
 import { presentation } from '../src/panels/kinds/model'
@@ -12,7 +13,7 @@ import type { PanelContext } from '../src/panels/types'
 // and a store that had lost rows served 35 of 230 datapoints: a cost read "12,712", a cached share "0.972"
 // and a latency legend added percentiles up to "p50 127 k". The units now ship with the build.
 const ctx = { metadata: (key: string) => DATAPOINTS[key] } as unknown as PanelContext
-const src = new URL('../src/', import.meta.url).pathname
+const src = fileURLToPath(new URL('../src/', import.meta.url))
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? sources(join(dir, entry.name)) :

@@ -1,6 +1,6 @@
 # aictl - Cross-platform AI Tool Context Control + Dashboard
 # Copyright (c) 2026 Zvi Schneider. MIT License.
-"""Native Kusto v2 table definitions (Layout 15).
+"""Native Kusto v2 table definitions (Layout 16).
 
 All 56 tables are shared across nodes (no ``T__<node_key>`` split), keyed on immutable
 natural keys starting with ``node_id`` (never mutable ``project``), strictly typed with
@@ -146,7 +146,7 @@ class TableV2:
         return {"PartitionKeys": keys, "EffectiveDateTime": PARTITION_REFERENCE}
 
 
-# ── All 56 Layout 15 shared physical tables across 7 domains ──────────────
+# ── All 56 shared physical tables across 7 domains ────────────────────────
 
 _DEFINED: dict[str, TableV2] = {
     # ── Domain A: Session Identity, Lineage, Configuration & Artifacts (4) ──
@@ -387,6 +387,7 @@ _DEFINED: dict[str, TableV2] = {
             ("nano_aiu", "long"),
             ("billed_cost_usd", "real"),
             ("estimated_list_usd", "real"),
+            ("slash_command", "string"),
             ("_v", "datetime"),
             ("_deleted", "bool"),
             ("ext", "dynamic"),
@@ -494,6 +495,13 @@ _DEFINED: dict[str, TableV2] = {
             ("error_message", "string"),
             ("speed", "string"),
             ("inference_geo", "string"),
+            ("thinking_dropped_reasons", "dynamic"),
+            ("websocket_fallback_reason", "string"),
+            ("websocket_fallback_error_kind", "string"),
+            ("websocket_fallback_after_ms", "real"),
+            ("websocket_fallback_status_code", "long"),
+            ("parent_tool_call_id", "string"),
+            ("max_output_tokens", "long"),
             ("ext", "dynamic"),
         ),
         key=("node_id", "session_id", "request_key"),

@@ -1,4 +1,5 @@
 import type { FlowEvent } from '../data/contract.gen'
+import { parseDrawerSessionIdentity, type V2ThinkingTraceRow } from '../data/v2'
 import { eventIdentity } from '../drawer/flowModel'
 import { callGroup, skillOfCall, toolKey } from '../drawer/flowSteps'
 import type { Answers, SavedAnswer } from './bundle'
@@ -55,16 +56,69 @@ function bulk(answers: Answers, part: string) {
 
 type Block = Row & { call_ts: number; call_agent: string; block_index?: number | null; ts: number; thinking_key: string }
 
+const traceIndexes = new WeakMap<Answers, Map<string, Map<string, V2ThinkingTraceRow | null>>>()
+const traceKey = (b: Pick<Block, 'thinking_key' | 'block_index' | 'ts'> | V2ThinkingTraceRow) =>
+  JSON.stringify([b.thinking_key, b.block_index ?? null, b.ts == null ? null : Math.round(b.ts * 1000)])
+
+/** Older thinking.session bulk answers have only the inline prefix and the call association.
+ * Join only an unambiguous block from a saved trace of the same session and node. */
+function traceBlocks(answers: Answers, session: string, scopedNode: string | null) {
+  const { sessionId, nodeId } = parseDrawerSessionIdentity(session)
+  const node = nodeId ?? scopedNode
+  const scope = JSON.stringify([sessionId, node])
+  let indexes = traceIndexes.get(answers)
+  if (!indexes) traceIndexes.set(answers, indexes = new Map())
+  let blocks = indexes.get(scope)
+  if (blocks) return blocks
+  indexes.set(scope, blocks = new Map())
+  for (const { params, body } of saved(answers, '/api/v2/session/thinking')) {
+    if (params.get('session_id') !== sessionId || !Array.isArray(body.rows)) continue
+    for (const b of body.rows as V2ThinkingTraceRow[]) {
+      if (b.row_type !== 'block' || b.session_id !== sessionId || (node && node !== b.node_id)) continue
+      const key = traceKey(b)
+      blocks.set(key, blocks.has(key) ? null : b)
+    }
+  }
+  return blocks
+}
+
 /** /api/board/thinking: the blocks of the model call at `ts` of `agent` (within a millisecond, the nearest call), or
  * the one block of `key`; as thinking.call_thinking and one_block give them. */
 export function deriveThinking(params: URLSearchParams, answers: Answers, layers?: Layers): SavedAnswer | undefined {
-  const all = bulk(answers, 'thinking')?.blocks as Block[] | undefined
+  const source = bulk(answers, 'thinking')
+  const all = source?.blocks as Block[] | undefined
   if (!all) return lacks(layers, 'thinking') ? missingLayer('Thinking text') : undefined
-  const strip = (block: Block) => {
-    const kept: Row = { ...block }
-    delete kept.call_ts
-    delete kept.call_agent
-    return kept
+  const session = params.get('session_id') ?? ''
+  if (session && typeof source?.session_id === 'string') {
+    const savedId = parseDrawerSessionIdentity(source.session_id), asked = parseDrawerSessionIdentity(session)
+    if (savedId.sessionId !== asked.sessionId || (savedId.nodeId && asked.nodeId && savedId.nodeId !== asked.nodeId)) return
+  }
+  const traces = traceBlocks(answers, session, params.get('node_id'))
+  const strip = (row: Block) => {
+    const block: Row = { ...row }
+    delete block.call_ts
+    delete block.call_agent
+    const trace = traces.get(traceKey(row))
+    if (!trace) return block
+    for (const key of ['provider', 'block_kind', 'visibility_class', 'has_encrypted_content', 'encrypted_bytes',
+      'has_signature', 'duration_ms', 'blob_hash'] as const) {
+      block[key] ??= trace[key]
+    }
+    block.content_state ??= trace.text_state
+    const withheld = block.text_state === 'not_kept' || block.text_state === 'expired' ||
+      block.content_state === 'withheld' || trace.text_state === 'withheld'
+    if (withheld || block.visibility_class !== 'visible' || trace.visibility_class !== 'visible') {
+      block.text = ''
+      if (withheld) block.block_title = ''
+    } else {
+      block.block_title ||= trace.block_title
+      if (trace.text_state === 'reassembled' && trace.text) {
+        block.text = trace.text
+        block.content_state = 'reassembled'
+        block.text_state = 'kept'
+      }
+    }
+    return block
   }
   const key = params.get('key')
   if (key) {

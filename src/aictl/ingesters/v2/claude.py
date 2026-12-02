@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from ...tool_targets import describe_call, split_mcp
-from .. import context_items
+from .. import context_items, loaded_files
 from .._common import project_root
 from ..call_facts import (
     _CLAUDE_READ_TOOLS,
@@ -69,7 +69,7 @@ from .sink import (
 
 log = logging.getLogger(__name__)
 
-READER_VERSION = 15
+READER_VERSION = 16
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
@@ -203,6 +203,7 @@ class ClaudeSessionReader:
         permission_modes: set[str] = set()
         pr_refs: set[str] = set()
         changed_files: set[str] = set()
+        loaded_files_seen: set[tuple[str, str]] = set()
         observed_sources: set[str] = {"claude-transcript"}
         if subagent_files:
             observed_sources.add("claude-subagents")
@@ -350,6 +351,14 @@ class ClaudeSessionReader:
                     if ltype == "attachment":
                         att = obj.get("attachment")
                         if isinstance(att, Mapping):
+                            for file_path, how, detail in loaded_files.claude_attachment(dict(att)):
+                                if (file_path, how) in loaded_files_seen:
+                                    continue
+                                loaded_files_seen.add((file_path, how))
+                                self.sink.emit("session_loaded_files", {
+                                    "session_id": sid, "ts": when, "tool": self.tool, "agent_id": agent_id or None,
+                                    "path": file_path, "how": how, "detail": {"type": detail} if detail else None,
+                                })
                             for item in context_items.claude_attachment(dict(att)):
                                 if item.kind == context_items.RESET:
                                     continue

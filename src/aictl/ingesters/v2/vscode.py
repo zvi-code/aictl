@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from ...tool_targets import describe_call, split_mcp
+from .. import loaded_files
 from .._common import decode_file_uri, open_readonly, project_root
 from ..session_titles import PROMPT, USER, clean_title
 from .copilot import CopilotEventsReader, CopilotStoreV2Reader
@@ -56,7 +57,7 @@ from .sink import (
 
 log = logging.getLogger(__name__)
 
-READER_VERSION = 15
+READER_VERSION = 16
 
 _PROVIDER_URI_RE = re.compile(r"^[a-zA-Z0-9._+-]+:/+(.+)$")
 
@@ -68,7 +69,7 @@ _VSCODE_REQUEST_KNOWN_KEYS = frozenset({
     "response", "editedFileEvents", "confirmation", "followups", "outputBuffer",
     "isSystemInitiated", "systemInitiatedLabel", "terminalExecutionId",
     "hiddenFromTranscript", "vote", "voteDownReason", "isCanceled", "responseMarkdownInfo",
-    "shouldBeRemovedOnSend",
+    "shouldBeRemovedOnSend", "slashCommand",
 })
 
 
@@ -281,6 +282,7 @@ class VSCodeSessionReader:
         unpriced_models: set[str] = set()
         models_summary: dict[str, dict[str, Any]] = {}
         changed_files: set[str] = set()
+        loaded_files_seen: set[tuple[str, str]] = set()
         agents_seen: dict[str, dict[str, Any]] = {}
         initial_model: str | None = None
         initial_model_raw: str | None = None
@@ -356,8 +358,18 @@ class VSCodeSessionReader:
                     "name": clean_str(v.get("name")),
                     "path": vpath,
                 })
-                if vpath and ("prompt" in str(v.get("kind") or "").lower() or vpath.endswith((".prompt.md", ".instructions.md"))):
+                kind = str(v.get("kind") or "").lower()
+                if vpath and (
+                    "prompt" in kind or "instruction" in kind
+                    or vpath.lower().endswith((".prompt.md", ".instructions.md", "copilot-instructions.md", "agents.md", "claude.md"))
+                ):
                     prompt_files.append(vpath)
+                    how = "prompt_file" if vpath.lower().endswith(".prompt.md") else loaded_files.INSTRUCTIONS
+                    if (vpath, how) not in loaded_files_seen:
+                        loaded_files_seen.add((vpath, how))
+                        self.sink.emit("session_loaded_files", {
+                            "session_id": sid, "path": vpath, "how": how, "ts": ts, "tool": self.tool,
+                        })
 
             u_bytes = len(user_text.encode("utf-8", errors="replace")) if user_text else 0
             u_blob = self.sink.store_blob(user_text, content_kind="user_message", ts=ts) if user_text else None
@@ -713,6 +725,10 @@ class VSCodeSessionReader:
                 req_ext = {**(req_ext or {}), "tool_call_rounds": len(res_meta["toolCallRounds"])}
             if req.get("timeSpentWaiting") is not None:
                 req_ext = {**(req_ext or {}), "time_spent_waiting_ms": clean_float(req.get("timeSpentWaiting"))}
+            sc = req.get("slashCommand")
+            slash_command = clean_str(sc.get("name") or sc.get("command")) if isinstance(sc, Mapping) else clean_str(sc)
+            if isinstance(sc, Mapping) and slash_command is None:
+                req_ext = {**(req_ext or {}), "slashCommand": bound_ext_value(sc)}
 
             self.sink.emit("requests", {
                 "session_id": sid,
@@ -758,6 +774,7 @@ class VSCodeSessionReader:
                 "ended_at": completed_ts,
                 "duration_ms": dur_ms,
                 "origin": "system" if req.get("isSystemInitiated") else "user",
+                "slash_command": slash_command,
                 "agent_mode": mode_name,
                 "aborted": bool(req.get("isCanceled")),
                 "prompt_bytes": u_bytes or None,

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -589,6 +590,20 @@ def ensure_schema(
                 "Database Admin",
                 f"Create materialized view {name}",
             )
+            if has_rows:
+                # `.create async ifnotexists materialized-view` creates the entity asynchronously.
+                deadline = time.monotonic() + 30.0
+                while time.monotonic() < deadline:
+                    check = Result.from_response(
+                        command(
+                            f".show materialized-views | where Name == {kql_literal(name, 'string')} | project Name",
+                            "Database Viewer",
+                            f"Wait for async materialized view {name}",
+                        )
+                    ).dicts()
+                    if check:
+                        break
+                    time.sleep(1.0)
             if part_cmd := view.partitioning_command():
                 command(part_cmd, "Database Admin", f"Set partitioning policy for materialized view {name}")
             command(view.retention_command(tables), "Database Admin", f"Set retention policy for materialized view {name}")

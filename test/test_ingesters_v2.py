@@ -1,6 +1,6 @@
 # aictl - Cross-platform AI Tool Context Control + Dashboard
 # Copyright (c) 2026 Zvi Schneider. MIT License.
-"""Unit and fixture tests for the Layout 15 v2 ingestion layer (src/aictl/ingesters/v2/).
+"""Unit and fixture tests for the v2 ingestion layer (src/aictl/ingesters/v2/).
 
 Verifies all 12 Layout 14 bug fixes, forward-compatible schema-drift sweeping,
 VS Code + Agent Host readers, Claude Code v2 reader, and Codex CLI v2 reader.
@@ -13,6 +13,8 @@ import json
 import sqlite3
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from aictl.ingesters.v2 import (
     ClaudeSessionReader,
@@ -143,6 +145,7 @@ def test_copilot_api_call_id_from_usage_id_and_skills_and_drift(tmp_path: Path) 
             "summary_count: 1",
             "mc_session_id: mc-sess-1",
             "mc_task_id: mc-task-1",
+            "mc_pending_repository_warning: false",
             "remote_steerable: true",
             "future_ws_field: custom-val",
         ]) + "\n",
@@ -225,6 +228,19 @@ def test_copilot_api_call_id_from_usage_id_and_skills_and_drift(tmp_path: Path) 
                         "timeToFirstTokenMs": 320.0,
                         "outputTtftMs": 540.0,
                         "interTokenLatencyMs": 12.5,
+                        "thinkingDroppedReasons": [f"reason-{i}" for i in range(70)],
+                        "websocketFallbackReason": "upgrade_failed",
+                        "websocketFallbackErrorKind": "http",
+                        "websocketFallbackAfterMs": 0.0,
+                        "websocketFallbackStatusCode": "503",
+                        "parentToolCallId": "parent-call",
+                        "maxOutputTokens": 4096,
+                        "websocketFallbackReconnectAttempted": False,
+                        "websocketFallbackStartedThisCall": False,
+                        "fusion": {"phase": "draft"},
+                        "instructionUpdateDeliveryId": "delivery-1",
+                        "instructionUpdateLatestEventId": "update-1",
+                        "resumeGeneration": 0,
                         "futureUsageMetric": 42,
                     },
                 },
@@ -247,6 +263,8 @@ def test_copilot_api_call_id_from_usage_id_and_skills_and_drift(tmp_path: Path) 
                     "usage": {
                         "apiCallId": "sub-call-1",
                         "model": "grok-4.7",
+                        "thinkingDroppedReasons": {"incompatible": 2},
+                        "websocketFallbackStatusCode": 0,
                         "inputTokens": 500,
                         "cacheReadTokens": 100,
                         "outputTokens": 100,
@@ -348,6 +366,7 @@ def test_copilot_api_call_id_from_usage_id_and_skills_and_drift(tmp_path: Path) 
     assert session["initial_model"] == "claude-opus-5-5"
     assert session["initial_model_raw"] == "claude-opus-5.5"
     assert session["ext"]["workspace_yaml"]["future_ws_field"] == "custom-val"
+    assert session["ext"]["workspace_yaml"]["mc_pending_repository_warning"] is False
 
     # Bug 1: api_call_id coalesced from accounting.usageId + reasoning correlated onto request!
     reqs = {r["request_key"]: r for r in sink.rows("requests")}
@@ -362,10 +381,23 @@ def test_copilot_api_call_id_from_usage_id_and_skills_and_drift(tmp_path: Path) 
     assert main_req["thinking_visible_blocks"] == 1
     assert main_req["thinking_encrypted_only_blocks"] == 0
     assert main_req["thinking_has_signature"] is True
-    assert main_req["ext"]["futureUsageMetric"] == 42
+    assert main_req["thinking_dropped_reasons"] == [f"reason-{i}" for i in range(64)]
+    assert main_req["websocket_fallback_reason"] == "upgrade_failed"
+    assert main_req["websocket_fallback_error_kind"] == "http"
+    assert main_req["websocket_fallback_after_ms"] == 0.0
+    assert main_req["websocket_fallback_status_code"] == 503
+    assert main_req["parent_tool_call_id"] == "parent-call"
+    assert main_req["max_output_tokens"] == 4096
+    assert main_req["ext"] == {
+        "websocketFallbackReconnectAttempted": False, "websocketFallbackStartedThisCall": False,
+        "fusion": {"phase": "draft"}, "instructionUpdateDeliveryId": "delivery-1",
+        "instructionUpdateLatestEventId": "update-1", "resumeGeneration": 0, "futureUsageMetric": 42,
+    }
 
     # Bug 7: grok-4.7 preserved on subagent request and agent row!
     assert reqs["sub-call-1"]["model"] == "grok-4.7"
+    assert reqs["sub-call-1"]["thinking_dropped_reasons"] == {"incompatible": 2}
+    assert reqs["sub-call-1"]["websocket_fallback_status_code"] is None
 
     # Bug 8: subagent tokens, nano_aiu, AND cancelled status!
     agents = {a["agent_id"]: a for a in sink.rows("agents")}
@@ -404,7 +436,100 @@ def test_copilot_api_call_id_from_usage_id_and_skills_and_drift(tmp_path: Path) 
     assert "unmapped:session.future_feature_v99" in cfgs
     obs_types = {o["entity_type"]: o for o in sink.rows("schema_observations")}
     assert "session.future_feature_v99" in obs_types
-    assert "futureUsageMetric" in obs_types["session.usage_record"]["unknown_keys"]
+    assert obs_types["session.usage_record"]["unknown_keys"] == ["futureUsageMetric"]
+    assert obs_types["workspace.yaml"]["unknown_keys"] == ["future_ws_field"]
+
+
+@pytest.mark.parametrize("keep_text", [True, False])
+def test_fusion_merges_late_handoffs_and_route_failures(tmp_path: Path, keep_text: bool) -> None:
+    failure = {
+        "attemptId": "a1", "syntheticModel": "copilot/fused", "policy": "balanced", "reason": "unavailable",
+        "fallbackModel": "copilot/single", "routingLatencyMs": 0, "errorMessage": "Error: password=exampleValue",
+    }
+    checkpoint = {"codeChanges": {"linesAdded": 7, "linesRemoved": 0, "filesModified": ["one.py"]}}
+    events = [
+        ("session.fusion_route_failed", {"fusionId": "only", **failure}),
+        ("session.fusion_route_failed", {"fusionId": "run", **failure}),
+        ("session.fusion_resolved", {"fusionId": "run", "pattern": "paired"}),
+        ("assistant.fusion_phase_started", {"fusionId": "run", "phaseId": "write", "effort": "high"}),
+        ("assistant.fusion_phase_failed", {"fusionId": "run", "phaseId": "write", "errorReason": "timeout"}),
+        ("session.fusion_change_checkpoint", checkpoint),
+        ("session.fusion_change_checkpoint", checkpoint),
+        ("session.fusion_completed", {"fusionId": "run", "outcome": "degraded", "degradedReason": "terminal",
+                                      "linesAdded": 7, "nanoAiu": 0}),
+        ("session.fusion_handoff", {"fusionId": "run", "sourcePhaseId": "write", "targetPhaseId": "judge",
+                                    "targetModel": "copilot/judge", "message": {"content": "handoff detail " * 800}}),
+        ("session.fusion_route_failed", {"fusionId": "run", **failure, "attemptId": "a2"}),
+    ]
+    records = [{"type": kind, "timestamp": T1, "id": str(i), "data": data} for i, (kind, data) in enumerate(events)]
+    sink = MemoryV2Sink(keep_text=keep_text)
+    if keep_text:
+        reader = CopilotEventsReader("fusion-session", sink)
+        for rec in records:
+            reader.feed(rec)
+        assert not sink.rows("fusion_runs") and not sink.rows("fusion_phases")
+        reader.finalize()
+    else:
+        transcript = tmp_path / "extension-transcript.jsonl"
+        _write_jsonl(transcript, records)
+        VSCodeSessionReader(sink).read_extension_transcript(transcript)
+
+    runs = {r["fusion_id"]: r for r in sink.rows("fusion_runs")}
+    assert len(sink.rows("fusion_runs")) == len(runs) == 2
+    assert runs["only"]["outcome"] == "route_failed" and runs["only"]["degraded_reason"] == "unavailable"
+    run = runs["run"]
+    assert (run["outcome"], run["degraded_reason"], run["lines_added"]) == ("degraded", "terminal", 7)
+    assert (run["synthetic_model"], run["policy"], run["fallback_model"]) == ("fused", "balanced", "single")
+    assert run["routing_latency_ms"] == run["nano_aiu"] == 0
+    assert [a["attemptId"] for a in run["ext"]["route_failures"]] == ["a1", "a2"]
+    assert run["ext"]["route_failures"][0]["errorMessage"] == "Error: password=<redacted>"
+    phase, = sink.rows("fusion_phases")
+    assert (phase["phase_id"], phase["status"], phase["effort"], phase["error_reason"]) == (
+        "write", "failed", "high", "timeout",
+    )
+    assert (phase["handoff_target_phase_id"], phase["handoff_target_model"]) == ("judge", "judge")
+    assert [r["status"] for r in sink.rows("session_timeline") if r["kind"] == "fusion"] == [
+        "route_failed", "route_failed", "degraded", "handoff", "route_failed",
+    ]
+    snapshots = [r["detail"]["codeChanges"] for r in sink.rows("session_config_events")
+                 if r["kind"] == "session.fusion_change_checkpoint"]
+    assert snapshots == [checkpoint["codeChanges"]] * 2
+    handoff, = [r for r in sink.rows("session_config_events") if r["kind"] == "session.fusion_handoff"]
+    assert bool(handoff["content_blob_hash"]) == keep_text
+    assert bool(sink.rows("content_blobs")) == keep_text
+    assert "message" not in handoff["detail"]
+
+
+def test_copilot_loaded_files_match_full_prompt_without_retaining_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", raising=False)
+    instructions = tmp_path / "AGENTS.md"
+    lines = "\n".join(f"Rule {i}: verify the inputs before starting the next step." for i in range(4))
+    instructions.write_text(lines, encoding="utf-8")
+    agent = tmp_path / ".github" / "agents" / "reviewer.agent.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text("review", encoding="utf-8")
+    sink = MemoryV2Sink(keep_text=False)
+    reader = CopilotEventsReader("loaded", sink)
+    reader.apply_workspace_yaml({"git_root": str(tmp_path), "cwd": str(tmp_path)})
+    skill = str(tmp_path / "SKILL.md")
+    for ts in (T1, T2):
+        for kind, data in (
+            ("system.message", {"contentBlocks": [{"text": "x" * 8000}, {"text": lines}]}),
+            ("skill.invoked", {"name": "check", "trigger": "manual", "path": skill}),
+            ("skill.invoked_ref", {"name": "check", "path": skill + ".ref"}),
+            ("subagent.selected", {"agentName": "reviewer"}),
+        ):
+            reader.feed({"type": kind, "data": data, "timestamp": ts, "agentId": "worker"})
+    reader.finalize()
+    files = sink.rows("session_loaded_files")
+    assert len(files) == 3 and {r["agent_id"] for r in files} == {"worker"}
+    assert {(r["path"], r["how"]): r["detail"] for r in files} == {
+        (str(instructions), "system_prompt"): {"matched": 4, "total": 4},
+        (skill, "skill"): {"name": "check", "trigger": "manual"},
+        (str(agent), "custom_agent"): {"agent_name": "reviewer"},
+    }
+    assert not sink.rows("content_blobs")
 
 
 def test_copilot_multi_shutdown_fallback_takes_latest_only(tmp_path: Path) -> None:
@@ -576,6 +701,31 @@ def test_copilot_store_v2_watermark_issue_refs_and_data_db(tmp_path: Path) -> No
 
 # ── VS Code & Agent Host v2 readers ──────────────────────────────────────
 
+def test_vscode_loaded_variables_and_slash_commands(tmp_path: Path) -> None:
+    variables = [
+        {"kind": "file", "value": {"path": "/p/run.prompt.md"}},
+        {"kind": "file", "value": {"path": "/p/AGENTS.md"}},
+        {"kind": "instructionFile", "value": {"fsPath": "/p/rules.txt"}},
+        {"kind": "file", "value": {"path": "/p/ordinary.py"}},
+    ]
+    chat = tmp_path / "chat.jsonl"
+    commands = ["explain", {"name": "fix"}, {"command": "run"}, {"variant": "future"}]
+    _write_jsonl(chat, [{"kind": 0, "v": {
+        "sessionId": "chat", "requests": [
+            {"requestId": str(i), "timestamp": T1, "slashCommand": sc, "variableData": {"variables": variables}}
+            for i, sc in enumerate(commands)
+        ],
+    }}])
+    sink = MemoryV2Sink(keep_text=False)
+    observer = SchemaObserver()
+    VSCodeSessionReader(sink, observer=observer).read_chat_session_file(chat)
+    assert [turn["slash_command"] for turn in sink.rows("session_turns")] == ["explain", "fix", "run", None]
+    assert sink.rows("requests")[-1]["ext"]["slashCommand"] == {"variant": "future"}
+    assert observer.rows()[0]["unknown_keys"] == []
+    assert [(r["path"], r["how"]) for r in sink.rows("session_loaded_files")] == [
+        ("/p/run.prompt.md", "prompt_file"), ("/p/AGENTS.md", "instructions"), ("/p/rules.txt", "instructions"),
+    ]
+
 
 def test_vscode_chat_session_patches_and_agent_host_aliases(tmp_path: Path) -> None:
     ws_dir = tmp_path / "workspaceStorage" / "abcd1234"
@@ -682,6 +832,27 @@ def test_vscode_chat_session_patches_and_agent_host_aliases(tmp_path: Path) -> N
 
 
 # ── Claude Code & Codex CLI v2 readers ───────────────────────────────────
+
+def test_claude_loaded_files_deduplicate_across_main_and_subagents(tmp_path: Path) -> None:
+    sid = "session"
+    path = str(tmp_path / "CLAUDE.md")
+    skill = str(tmp_path / "SKILL.md")
+    instructions = {"type": "instructions", "files": [{"path": path, "type": "Project"}]}
+    main = tmp_path / f"{sid}.jsonl"
+    sub = tmp_path / "agent-worker.jsonl"
+    _write_jsonl(main, [{"type": "attachment", "sessionId": sid, "timestamp": T1, "attachment": instructions}])
+    _write_jsonl(sub, [
+        {"type": "attachment", "timestamp": T2, "attachment": att} for att in (
+            instructions, {"type": "nested_memory", "path": path},
+            {"type": "invoked_skills", "skills": [{"path": skill}, {"path": "bundled:check"}]},
+        )
+    ])
+    sink = MemoryV2Sink(keep_text=False)
+    ClaudeSessionReader(sink).read_session_file(main, subagent_files=[sub])
+    assert [(r["path"], r["how"], r["agent_id"], r["detail"]) for r in sink.rows("session_loaded_files")] == [
+        (path, "instructions", None, {"type": "Project"}), (path, "nested_memory", "worker", None),
+        (skill, "skill", "worker", None),
+    ]
 
 
 def test_claude_v2_reader_cache_1h_speed_geo_thinking_and_workflows(tmp_path: Path) -> None:

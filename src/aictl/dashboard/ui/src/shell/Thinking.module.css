@@ -14,8 +14,26 @@
 .box:focus-within { outline: var(--focus-size) solid var(--color-focus); outline-offset: 0; }
 .searchButton { composes: primary small focus from "../ui/control.module.css"; }
 .hint { color: var(--color-muted); font-size: var(--text-xs); flex-basis: 100%; }
+.provider, .chips, .badges { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.provider { color: var(--color-muted); font-size: var(--text-sm); }
+.providerSelect { composes: field from "../ui/control.module.css"; max-inline-size: 100%; }
+.chip { composes: button small focus from "../ui/control.module.css"; border-radius: 2em; }
+.chip span { font-variant-numeric: tabular-nums; }
+.chip[aria-current="true"] { background: var(--color-selected); color: var(--color-selected-text); border-color: var(--color-accent); }
+.breakdown, .block { display: grid; gap: var(--space-2); min-inline-size: 0; }
+.breakdown h2 { font-size: var(--text-sm); margin: 0; }
+.badges { font-size: var(--text-xs); color: var(--color-muted); }
+.lock, .pill { display: inline-flex; align-items: center; gap: var(--space-1); border-radius: 2em; padding: 2px var(--space-2); }
+.lock { background: #e0e7ff; color: #312e81; }
+.pill { background: var(--color-selected); color: var(--color-selected-text); }
+.results td[data-col="snippet"] { min-inline-size: 16rem; }
+.results td:is([data-col="tool"], [data-col="model"]) button { background: var(--color-selected); padding: 2px var(--space-2); border-radius: 2em; }
+.disclose { composes: focus from "../ui/control.module.css";
+  display: block; border: 0; padding: 0; background: none; color: inherit; text-align: start; font: inherit; cursor: pointer; }
+.disclose small { display: block; color: var(--color-accent); margin-block-start: var(--space-1); }
+.disclose:hover small { text-decoration: underline; }
 
-.summary, .results, .text {
+.summary, .results {
   display: grid; gap: var(--space-4); padding: var(--space-5); min-inline-size: 0;
   background: var(--color-surface); border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-md);
 }
@@ -56,5 +74,4 @@
 .pager span { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
 .smallButton { composes: button small focus from "../ui/control.module.css"; }
 
-.text header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
-.text h2 { margin: 0 auto 0 0; font-size: var(--text-md); overflow-wrap: anywhere; }
+.text { display: grid; gap: var(--space-2); min-inline-size: 0; max-inline-size: min(60vw, 65ch); }

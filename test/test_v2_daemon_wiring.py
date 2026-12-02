@@ -5,19 +5,27 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+from click.testing import CliRunner
+
+from aictl import index_breakdown
 from aictl.collection_status import CollectionStatus, DatapointCatalog
-from aictl.dashboard.ingester_runner import V2IngesterRunner
+from aictl.commands import admin
+from aictl.dashboard.ingester_runner import IngesterHandle, V2IngesterRunner
 from aictl.dashboard.models import DashboardSnapshot
 from aictl.file_inventory import FileInventory
 from aictl.index_breakdown import publish as publish_index_breakdown
 from aictl.ingesters.v2 import CursorSessionReader, KustoV2Sink
+from aictl.ingesters.v2 import backfill as bf
 from aictl.investigations import storage as inv_storage
-from aictl.node_status import NodeStatus
+from aictl.node_status import NodeStatus, Tasks
 from aictl.orchestrator import SnapshotPersistence
 from aictl.session_evidence import SessionEvidence
 from aictl.session_facts import SessionFacts
@@ -84,6 +92,201 @@ def test_v2_ingester_runner_auto_backfill_and_incremental(tmp_path: Path) -> Non
     assert inserted == 0
     assert cp.is_file()
     assert runner.last_summary is not None
+
+
+@pytest.fixture
+def vscode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    user = tmp_path / "Code"
+    monkeypatch.setattr(bf, "_default_vscode_user_dir", lambda: user)
+    home = tmp_path / "copilot"
+    monkeypatch.setattr(bf, "_default_copilot_home", lambda: home)
+    folder = user / "workspaceStorage" / "workspace" / "chatSessions"
+    folder.mkdir(parents=True)
+
+    def chat(sid: str) -> Path:
+        path = folder / f"{sid}.jsonl"
+        path.write_text(json.dumps({"kind": 0, "v": {"sessionId": sid, "requests": []}}), encoding="utf-8")
+        return path
+
+    writer, ing = _strict_writer()
+    runner = V2IngesterRunner(writer, checkpoint_path=tmp_path / bf.CHECKPOINT_FILENAME, tools=frozenset({"vscode"}))
+    return SimpleNamespace(chat=chat, runner=runner, cp=runner.checkpoint_path, ing=ing, home=home, user=user)
+
+
+def test_v2_inventory_reports_checkpointed_changed_and_waiting_without_writes(vscode):
+    good, changed = vscode.chat("complete"), vscode.chat("changed")
+    assert vscode.runner.poll() == 2
+    with changed.open("a", encoding="utf-8") as file:
+        file.write("\n")
+    new, old = vscode.chat("new"), vscode.chat("old")
+    os.utime(old, (10, 10))
+    cp = vscode.cp
+    before = cp.read_bytes(), cp.stat().st_mtime_ns
+    locations, disk, _ = bf.scan_v2_inventory(vscode.runner._options(), cutoff=20)
+    loc = next(row for row in locations if row["files"])
+    assert {s: n for s, n in loc["states"].items() if n} == {"complete": 1, "changed": 1, "waiting": 1, "outside_window": 1}
+    assert (loc["files"], loc["sessions"], loc["bytes_read"], loc["bytes_skipped"]) == (4, 4, good.stat().st_size, old.stat().st_size)
+    assert disk["copilot-vscode"][new.stem].missing_reason() == "not_read"
+    assert (cp.read_bytes(), cp.stat().st_mtime_ns) == before
+    assert len(vscode.ing.rows["sessions"]) == 2
+
+
+def test_selective_v2_reread_survives_failed_checkpoint_and_flush(vscode, monkeypatch):
+    vscode.chat("chosen")
+    vscode.chat("other")
+    runner, cp = vscode.runner, vscode.cp
+    assert runner.poll() == 2
+    saved = json.loads(cp.read_text())
+    store = str(vscode.home / "session-store.db")
+    saved.update(store_watermarks={store: {"turns": 7}, "other-store": {"messages": 3}}, event_sessions=["kept"])
+    cp.write_text(json.dumps(saved), encoding="utf-8")
+    request = bf.queue_v2_reread(cp.parent, sessions=["chosen"], copilot_store=True)
+    with monkeypatch.context() as m:
+        m.setattr(runner.writer, "flush", lambda: (_ for _ in ()).throw(OSError("flush failed")))
+        with pytest.raises(OSError, match="flush failed"):
+            runner.poll()
+    assert request.exists() and json.loads(cp.read_text()) == saved
+    with monkeypatch.context() as m:
+        m.setattr(bf.V2BackfillRunner, "_save_checkpoint", lambda self: False)
+        assert runner.poll() == 1
+    assert request.exists() and json.loads(cp.read_text()) == saved
+    assert runner.poll() == 1 and not request.exists()
+    persisted = json.loads(cp.read_text())
+    assert persisted["store_watermarks"] == {"other-store": {"messages": 3}}
+    assert persisted["event_sessions"] == ["kept"]
+    assert [r["session_id"] for r in vscode.ing.rows["sessions"]].count("other") == 1
+    assert runner.poll() == 0
+
+
+def test_node_status_uses_v2_before_legacy_and_reports_queued_rereads(vscode):
+    vscode.chat("pending")
+    handle = IngesterHandle("v2-backfill", True, vscode.user, True, vscode.runner)
+    handles = {"v2-backfill": handle, "transcript-usage": IngesterHandle("transcript-usage", True, vscode.user, True)}
+    status = NodeStatus(SimpleNamespace(restart_dir=vscode.cp.parent), ingesters=lambda: handles, history_days=0,
+                        tasks=Tasks(say=lambda _: None), say=lambda _: None, node_id="test-node")
+    request = bf.queue_v2_reread(vscode.cp.parent, sessions=["pending"])
+    status.check_reread()
+    task = status.tasks.get("reread")
+    assert task is not None and task.state == "queued"
+    status.scan(time.time())
+    readers = {r["name"]: r for r in status.record()["readers"]}
+    assert readers["v2-backfill"]["state"] == "reading history"
+    assert readers["v2-backfill"]["progress"]["waiting"] == 1
+    assert readers["transcript-usage"]["progress"] is None
+    vscode.runner.poll()
+    assert not request.exists()
+    status.check_reread()
+    task = status.tasks.get("reread")
+    assert task is not None and task.state == "done"
+
+
+def test_db_reread_queues_the_reported_v2_keys(vscode, monkeypatch):
+    path = vscode.chat("selected")
+    vscode.chat("unchosen")
+    vscode.runner.poll()
+    monkeypatch.setattr(bf, "_default_claude_home", lambda: vscode.user)
+    monkeypatch.setattr(bf, "_default_codex_home", lambda: vscode.user)
+    monkeypatch.setattr(admin, "kusto_settings", lambda: SimpleNamespace(cluster="", database="", node_id="test-node"))
+    monkeypatch.setattr("aictl.state_file.restart_directory", lambda *_: vscode.cp.parent)
+    args = ["reread", "--tool", "copilot-vscode", "--session", "selected"]
+    result = CliRunner().invoke(admin.db, [*args, "--dry-run"])
+    assert result.exit_code == 0 and "Dry run: 1 file(s)" in result.output
+    assert not list(vscode.cp.parent.glob(bf.V2_REREAD_GLOB))
+    result = CliRunner().invoke(admin.db, args)
+    assert result.exit_code == 0 and "Queued 1 file(s)" in result.output
+    request, = vscode.cp.parent.glob(bf.V2_REREAD_GLOB)
+    assert json.loads(request.read_text())["keys"] == [f"vsc-chat:{path}"]
+    assert vscode.runner.poll() == 1 and not request.exists()
+
+
+def test_first_v2_poll_completes_the_legacy_compatible_command_request(vscode, monkeypatch):
+    from aictl.ingesters.transcript_usage import REREAD_REQUEST_GLOB, TranscriptUsageIngester
+
+    path = vscode.chat("before-startup")
+    monkeypatch.setattr(TranscriptUsageIngester, "reread_selection",
+                        lambda self, **_: {"copilot-vscode": [(path, path.stat().st_size)]})
+    monkeypatch.setattr(admin, "kusto_settings", lambda: SimpleNamespace(cluster="", database="", node_id="test-node"))
+    monkeypatch.setattr("aictl.state_file.restart_directory", lambda *_: vscode.cp.parent)
+    result = CliRunner().invoke(admin.db, ["reread", "--session", "before-startup"])
+    assert result.exit_code == 0 and "Queued 1 file(s)" in result.output
+    legacy, = vscode.cp.parent.glob(REREAD_REQUEST_GLOB)
+    request, = vscode.cp.parent.glob(bf.V2_REREAD_GLOB)
+    assert json.loads(legacy.read_text())["paths"] == [str(path)]
+    assert vscode.runner.poll() == 1 and not legacy.exists() and not request.exists()
+
+
+def test_live_and_offline_index_use_v2_signatures(vscode, monkeypatch):
+    vscode.chat("stored")
+    vscode.runner.poll()
+    vscode.chat("pending")
+    restart = vscode.cp.parent
+    for name in ("_default_codex_home", "_default_claude_home"):
+        monkeypatch.setattr(bf, name, lambda: restart)
+    monkeypatch.setattr("aictl.stores.configured_destination", lambda: SimpleNamespace(cluster="", database="", node_id="test-node"))
+    monkeypatch.setattr("aictl.state_file.restart_directory", lambda *_: restart)
+    monkeypatch.setattr("aictl.tools.memory_inventory_files", lambda: [])
+    monkeypatch.setattr(index_breakdown, "homes", lambda **_: [])
+    monkeypatch.setattr(index_breakdown, "catalog_candidates", lambda: [])
+    monkeypatch.setattr("aictl.tree_walk.repositories", lambda _: [])
+    handle = IngesterHandle("v2-backfill", True, vscode.user, True, vscode.runner)
+    server = SimpleNamespace(ingesters={"v2-backfill": handle}, store=SimpleNamespace(snapshot=None), root=restart)
+    live = index_breakdown.live_breakdown(server, read_store=False)
+    offline = index_breakdown.offline_breakdown([], read_store=False)
+    assert (live["reader_state"], offline["reader_state"]) == ("running daemon", "saved read positions")
+    for body in (live, offline):
+        sessions = next(loc for loc in body["locations"] if loc["files"])
+        assert sessions["states"]["complete"] == sessions["states"]["waiting"] == 1
+        assert next(row for row in body["compare"] if row["tool"] == "copilot-vscode")["on_disk"] == 2
+        assert body["settings"]["read_limit_bytes_per_poll"] is None
+
+
+def test_nested_copilot_change_and_vscode_sibling_selectors(tmp_path):
+    sid = "aaaaaaaa-1111-4111-8111-000000000001"
+    copilot = tmp_path / "copilot"
+    folder = copilot / "session-state" / sid
+    scripts = folder / "files" / "scripts"
+    scripts.mkdir(parents=True)
+    nested = scripts / "notes.txt"
+    nested.write_text("before")
+    (folder / "workspace.yaml").write_text(f"id: {sid}\nclient_name: desktop")
+    user = tmp_path / "Code"
+    ws = user / "workspaceStorage" / "ws"
+    ext = ws / "GitHub.copilot-chat"
+    inputs = {"vsc-chat": ws / "chatSessions" / f"{sid}.jsonl",
+              "vsc-edit": ws / "chatEditingSessions" / sid / "state.json",
+              "vsc-tr": ext / "transcripts" / f"{sid}.jsonl",
+              "vsc-dbg": ext / "debug-logs" / sid / "main.jsonl"}
+    for path in inputs.values():
+        path.parent.mkdir(parents=True)
+        path.write_text("{}")
+    cp = tmp_path / bf.CHECKPOINT_FILENAME
+    opts = bf.BackfillOptions(checkpoint_path=cp, tools=frozenset({"copilot", "vscode"}), copilot_home=copilot,
+                              vscode_user_dir=user)
+    sources = bf.select_v2_reread(opts, tools=["copilot-vscode"], sessions=[sid])
+    assert {s.key for s in sources} == {f"{kind}:{path}" for kind, path in inputs.items()}
+    cli, = bf.select_v2_reread(opts, tools=["copilot-desktop"], sessions=[sid])
+    assert cli.key == f"copilot:{folder}"
+    cp.write_text(json.dumps({"files": {cli.key: cli.signature}}))
+    nested.write_text("after an edit")
+    locations, disk, _ = bf.scan_v2_inventory(opts)
+    assert next(loc for loc in locations if loc["tool"] == "copilot-desktop")["states"]["changed"] == 2
+    assert disk["copilot-desktop"][sid].bytes == nested.stat().st_size + (folder / "workspace.yaml").stat().st_size
+
+
+def test_compact_oversized_breakdown_is_publishable_without_corrupting_json():
+    projects = [{"path": "雪" * 1000} for _ in range(600)]
+    node: dict[str, Any] = {"node_id": "test-node", "computed_at": 1_760_000_000.0, "projects": projects,
+            "context": [{"listed": ["é" * 300_000]}]}
+    text = index_breakdown.compact(node)
+    assert len(text.encode("utf-8")) <= index_breakdown.PUBLISHED_MAX_BYTES
+    result = json.loads(text)
+    assert result["truncated"] and 0 < len(result["projects"]) < len(projects)
+    assert len(node["projects"]) == 600
+    writer, received = _strict_writer()
+    assert publish_index_breakdown(writer, node) == len(text)
+    writer.flush()
+    assert received.rows["index_breakdowns"][0]["breakdown"] == result
+    assert json.loads(index_breakdown.compact({"node_id": "x" * 200}, max_bytes=8)) == {}
 
 
 def test_file_inventory_writes_layout15_workspace_files(tmp_path: Path) -> None:

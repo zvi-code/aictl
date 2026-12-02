@@ -56,6 +56,7 @@
 /* The composed control button centers its content in a flex box, which clips long labels on both sides. */
 .table .sort, .table .action { display: inline-block; text-align: start; }
 .table .action { color: var(--color-accent); }
+.table .action + .action { margin-inline-start: var(--space-3); }
 .table .action:hover { text-decoration: underline; }
 /* The line runs right to left so the ellipsis replaces the start; the path inside stays left to right. */
 .clipStart {

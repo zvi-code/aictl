@@ -5,18 +5,27 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs
 
 from ..stores.base import StoreError, UnknownViewError
+from ..stores.kusto.layout import LAYOUT_VERSION
 from ..stores.kusto.v2.queries import QUERIES_V2
 from ..stores.kusto.v2.reader import KustoV2Reader
+from .projection_utils import mask_secrets
 
 V2_ROUTE_MAP: dict[str, str] = {
     "/api/v2/overview": "overview.kpis",
     "/api/v2/models": "overview.model_efficiency",
     "/api/v2/tools": "overview.tool_health",
+    "/api/v2/nodes": "ops.nodes_overview",
+    "/api/v2/graph/lineage": "graph.lineage",
+    "/api/v2/patterns": "analytics.patterns",
+    "/api/v2/latency": "analytics.latency",
+    "/api/v2/repo-activity": "ops.repo_activity",
+    "/api/v2/session/thinking": "session.thinking_trace",
     "/api/v2/sessions": "sessions.list",
     "/api/v2/session/detail": "sessions.detail",
     "/api/v2/session/waterfall": "session.waterfall",
@@ -46,20 +55,30 @@ def _parse_dt(raw: str) -> datetime | None:
     if not text:
         return None
     try:
-        epoch = float(text)
-        if epoch > 86_400.0:
-            return datetime.fromtimestamp(epoch, timezone.utc)
-    except ValueError:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    except (ValueError, OverflowError):
         pass
     try:
-        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-    except ValueError:
+        return datetime.fromtimestamp(float(text), timezone.utc)
+    except (ValueError, OverflowError, OSError):
         return None
 
 
+def _sanitize_json(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_sanitize_json(v) for v in value]
+    if isinstance(value, tuple):
+        return [_sanitize_json(v) for v in value]
+    return value
+
+
 def _json_bytes(payload: Any) -> bytes:
-    return json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
+    return json.dumps(_sanitize_json(payload), default=str, ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def _int_param(qs: dict[str, list[str]], key: str, default: int, *, low: int = 1, high: int = 5000) -> int:
@@ -73,11 +92,12 @@ def _int_param(qs: dict[str, list[str]], key: str, default: int, *, low: int = 1
     return max(low, min(high, val))
 
 
-def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[int, bytes]:
+def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_text: bool = True,
+                  text_floor: float = 0.0) -> tuple[int, bytes]:
     """Dispatch a GET request under ``/api/v2/*``. Returns ``(http_status, json_bytes)``."""
     if path == "/api/v2/views":
         return 200, _json_bytes({
-            "layout_version": 15,
+            "layout_version": LAYOUT_VERSION,
             "routes": sorted(V2_ROUTE_MAP),
             "views": [
                 {"name": name, "description": spec.description, "params": [p for p, _ in spec.params]}
@@ -99,9 +119,27 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[
         return (qs.get(key) or [""])[0].strip()
 
     days = _int_param(qs, "days", 30, low=1, high=3650)
-    limit_rows = _int_param(qs, "limit", 100, low=1, high=2000)
-    until = _parse_dt(_one("until")) or datetime.now(timezone.utc)
-    since = _parse_dt(_one("since")) or (until - timedelta(days=days))
+    default_limit = {
+        "graph.lineage": 60,
+        "analytics.patterns": 80,
+        "session.thinking_trace": 120,
+        "session.waterfall": 600,
+    }.get(view_name, 100)
+    limit_rows = _int_param(qs, "limit", default_limit, low=1, high=2000)
+    until = _parse_dt(_one("until")) if "until" in qs else datetime.now(timezone.utc)
+    if until is None:
+        return 400, _json_bytes({"error": "Invalid until timestamp"})
+    if "since" in qs:
+        since = _parse_dt(_one("since"))
+    elif view_name == "session.thinking_trace" and "days" not in qs:
+        since = datetime(2020, 1, 1, tzinfo=timezone.utc)
+    else:
+        try:
+            since = until - timedelta(days=days)
+        except OverflowError:
+            since = None
+    if since is None or since >= until:
+        return 400, _json_bytes({"error": "since must be a valid timestamp before until"})
 
     param_names = {p for p, _ in spec.params}
     params: dict[str, Any] = {}
@@ -115,6 +153,15 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[
         params["tool_filter"] = _one("tool")
     if "repo_filter" in param_names:
         params["repo_filter"] = _one("repo")
+    if "requested_session" in param_names:
+        params["requested_session"] = _one("session_id") or _one("sid")
+    if "after_row" in param_names:
+        params["after_row"] = _one("after")
+    if "include_text" in param_names:
+        raw = _one("include_text").lower() or "true"
+        if raw not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+            return 400, _json_bytes({"error": "include_text must be a boolean"})
+        params.update(include_text=raw in ("1", "true", "yes", "on"), keep_text=keep_text, text_floor=text_floor)
     if "limit_rows" in param_names:
         params["limit_rows"] = limit_rows
     if "max_age_minutes" in param_names:
@@ -126,7 +173,7 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[
         if view_name in {
             "sessions.detail", "session.waterfall", "session.turns", "session.timeline",
             "session.workflow_dag", "session.cache_timeline", "session.files",
-            "session.fusion", "session.hooks",
+            "session.fusion", "session.hooks", "session.thinking_trace",
         } and not sid:
             return 400, _json_bytes({"error": "session_id query parameter is required"})
         params["sid"] = sid
@@ -135,4 +182,9 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None) -> tuple[
         rows = reader.query_view(view_name, params)
     except (UnknownViewError, StoreError) as exc:
         return 500, _json_bytes({"error": str(exc)})
+    if view_name == "session.thinking_trace":
+        for row in rows:
+            for field in ("text", "block_title"):
+                if row.get(field):
+                    row[field] = mask_secrets(row[field])
     return 200, _json_bytes({"view": view_name, "count": len(rows), "rows": rows})

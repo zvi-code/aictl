@@ -27,6 +27,7 @@ import { SaveOffline, SaveOfflineDialog } from '../offline/SaveOffline'
 const OtherDetail = lazy(() => import('./OtherDetail'))
 const items = [
   ['flow', 'Flow', lazy(() => import('./tabs/Flow'))],
+  ['thinking', 'Thinking', lazy(() => import('./tabs/Thinking'))],
   ['context', 'Context', lazy(() => import('./tabs/Context'))],
   ['overview', 'Overview', lazy(() => import('./tabs/Overview'))],
   ['instructions', 'Instructions', lazy(() => import('./tabs/Instructions'))],
@@ -53,7 +54,7 @@ const items = [
 type TabId = typeof items[number][0]
 
 const glyphs: Record<TabId, Glyph> = {
-  flow: 'flow', context: 'context', overview: 'detail', instructions: 'book', transcript: 'prompts', timeline: 'clock',
+  flow: 'flow', thinking: 'spark', context: 'context', overview: 'detail', instructions: 'book', transcript: 'prompts', timeline: 'clock',
   turns: 'table', tools: 'tools', errors: 'warn', convergence: 'refresh', investigation: 'search', changes: 'changes', artifacts: 'file', commits: 'commit',
   events: 'events', team: 'agents', procs: 'resources', integrations: 'sources', evidence: 'check', v2: 'search', otel: 'effect',
   native: 'terminal', kql: 'command',
@@ -163,6 +164,8 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   // Outside This node the drawer's id is already the node and session pair the session routes take: those tabs read at
   // once, without waiting for the session's row.
   const session = () => (ctx.scope() !== 'local' ? sessionOfEntry(props.entry.id) : undefined) ?? evidenceSessionId(agent(), runtime())
+  // Lineage links carry a node even when opened from This node. Keep that identity for v2 reads.
+  const forensicSession = () => sessionOfEntry(props.entry.id) ?? session() ?? (!reading() ? props.entry.id : undefined)
   const loaded = createMemo(() => {
     if (ctx.scope() !== 'local') return
     const id = session() ?? runtime()?.session_id
@@ -193,7 +196,8 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
       : !tabIncluded(id, offlineCopy()?.layers) ? <p class={offlineStyles.excluded} data-not-included>{notIncluded(id)}</p>
       : <Loading fallback={pending()}>
       <div class={styles.body}><SessionReading value={reading}>
-        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime} session={session} ended={ended} counts={counts}
+        <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime}
+          session={id === 'v2' || id === 'thinking' ? forensicSession : session} ended={ended} counts={counts}
           onAnswer={() => setAnswered(true)} />
       </SessionReading></div>
     </Loading>,

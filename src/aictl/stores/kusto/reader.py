@@ -220,7 +220,8 @@ _VIEWS = {
     "board.search_hits": (f"{_TIME} session_keys search_text extended", "node_id session_id"),
     "thinking.blocks": (
         "all_nodes requested_node requested_session call_ts call_agent block_key keep_text text_floor",
-        "node_id thinking_key request_key ts agent_id model turn_index block_index chars tool text",
+        "node_id thinking_key request_key ts agent_id model turn_index block_index chars tool text provider block_kind "
+        "has_encrypted_content encrypted_bytes has_signature title duration_ms blob_hash visibility_class text_state",
     ),
     "thinking.session": (
         "all_nodes requested_node requested_session keep_text text_floor after_row",
@@ -228,9 +229,10 @@ _VIEWS = {
     ),
     "thinking.search": (
         f"{_TIME} search_terms search_phrases restrict_tools requested_tools requested_models sort_key ascending "
-        "page_offset page_size keep_text text_floor",
+        "page_offset page_size keep_text text_floor visibility provider_filter",
         "row_type position node_id session_id thinking_key request_key agent_id ts call_ts tool model chars turn_index "
-        "block_index snippet_at snippet name blocks first_ts last_ts day",
+        "block_index snippet_at snippet name blocks first_ts last_ts day provider block_kind has_encrypted_content "
+        "encrypted_bytes has_signature block_title duration_ms blob_hash visibility_class text_state excluded_hashes",
     ),
     "prompts.detail": (
         "all_nodes requested_node requested_session prompt_ts open_end",

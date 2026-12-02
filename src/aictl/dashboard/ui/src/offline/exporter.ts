@@ -2,6 +2,7 @@ import { createSignal } from 'solid-js'
 import { fileStamp } from '../design/format'
 import { withProjects } from '../data/filters'
 import { defaultNodeScope } from '../data/urlState'
+import { parseDrawerSessionIdentity, v2SessionReads, v2Url } from '../data/v2'
 import { skillPath } from '../drawer/OtherDetail'
 import { path } from '../drawer/shared'
 import { shortSessionId } from '../panels/insights/sessionName'
@@ -342,6 +343,24 @@ export async function readBundle(url: string, recorder: Recorder, signal: AbortS
 const newStages = (): Stage[] => [
   { id: 'tabs', label: 'Reading the session on the server', unit: 'answers', done: 0, of: 0, state: 'waiting' }]
 
+/** Follow exactly the trace pages that the drawer's Load more button would read. */
+async function readTrace(first: string, read: Read) {
+  const url = new URL(first, 'http://offline.invalid')
+  const limit = 120
+  url.searchParams.set('include_text', 'true')
+  url.searchParams.set('limit', String(limit))
+  const seen = new Set<string>()
+  for (;;) {
+    const page = await read(url.pathname + url.search) as { rows?: { cursor?: string }[] } | undefined
+    if (!Array.isArray(page?.rows)) return false
+    if (page.rows.length < limit) return true
+    const cursor = page.rows.at(-1)?.cursor
+    if (!cursor || seen.has(cursor)) return false
+    seen.add(cursor)
+    url.searchParams.set('after', cursor)
+  }
+}
+
 /**
  * Read what the session window shows, without touching the window on screen. The server reads the session in a set of
  * bulk reads that does not grow with the session (offline_bundle.py), with what the window reads when it opens (its
@@ -385,6 +404,7 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
   }
   const timer = setInterval(report, 500)
   const complete = new Map<string, boolean>()
+  const layers = chosenLayers(at.layers ?? defaultLayers())
   try {
     begin(tabsStage, `${at.tabs.map(tab => tab.label).join(', ') || 'The session'}, read by the server, ${READERS} reads at a time`)
     bundled = await readBundle(bundlePath(at), recorder, signal, (planned, done) => {
@@ -397,9 +417,7 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
       for (const tab of at.tabs) complete.set(tab.id, read.ended && read.tabs[tab.id] === true && !signal.aborted)
       // The board fields the window shows beside the session: their sections, read here.
       if (!signal.aborted) await pool.all(at.ctx.boardSections?.(BOARD_FIELDS) ?? [])
-      end(tabsStage)
     } else {
-      const layers = chosenLayers(at.layers ?? defaultLayers())
       const prefetched = at.tabs.filter(tab => PREFETCHED.has(tab.id) && tabIncluded(tab.id, layers))
       const source = { ctx: at.ctx, entry: at.session }
       Object.assign(tabsStage, { label: 'Reading tabs', unit: 'reads', done: 0, of: 0 })
@@ -414,13 +432,32 @@ export async function walk(at: ExportTarget, recorder: Recorder, signal: AbortSi
           return readTab(source, tab.id, read).then(() => { complete.set(tab.id, answered && !signal.aborted) })
         }),
       ])
-      end(tabsStage)
     }
+    // Both generations of the server bundle leave v2 to the client. A drawer without the
+    // Thinking tab still gets Flow's bulk thinking read, but needs no v2 trace.
+    const identity = parseDrawerSessionIdentity(at.sessionId || at.session)
+    const node = identity.nodeId ?? parseDrawerSessionIdentity(at.session).nodeId ?? at.node ?? undefined
+    const parts = v2SessionReads(identity.sessionId, node)
+    await Promise.all(['v2', 'thinking'].map(async tab => {
+      if (!tabIncluded(tab, layers) || !at.tabs.some(t => t.id === tab) || signal.aborted) {
+        complete.set(tab, false)
+        return
+      }
+      if (tab === 'thinking') {
+        complete.set(tab, await readTrace(parts.find(p => p.part === 'thinking')!.url, pool.read) && !signal.aborted)
+      } else {
+        const urls = [...parts.filter(p => p.part !== 'thinking').map(p => p.url),
+          v2Url('/api/v2/graph/lineage', { session_id: identity.sessionId, node })]
+        const replies = await Promise.all(urls.map(url => pool.read(url)))
+        complete.set(tab, replies.every(reply => Array.isArray((reply as { rows?: unknown } | undefined)?.rows)) && !signal.aborted)
+      }
+    }))
+    end(tabsStage)
     const tabs: OfflineMeta['tabs'] = at.tabs.map(tab => ({ ...tab, complete: complete.get(tab.id) ?? false }))
     const failures = [...new Set([...pool.missed().map(answerKey), ...bundled?.tried ?? []])]
     const unnamed = Math.max(0, (bundled?.missed ?? 0) - (bundled?.tried.size ?? 0))
     return { tabs, investigation: false, missed: pool.missed().length + (bundled?.missed ?? 0), stages, bundled: !!bundled,
-      failures, unnamed, keys: [...bundled?.keys ?? [], ...pooled], layers: chosenLayers(at.layers ?? defaultLayers()),
+      failures, unnamed, keys: [...new Set([...bundled?.keys ?? [], ...pooled])], layers,
       leftOut: bundled?.leftOut ?? 0, idle: bundled?.idle ?? false } satisfies Walked
   } finally {
     clearInterval(timer)

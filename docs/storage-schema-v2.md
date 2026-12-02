@@ -1,20 +1,21 @@
-# aictl v2 storage schema (Kusto, Layout 15)
+# aictl v2 storage schema (Kusto, Layout 16)
 
-Canonical contract for KQL queries and writers targeting an `aictl_v2` database (`LAYOUT_VERSION = 15`, `COMPATIBLE_SINCE = 15`).
-The authoritative definitions live in `src/aictl/stores/kusto/v2/` (`tables.py`, `views.py`, `layout.py`, `schema.py`, `writer.py`) and are guarded by `test/test_kusto_v2_schema.py` and `test/test_kusto_v2_writer.py`.
+Canonical contract for KQL queries and writers targeting an `aictl_v2` database (`LAYOUT_VERSION = 16`, `COMPATIBLE_SINCE = 15`).
+The authoritative definitions live in `src/aictl/stores/kusto/` (`tables.py`, `views.py`, `layout.py`, `schema.py`, `writer.py`) and are guarded by `test/test_kusto_v2_schema.py` and `test/test_kusto_v2_writer.py`.
 For the design rationale, VS Code storage map, and phased migration plan, see [`docs/kusto-v2-schema-plan.md`](kusto-v2-schema-plan.md) and [`docs/vscode-chat-storage-information-map.md`](vscode-chat-storage-information-map.md).
 
 ## Layout version
 
-- Current layout: `LAYOUT_VERSION = 15`
+- Current layout: `LAYOUT_VERSION = 16`
 - Compatible since: `COMPATIBLE_SINCE = 15`
 - Table count: `56` shared physical tables (no per-node `T__<node_key>` split)
-- Materialized views: `20` native views (`15` entity `*_current` + `5` aggregate rollups)
-- Schema fingerprint: `4fefd8a8eb33bea1a8e1a46727567700f7b6218e9fcae8d76908a0c865196626`
+- Materialized views: `21` native views (`15` entity `*_current` + `6` aggregate rollups)
+- Schema fingerprint: `7fdc18d86c14bbed1aabe4b45e40235e7895a20afaffb6a0d6cdb7ae18f15bbe`
 
 | layout | breaks compatibility | change |
 |---|---|---|
 | 15 | yes | Ground-up Kusto v2 backend (aictl_v2): 56 unified shared physical tables across 6 domains with composite (UniformRange(ts, 1d), Hash(session_id, 64)) partitioning, immutable natural keys without mutable project, append-once completed facts paired with a 2h live_inflight table, 20 native Kusto materialized views (15 entity *_current + 5 aggregate rollups replacing TotalsKeeper), universal SHA-256 content_blobs, universal ext:dynamic overflow bags and schema_observations drift discovery, external-signal and workspace-inventory tables (workspace_file_changes, git_head_moves, session_aliases, workspace_files, workspace_file_versions, session_loaded_files, runtime_events), dual model/model_raw and separated nano_aiu/billed_cost_usd/estimated_list_usd, multi-tool capability contracts, and strict null semantics without legacy SQLite columns. |
+| 16 | no | Adds typed request transport, thinking-drop and call-lineage fields, the turn's slash command, and an hourly transport rollup. No reset is required for Layout 15. |
 
 ## Core conventions
 
@@ -54,6 +55,7 @@ For the design rationale, VS Code storage map, and phased migration plan, see [`
 | `investigation_items_current` | `investigation_items` | current | none | `aictl/v2/current` |
 | `investigation_sections_current` | `investigation_sections` | current | none | `aictl/v2/current` |
 | `investigations_current` | `investigations` | current | none | `aictl/v2/current` |
+| `requests_transport_hourly_mv` | `requests` | rollup | `event_hour` (1d) | `aictl/v2/rollups` |
 | `schema_observations_current` | `schema_observations` | current | none | `aictl/v2/current` |
 | `session_artifacts_current` | `session_artifacts` | current | none | `aictl/v2/current` |
 | `session_context_items_current` | `session_context_items` | current | none | `aictl/v2/current` |
@@ -66,6 +68,11 @@ For the design rationale, VS Code storage map, and phased migration plan, see [`
 | `sessions_current` | `sessions` | current | none | `aictl/v2/current` |
 | `workflow_runs_current` | `workflow_runs` | current | none | `aictl/v2/current` |
 | `workspace_files_current` | `workspace_files` | current | none | `aictl/v2/current` |
+
+`requests_transport_hourly_mv` groups requests by UTC hour, node, tool, model and effort. It counts calls,
+WebSocket fallbacks, and calls that dropped thinking blocks. To calculate mean time to first token or mean
+inter-token latency across groups, divide the corresponding sum in milliseconds by its sample count,
+not by the total number of calls. A zero sample count means no latency was reported.
 
 ## Tables
 
@@ -339,6 +346,7 @@ Per-user-interaction turn metrics across all tools, separating main-agent and su
 | `nano_aiu` | long | long value for nano_aiu. |
 | `billed_cost_usd` | real | real value for billed_cost_usd. |
 | `estimated_list_usd` | real | real value for estimated_list_usd. |
+| `slash_command` | string | Slash command recorded on a VS Code chat request. |
 | `_v` | datetime | Mutable version stamp (UTC) used by *_current materialized views. |
 | `_deleted` | bool | Soft-delete tombstone flag. |
 | `ext` | dynamic | Overflow JSON object capturing unmapped/future fields and tolerant-coercion metadata. |
@@ -450,6 +458,13 @@ Append-once record of each completed model API request, capturing full token, ca
 | `error_message` | string | string value for error_message. |
 | `speed` | string | string value for speed. |
 | `inference_geo` | string | string value for inference_geo. |
+| `thinking_dropped_reasons` | dynamic | Reported reasons for dropping thinking blocks: a bounded list or a map of counts. |
+| `websocket_fallback_reason` | string | Reason the request fell back from WebSocket transport. |
+| `websocket_fallback_error_kind` | string | Transport error category reported for the fallback. |
+| `websocket_fallback_after_ms` | real | Elapsed milliseconds before fallback; zero means immediate fallback. |
+| `websocket_fallback_status_code` | long | HTTP status code reported for the fallback, if valid (100–599). |
+| `parent_tool_call_id` | string | ID of the tool call that initiated the request. |
+| `max_output_tokens` | long | Maximum output tokens requested, not actual output tokens. |
 | `ext` | dynamic | Overflow JSON object capturing unmapped/future fields and tolerant-coercion metadata. |
 
 ### session_thinking

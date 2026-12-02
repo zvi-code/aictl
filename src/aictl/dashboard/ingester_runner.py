@@ -25,6 +25,7 @@ from ..ingesters.v2 import (
     KustoV2Sink,
     V2BackfillRunner,
 )
+from ..ingesters.v2.backfill import CHECKPOINT_FILENAME, scan_v2_inventory
 from ..monitoring.pace import PACE
 from ..platforms import copilot_session_dir, load_config
 from ..state_file import restart_directory
@@ -32,7 +33,6 @@ from ..state_file import restart_directory
 log = logging.getLogger(__name__)
 
 V2_POLL_INTERVAL_S: float = 30.0
-CHECKPOINT_FILENAME = "v2_backfill_state.json"
 
 
 @dataclass
@@ -91,6 +91,22 @@ class V2IngesterRunner:
         self.unavailable: str = ""
         self._initial_backfill_done: bool = checkpoint_path.is_file()
 
+    def _options(self) -> BackfillOptions:
+        return BackfillOptions(
+            tools=self.tools,
+            since_days=self.since_days,
+            checkpoint_path=self.checkpoint_path,
+            include_artifacts=True,
+            include_editing_sessions=True,
+            include_debug_logs=True,
+            include_store_fallback=True,
+        )
+
+    def inventory_snapshot(self, history_days: int | None = None, *, now: float | None = None) -> tuple[list[dict], dict, list[dict]]:
+        days = self.since_days if history_days is None else history_days
+        cutoff = (time.time() if now is None else now) - days * 86400 if days else 0.0
+        return scan_v2_inventory(self._options(), cutoff=cutoff)
+
     def poll(self) -> int:
         from ..node_status import TASKS
 
@@ -100,18 +116,15 @@ class V2IngesterRunner:
         if initial:
             TASKS.begin(task_name, "v2 initial backfill", "scanning local session corpora")
         sink = KustoV2Sink(self.writer, keep_text=bool(self._keeps_text()))
-        opts = BackfillOptions(
-            tools=self.tools,
-            since_days=self.since_days,
-            checkpoint_path=self.checkpoint_path,
-            include_artifacts=True,
-            include_editing_sessions=True,
-            include_debug_logs=True,
-            include_store_fallback=True,
-        )
-        runner = V2BackfillRunner(sink, options=opts)
-        summary: BackfillSummary = runner.run()
-        self._initial_backfill_done = True
+        runner = V2BackfillRunner(sink, options=self._options())
+        try:
+            runner.apply_reread_requests(self.checkpoint_path.parent)
+            summary: BackfillSummary = runner.run()
+        except Exception as exc:
+            if initial:
+                TASKS.end(task_name, error=str(exc))
+            raise
+        self._initial_backfill_done = self.checkpoint_path.is_file()
         self.last_summary = summary.as_dict()
         inserted = (
             summary.copilot_sessions
@@ -129,6 +142,7 @@ class V2IngesterRunner:
             TASKS.end(
                 task_name,
                 f"{inserted:,} sessions/items in {summary.elapsed_s:.1f}s ({len(summary.errors)} errors)",
+                error=summary.errors[0] if summary.errors else None,
             )
         if self.quality is not None:
             status = "degraded" if summary.errors else "ok"

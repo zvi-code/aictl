@@ -13,11 +13,12 @@ from click.testing import CliRunner
 from aictl.cli import main as cli_main
 from aictl.dashboard.v2_routes import V2_ROUTE_MAP, handle_v2_get
 from aictl.stores.base import UnknownViewError
+from aictl.stores.kusto.layout import LAYOUT_VERSION
 from aictl.stores.kusto.v2 import QUERIES_V2, KustoV2Reader, build_migration_steps, run_migration
 
 
 class _FakeResult:
-    def __init__(self, cols: list[str], rows: list[list[Any]]) -> None:
+    def __init__(self, cols: list[tuple[str, str]], rows: list[list[Any]]) -> None:
         self.primary_results = [_FakeTable(cols, rows)]
 
 
@@ -86,7 +87,7 @@ def test_dashboard_v2_routes_dispatch() -> None:
     status, body = handle_v2_get("/api/v2/views", "", None)
     assert status == 200
     data = json.loads(body)
-    assert data["layout_version"] == 15
+    assert data["layout_version"] == LAYOUT_VERSION
     assert set(data["routes"]) == set(V2_ROUTE_MAP)
 
     # Unconfigured reader returns 503 cleanly
@@ -188,3 +189,24 @@ def test_v2_enriched_routes_and_since_until_parsing() -> None:
     assert status_epoch == 200
     status_iso, _ = handle_v2_get("/api/v2/models", "since=2026-11-01T00:00:00Z&until=2026-12-01T00:00:00Z", reader)
     assert status_iso == 200
+
+
+def test_v2_trace_policy_cannot_be_overridden_and_fleet_dates_are_checked() -> None:
+    client = _FakeKustoClient()
+    reader = KustoV2Reader(client, "aictl_v2")
+    path = "/api/v2/session/thinking"
+    assert handle_v2_get(path, "", reader)[0] == 400
+    assert handle_v2_get(path, "sid=s&include_text=no&keep_text=true&text_floor=0&after=abc",
+                         reader, keep_text=False, text_floor=120.0)[0] == 200
+    bound = json.loads(client.queries[-1][2].to_json())["Parameters"]
+    assert bound["since"].startswith("2020-01-01")
+    assert (bound["include_text"], bound["keep_text"], bound["text_floor"], bound["after_row"]) == (False, False, 120.0, "abc")
+    assert handle_v2_get(path, "sid=s&include_text=wrong", reader)[0] == 400
+    for query in ("since=invalid", "until=", "since=2026-12-02&until=2026-12-02", "until=1e20"):
+        assert handle_v2_get("/api/v2/latency", query, reader)[0] == 400
+    assert handle_v2_get("/api/v2/graph/lineage", "session_id=s&node=n", reader)[0] == 200
+    bound = json.loads(client.queries[-1][2].to_json())["Parameters"]
+    assert (bound["requested_session"], bound["node_filter"]) == ("s", "n")
+    for raw in ("false", "0", "no"):
+        reader.query_view("ops.schema_drift", {"only_unknown": raw})
+        assert json.loads(client.queries[-1][2].to_json())["Parameters"]["only_unknown"] is False

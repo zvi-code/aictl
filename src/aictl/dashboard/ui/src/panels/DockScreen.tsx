@@ -6,7 +6,7 @@ import { Icon } from '../ui/Icon'
 import { Menu } from '../ui/Menu'
 import { Panel } from '../ui/Panel'
 import { eligible } from './registry'
-import { defaultSection, fitGrid, layoutKey, panelOrder, panelSizes, pruneDock, reorderPanel, resizeSplit, restoreLayout, sections, selectTab, showOnly,
+import { defaultSection, fitGrid, layoutKey, layoutVersion, panelOrder, panelSizes, pruneDock, reorderPanel, resizeSplit, restoreLayout, sections, selectTab, showOnly,
   type LayoutScreen, type Placement, type SectionState } from './layout'
 import { StaticDock, type Drop } from './StaticDock'
 import type { PanelContext, PanelDef, PanelProps } from './types'
@@ -77,7 +77,7 @@ export default function DockScreen(props: {
   const names = new Map(defaults.map(section => [section.id, section.title]))
   const store = (next: SectionState[]) => {
     setLayout(next)
-    try { localStorage.setItem(layoutKey(props.screen), JSON.stringify({ version: 1, screen: props.screen, tree: next })) }
+    try { localStorage.setItem(layoutKey(props.screen), JSON.stringify({ version: layoutVersion[props.screen], screen: props.screen, tree: next })) }
     catch { /* The active layout still works when storage is disabled. */ }
   }
   const update = (id: string, change: (section: SectionState) => SectionState) =>
@@ -88,7 +88,7 @@ export default function DockScreen(props: {
     let restored: SectionState[] | undefined
     try {
       const claimed = new Set<string>(), known = new Set(defs().keys())
-      restored = restoreLayout(localStorage.getItem(layoutKey(props.screen)), props.screen)?.map(section => {
+      restored = restoreLayout(localStorage.getItem(layoutKey(props.screen)), props.screen, defaultLayout)?.map(section => {
         const tree = pruneDock(section.tree, known, claimed)
         return { ...section, tree, height: Object.keys(tree.panels).length ? section.height || panelSizes.medium : 0 }
       })

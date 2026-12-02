@@ -1,372 +1,495 @@
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js'
-import type { TabProps } from '../shared'
+import { createEffect, createMemo, createSignal, For, Show, type Accessor } from 'solid-js'
+import type { JSX } from '@solidjs/web'
+import { fetchV2, fmtCredits, parseDrawerSessionIdentity, parseJsonMaybe, qualifySessionId, V2ReadError,
+  type V2LineageRow, type V2QueryParams, type V2SessionPart } from '../../data/v2'
+import { fmtMoney, fmtNum, fmtPct, stampSec } from '../../design/format'
+import { offlineCopy } from '../../offline/mode'
+import { formatElapsedAxis, V2HoverCard, V2LineageGraph, V2SegmentedBar, V2StateBanner } from '../../panels/v2/V2Visuals'
+import s from '../../panels/v2/v2Panels.module.css'
 import { Stat } from '../../ui/Stat'
-import { PanelState } from '../../ui/PanelState'
-import { fmtMs, fmtN, fmtUsd } from '../../design/format'
-import { fetchV2, fmtCredits, parseJsonMaybe, type V2ReasoningRow } from '../../data/v2'
-import styles from '../../panels/v2/v2Panels.module.css'
+import { NoSession, openAgent, type TabProps } from '../shared'
 
 type Row = Record<string, unknown>
+type Part<T = Row> = {
+  state: Accessor<'loading' | 'ready' | 'error' | 'offline'>; rows: Accessor<T[]>; error: Accessor<string>; retry: () => void
+}
+const str = (v: unknown) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
+const num = (v: unknown) => typeof v === 'number' && Number.isFinite(v) ? v : null
+const time = (v: unknown) => num(v) ?? (typeof v === 'string' ? num(Date.parse(v) / 1000) : null)
+const bag = (v: unknown): Row => { const r = parseJsonMaybe(v); return r && typeof r === 'object' && !Array.isArray(r) ? r as Row : {} }
+const list = (v: unknown): Row[] => { const a = parseJsonMaybe(v); return Array.isArray(a) ? a.filter(r => r && typeof r === 'object') : [] }
+const ratio = (a: number | null, b: number | null) => a != null && b != null && b > 0 ? 100 * a / b : null
+const nonempty = (v: unknown) => v != null && !['', '{}', '[]', 'null'].includes(str(v))
+const color = { read: 'var(--color-success)', write: 'var(--color-warning)', input: 'var(--color-muted)',
+  fail: 'var(--color-danger)', purple: 'var(--color-chart-5)', blue: 'var(--color-accent)' }
+
+function usePart<T extends object = Row>(route: string, params: Accessor<V2QueryParams>, answered?: () => void): Part<T> {
+  const [revision, refresh] = createSignal(0)
+  const [rows, setRows] = createSignal<T[]>([]), [error, setError] = createSignal('')
+  const [state, setState] = createSignal<'loading' | 'ready' | 'error' | 'offline'>('loading')
+  createEffect(() => [params(), revision()] as const, ([query]) => {
+    const controller = new AbortController()
+    setState('loading')
+    setRows([])
+    void fetchV2<T>(route, query, controller.signal).then(result => {
+      if (controller.signal.aborted) return
+      // Some legacy session views return a node column but do not accept a node filter.
+      setRows(route.startsWith('/api/v2/session/') && query.node
+        ? result.rows.filter(r => !('node_id' in r) || !r.node_id || r.node_id === query.node) : result.rows)
+      setState('ready')
+    }).catch((e: unknown) => {
+      if (controller.signal.aborted) return
+      setError(e instanceof Error ? e.message : String(e))
+      setState(e instanceof V2ReadError && e.offline ? 'offline' : 'error')
+    }).finally(() => { if (!controller.signal.aborted) answered?.() })
+    return () => controller.abort()
+  })
+  return { rows, state, error, retry: () => refresh(v => v + 1) }
+}
+
+function Gate<T>(p: { part: Part<T>; name: string; empty?: string; children: JSX.Element }) {
+  return <Show when={p.part.state() === 'ready'} fallback={<V2StateBanner state={p.part.state() as 'loading' | 'error' | 'offline'}
+    message={p.part.state() === 'loading' ? `Reading ${p.name}…` : p.part.state() === 'offline' ? `${p.name} was not saved in this offline copy.` : `${p.name}: ${p.part.error()}`}
+    onRetry={p.part.state() === 'error' ? p.part.retry : undefined} />}>
+    <Show when={p.part.rows().length > 0} fallback={<V2StateBanner state="empty" message={p.empty ?? `No ${p.name.toLowerCase()} recorded.`} />}>{p.children}</Show>
+  </Show>
+}
+function Module(p: { seq: string; title: string; subtitle: string; children: JSX.Element; action?: JSX.Element }) {
+  return <section class={`${s.v2Card} ${s.section}`} aria-label={p.title}>
+    <header class={s.sectionHead}><div><span class={s.v2Eyebrow}>{p.seq} / Session X-Ray</span><h3 class={s.sectionTitle}>{p.title}</h3></div>{p.action}</header>
+    <small class={s.muted}>{p.subtitle}</small>{p.children}
+  </section>
+}
+function Facts(p: { row: Row; fields?: readonly string[]; all?: boolean }) {
+  const entries = () => (p.fields ?? Object.keys(p.row)).filter(k => p.all || nonempty(p.row[k]))
+  return <dl class={s.v2Facts}><For each={entries()}>{k => <><dt>{k.replaceAll('_', ' ')}</dt><dd>{str(p.row[k]) || '—'}</dd></>}</For></dl>
+}
+const laneNames = { waterfall: 'Model Calls', fusion: 'Fusion Phases', hooks: 'Hooks', permissions: 'Permissions', compactions: 'Compactions' } as const
+type Lane = keyof typeof laneNames
+const lanes = Object.keys(laneNames) as Lane[]
+const laneColor: Record<Lane, string> = { waterfall: color.blue, fusion: color.purple, hooks: color.read,
+  permissions: color.write, compactions: 'var(--color-series-7)' }
+type Step = { key: string; lane: Lane | 'cache'; row: Row; label: string; ts: number | null; start: number | null; end: number | null; anchor?: string }
+type Selection = { step: Step; source: 'waterfall' | 'cache' | 'controls' }
+function asStep(lane: Step['lane'], row: Row, index: string | number, anchor?: string): Step {
+  const label = str(lane === 'waterfall' ? row.model : lane === 'fusion' ? row.phase_kind || row.synthetic_model :
+    lane === 'hooks' ? row.hook_type : lane === 'permissions' ? row.kind || row.decision : row.kind) || lane
+  const ts = time(row.ts), ms = num(lane === 'permissions' ? row.wait_ms : row.duration_ms)
+  // A usage_record is stamped when accounting reports the completed request; VS Code chat stamps its start.
+  const start = time(row.started_at) ?? (ts != null && !anchor && lane === 'waterfall' && row.source === 'usage_record' && ms != null ? ts - ms / 1000 : ts)
+  const end = anchor ? start : time(row.completed_at ?? row.ended_at) ?? (start != null ? start + Math.max(0, ms ?? 0) / 1000 : null)
+  return { key: `${lane}:${index}`, lane, row, label, ts, start, end, anchor }
+}
+function fusionSteps(runs: Row[]): Step[] {
+  return runs.flatMap((run, i) => {
+    const phases = list(run.phases)
+    if (!phases.length) return [asStep('fusion', run, i)]
+    const context = { ...run }
+    delete context.phases
+      return phases.map((p, j) => {
+      const ts = p.ts ?? p.started_at
+      // Older views pack phase durations but not timestamps. Anchor a marker at the run;
+      // laying durations end-to-end would invent both ordering and non-overlap.
+      return asStep('fusion', { ...p, fusion_id: run.fusion_id, interaction_id: run.interaction_id, turn_id: run.turn_id,
+        run: context, ts: ts ?? run.ts }, `${i}/${j}`, ts == null ? 'Run timestamp; phase start not reported' : undefined)
+    })
+  })
+}
+const warning = (r: Row) => [r.is_error === true ? 'Error' : '', nonempty(r.websocket_fallback_reason) ? 'WS fallback' : '',
+  (num(r.thinking_dropped_blocks) ?? 0) > 0 ? `${r.thinking_dropped_blocks} dropped` :
+    nonempty(r.thinking_dropped_reasons) ? 'Thinking drop' : ''].filter(Boolean).join(' · ')
+const tipFields = ['request_key', 'api_call_id', 'phase_id', 'fusion_id', 'hook_call_id', 'tool_call_id', 'request_id', 'agent_id',
+  'window_id', 'model', 'effort', 'kind', 'trigger', 'tool', 'tool_name', 'ts', 'ttft_ms', 'duration_ms', 'wait_ms', 'input_tokens',
+  'cache_read_tokens', 'cache_creation_tokens', 'output_tokens', 'thinking_tokens', 'thinking_dropped_blocks', 'thinking_dropped_reasons', 'websocket_fallback_reason',
+  'is_error', 'http_status', 'status', 'outcome', 'success', 'decision', 'request_sandbox_bypass', 'sandbox_bypass_reason',
+  'assisted_approval_status', 'assisted_approval_reason', 'reason', 'intention', 'hook_type', 'exit_code', 'error_message', 'error', 'before_tokens', 'after_tokens', 'break_state']
+function StepTip(p: { step: Step }) {
+  return <><span>{stampSec(p.step.ts)}{p.step.anchor && ` · ${p.step.anchor}`}</span><Facts row={p.step.row} fields={tipFields} /></>
+}
+function Inspector(p: { selection: Selection | null; source: Selection['source']; open: (s: Step) => void; clear: () => void }) {
+  const step = () => p.selection?.source === p.source ? p.selection.step : null
+  return <Show when={step()}>{selected => <aside class={`${s.v2Glass} ${s.section}`} aria-label="Pinned event inspector">
+    <div class={s.sectionHead}><div><span class={s.v2Eyebrow}>Pinned inspector</span><h4 class={s.sectionTitle}>{selected().label}</h4></div>
+      <button type="button" class={s.v2TextButton} onClick={p.clear}>Unpin</button></div>
+    <div class={s.pills}><span class={s.pill}>{stampSec(selected().ts)}</span>
+      <Show when={selected().anchor}><span class={s.pill}>{selected().anchor}</span></Show>
+      <button type="button" class={s.v2Button} onClick={() => p.open(selected())}>Open this step in Flow →</button></div>
+    <details open><summary>Recorded metadata</summary><div style={{ 'max-height': '15rem', overflow: 'auto' }}><Facts row={selected().row} all /></div></details>
+  </aside>}</Show>
+}
+
+type LaneParts = Record<Lane, Part>
+type Interactions = { selected: Selection | null; pin: (step: Step, source: Selection['source']) => void; open: (step: Step) => void;
+  clear: () => void; selectedCall?: string }
+const MAX_SUBLANES = 6
+function place(steps: Step[], origin: number, width: number, pixels: number) {
+  const occupied: number[] = []
+  const marks = [...steps].sort((a, b) => (a.start ?? Infinity) - (b.start ?? Infinity)).flatMap(step => {
+    if (step.start == null || step.end == null || step.end < origin || step.start > origin + width) return []
+    const visualWidth = Math.min(100, Math.max(100 * (Math.min(step.end, origin + width) - Math.max(origin, step.start)) / width, 800 / pixels))
+    const left = Math.min(100 - visualWidth, Math.max(0, (step.start - origin) / width * 100))
+    let track = occupied.findIndex(x => x <= left)
+    if (track < 0) track = occupied.length < MAX_SUBLANES ? occupied.length : occupied.indexOf(Math.min(...occupied))
+    // A short mark layered over a long span must not release its track early.
+    occupied[track] = Math.max(occupied[track] ?? 0, left + visualWidth + 100 / pixels)
+    return [{ step, left, width: visualWidth, track }]
+  })
+  return { marks, tracks: Math.max(1, occupied.length) }
+}
+function WaterfallLane(p: { lane: Lane; steps: Step[]; origin: number; width: number; interactions: Interactions }) {
+  const [pixels, setPixels] = createSignal(800)
+  const bounds = (el: HTMLDivElement) => {
+    createEffect(() => el, div => {
+      const ro = new ResizeObserver(() => setPixels(Math.max(1, div.clientWidth)))
+      ro.observe(div)
+      return () => ro.disconnect()
+    })
+  }
+  const layout = createMemo(() => place(p.steps, p.origin, p.width, pixels()))
+  return <div ref={bounds} class={s.v2WfLane} style={{ height: `${layout().tracks * 1.65}rem` }}>
+    <For each={layout().marks}>{mark => {
+      const r = mark.step.row, alert = warning(r)
+      const lead = num(r.ttft_ms), start = mark.step.start!, end = mark.step.end!
+      const l = Math.max(start, p.origin), h = Math.min(end, p.origin + p.width)
+      const ttft = mark.step.lane === 'waterfall' && lead != null && h > l ? Math.max(0, Math.min(100, (start + lead / 1000 - l) / (h - l) * 100)) : 0
+      const chosen = () => [p.interactions.selected?.step.key, p.interactions.selectedCall].includes(mark.step.key)
+      return <V2HoverCard title={`${mark.step.label}${alert ? ` · ${alert}` : ''}`} class={s.v2WfBar} detail={<StepTip step={mark.step} />}
+        onClick={() => p.interactions.pin(mark.step, 'waterfall')} style={{
+          left: `${mark.left}%`, width: `${mark.width}%`, top: `${mark.track * 1.65 + .22}rem`, '--wf': laneColor[p.lane],
+          background: `linear-gradient(90deg, ${color.write} ${ttft}%, ${laneColor[p.lane]} ${ttft}%)`,
+          outline: chosen() ? '2px solid var(--color-text)' : undefined, 'border-color': alert ? color.fail : laneColor[p.lane],
+        }}>
+        <Show when={alert || mark.width * pixels() / 100 > 46}><span style={{ 'font-size': 'inherit', padding: '0 2px',
+          color: 'var(--color-on-accent)', 'text-shadow': '0 1px 2px #151923' }}>{alert ? `⚠ ${alert} · ` : ''}{mark.step.label}</span></Show>
+      </V2HoverCard>
+    }}</For>
+  </div>
+}
+function Waterfall(p: { parts: LaneParts; groups: Record<Lane, Step[]>; detail?: Row; interactions: Interactions }) {
+  const [chosenWindow, setWindow] = createSignal<string>(), [offset, setOffset] = createSignal(0)
+  const range = createMemo(() => {
+    let lo = time(p.detail?.started_at) ?? Infinity, hi = time(p.detail?.ended_at ?? p.detail?.last_activity_at) ?? -Infinity
+    let lastCall = -Infinity, lastEvent = -Infinity
+    for (const events of Object.values(p.groups)) for (const e of events) {
+      if (e.start != null) lo = Math.min(lo, e.start)
+      if (e.end != null) {
+        hi = Math.max(hi, e.end); lastEvent = Math.max(lastEvent, e.end)
+        if (e.lane === 'waterfall') lastCall = Math.max(lastCall, e.end)
+      }
+    }
+    if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null
+    // Anchor on calls, not on a later session-close timestamp. Trim idle time before the burst.
+    const end = Number.isFinite(lastCall) ? lastCall : Number.isFinite(lastEvent) ? lastEvent : hi
+    const cutoff = Math.max(lo, end - 2 * 3600)
+    let start = end
+    const activity = Number.isFinite(lastCall) ? [p.groups.waterfall] : Object.values(p.groups)
+    for (const events of activity) for (const e of events)
+      if (e.start != null && e.end != null && e.end >= cutoff) start = Math.min(start, Math.max(cutoff, e.start))
+    return { start: lo, span: Math.max(0, hi - lo), burstStart: Math.max(cutoff, Math.min(start, end - 1)), burstEnd: end }
+  })
+  const windowMode = () => chosenWindow() ?? ((range()?.span ?? 0) > 24 * 3600 ? 'burst' : '1')
+  const burst = () => windowMode() === 'burst'
+  const width = () => {
+    const r = range()
+    return !r ? 0 : burst() ? r.burstEnd - r.burstStart : r.span / Number(windowMode())
+  }
+  const shift = () => {
+    const r = range()
+    return !r ? 0 : burst() ? r.burstStart - r.start : (r.span - width()) * offset() / 100
+  }
+  return <Module seq="02" title="Causal execution waterfall" subtitle="One elapsed-time axis. Amber leads show time to first token; the remaining model span is generation. A marker has no known interval.">
+    <Show when={range()}><div class={s.pills}><label>Time window <select value={windowMode()} onChange={e => setWindow(e.currentTarget.value)}>
+      <option value="1">Full session</option><option value="burst">Latest burst</option>
+      <option value="4">¼ session</option><option value="16">¹⁄₁₆ session</option></select></label>
+      <Show when={!burst() && windowMode() !== '1'}><label>Pan <input type="range" min="0" max="100" step=".1" value={offset()} onInput={e => setOffset(e.currentTarget.valueAsNumber)} /></label></Show>
+      <span class={s.muted}>Origin {stampSec(burst() ? range()?.burstStart : range()?.start)}</span></div></Show>
+    <div class={s.v2Waterfall} role="region" aria-label="Waterfall swimlanes" tabindex={0}><Show when={range()}><div class={s.v2WfAxis}>
+      <For each={[0, .25, .5, .75, 1]}>{f => <span>{formatElapsedAxis((burst() ? 0 : shift()) + f * width())}</span>}</For></div></Show>
+      <For each={lanes}>{lane => <div><strong class={s.v2Eyebrow}>{laneNames[lane]}</strong>
+        <div class={s.v2WfBody}><Gate part={p.parts[lane]} name={laneNames[lane]}>
+          <WaterfallLane lane={lane} steps={p.groups[lane]} origin={(range()?.start ?? 0) + shift()}
+            width={width() || .001} interactions={p.interactions} />
+          <Show when={p.groups[lane].some(step => step.start == null)}><small class={s.muted}>Events without timestamps:</small>
+            <div class={s.pills}><For each={p.groups[lane].filter(step => step.start == null)}>{step => <button type="button" class={s.v2Button}
+              onClick={() => p.interactions.pin(step, 'waterfall')}>{step.label}</button>}</For></div></Show>
+        </Gate></div></div>}</For>
+    </div>
+    <Inspector selection={p.interactions.selected} source="waterfall" open={p.interactions.open} clear={p.interactions.clear} />
+  </Module>
+}
+
+function requestIndex(calls: Step[]) {
+  const index = new Map<string, Step | null>()
+  const keys = (r: Row) => [
+    r.request_key && ['request', r.request_key], r.api_call_id && ['api', r.api_call_id],
+    r.fusion_phase_id && ['phase', r.fusion_phase_id], r.tool_call_id && ['tool', r.tool_call_id],
+    r.interaction_id && r.phase_kind && ['interaction phase', r.interaction_id, r.phase_kind],
+    time(r.ts) != null && ['time', time(r.ts), r.agent_id || '', r.model || ''],
+  ].filter(Boolean).map(k => JSON.stringify(k))
+  for (const step of calls) for (const k of keys(step.row)) index.set(k, index.has(k) ? null : step)
+  return (step: Step) => {
+    if (step.lane === 'waterfall') return step
+    const r = step.row
+    for (const key of keys({ ...r, fusion_phase_id: r.fusion_phase_id ?? r.phase_id,
+      ts: step.lane === 'cache' && r.kind === 'request' ? r.ts : null })) {
+      const call = index.get(key)
+      if (call) return call
+    }
+    return undefined
+  }
+}
+type CacheBar = { step: Step; call?: Step; marker: boolean }
+const inputFields = ['cache_read_tokens', 'cache_creation_tokens', 'input_tokens'] as const
+const inputColors = [color.read, color.write, color.input]
+const inputLabels = ['Cache read', 'Cache creation', 'Uncached input']
+function cacheAmounts(r: Row) {
+  const amounts = inputFields.map(k => num(r[k]))
+  const measured = amounts.filter((v): v is number => v != null)
+  const sum = measured.reduce((a, b) => a + b, 0)
+  return { amounts, sum, complete: measured.length === 3, hit: num(r.cache_hit_pct) ?? (measured.length === 3 ? ratio(amounts[0], sum) : null) }
+}
+function Cache(p: { cache: Part; calls: Step[]; requestsPart: Part; compactions: Step[]; eventsPart: Part; interactions: Interactions;
+  resolve: (step: Step) => Step | undefined }) {
+  const splits = createMemo(() => p.cache.rows().filter(r => r.kind === 'system_prompt_split'))
+  const bars = createMemo(() => {
+    const entries: CacheBar[] = []
+    let hasRequests = false
+    p.cache.rows().forEach((r, i) => {
+      const detail = bag(r.detail), request = r.kind === 'request'
+      if (!request && !nonempty(detail.break_state ?? r.break_state) && !/cache_break/.test(str(r.kind))) return
+      hasRequests ||= request
+      const step = asStep('cache', { ...detail, ...r }, i)
+      entries.push({ step, call: request ? p.resolve(step) : undefined, marker: !request })
+    })
+    if (!hasRequests) entries.push(...p.calls.map(step => ({ step, call: step, marker: false })))
+    entries.push(...p.compactions.map(step => ({ step, marker: true })))
+    return entries.sort((a, b) => (a.step.ts ?? Infinity) - (b.step.ts ?? Infinity))
+  })
+  const max = createMemo(() => bars().reduce((m, e) => e.marker ? m : Math.max(m, cacheAmounts(e.step.row).sum), 1))
+  const selected = (e: CacheBar) => e.step.key === p.interactions.selected?.step.key || (!!e.call && e.call.key === p.interactions.selectedCall)
+  return <Module seq="03" title="Prompt Cache Anatomy" subtitle="Compare reusable prompt bytes with the input tokens actually read from cache on each request.">
+    <h4 class={s.sectionTitle}>Static prefix vs dynamic suffix</h4>
+    <Gate name="Prompt cache diagnostics" part={p.cache}><Show when={splits().length} fallback={<span class={s.muted}>No system prompt split recorded.</span>}>
+      <div class={s.v2CacheSplit}><For each={splits()}>{r => {
+        const detail = bag(r.detail), prefix = num(detail.static_prefix_bytes ?? r.static_prefix_bytes), suffix = num(detail.dynamic_suffix_bytes ?? r.dynamic_suffix_bytes)
+        const share = ratio(prefix, prefix != null && suffix != null ? prefix + suffix : null)
+        return <article class={`${s.v2Glass} ${s.section}`}><div class={s.pills}><strong>{r.model ? str(r.model) : 'System prompt'}</strong>
+          <span class={s.muted}>{stampSec(time(r.ts))}</span><span class={`${s.pill} ${share != null && share < 25 ? s.warn : ''}`}>
+            {fmtPct(share)} prefix{share != null && share < 25 ? ' · Low prefix (<25%)' : ''}</span></div>
+          <Show when={prefix != null && suffix != null} fallback={<span>Static {fmtNum(prefix)} B · dynamic {fmtNum(suffix)} B</span>}>
+            <V2SegmentedBar segments={[
+              { id: 'static', label: `Static · ${fmtNum(prefix)} B`, value: prefix!, color: color.read },
+              { id: 'dynamic', label: `Dynamic · ${fmtNum(suffix)} B`, value: suffix!, color: color.write },
+            ]} />
+          </Show></article>
+      }}</For></div></Show></Gate>
+    <h4 class={s.sectionTitle}>Per-request cache timeline</h4>
+    <div class={s.pills}><For each={inputLabels}>{(label, i) => <span class={s.v2LegendPill}><i style={{ background: inputColors[i()] }} />{label}</span>}</For>
+      <span class={s.v2LegendPill} style={{ color: color.purple }}>◆ Compaction</span><span class={s.v2LegendPill} style={{ color: color.fail }}>◆ Cache break</span></div>
+    <small class={s.muted}>Oldest first; one column per observation. Height shows reported input tokens on a common scale. Diamonds mark diagnostics, not requests.</small>
+    <Show when={bars().length > 0} fallback={<Show when={p.cache.state() === 'ready' && p.requestsPart.state() === 'ready'}>
+      <V2StateBanner state="empty" message="No request cache observations." /></Show>}>
+      <div style={{ overflow: 'auto', padding: '.45rem' }}><div class={s.v2CacheTimeline} style={{ gap: '2px', height: '6.5rem',
+        'align-items': 'stretch', 'min-width': `${bars().length * 9}px`, background: 'var(--color-page)', 'border-bottom': '1px solid var(--color-border)' }}>
+        <For each={bars()}>{item => {
+          const r = item.step.row, a = cacheAmounts(r), compaction = item.step.lane === 'compactions'
+          const marker = compaction ? 'Compaction' : 'Cache break', pigment = compaction ? color.purple : color.fail
+          const title = item.marker ? marker : `${str(r.model) || 'Request'} · ${fmtPct(a.hit)} hit`
+          return <V2HoverCard title={title} label={`${title}, ${stampSec(item.step.ts)}`}
+            onClick={() => p.interactions.pin(item.step, 'cache')}
+            style={{ position: 'relative', flex: '1 0 7px', 'min-width': '7px', 'max-width': '2.5rem', display: 'flex',
+              'flex-direction': 'column-reverse', outline: selected(item) ? '2px solid var(--color-focus)' : undefined }}
+            detail={item.marker ? <StepTip step={item.step} /> : <><span>{stampSec(item.step.ts)}</span>
+              <dl class={s.v2Facts}><For each={inputLabels}>{(label, i) => <><dt>{label}</dt><dd>{fmtNum(a.amounts[i()])}</dd></>}</For>
+                <dt>Token hit rate</dt><dd>{fmtPct(a.hit)}</dd></dl>
+              <Show when={!a.complete}><small>Some token counts were not reported.</small></Show>
+              <span>{str(item.call?.row.request_key)}</span></>}>
+            <Show when={item.marker} fallback={<>
+              <For each={a.amounts}>{(count, i) => <i style={{ height: `${100 * (count ?? 0) / max()}%`, background: inputColors[i()] }} />}</For>
+              <Show when={a.sum === 0}><span class={s.muted} title={a.complete ? 'Zero input tokens' : 'Input not fully reported'}>{a.complete ? '0' : '?'}</span></Show>
+            </>}><i style={{ position: 'absolute', inset: '0 50%', 'border-left': `1px dashed ${pigment}` }} />
+              <i class={s.v2CacheMarker} style={{ left: '50%', top: '.2rem', background: pigment }} /></Show>
+          </V2HoverCard>
+        }}</For>
+      </div></div>
+    </Show>
+    <Show when={p.eventsPart.state() !== 'ready'}><small class={s.muted}>Compaction markers: {p.eventsPart.state()} (see waterfall).</small></Show>
+    <Inspector selection={p.interactions.selected} source="cache" open={p.interactions.open} clear={p.interactions.clear} />
+  </Module>
+}
+
+function Lineage(p: { graph: Part<V2LineageRow>; aliases: Part; id: string; visit: (id: string, node?: string) => void }) {
+  const [picked, pick] = createSignal<Row | null>(null)
+  return <Module seq="04" title="Session lineage & cross-surface aliases" subtitle="Two hops from this session. Follow a vertex to inspect its session; Back returns here.">
+    <Gate part={p.graph} name="Session lineage"><V2LineageGraph mode="session" rows={p.graph.rows()} focusSessionId={p.id} onOpenSession={p.visit} /></Gate>
+    <strong class={s.v2Eyebrow}>Alias provenance</strong><Gate part={p.aliases} name="Cross-surface aliases">
+      <div class={s.pills}><For each={p.aliases.rows()}>{a => <V2HoverCard class={s.v2LegendPill} title={str(a.alias_type)}
+        onClick={() => pick(a)} detail={<Facts row={{ ...a, ...bag(a.detail), detail: undefined }} />}>
+        <b>{str(a.alias_type)}</b> {str(a.alias_id)}</V2HoverCard>}</For></div>
+      <Show when={picked()}>{get => {
+        const target = () => str(bag(get().detail).parent_session_id || get().session_id)
+        return <aside class={s.v2Glass}><strong>{str(get().alias_type)} provenance</strong><Facts row={{ ...bag(get().detail), alias_id: get().alias_id }} />
+          <div class={s.pills}><Show when={target()}><button type="button" class={s.v2Button}
+            onClick={() => p.visit(target(), str(get().node_id) || parseDrawerSessionIdentity(p.id).nodeId)}>Open linked session</button></Show>
+            <button type="button" class={s.v2TextButton} onClick={() => pick(null)}>Unpin</button></div></aside>
+      }}</Show>
+    </Gate>
+  </Module>
+}
+
+function eventColor(step: Step) {
+  const r = step.row
+  if (step.lane === 'hooks') return r.success === false ? color.fail : r.success === true ? color.read : color.input
+  return r.request_sandbox_bypass === true ? color.purple : /denied|reject|refus/i.test(str(r.decision)) ? color.fail :
+    nonempty(r.assisted_approval_status) || /assist/i.test(str(r.decision_source)) ? color.blue :
+    /approv|allow|auto/i.test(`${str(r.decision)} ${str(r.decision_source)}`) ? color.read : color.input
+}
+function Heatstrip(p: { name: string; events: Step[]; part: Part; hooks?: boolean; interactions: Interactions }) {
+  const ordered = createMemo(() => [...p.events].sort((a, b) => (a.ts ?? Infinity) - (b.ts ?? Infinity)))
+  const peak = createMemo(() => ordered().reduce((m, e) => Math.max(m, num(e.row.duration_ms) ?? 0), 0))
+  return <div class={s.section}><strong class={s.sectionTitle}>{p.name}</strong><Gate part={p.part} name={p.name}>
+    <small class={s.muted}>{p.hooks ? 'OK: green · Failed: coral · Unknown: gray. Stronger color indicates longer measured duration.'
+      : 'Approved / auto: green · Assisted: blue · Denied: coral · Sandbox bypass requested: purple · Other: gray.'} Oldest first.</small>
+    <div class={s.v2Heatstrip} style={{ 'flex-wrap': 'wrap' }}><For each={ordered()}>{step => {
+      const ms = num(step.row.duration_ms)
+      const intensity = p.hooks ? 40 + (peak() && ms != null ? 60 * ms / peak() : 0) : 90
+      return <V2HoverCard class={s.v2HeatCell} title={step.label} detail={<StepTip step={step} />} onClick={() => p.interactions.pin(step, 'controls')}
+        style={{ flex: '1 0 .75rem', 'max-width': '2rem', height: '1.45rem',
+          outline: p.interactions.selected?.step.key === step.key ? '2px solid var(--color-focus)' : undefined,
+          background: `color-mix(in srgb, ${eventColor(step)} ${intensity}%, var(--color-raised))` }}><span class={s.v2SrOnly}>{step.label}</span></V2HoverCard>
+    }}</For></div></Gate></div>
+}
+function RunCard(p: { row: Row; objective?: boolean }) {
+  const r = () => p.row
+  const status = () => str(r().cancelled ? 'cancelled' : r().status || r().workflow_status) || 'Status not reported'
+  const badges = () => [
+    ['Turns', r().turns ?? r().turn_count], ['Continuations', r().continuation_count ?? r().continuations], ['Requests', r().request_count],
+    ['Tool calls', r().tool_call_count], ['Depth', r().spawn_depth], ['Model', r().model || r().requested_model], ['Effort', r().resolved_effort],
+    ['Credits', fmtCredits(num(r().ai_credits), num(r().nano_aiu ?? r().credit_count_nano_aiu))],
+    ['Charged', r().charged_nano_aiu != null ? fmtCredits(null, num(r().charged_nano_aiu)) : null],
+  ].filter(([, v]) => nonempty(v))
+  return <article class={s.v2PatternCard}><div class={s.sectionHead}><strong>
+    {str(p.objective ? r().objective_preview || r().objective_id || r().id || 'Objective' : r().agent_name || r().agent_id || r().workflow_name || 'Workflow run')}
+  </strong><span class={`${s.pill} ${/fail|cancel/i.test(status()) ? s.bad : /complet|success/i.test(status()) ? s.ok : s.muted}`}>{status()}</span></div>
+    <div class={s.pills}><For each={badges()}>{([label, v]) => <span class={s.pill}>{label}: {str(v)}</span>}</For></div>
+    <Show when={r().pause_reason}><p class={s.warn}>Paused: {str(r().pause_reason)}</p></Show>
+    <Show when={r().completion_summary_preview || r().completion_summary || r().error}>{v => <p>{str(v()).slice(0, 360)}</p>}</Show>
+    <details><summary>Recorded fields</summary><Facts row={r()} /></details>
+  </article>
+}
+function Controls(p: { permissions: Part; hooks: Part; groups: Record<Lane, Step[]>; workflows: Part; detailPart: Part; interactions: Interactions }) {
+  const objectives = createMemo(() => list(p.detailPart.rows()[0]?.objectives))
+  const runs = createMemo(() => {
+    const groups = new Map<string, Row[]>()
+    for (const r of p.workflows.rows()) {
+      const id = str(r.workflow_run_id || r.run_id)
+      const group = groups.get(id) ?? []
+      group.push(r); groups.set(id, group)
+    }
+    return [...groups]
+  })
+  return <Module seq="05" title="Permissions, hooks & autonomous work" subtitle="Inspect individual control decisions and hook executions alongside the objectives and workflow runs recorded for the session.">
+    <div class={s.v2CacheSplit}><Heatstrip name="Permission heatstrip" part={p.permissions} events={p.groups.permissions} interactions={p.interactions} />
+      <Heatstrip name="Hook execution heatstrip" part={p.hooks} events={p.groups.hooks} hooks interactions={p.interactions} /></div>
+    <Inspector selection={p.interactions.selected} source="controls" open={p.interactions.open} clear={p.interactions.clear} />
+    <h4 class={s.sectionTitle}>Autopilot objectives</h4><Gate part={p.detailPart} name="Session objectives">
+      <Show when={objectives().length} fallback={<span class={s.muted}>No objectives returned in the session record.</span>}>
+        <div class={s.v2PatternGrid}><For each={objectives()}>{r => <RunCard objective row={r} />}</For></div></Show></Gate>
+    <h4 class={s.sectionTitle}>Workflow runs & agents</h4><Gate part={p.workflows} name="Workflow runs">
+      <For each={runs()}>{([id, agents]) => <div class={s.section}><div class={s.pills}><strong>{id ? str(agents[0].workflow_name) || 'Workflow run' : 'Agents without a workflow run'}</strong>
+        <Show when={id}><span class={s.v2KeyChip}>{id}</span></Show><Show when={agents[0].workflow_status}><span class={s.pill}>{str(agents[0].workflow_status)}</span></Show></div>
+        <div class={s.v2PatternGrid}><For each={agents}>{r => <RunCard row={r} />}</For></div></div>}</For></Gate>
+  </Module>
+}
+
+function Hero(p: { record: Part; requests: Part; reasoning: Part; id: string; thinking: () => void }) {
+  const record = () => p.record.rows()[0] ?? {}
+  const cache = () => cacheAmounts(record())
+  const models = createMemo(() => [...new Set([record().initial_model, record().model, record().final_model, ...p.requests.rows().map(r => r.model)].filter(nonempty).map(str))])
+  const diagnostics = createMemo(() => {
+    if (p.requests.state() !== 'ready') return
+    const calls = [...new Map(p.requests.rows().map((r, i) => [r.request_key || r.api_call_id || i, r])).values()]
+    return {
+      count: calls.length,
+      ws: calls.every(r => 'websocket_fallback_reason' in r) ? calls.filter(r => nonempty(r.websocket_fallback_reason)).length : null,
+      drops: calls.every(r => 'thinking_dropped_blocks' in r && (num(r.thinking_dropped_blocks) != null || !nonempty(r.thinking_dropped_reasons)))
+        ? calls.reduce((sum, r) => sum + (num(r.thinking_dropped_blocks) ?? 0), 0) : null,
+    }
+  })
+  const breakdown = createMemo(() => {
+    const groups = new Map<string, { provider: string; kind: string; blocks: number; rows: Row[] }>()
+    for (const r of p.reasoning.rows()) {
+      const provider = str(r.provider) || 'Unreported provider', kind = str(r.block_kind) || 'Unknown kind'
+      const key = JSON.stringify([provider, kind]), group = groups.get(key) ?? { provider, kind, blocks: 0, rows: [] }
+      group.blocks += num(r.blocks) ?? 0
+      group.rows.push(r); groups.set(key, group)
+    }
+    return [...groups.values()].sort((a, b) => b.blocks - a.blocks)
+  })
+  return <Module seq="01" title="Session telemetry" subtitle="Billing, token economics and transport diagnostics for this session."
+    action={<button type="button" class={s.v2Button} style={{ 'border-color': color.blue }} onClick={p.thinking}>Open Thinking Trace →</button>}>
+    <div class={s.pills}><span class={s.v2KeyChip}>Session · {parseDrawerSessionIdentity(p.id).sessionId}</span>
+      <Show when={record().node_id || parseDrawerSessionIdentity(p.id).nodeId}>{v => <span class={s.pill}>Node · {str(v())}</span>}</Show>
+      <Show when={record().surface || record().client_name || record().tool}>{v => <span class={s.pill}>Surface · {str(v())}</span>}</Show>
+      <For each={models()}>{m => <span class={s.v2ClientChip}>{m}</span>}</For></div>
+    <Gate name="Session telemetry" part={p.record}><div class={s.grid}>
+      <Stat label="AI credits" value={fmtCredits(num(record().ai_credits), num(record().nano_aiu))} />
+      <Stat label="Billed USD" value={fmtMoney(num(record().billed_cost_usd))} detail={`List estimate: ${fmtMoney(num(record().estimated_list_usd))}`} />
+      <Stat label="Prompt cache hit" value={fmtPct(num(record().cache_hit_pct) ?? cache().hit)} detail="Read / (read + creation + uncached)" />
+      <Stat label="Thinking share" value={fmtPct(num(record().thinking_share_pct) ?? ratio(num(record().thinking_tokens), num(record().output_tokens)))}
+        detail="Thinking / output tokens" />
+    </div></Gate>
+    <div class={s.pills}><span class={s.pill} title="Waterfall requests with a recorded WebSocket fallback reason.">WS fallbacks · {fmtNum(diagnostics()?.ws)}</span>
+      <span class={s.pill} title="Reported dropped blocks, counted once per waterfall request.">Thinking drops · {fmtNum(diagnostics()?.drops)}</span>
+      <Show when={diagnostics()?.count === 600}><small class={s.muted}>Latest 600 requests</small></Show></div>
+    <Gate name="Reasoning breakdown" part={p.reasoning}><div class={s.pills}><For each={breakdown()}>{g => <V2HoverCard
+      title={`${g.provider} / ${g.kind}`} detail={<dl class={s.v2Facts}><For each={g.rows}>{r =>
+        <><dt>{str(r.model) || 'Unreported model'} · {str(r.tool) || 'Unreported tool'}</dt><dd>{fmtNum(num(r.blocks))} blocks</dd></>}</For></dl>} class={s.v2LegendPill}>
+      {g.provider} / {g.kind} · {fmtNum(g.blocks)}</V2HoverCard>}</For></div></Gate>
+  </Module>
+}
+
+function XRay(p: { tab: TabProps; id: string }) {
+  const identity = createMemo(() => parseDrawerSessionIdentity(p.id))
+  const node = createMemo(() => identity().nodeId ?? p.tab.agent()?.node_id ?? offlineCopy()?.node)
+  const params = createMemo(() => ({ session_id: identity().sessionId, node: node() }))
+  const part = (name: V2SessionPart) => usePart(`/api/v2/session/${name}`, params, name === 'detail' ? p.tab.onAnswer : undefined)
+  const record = part('detail'), reasoning = part('reasoning'), workflows = part('workflows'), cache = part('cache'), aliases = part('aliases')
+  const parts: LaneParts = { waterfall: part('waterfall'), fusion: part('fusion'), hooks: part('hooks'), permissions: part('permissions'), compactions: part('compactions') }
+  const graph = usePart<V2LineageRow>('/api/v2/graph/lineage', params)
+  const calls = createMemo(() => parts.waterfall.rows().map((r, i) => asStep('waterfall', r, i)))
+  const groups = createMemo(() => ({
+    waterfall: calls(), fusion: fusionSteps(parts.fusion.rows()), hooks: parts.hooks.rows().map((r, i) => asStep('hooks', r, i)),
+    permissions: parts.permissions.rows().map((r, i) => asStep('permissions', r, i)),
+    compactions: parts.compactions.rows().map((r, i) => asStep('compactions', r, i)),
+  }))
+  const resolve = createMemo(() => requestIndex(calls()))
+  const [selected, select] = createSignal<Selection | null>(null)
+  const open = (step: Step) => {
+    const call = resolve()(step), tool = str(step.row.tool_call_id), turn = str(step.row.turn_id)
+    const extra = tool ? { flowRef: { field: 'tool_call_id' as const, id: tool } } :
+      call?.ts != null ? { callAt: call.ts } : turn ? { flowRef: { field: 'turn_id' as const, id: turn } } :
+      step.ts != null && step.lane === 'cache' && step.row.kind === 'request' ? { callAt: step.ts } :
+      step.start != null ? { window: { since: step.start - 1, until: (step.end ?? step.start) + 1 } } : undefined
+    if (extra) openAgent(p.tab, p.id, 'flow', extra)
+    else p.tab.shell.changeTab('flow')
+  }
+  const interactions: Interactions = {
+    get selected() { return selected() }, get selectedCall() { const hit = selected(); return hit ? resolve()(hit.step)?.key : undefined },
+    pin: (step, source) => select({ step, source }), clear: () => select(null), open,
+  }
+  return <div class={s.wrap}>
+    <Hero id={p.id} record={record} requests={parts.waterfall} reasoning={reasoning} thinking={() => p.tab.shell.changeTab('thinking')} />
+    <Waterfall parts={parts} groups={groups()} detail={record.rows()[0]} interactions={interactions} />
+    <Cache cache={cache} calls={calls()} requestsPart={parts.waterfall} compactions={groups().compactions} eventsPart={parts.compactions}
+      resolve={resolve()} interactions={interactions} />
+    <Lineage graph={graph} aliases={aliases} id={qualifySessionId(p.id, node() ?? undefined)} visit={(sid, nodeId) => openAgent(p.tab, qualifySessionId(sid, nodeId), 'v2')} />
+    <Controls permissions={parts.permissions} hooks={parts.hooks} groups={groups()} workflows={workflows} detailPart={record} interactions={interactions} />
+  </div>
+}
 
 export default function V2Forensics(props: TabProps) {
-  const [loading, setLoading] = createSignal(true)
-  const [error, setError] = createSignal<string | null>(null)
-  const [detail, setDetail] = createSignal<Row | null>(null)
-  const [reasoning, setReasoning] = createSignal<V2ReasoningRow[]>([])
-  const [workflows, setWorkflows] = createSignal<Row[]>([])
-  const [fusion, setFusion] = createSignal<Row[]>([])
-  const [cache, setCache] = createSignal<Row[]>([])
-  const [compactions, setCompactions] = createSignal<Row[]>([])
-  const [permissions, setPermissions] = createSignal<Row[]>([])
-  const [hooks, setHooks] = createSignal<Row[]>([])
-  const [aliases, setAliases] = createSignal<Row[]>([])
-  const [waterfall, setWaterfall] = createSignal<Row[]>([])
-
-  const sid = () => {
-    const a = props.agent()
-    return props.session() || a?.native_session_id || a?.session_id || a?.native_id || props.entry.id
-  }
-
-  createEffect(
-    () => sid(),
-    id => {
-      if (!id) return
-      const controller = new AbortController()
-      setLoading(true)
-      setError(null)
-      const empty = { view: '', count: 0, rows: [] as Row[] }
-      Promise.all([
-        fetchV2<Row>('/api/v2/session/detail', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<V2ReasoningRow>('/api/v2/session/reasoning', { session_id: id }, controller.signal).catch(() => ({ view: '', count: 0, rows: [] as V2ReasoningRow[] })),
-        fetchV2<Row>('/api/v2/session/workflows', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/fusion', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/cache', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/compactions', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/permissions', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/hooks', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/aliases', { session_id: id }, controller.signal).catch(() => empty),
-        fetchV2<Row>('/api/v2/session/waterfall', { session_id: id }, controller.signal).catch(() => empty),
-      ]).then(([det, reas, wf, fus, ca, comp, perm, hks, als, wat]) => {
-        if (controller.signal.aborted) return
-        setDetail(det.rows[0] ?? null)
-        setReasoning(reas.rows)
-        setWorkflows(wf.rows)
-        setFusion(fus.rows)
-        setCache(ca.rows)
-        setCompactions(comp.rows)
-        setPermissions(perm.rows)
-        setHooks(hks.rows)
-        setAliases(als.rows)
-        setWaterfall(wat.rows)
-        setLoading(false)
-        props.onAnswer?.()
-      }).catch((err: unknown) => {
-        if (controller.signal.aborted) return
-        setError(err instanceof Error ? err.message : String(err))
-        setLoading(false)
-      })
-      onCleanup(() => controller.abort())
-    },
-  )
-
-  const capabilities = () => {
-    const raw = parseJsonMaybe(detail()?.capabilities)
-    return raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.entries(raw as Record<string, unknown>) : []
-  }
-
-  const observedSources = () => {
-    const raw = parseJsonMaybe(detail()?.observed_sources)
-    return Array.isArray(raw) ? raw.map(String) : []
-  }
-
-  const objectives = () => {
-    const raw = parseJsonMaybe(detail()?.objectives)
-    return Array.isArray(raw) ? raw as Row[] : []
-  }
-
-  const cache1hTokens = () => waterfall().reduce((sum, r) => sum + Number(r.cache_creation_1h_tokens ?? 0), 0)
-  const speeds = () => [...new Set(waterfall().map(r => String(r.speed ?? '')).filter(Boolean))]
-  const geos = () => [...new Set(waterfall().map(r => String(r.inference_geo ?? '')).filter(Boolean))]
-
-  return <div class={styles.wrap}>
-    <Show when={error()}>
-      {msg => <PanelState state="error" message={msg()} />}
-    </Show>
-    <Show when={!error() && loading() && !detail()}>
-      <PanelState state="loading" />
-    </Show>
-    <Show when={!error() && (!loading() || detail())}>
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Billing, Surface &amp; Provenance</h3>
-          <span class={styles.muted}>{String(detail()?.surface || detail()?.client_name || detail()?.tool || '—')} · {String(detail()?.cost_quality || '—')}</span>
-        </div>
-        <div class={styles.grid}>
-          <Stat
-            label="AI Credits (AIU)"
-            value={fmtCredits(undefined, detail()?.nano_aiu as number | null)}
-            detail={detail()?.nano_aiu != null ? `${fmtN(Number(detail()?.nano_aiu))} nano-AIU` : undefined}
-          />
-          <Stat
-            label="Direct Billed Cost"
-            value={detail()?.billed_cost_usd != null && Number(detail()?.billed_cost_usd) > 0 ? fmtUsd(Number(detail()?.billed_cost_usd)) : '—'}
-            detail={detail()?.estimated_list_usd != null ? `List est: ${fmtUsd(Number(detail()?.estimated_list_usd))}` : undefined}
-          />
-          <Stat
-            label="1h Cache Creation"
-            value={fmtN(cache1hTokens())}
-            detail={[speeds().length ? `speed: ${speeds().join(', ')}` : '', geos().length ? `geo: ${geos().join(', ')}` : ''].filter(Boolean).join(' · ') || 'tokens'}
-          />
-          <Stat
-            label="Autopilot Objectives"
-            value={fmtN(objectives().length)}
-            detail={observedSources().length ? `sources: ${observedSources().join(', ')}` : undefined}
-          />
-        </div>
-        <Show when={capabilities().length > 0}>
-          <div class={styles.pills}>
-            <For each={capabilities()}>{([k, v]) =>
-              <span class={`${styles.pill} ${v ? styles.ok : styles.muted}`}>{k}: {String(v)}</span>
-            }</For>
-          </div>
-        </Show>
-      </div>
-
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Provider-Aware Reasoning ({reasoning().length})</h3>
-          <span class={styles.muted}>session_thinking by provider &amp; block_kind</span>
-        </div>
-        <Show when={reasoning().length > 0} fallback={<div class={styles.empty}>No thinking blocks recorded for this session.</div>}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Block Kind</th>
-                  <th>Model</th>
-                  <th class={styles.num}>Blocks</th>
-                  <th class={styles.num}>Visible Chars</th>
-                  <th class={styles.num}>Encrypted Bytes</th>
-                  <th class={styles.num}>Signed</th>
-                  <th class={styles.num}>Avg Duration</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={reasoning()}>{r => <tr>
-                  <td class={styles.mono}>{r.provider || '—'}</td>
-                  <td>{r.block_kind || '—'}</td>
-                  <td class={styles.mono}>{r.model || '—'}</td>
-                  <td class={styles.num}>{fmtN(r.blocks ?? 0)}</td>
-                  <td class={styles.num}>{fmtN(r.visible_chars ?? 0)}</td>
-                  <td class={styles.num}>{fmtN(r.encrypted_bytes ?? 0)}</td>
-                  <td class={styles.num}>{fmtN(r.signed_blocks ?? 0)}</td>
-                  <td class={styles.num}>{r.avg_duration_ms != null ? fmtMs(Number(r.avg_duration_ms)) : '—'}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-      </div>
-
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Workflow DAG &amp; Subagent Credits ({workflows().length})</h3>
-          <span class={styles.muted}>agents_current + workflow_runs_current + workflow_credit_charges</span>
-        </div>
-        <Show when={workflows().length > 0} fallback={<div class={styles.empty}>No subagents or workflow runs recorded.</div>}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Agent</th>
-                  <th>Workflow</th>
-                  <th>Status</th>
-                  <th>Model / Effort</th>
-                  <th class={styles.num}>Depth</th>
-                  <th class={styles.num}>Reqs / Tools</th>
-                  <th class={styles.num}>AIU Credits</th>
-                  <th class={styles.num}>Charged</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={workflows()}>{w => <tr>
-                  <td class={styles.mono}>{String(w.agent_name || w.agent_type || w.agent_id || '—')}</td>
-                  <td>{String(w.workflow_name || '—')}</td>
-                  <td class={w.cancelled ? styles.warn : String(w.status) === 'failed' ? styles.bad : styles.ok}>
-                    {String(w.status || '—')}{w.cancelled ? ' (cancelled)' : ''}
-                  </td>
-                  <td class={styles.mono}>{String(w.model || w.requested_model || '—')}{w.resolved_effort ? ` · ${String(w.resolved_effort)}` : ''}</td>
-                  <td class={styles.num}>{fmtN(Number(w.spawn_depth ?? 0))}</td>
-                  <td class={styles.num}>{fmtN(Number(w.request_count ?? 0))} / {fmtN(Number(w.tool_call_count ?? 0))}</td>
-                  <td class={styles.num}>{fmtCredits(undefined, w.nano_aiu as number | null)}</td>
-                  <td class={styles.num}>{fmtCredits(undefined, w.charged_nano_aiu as number | null)}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-      </div>
-
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Fused Replies ({fusion().length})</h3>
-          <span class={styles.muted}>fusion_runs + fusion_phases</span>
-        </div>
-        <Show when={fusion().length > 0} fallback={<div class={styles.empty}>No fused replies in this session.</div>}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Synthetic Model</th>
-                  <th>Pattern / Policy</th>
-                  <th>Primary → Final</th>
-                  <th>Outcome</th>
-                  <th class={styles.num}>Phases</th>
-                  <th class={styles.num}>Duration</th>
-                  <th class={styles.num}>Credits</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={fusion()}>{f => <tr>
-                  <td class={styles.mono}>{String(f.synthetic_model || '—')}</td>
-                  <td>{String(f.pattern || '—')} · {String(f.policy || '—')}</td>
-                  <td class={styles.mono}>{String(f.primary_model || '—')} → {String(f.final_source_model || '—')}</td>
-                  <td class={f.degraded_reason ? styles.warn : styles.ok}>
-                    {String(f.outcome || '—')}{f.degraded_reason ? ` (${String(f.degraded_reason)})` : ''}
-                  </td>
-                  <td class={styles.num}>{fmtN(Number(f.phase_count ?? 0))}</td>
-                  <td class={styles.num}>{f.duration_ms != null ? fmtMs(Number(f.duration_ms)) : '—'}</td>
-                  <td class={styles.num}>{fmtCredits(f.ai_credits as number | null, f.nano_aiu as number | null)}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-      </div>
-
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Prompt-Cache Diagnostics &amp; Compactions ({cache().length} cache · {compactions().length} compactions)</h3>
-          <span class={styles.muted}>cache_diagnostics + compactions_and_rollovers</span>
-        </div>
-        <Show when={compactions().length > 0} fallback={<div class={styles.empty}>No compactions or context rollovers recorded.</div>}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Kind / Trigger</th>
-                  <th>Outcome</th>
-                  <th>Window</th>
-                  <th class={styles.num}>Before → After</th>
-                  <th class={styles.num}>Removed</th>
-                  <th class={styles.num}>Duration</th>
-                  <th>Summarizer</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={compactions()}>{c => <tr>
-                  <td>{String(c.kind || '—')} · {String(c.trigger || '—')}</td>
-                  <td class={c.success === false ? styles.bad : styles.ok}>{String(c.outcome || (c.success === false ? 'failed' : 'ok'))}</td>
-                  <td class={styles.mono}>{String(c.prev_window_id || '')}{c.window_id ? ` → ${String(c.window_id)}` : '—'}</td>
-                  <td class={styles.num}>{fmtN(Number(c.before_tokens ?? 0))} → {fmtN(Number(c.after_tokens ?? 0))}</td>
-                  <td class={styles.num}>{fmtN(Number(c.tokens_removed ?? 0))}</td>
-                  <td class={styles.num}>{c.duration_ms != null ? fmtMs(Number(c.duration_ms)) : '—'}</td>
-                  <td class={styles.mono}>{String(c.summarizer_model || '—')}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-      </div>
-
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Permissions &amp; Hook Executions ({permissions().length} perms · {hooks().length} hooks)</h3>
-          <span class={styles.muted}>permission_events + hook_executions</span>
-        </div>
-        <Show when={permissions().length > 0}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Kind</th>
-                  <th>Decision</th>
-                  <th>Source</th>
-                  <th>Assisted / Bypass</th>
-                  <th class={styles.num}>Wait</th>
-                  <th>Intention</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={permissions()}>{p => <tr>
-                  <td>{String(p.kind || '—')}</td>
-                  <td class={String(p.decision) === 'denied' ? styles.bad : styles.ok}>{String(p.decision || '—')}</td>
-                  <td>{String(p.decision_source || '—')}</td>
-                  <td>{[p.assisted_approval_status, p.request_sandbox_bypass ? 'sandbox-bypass' : ''].filter(Boolean).join(' · ') || '—'}</td>
-                  <td class={styles.num}>{p.wait_ms != null ? fmtMs(Number(p.wait_ms)) : '—'}</td>
-                  <td class={styles.wrapCell}>{String(p.intention || '—')}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-        <Show when={hooks().length > 0} fallback={<Show when={permissions().length === 0}><div class={styles.empty}>No permission events or hooks recorded.</div></Show>}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Hook Type</th>
-                  <th>Tool</th>
-                  <th>Source</th>
-                  <th>Decision</th>
-                  <th class={styles.num}>Exit</th>
-                  <th class={styles.num}>Duration</th>
-                  <th class={styles.num}>Overhead</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={hooks()}>{h => <tr>
-                  <td class={styles.mono}>{String(h.hook_type || '—')}</td>
-                  <td class={styles.mono}>{String(h.tool_name || h.tool || '—')}</td>
-                  <td>{String(h.source || '—')}</td>
-                  <td class={h.success === false ? styles.bad : styles.ok}>{String(h.decision || (h.success === false ? 'failed' : 'ok'))}</td>
-                  <td class={styles.num}>{h.exit_code != null ? String(h.exit_code) : '—'}</td>
-                  <td class={styles.num}>{h.duration_ms != null ? fmtMs(Number(h.duration_ms)) : '—'}</td>
-                  <td class={styles.num}>{h.overhead_ms != null ? fmtMs(Number(h.overhead_ms)) : '—'}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-      </div>
-
-      <div class={styles.section}>
-        <div class={styles.sectionHead}>
-          <h3 class={styles.sectionTitle}>Cross-Surface Aliases &amp; Lineage ({aliases().length})</h3>
-          <span class={styles.muted}>session_aliases (ahp-chat:// ↔ copilotcli:/, OTel trace links)</span>
-        </div>
-        <Show when={aliases().length > 0} fallback={<div class={styles.empty}>No cross-surface session aliases recorded.</div>}>
-          <div class={styles.tableWrap}>
-            <table class={styles.table}>
-              <thead>
-                <tr>
-                  <th>Alias Type</th>
-                  <th>Alias ID</th>
-                  <th>Tool</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={aliases()}>{a => <tr>
-                  <td>{String(a.alias_type || '—')}</td>
-                  <td class={`${styles.mono} ${styles.wrapCell}`}>{String(a.alias_id || '—')}</td>
-                  <td>{String(a.tool || '—')}</td>
-                </tr>}</For>
-              </tbody>
-            </table>
-          </div>
-        </Show>
-      </div>
-    </Show>
-  </div>
+  return <Show keyed when={props.session()} fallback={<NoSession message="No session identity for the X-Ray." />}>
+    {id => <XRay id={id} tab={props} />}
+  </Show>
 }

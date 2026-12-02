@@ -22,6 +22,9 @@ export function installDom() {
   // The series colours read the store once: a new, empty store starts with no colour given.
   resetSeriesColours()
   Object.assign(globalThis, { ResizeObserver: globalThis.ResizeObserver ?? NoResize })
+  // uPlot watches device resolution with a MediaQueryList when its module loads.
+  globalThis.matchMedia ??= media => Object.assign(new EventTarget(), { media, matches: false, onchange: null,
+    addListener() {}, removeListener() {} })
   if (!globalThis.PointerEvent) {
     globalThis.PointerEvent = class extends MouseEvent {
       pointerId: number

@@ -399,7 +399,14 @@ def scan_sessions(ing: Any, state: ReaderState, cutoff: float) -> tuple[list[dic
             session = disk.setdefault(surface(folder.name), {}).setdefault(folder.name, DiskSession())
             session.kinds.add("folder")
             session.locations.add(row["path"])
-    databases = _copilot_databases(ing, state, cutoff, disk, rows)
+    default_db = Path(ing._store.store_path)
+    sources = []
+    for root in ing._roots("copilot", ing.copilot_state):
+        db = root.parent / "session-store.db"
+        used = fold(str(db)) == fold(str(default_db))
+        sources.append(("copilot-cli", db, used, len(_copy(ing._store.app_types)) if used else None))
+    events = {sid for t in ("copilot-cli", "copilot-desktop") for sid, s in disk.get(t, {}).items() if "file" in s.kinds}
+    databases = copilot_databases(sources, disk, events, state.event_sessions, cutoff, surface=lambda _, sid: surface(sid))
     out = []
     for row in rows.values():
         row["sessions"] = len(row.pop("_sessions"))
@@ -408,23 +415,16 @@ def scan_sessions(ing: Any, state: ReaderState, cutoff: float) -> tuple[list[dic
     return out, disk, databases
 
 
-def _copilot_databases(ing: Any, state: ReaderState, cutoff: float, disk: dict[str, dict[str, DiskSession]],
-                       rows: dict) -> list[dict]:
+def copilot_databases(sources: Iterable[tuple[str, Path, bool, int | None]], disk: dict[str, dict[str, DiskSession]],
+                      events: set[str], event_sessions: set[str], cutoff: float, *, surface: Callable[[str, str], str]) -> list[dict]:
     """Each Copilot home's session-store.db: its sessions, and how many have an events.jsonl."""
     from .ingesters._common import coerce_ts, open_readonly
 
-    surface = ing._store.surface
-    default_db = Path(ing._store.store_path)
-    events = {sid for tool in ("copilot-cli", "copilot-desktop") for sid, s in disk.get(tool, {}).items() if "file" in s.kinds}
     out = []
-    for root in ing._roots("copilot", ing.copilot_state):
-        db = root.parent / "session-store.db"
-        entry = {"tool": "copilot-cli", "path": str(db), "exists": _exists(db), "sessions": 0, "with_events_file": 0,
-                 "events_file_seen_before": 0, "without_events_file": 0, "outside_window": 0, "usage_rows_read": False,
-                 "app_sessions": None, "error": ""}
-        entry["usage_rows_read"] = fold(str(db)) == fold(str(default_db))
-        if entry["usage_rows_read"]:
-            entry["app_sessions"] = len(_copy(ing._store.app_types))
+    for tool, db, used, app_sessions in sources:
+        entry = {"tool": tool, "path": str(db), "exists": _exists(db), "sessions": 0, "with_events_file": 0,
+                 "events_file_seen_before": 0, "without_events_file": 0, "outside_window": 0, "usage_rows_read": used,
+                 "app_sessions": app_sessions, "error": ""}
         out.append(entry)
         if not entry["exists"]:
             continue
@@ -452,13 +452,13 @@ def _copilot_databases(ing: Any, state: ReaderState, cutoff: float, disk: dict[s
                 if sid in events:
                     entry["with_events_file"] += 1
                     continue
-                if sid in state.event_sessions:
+                if sid in event_sessions:
                     entry["events_file_seen_before"] += 1
                 else:
                     entry["without_events_file"] += 1
                 if newest < cutoff:
                     entry["outside_window"] += 1
-                session = disk.setdefault(surface(sid), {}).setdefault(sid, DiskSession())
+                session = disk.setdefault(surface(tool, sid), {}).setdefault(sid, DiskSession())
                 session.kinds.add("database")
                 session.locations.add(str(db))
                 session.in_window = session.in_window and newest >= cutoff
@@ -745,7 +745,7 @@ class NodeInputs:
     homes: list[dict] | None = None
 
 
-def homes(ing: Any | None = None) -> list[dict]:
+def homes(ing: Any | None = None, *, read_paths: Iterable[str] = ()) -> list[dict]:
     """Every home folder candidate of each tool, how each was named, and whether it exists."""
     from . import platforms, tool_homes
     from .observe.sessions import _global_storages, vscode_user_dirs
@@ -761,7 +761,7 @@ def homes(ing: Any | None = None) -> list[dict]:
         if sessions and row["session_folder_exists"] is None:
             row["session_folder_exists"] = _exists(Path(sessions))
 
-    read: set[str] = set()
+    read = {fold(p) for p in read_paths}
     if ing is not None:
         for folders in _roots(ing).values():
             read.update(fold(str(p)) for _, p in folders)
@@ -797,8 +797,19 @@ def build_node(inputs: NodeInputs, now: float | None = None) -> dict:
     ing = inputs.ingester
     history_days = inputs.settings.get("history_days") or 0
     cutoff = now - history_days * 86400 if history_days else 0.0
-    state = reader_state(ing, inputs.live)
-    locations, disk, databases = scan_sessions(ing, state, cutoff)
+    if hasattr(ing, "inventory_snapshot"):
+        locations, disk, databases = ing.inventory_snapshot(history_days, now=now)
+        try:
+            saved_at = ing.checkpoint_path.stat().st_mtime
+        except OSError:
+            saved_at = 0.0
+        found = bool(saved_at)
+        home_rows = inputs.homes if inputs.homes is not None else homes(read_paths=(r["path"] for r in locations))
+    else:
+        state = reader_state(ing, inputs.live)
+        locations, disk, databases = scan_sessions(ing, state, cutoff)
+        found, saved_at = state.positions_found, state.saved_at
+        home_rows = inputs.homes if inputs.homes is not None else homes(ing)
     stored = inputs.stored
     if stored is not None and inputs.project_filter:
         wanted = {fold(p) for p in inputs.project_filter}
@@ -813,11 +824,11 @@ def build_node(inputs: NodeInputs, now: float | None = None) -> dict:
         "origin": "live",
         "computed_at": now,
         "duration_ms": round((time.time() - started) * 1000, 1),
-        "reader_state": "running daemon" if state.live else
-        ("saved read positions" if state.positions_found else "no saved read positions found"),
-        "positions_saved_at": state.saved_at or None,
-        "settings": inputs.settings,
-        "homes": inputs.homes if inputs.homes is not None else homes(ing),
+        "reader_state": "running daemon" if inputs.live else
+        ("saved read positions" if found else "no saved read positions found"),
+        "positions_saved_at": saved_at or None,
+        "settings": {**inputs.settings, "read_limit_bytes_per_poll": None} if hasattr(ing, "inventory_snapshot") else inputs.settings,
+        "homes": home_rows,
         "locations": sorted(locations, key=lambda r: (r["tool"], not r["exists"], fold(r["path"]))),
         "databases": databases,
         "compare": rows,
@@ -875,20 +886,33 @@ def compact(node: dict, max_ids: int = PUBLISHED_IDS, max_bytes: int = PUBLISHED
     """The breakdown as published: file lists and session ids cut so the row stays under *max_bytes*."""
     body = json.loads(json.dumps(node, default=str))
     body.pop("store_index", None)
-    for limit in (max_ids, 50, 0):
+    if max_bytes < 2:
+        raise ValueError("A JSON object needs at least two bytes")
+
+    def fitted() -> str | None:
+        # ensure_ascii=True: serialized character count is exactly the UTF-8 byte count.
+        text = json.dumps(body, separators=(",", ":"), ensure_ascii=True)
+        return text if len(text) <= max_bytes else None
+
+    for limit in (max_ids, min(max_ids, 50), 0):
         for row in body.get("compare") or ():
             for key in ("missing_ids", "stored_only_ids"):
                 row[key] = {k: v[:limit] for k, v in (row.get(key) or {}).items()}
         for g in body.get("context") or ():
-            g["listed"] = g["listed"][:limit]
+            g["listed"] = (g.get("listed") or [])[:limit]
         for loc in body.get("locations") or ():
-            loc["unreadable"] = loc["unreadable"][:limit]
-        text = json.dumps(body, separators=(",", ":"))
-        if len(text.encode("utf-8")) <= max_bytes:
+            loc["unreadable"] = (loc.get("unreadable") or [])[:limit]
+        if (text := fitted()) is not None:
             return text
-    body["projects"] = (body.get("projects") or [])[:300]
-    body["truncated"] = True
-    return json.dumps(body, separators=(",", ":"))[:max_bytes]
+        body["truncated"] = True
+    for key in ("projects", "context", "homes", "locations", "databases", "compare"):
+        while body.get(key):
+            body[key] = body[key][:len(body[key]) // 2]
+            if (text := fitted()) is not None:
+                return text
+    # Even scalar metadata (e.g. a path) can exceed the budget on its own.
+    body = {k: body[k] for k in ("node_id", "computed_at", "truncated") if k in body}
+    return fitted() or ('{"truncated":true}' if max_bytes >= len('{"truncated":true}') else "{}")
 
 
 def publish(writer: Any, node: dict) -> int:
@@ -1010,6 +1034,19 @@ def _started_at() -> float:
         return _process_started_at()
 
 
+def _saved_reader(restart: Path | None, days: int) -> Any:
+    from .dashboard.ingester_runner import CHECKPOINT_FILENAME, V2IngesterRunner
+    from .ingesters.transcript_usage import TranscriptUsageIngester
+    from .state_file import StateFile
+
+    if restart is not None and (path := restart / CHECKPOINT_FILENAME).is_file():
+        return V2IngesterRunner(None, checkpoint_path=path, since_days=days)
+    checkpoint = StateFile(restart / "transcript_usage.json") if restart else None
+    ing = TranscriptUsageIngester(None, backfill_days=days, checkpoint=checkpoint, defer_old=True)
+    ing._store.refresh_app_sessions(set())
+    return ing
+
+
 def live_breakdown(server: Any, *, project_filter: Iterable[str] = (), now: float | None = None,
                    read_store: bool = True, timings: dict[str, float] | None = None) -> dict:
     """This node's breakdown, from the running daemon: its reader, its last discovery and its store.
@@ -1026,24 +1063,20 @@ def live_breakdown(server: Any, *, project_filter: Iterable[str] = (), now: floa
 
     from . import tree_walk
     from .dashboard.projections.history import configured_reader
-    from .ingesters.transcript_usage import DEFERRED_BYTES_PER_POLL, TranscriptUsageIngester
+    from .ingesters.transcript_usage import DEFERRED_BYTES_PER_POLL
     from .platforms import load_config
     from .stores import configured_destination, has_history, local_node_id, normalize_node_id
 
     cfg = load_config()
     node = normalize_node_id(local_node_id())
     handles = getattr(server, "ingesters", None) or {}
-    handle = handles.get("transcript-usage")
+    handle = handles.get("v2-backfill") or handles.get("transcript-usage")
     ing = getattr(handle, "ingester", None)
     live = ing is not None
     if ing is None:
         # The daemon starts its readers after its first snapshot: until then, their saved positions tell the state.
-        from .state_file import StateFile
-
         restart = getattr(server.store, "restart_dir", None)
-        checkpoint = StateFile(Path(restart) / "transcript_usage.json") if restart else None
-        ing = TranscriptUsageIngester(None, backfill_days=cfg.history_days, checkpoint=checkpoint, defer_old=True)
-        ing._store.refresh_app_sessions(set())
+        ing = _saved_reader(Path(restart) if restart else None, cfg.history_days)
     roots = [str(server.root)]
     polls = [{"reader": h.name, "enabled": h.enabled, "last_poll_at": h.status().get("last_poll_ts") or None,
               "last_completed_at": h.status().get("last_success_at"), "last_error": h.status().get("last_error")}
@@ -1060,7 +1093,7 @@ def live_breakdown(server: Any, *, project_filter: Iterable[str] = (), now: floa
     took("store read")
     repos = sorted({str(p) for r in roots for p in tree_walk.repositories(r)})
     took("repository list")
-    budget = int(DEFERRED_BYTES_PER_POLL * ing._budget_scale) if live else None
+    budget = int(DEFERRED_BYTES_PER_POLL * ing._budget_scale) if live and hasattr(ing, "_budget_scale") else None
     inputs = NodeInputs(
         node_id=node, ingester=ing, live=live, roots=roots,
         settings=settings_of(roots=roots, history_days=cfg.history_days, ignored_dirs=cfg.ignored_dirs, node_id=node,
@@ -1078,21 +1111,18 @@ def offline_breakdown(roots: Iterable[str], *, read_store: bool = True, project_
     """This node's breakdown without a running daemon: the reader's saved positions stand in for its state, and
     discovery runs here, under *roots*."""
     from . import tree_walk
-    from .ingesters.transcript_usage import TranscriptUsageIngester
     from .platforms import load_config
-    from .state_file import StateFile, restart_directory
+    from .state_file import restart_directory
     from .stores import configured_destination, local_node_id, normalize_node_id
     from .tools import discover_all
 
     cfg = load_config()
     destination = configured_destination()
     node = normalize_node_id(local_node_id())
-    checkpoint = None
+    directory = None
     if destination is not None:
         directory = restart_directory(destination.cluster, destination.database, destination.node_id)
-        checkpoint = StateFile(directory / "transcript_usage.json")
-    ing = TranscriptUsageIngester(None, backfill_days=cfg.history_days, checkpoint=checkpoint, defer_old=True)
-    ing._store.refresh_app_sessions(set())
+    ing = _saved_reader(directory, cfg.history_days)
     roots = [str(Path(r).resolve()) for r in roots]
     files: dict[str, dict] = {}
     repos: set[str] = set()
@@ -1211,8 +1241,9 @@ def format_text(node: dict, *, ids: bool = False) -> str:
         out(f"  ignored_dirs     {', '.join(s.get('ignored_dirs') or [])}")
         days = s.get("history_days")
         out(f"  history_days     {days} ({'every session file on disk' if not days else f'files changed in the last {days} days'})")
-        out(f"  read limit       {_size(s.get('read_limit_bytes_per_poll'))} of backlog per poll"
-            + (f" (now {_size(s['read_limit_now_bytes'])})" if s.get("read_limit_now_bytes") is not None else ""))
+        if s.get("read_limit_bytes_per_poll") is not None:
+            out(f"  read limit       {_size(s['read_limit_bytes_per_poll'])} of backlog per poll"
+                + (f" (now {_size(s['read_limit_now_bytes'])})" if s.get("read_limit_now_bytes") is not None else ""))
         out(f"  store            {s.get('store_host') or 'none'} / {s.get('store_database') or '-'}")
         out("  daemon           " + (f"pid {s['daemon_pid']}, started {_when(s.get('daemon_started_at'))}"
                                       if s.get("daemon_pid") else "not this process (saved read positions are used)"))

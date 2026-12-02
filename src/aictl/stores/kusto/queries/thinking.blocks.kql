@@ -15,15 +15,30 @@ let call = requests
     | order by apart asc, node_id asc, request_key asc
     | take 1
     | project node_id, request_key, matched=true;
-session_thinking
+let Page=materialize(session_thinking
 | where isnotempty(block_key) or (ts >= call_time - 1d and ts <= call_time + 1d)
 | where session_id == requested_session and (all_nodes or node_id == requested_node)
 | where (isnotempty(block_key) and thinking_key == block_key)
     or (isempty(block_key) and (request_key in (call | project request_key)
         or (agent_id == wanted_agent and ts between ((call_time - 1ms) .. (call_time + 1ms)))))
+| summarize arg_max(ingestion_time(),*) by node_id,session_id,thinking_key,ts,block_index
 | lookup kind=leftouter call on node_id, request_key
 | where isnotempty(block_key) or matched or (agent_id == wanted_agent and abs(ts - call_time) < 1ms)
 | order by block_index asc, ts asc, node_id asc, thinking_key asc
 | take row_limit
+| extend shown=keep_text and (ts-datetime(1970-01-01))/1s>=text_floor,
+    visibility_class=case(block_kind=='redacted','redacted',block_kind=='encrypted_only','encrypted',block_kind=='empty','empty',
+        block_kind in ('visible','summary','summary_with_encrypted') or chars>0 or isnotempty(['text']),'visible',
+        has_encrypted_content==true,'encrypted','unknown'));
+let Hashes=toscalar(Page | where shown and visibility_class=='visible' and chars>4000 and isnotempty(blob_hash)
+    | summarize make_set(blob_hash));
+Page
+| join kind=leftouter (blob_texts(Hashes) | where isnull(size_bytes) or size_bytes==string_size(content)
+    | project blob_hash,content) on blob_hash
+| extend text_state=case(visibility_class=='redacted','redacted',visibility_class=='encrypted','encrypted',
+    visibility_class!='visible','empty',not(shown),'withheld',isnotempty(content) and chars>4000,'reassembled',
+    chars>4000 and strlen(['text'])<chars,'missing_blob',isnotempty(['text']),'inline',chars>0,'missing_blob','empty')
+| order by block_index asc,ts asc,node_id asc,thinking_key asc
 | project node_id, thinking_key, request_key, ts=(ts - datetime(1970-01-01)) / 1s, agent_id, model, turn_index, block_index,
-    chars, tool, ['text']=iff(keep_text and (ts - datetime(1970-01-01)) / 1s >= text_floor, ['text'], '')
+    chars, tool, provider, block_kind, has_encrypted_content, encrypted_bytes, has_signature, ['title']=iff(shown,['title'],''), duration_ms, blob_hash,
+    visibility_class, text_state, ['text']=case(text_state=='reassembled',content,text_state in ('inline','missing_blob'),['text'],'')

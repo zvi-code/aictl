@@ -1,7 +1,8 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real, until:real,
     search_terms:dynamic=dynamic([]), search_phrases:dynamic=dynamic([]), restrict_tools:bool=false,
     requested_tools:dynamic=dynamic([]), requested_models:dynamic=dynamic([]), sort_key:string='ts', ascending:bool=false,
-    page_offset:long=0, page_size:long=50, keep_text:bool=true, text_floor:real=0.0, row_limit:long);
+    page_offset:long=0, page_size:long=50, keep_text:bool=true, text_floor:real=0.0,
+    visibility:string='all', provider_filter:string='', row_limit:long);
 // The thinking blocks of a time range that hold every search term as a whole term (has_all, which the term index
 // answers) and every quoted phrase as a substring (contains), for chosen tools and models: their count, the
 // count per tool, per model and per UTC day, and one page of blocks with a snippet around the first match.
@@ -27,39 +28,65 @@ let matches = (t:string) {
 };
 let in_range = session_thinking
     | where ts >= lo and ts < hi
-    | where all_nodes or node_id == requested_node;
-// Keep only metadata in the shared result; text is read again for the selected page.
-let hits = materialize(in_range
+    | where all_nodes or node_id == requested_node
+    | summarize arg_max(ingestion_time(),*) by node_id,session_id,thinking_key,ts,block_index
+    | where isempty(provider_filter) or provider==provider_filter
     | where not(restrict_tools) or tool in (requested_tools)
     | extend model=canon(model)
     | where array_length(requested_models) == 0 or model in (requested_models)
-    | where not(searching) or (keep_text and ts >= floor_time and matches(['text']))
-    | project node_id, session_id, thinking_key, request_key, agent_id, ts, tool, model, chars, turn_index, block_index);
+    | extend visibility_class=case(block_kind=='redacted','redacted',block_kind=='encrypted_only','encrypted',block_kind=='empty','empty',
+        block_kind in ('visible','summary','summary_with_encrypted') or chars>0 or isnotempty(['text']),'visible',
+        has_encrypted_content==true,'encrypted','unknown')
+    | where visibility=='all' or visibility_class==visibility
+    | extend shown=keep_text and ts>=floor_time and visibility_class=='visible',block_order=coalesce(block_index,-1);
+// Search recent large contents first, bounding both hash count and decoded search payload.
+// The total row discloses any excluded hashes. Their retained inline prefixes remain searchable.
+let candidates=materialize(in_range | where searching and shown and chars>4000 and isnotempty(blob_hash)
+    | summarize last_ts=max(ts),size_chars=max(chars) by blob_hash
+    | order by last_ts desc,blob_hash asc | extend cumulative_chars=row_cumsum(size_chars),idx=row_number()
+    | extend eligible=idx<=4096 and cumulative_chars<=16000000 | project blob_hash,eligible);
+let Hashes=toscalar(candidates | summarize make_set_if(blob_hash,eligible));
+let excluded_hashes=toscalar(candidates | summarize countif(not(eligible)));
+let hits = materialize(in_range
+    | join kind=leftouter (blob_texts(Hashes) | where isnull(size_bytes) or size_bytes==string_size(content)
+        | project blob_hash,search_content=content) on blob_hash
+    | where not(searching) or (shown and matches(coalesce(iff(chars>4000,search_content,''),['text'])))
+    | project node_id, session_id, thinking_key, request_key, agent_id, ts, tool, model, chars, turn_index, block_index,
+        provider,block_kind,has_encrypted_content,encrypted_bytes,has_signature,block_title=['title'],duration_ms,blob_hash,visibility_class,shown,block_order);
 // The page, numbered in the order asked for. Each order is its own branch, so no count of the hits is needed to
 // number a descending page: a count (toscalar) is a query of its own that reads the matches again.
 let ordered = hits | extend sort_value=iff(sort_key == 'chars', todouble(chars), (ts - datetime(1970-01-01)) / 1s);
 let page = materialize(union
-    (ordered | where ascending | order by sort_value asc, ts asc, thinking_key asc, node_id asc, session_id asc | extend position=row_number()),
-    (ordered | where not(ascending) | order by sort_value desc, ts desc, thinking_key desc, node_id desc, session_id desc | extend position=row_number())
+    (ordered | where ascending | order by sort_value asc, ts asc, thinking_key asc, node_id asc, session_id asc,block_order asc | extend position=row_number()),
+    (ordered | where not(ascending) | order by sort_value desc, ts desc, thinking_key desc, node_id desc, session_id desc,block_order desc | extend position=row_number())
     | where position > skip and position <= skip + page_rows);
-let page_text = in_range
-    | where keep_text and ts >= floor_time and thinking_key in (page | project thinking_key)
-    | project node_id, session_id, thinking_key, ['text'];
+let page_hashes=toscalar(page | where shown and chars>4000 and isnotempty(blob_hash) | summarize make_set(blob_hash));
+let page_text = in_range | where shown and thinking_key in (page | project thinking_key)
+    | project node_id, session_id, thinking_key, ts, block_order, ['text'];
 let needle = tolower(iff(phrase_count > 0, tostring(search_phrases[0]), tostring(search_terms[0])));
 union
     (hits | summarize blocks=count(), chars=sum(chars), first_ts=min(ts), last_ts=max(ts)
         | project row_type='total', blocks, chars, first_ts=(first_ts - datetime(1970-01-01)) / 1s,
-            last_ts=(last_ts - datetime(1970-01-01)) / 1s),
+            last_ts=(last_ts - datetime(1970-01-01)) / 1s, excluded_hashes),
     (hits | summarize blocks=count(), chars=sum(chars) by name=tool | project row_type='tool', name, blocks, chars),
     (hits | summarize blocks=count(), chars=sum(chars) by name=model | top 30 by blocks desc | project row_type='model', name, blocks, chars),
     (hits | summarize blocks=count(), chars=sum(chars) by day=bin(ts, 1d) | top 400 by day desc
         | project row_type='day', day=(day - datetime(1970-01-01)) / 1s, blocks, chars),
+    (hits | summarize blocks=count(),chars=sum(chars),encrypted_bytes=sum(encrypted_bytes) by provider,block_kind,visibility_class
+        | order by blocks desc,provider asc,block_kind asc,visibility_class asc | take 100 | extend row_type='provider_kind'),
     (page
-        | lookup kind=leftouter page_text on node_id, session_id, thinking_key
-        | extend shown=keep_text and ts >= floor_time
+        | lookup kind=leftouter page_text on node_id, session_id, thinking_key,ts,block_order
+        | join kind=leftouter (blob_texts(page_hashes) | where isnull(size_bytes) or size_bytes==string_size(content)
+            | project blob_hash,content) on blob_hash
+        | extend text_state=case(visibility_class=='redacted','redacted',visibility_class=='encrypted','encrypted',
+            visibility_class!='visible','empty',not(shown),'withheld',isnotempty(content) and chars>4000,'reassembled',
+            chars>4000 and strlen(['text'])<chars,'missing_blob',isnotempty(['text']),'inline',chars>0,'missing_blob','empty')
+        | extend ['text']=case(text_state=='reassembled',content,text_state in ('inline','missing_blob'),['text'],'')
         | extend found_at=iff(isempty(needle), 0, max_of(indexof(tolower(['text']), needle), 0))
         | extend snippet_at=max_of(found_at - 120, 0)
         | project row_type='block', position, node_id, session_id, thinking_key, request_key, agent_id,
             ts=(ts - datetime(1970-01-01)) / 1s, call_ts=(ts - datetime(1970-01-01)) / 1s, tool, model, chars, turn_index, block_index,
+            provider,block_kind,has_encrypted_content,encrypted_bytes,has_signature,block_title=iff(keep_text and ts>=floor_time,block_title,''),
+            duration_ms,blob_hash,visibility_class,text_state,
             snippet_at=iff(shown, snippet_at, long(null)), snippet=iff(shown, substring(['text'], snippet_at, 320), ''))
 | order by row_type asc, position asc, day desc, blocks desc, name asc

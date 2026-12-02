@@ -1,6 +1,6 @@
 # aictl - Cross-platform AI Tool Context Control + Dashboard
 # Copyright (c) 2026 Zvi Schneider. MIT License.
-"""Native Kusto v2 materialized views: 15 entity current-state views and 5 aggregate rollups.
+"""Native Kusto v2 materialized views: 15 entity current-state views and 6 aggregate rollups.
 
 Entity ``*_current`` views apply ``summarize arg_max(_v, *)`` over mutable tables so queries
 never scan version history. Aggregate rollup views sit directly over append-once fact tables,
@@ -152,10 +152,33 @@ _CURRENT_SPEC: tuple[tuple[str, bool], ...] = (
     ("investigation_items", False),
 )
 
-# ── 5 aggregate rollup MVs over append-once fact tables ────────────────────
+# ── Aggregate rollup MVs over append-once fact tables ──────────────────────
 # Kusto materialized views require plain column arguments inside sum()/min()/max()
 # and count()/countif(); sum() ignores nulls natively.
 _ROLLUP_VIEWS: tuple[MaterializedViewV2, ...] = (
+    MaterializedViewV2(
+        name="requests_transport_hourly_mv",
+        source_table="requests",
+        kind="rollup",
+        folder=ROLLUP_FOLDER,
+        auto_update_schema=False,
+        partition_column="event_hour",
+        partition_days=1,
+        query=(
+            "requests\n"
+            "| summarize\n"
+            "    calls = count(),\n"
+            "    ws_fallbacks = countif(isnotempty(websocket_fallback_reason)),\n"
+            "    ws_fallback_after_ms_sum = sum(websocket_fallback_after_ms),\n"
+            "    thinking_dropped_calls = countif(thinking_dropped_blocks > 0),\n"
+            "    thinking_dropped_blocks_sum = sum(thinking_dropped_blocks),\n"
+            "    ttft_samples = countif(isnotnull(ttft_ms)),\n"
+            "    ttft_ms_sum = sum(ttft_ms),\n"
+            "    itl_samples = countif(isnotnull(inter_token_latency_ms)),\n"
+            "    itl_ms_sum = sum(inter_token_latency_ms)\n"
+            "  by event_hour = bin(ts, 1h), node_id, tool, model, effort"
+        ),
+    ),
     MaterializedViewV2(
         name="session_hourly_rollup_mv",
         source_table="requests",

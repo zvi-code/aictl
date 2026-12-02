@@ -11,13 +11,14 @@ import styles from './Table.module.css'
 
 /** The column id of the trailing Actions column in the saved layout. */
 export const actionColumnId = '@actions'
+type RowAction<T> = { label: (row: T) => string; run: (row: T) => void }
 
 export type TableProps<T> = {
   label: string
   fields: readonly Field<T>[]
   rows: readonly T[]
   rowId: (row: T) => RowIdentity
-  action?: { label: (row: T) => string; run: (row: T) => void }
+  action?: RowAction<T> | RowAction<T>[]
   pageSize?: number
   orderRows?: (sort: SortingState[number] | undefined) => readonly T[]
   primaryCell?: (row: Accessor<T>, value: Accessor<string>, content: JSX.Element) => JSX.Element
@@ -39,11 +40,15 @@ type Column<T> = { id: string; label: string; pin?: 'start' | 'end'; field?: Fie
 export const columnFloor = (columns: number) => `calc(${Math.max(1, columns)} * var(--table-column-min))`
 
 function useColumns<T extends object>(props: TableProps<T>) {
+  const actions = createMemo(() => {
+    const a = props.action
+    return a ? Array.isArray(a) ? a : [a] : []
+  })
   const columns = createMemo((): Column<T>[] => [
     ...props.fields.map((field, index): Column<T> => ({
       id: field.id, label: field.label, field, pin: index === 0 && props.primaryCell ? 'start' : undefined,
     })),
-    ...(props.action ? [{ id: actionColumnId, label: 'Actions', pin: 'end' as const }] : []),
+    ...(actions().length ? [{ id: actionColumnId, label: 'Actions', pin: 'end' as const }] : []),
   ])
   const control = createColumnLayout({
     key: () => tableKey(props.tableId ?? props.label),
@@ -54,7 +59,7 @@ function useColumns<T extends object>(props: TableProps<T>) {
   const controls = createColumnControls({ control, label: () => props.label, columns })
   const fields = createMemo(() => control.visible().flatMap(column => column.field ?? []))
   const showAction = () => control.visible().some(column => column.id === actionColumnId)
-  return { control, controls, fields, showAction }
+  return { control, controls, fields, showAction, actions }
 }
 
 type Columns<T extends object> = ReturnType<typeof useColumns<T>>
@@ -154,10 +159,11 @@ function Cells<T extends object>(props: SortedTableProps<T> & { row: T }) {
         </Show>
       </td>
     }}</For>
-    <Show when={props.columns.showAction() && props.action}>{action =>
-      <td class={styles.cell} data-col={actionColumnId}><Show when={action().label(props.row)}><button type="button" class={styles.action}
-        onClick={() => action().run(props.row)}>{action().label(props.row)}</button></Show></td>
-    }</Show>
+    <Show when={props.columns.showAction()}>
+      <td class={styles.cell} data-col={actionColumnId}><For each={props.columns.actions()}>{action =>
+        <Show when={action.label(props.row)}>{label => <button type="button" class={styles.action}
+          onClick={() => action.run(props.row)}>{label()}</button>}</Show>}</For></td>
+    </Show>
   </>
 }
 

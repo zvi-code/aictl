@@ -324,7 +324,8 @@ describe('INS-OPEN · no view is drawn without openers', () => {
   it('every Insights view builds its openers from the one map', () => {
     const folder = join(__dirname, '../../src/panels/insights')
     const source = (file: string) => readFileSync(join(folder, file), 'utf8')
-    const views = readdirSync(folder).filter(file => file.endsWith('.tsx') && file !== 'InsightCard.tsx' && /<InsightCard[<\s]/.test(source(file)))
+    const views = readdirSync(folder).filter(file => file.endsWith('.tsx') && file !== 'InsightCard.tsx' &&
+      (/<InsightCard[<\s]/.test(source(file)) || file === 'V2Insights.tsx'))
     // One file per view of views.ts.
     expect(views).toHaveLength(INSIGHT_VIEWS.length)
     // A view that draws names as plain text is a dead end for the reader: a new view has to say what its names open.

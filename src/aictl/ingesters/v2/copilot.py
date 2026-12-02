@@ -3,7 +3,7 @@
 """Unified GitHub Copilot CLI / Desktop v2 session reader and sibling SQLite store reader.
 
 Replaces the five separate Layout 14 Copilot readers with one cohesive per-session pass
-covering ``workspace.yaml`` (all 19 keys), ``events.jsonl`` (all 84+ event types + forward-
+covering ``workspace.yaml``, ``events.jsonl`` (84+ event types + forward-
 compatible ``unmapped:*`` capture), ``session.db`` (``todos``, ``todo_deps``, ``inbox_entries``,
 ``workflow_*`` excluding trigger-mirrored ``factory_*`` tables, and custom table inventory),
 and all session sidecars (``checkpoints/``, ``recovery/``, ``files/history/``, ``policies/``,
@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from ...tool_targets import describe_call, split_mcp
-from .. import context_items
+from .. import context_items, loaded_files
 from .._common import decode_file_uri, open_readonly, project_root
 from ..call_facts import (
     absolute_path,
@@ -67,7 +67,7 @@ from .sink import (
 
 log = logging.getLogger(__name__)
 
-READER_VERSION = 15
+READER_VERSION = 16
 
 _UUID_DIR_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _HEX_AGENT_DIR_RE = re.compile(r"^~([0-9a-fA-F]+)$")
@@ -78,7 +78,12 @@ _WORKSPACE_YAML_KNOWN_KEYS = frozenset({
     "client_name", "last_client_name", "name", "git_root", "branch",
     "repository", "host_type", "repository_host", "fork_count",
     "mc_session_id", "mc_task_id", "mc_last_event_id", "remote_steerable",
-    "summary",
+    "summary", "mc_pending_repository_warning",
+})
+
+_USAGE_EXT_KEYS = frozenset({
+    "websocketFallbackReconnectAttempted", "websocketFallbackStartedThisCall", "fusion",
+    "instructionUpdateDeliveryId", "instructionUpdateLatestEventId", "resumeGeneration",
 })
 
 _USAGE_KNOWN_KEYS = frozenset({
@@ -97,7 +102,9 @@ _USAGE_KNOWN_KEYS = frozenset({
     "customToolCallCount", "orphanToolCallCount", "unmatchedToolResultCount", "toolCounts",
     "serverTools", "speed", "inferenceGeo", "interactionId", "turnId", "messageId",
     "fusionId", "fusionPhaseId", "workflowRunId", "billedCostUsd", "costUsd",
-})
+    "thinkingDroppedReasons", "websocketFallbackReason", "websocketFallbackErrorKind",
+    "websocketFallbackAfterMs", "websocketFallbackStatusCode", "parentToolCallId", "maxOutputTokens",
+}) | _USAGE_EXT_KEYS
 
 _READ_TOOL_NAMES = frozenset({
     "view", "read", "read_file", "readfile", "get_file", "open_file", "read_notebook", "notebookread",
@@ -155,7 +162,8 @@ HANDLED_COPILOT_EVENTS = frozenset({
     # Fused replies & auto mode
     "session.auto_mode_resolved", "session.fusion_resolved", "session.fusion_commit_started",
     "session.fusion_completed", "assistant.fusion_phase_started", "assistant.fusion_phase_completed",
-    "assistant.fusion_phase_failed",
+    "assistant.fusion_phase_failed", "session.fusion_route_failed", "session.fusion_handoff",
+    "session.fusion_change_checkpoint",
     # Model diagnostics
     "model.turn_started", "model.model_call_started", "model.model_call_success",
     "model.model_call_failure", "model.message", "model.response", "model.messages_snapshot",
@@ -166,6 +174,22 @@ HANDLED_COPILOT_EVENTS = frozenset({
     "system.notification", "session.warning", "session.error", "abort",
     "mcp.oauth_recovery_completed",
 })
+
+
+def _merge_reported(slot: dict[str, Any], fields: dict[str, Any], *, fill_only: bool = False) -> None:
+    slot.update((key, value) for key, value in fields.items() if value is not None and (not fill_only or key not in slot))
+
+
+def _fusion_usage(d: Mapping[str, Any]) -> dict[str, int | None]:
+    nano_aiu = clean_int(d.get("nanoAiu"))
+    return {
+        "request_count": clean_int(d.get("requestCount")),
+        "input_tokens": clean_int(d.get("inputTokens")),
+        "output_tokens": clean_int(d.get("outputTokens")),
+        "cached_tokens": clean_int(d.get("cachedTokens")),
+        "cache_write_tokens": clean_int(d.get("cacheWriteTokens")),
+        "nano_aiu": nano_aiu if nano_aiu is not None else clean_int(d.get("totalNanoAiu")),
+    }
 
 
 def decode_hex_agent_dir(name: str) -> str:
@@ -180,7 +204,7 @@ def decode_hex_agent_dir(name: str) -> str:
 
 
 def parse_workspace_yaml(path: Path) -> dict[str, Any]:
-    """Parse ``workspace.yaml`` capturing all 19 documented keys plus any unknown top-level scalars."""
+    """Parse ``workspace.yaml`` including unknown top-level scalars."""
     if not path.is_file():
         return {}
     try:
@@ -598,9 +622,10 @@ class CopilotEventsReader:
         self._permission_decision_by_tool_call: dict[str, str] = {}
         self._file_event_seq: int = 0
         self._skill_content_by_id: dict[str, tuple[str, int]] = {}
+        self._loaded_files_seen: set[tuple[str, str]] = set()
 
     def apply_workspace_yaml(self, meta: Mapping[str, Any]) -> None:
-        """Apply all 19 ``workspace.yaml`` keys (and sweep unknown keys into ``ext``)."""
+        """Apply ``workspace.yaml`` keys and sweep unknown keys into ``ext``."""
         if not meta:
             return
         self.observed_sources.add("workspace.yaml")
@@ -669,6 +694,10 @@ class CopilotEventsReader:
         )
         if extras:
             self.session_ext.setdefault("workspace_yaml", {}).update(extras)
+        if "mc_pending_repository_warning" in meta:
+            self.session_ext.setdefault("workspace_yaml", {})["mc_pending_repository_warning"] = bound_ext_value(
+                meta["mc_pending_repository_warning"]
+            )
 
         # Infer surface from client_name if not explicitly set.
         if not self.surface and self.client_name:
@@ -692,6 +721,18 @@ class CopilotEventsReader:
             return
         self.started_at = min(self.started_at, ts) if self.started_at else ts
         self.last_activity_at = max(self.last_activity_at, ts) if self.last_activity_at else ts
+
+    def _emit_loaded_file(
+        self, path: str | None, how: str, ts: float | None, agent_id: str = "", detail: dict[str, Any] | None = None,
+    ) -> None:
+        when = ts or self.last_activity_at or self.started_at
+        if not path or when is None or (path, how) in self._loaded_files_seen:
+            return
+        self._loaded_files_seen.add((path, how))
+        self.sink.emit("session_loaded_files", {
+            "session_id": self.session_id, "path": path, "how": how, "ts": when,
+            "tool": self.tool, "agent_id": agent_id or None, "detail": detail,
+        })
 
     def _emit_timeline(
         self,
@@ -970,7 +1011,8 @@ class CopilotEventsReader:
         elif etype in ("session.auto_mode_resolved", "session.fusion_resolved",
                        "session.fusion_commit_started", "session.fusion_completed",
                        "assistant.fusion_phase_started", "assistant.fusion_phase_completed",
-                       "assistant.fusion_phase_failed"):
+                       "assistant.fusion_phase_failed", "session.fusion_route_failed",
+                       "session.fusion_handoff", "session.fusion_change_checkpoint"):
             self._on_fusion(etype, d, ts, event_id, parent_id, agent_id)
         elif etype.startswith("model."):
             self._on_model_diagnostic(etype, d, ts, event_id, parent_id, agent_id)
@@ -1271,6 +1313,13 @@ class CopilotEventsReader:
                 content = "\n".join(
                     str(b.get("text") or b.get("content") or "") for b in blocks if isinstance(b, Mapping)
                 )
+
+        if content:
+            for path in loaded_files.candidate_files(self.git_root or ""):
+                if (path, loaded_files.SYSTEM_PROMPT) not in self._loaded_files_seen:
+                    if hit := loaded_files.in_system_prompt(content, path):
+                        self._emit_loaded_file(path, loaded_files.SYSTEM_PROMPT, ts, agent_id,
+                                               {"matched": hit[0], "total": hit[1]})
 
         text_bytes = len(content.encode("utf-8", errors="replace")) if content else (static_bytes + dynamic_bytes)
         blob_hash = self.sink.store_blob(content, content_kind="system_message", ts=ts) if content else None
@@ -1784,7 +1833,9 @@ class CopilotEventsReader:
             source_kind=self.source_label,
             entity_type="session.usage_record",
             ts=ts,
-        )
+        ) or {}
+        ext.update({k: bound_ext_value(usage[k]) for k in _USAGE_EXT_KEYS if k in usage})
+        reasons = usage.get("thinkingDroppedReasons")
         when = ts or self.last_activity_at or self.started_at
         if when is None:
             return
@@ -1854,6 +1905,16 @@ class CopilotEventsReader:
             "request_body_wire_bytes": clean_int(usage.get("requestBodyWireBytes")),
             "request_body_encoding": clean_str(usage.get("requestBodyEncoding")),
             "thinking_dropped_blocks": clean_int(usage.get("thinkingDroppedBlocks")),
+            "thinking_dropped_reasons": (
+                [bound_ext_value(reason) for reason in reasons[:64]] if isinstance(reasons, list)
+                else bound_ext_value(reasons) if isinstance(reasons, Mapping) else None
+            ),
+            "websocket_fallback_reason": clean_str(usage.get("websocketFallbackReason")),
+            "websocket_fallback_error_kind": clean_str(usage.get("websocketFallbackErrorKind")),
+            "websocket_fallback_after_ms": clean_float(usage.get("websocketFallbackAfterMs")),
+            "websocket_fallback_status_code": clean_http_status(usage.get("websocketFallbackStatusCode")),
+            "parent_tool_call_id": clean_str(usage.get("parentToolCallId")),
+            "max_output_tokens": clean_int(usage.get("maxOutputTokens")),
             "available_tools": clean_int(usage.get("availableToolCount")),
             "num_tool_calls": clean_int(usage.get("numToolCalls")),
             "custom_tool_call_count": clean_int(usage.get("customToolCallCount")),
@@ -1868,7 +1929,7 @@ class CopilotEventsReader:
             "is_error": False,
             "speed": speed,
             "inference_geo": inference_geo,
-            "ext": ext,
+            "ext": ext or None,
         }
 
     def _on_usage_checkpoint(self, d: Mapping[str, Any], ts: float | None, event_id: str, agent_id: str) -> None:
@@ -2428,6 +2489,10 @@ class CopilotEventsReader:
             or event_id
         )
         if etype == "subagent.selected":
+            if name := clean_str(d.get("agentName")):
+                path = loaded_files.custom_agent_file(self.git_root or "", name, self.cwd or "")
+                self._emit_loaded_file(path, loaded_files.CUSTOM_AGENT, ts, clean_str(d.get("agentId")) or env_agent_id,
+                                       {"agent_name": name})
             self._emit_config_event(event_id=event_id, ts=ts, kind="subagent.selected", detail=bound_ext_value(d))
             return
         if etype == "subagent.deselected":
@@ -2546,6 +2611,10 @@ class CopilotEventsReader:
             content_bytes = content_bytes if content_bytes is not None else prev_bytes
 
         name = clean_str(d.get("name")) or content_id or "unknown"
+        trigger = clean_str(d.get("trigger"))
+        path = clean_str(d.get("path"))
+        if etype == "skill.invoked":
+            self._emit_loaded_file(path, loaded_files.SKILL, when, agent_id, {"name": name, "trigger": trigger})
         canon_model, _ = canonicalize_model(d.get("model"))
         turn = self._active_turn(agent_id)
         self.sink.emit("skill_uses", {
@@ -2559,9 +2628,9 @@ class CopilotEventsReader:
             "tool_call_id": clean_str(d.get("toolCallId")),
             "event_kind": event_kind,
             "name": name,
-            "trigger": clean_str(d.get("trigger")),
+            "trigger": trigger,
             "source": clean_str(d.get("source")),
-            "path": clean_str(d.get("path")),
+            "path": path,
             "plugin_name": clean_str(d.get("pluginName")),
             "plugin_version": clean_str(d.get("pluginVersion")),
             "model": canon_model,
@@ -2777,6 +2846,13 @@ class CopilotEventsReader:
             "messages_removed": clean_int(d.get("messagesRemovedDuringTruncation") or d.get("messagesCleared")),
         })
 
+    def _fusion_phase(self, fid: str, phase_id: str, when: float) -> dict[str, Any]:
+        phase = self._pending_fusion_phases.setdefault((fid, phase_id), {
+            "session_id": self.session_id, "fusion_id": fid, "phase_id": phase_id, "ts": when,
+        })
+        phase["ts"] = min(phase["ts"], when)
+        return phase
+
     def _on_fusion(
         self, etype: str, d: Mapping[str, Any], ts: float | None, event_id: str, parent_id: str | None, agent_id: str
     ) -> None:
@@ -2790,67 +2866,142 @@ class CopilotEventsReader:
             return
 
         fid = clean_str(d.get("fusionId")) or self._active_fusion_id or event_id
-        if etype == "session.fusion_resolved":
+        if etype == "session.fusion_change_checkpoint":
+            changes = d.get("codeChanges")
+            summary = {k: bound_ext_value(changes[k]) for k in ("linesAdded", "linesRemoved", "filesModified")
+                       if isinstance(changes, Mapping) and k in changes}
+            self._emit_config_event(event_id=event_id, ts=when, kind=etype, agent_id=agent_id,
+                                    detail={"fusionId": clean_str(d.get("fusionId")) or self._active_fusion_id,
+                                            "codeChanges": summary})
+            return
+
+        if etype == "session.fusion_handoff":
+            source = clean_str(d.get("sourcePhaseId"))
+            target = clean_str(d.get("targetPhaseId"))
+            model, _ = canonicalize_model(d.get("targetModel"))
+            if source:
+                phase = self._fusion_phase(fid, source, when)
+                _merge_reported(phase, {"handoff_target_phase_id": target, "handoff_target_model": model})
+            message = d.get("message")
+            blob = None
+            if self.sink.keep_text and isinstance(message, Mapping):
+                content = message.get("content")
+                if isinstance(content, (dict, list)):
+                    content = json.dumps(content, ensure_ascii=False)
+                if isinstance(content, str) and content:
+                    blob = self.sink.store_blob(content, content_kind="fusion_handoff", ts=when)
+            self._emit_config_event(event_id=event_id, ts=when, kind=etype, agent_id=agent_id, content_blob_hash=blob,
+                                    detail={"fusionId": fid, "sourcePhaseId": source, "targetPhaseId": target,
+                                            "targetModel": model})
+            self._emit_timeline(ts=when, event_id=event_id, parent_event_id=parent_id, event_type=etype,
+                                kind="fusion", agent_id=agent_id, status="handoff",
+                                entity_table="session_config_events", entity_key=event_id)
+            return
+
+        if etype.startswith("assistant.fusion_phase_"):
+            started = etype == "assistant.fusion_phase_started"
+            active_phase = self._active_fusion_phase_id if not started and self._active_fusion_id == fid else None
+            phase_id = clean_str(d.get("phaseId")) or active_phase or event_id
+            phase = self._fusion_phase(fid, phase_id, when)
+            canon, raw = canonicalize_model(d.get("model"))
+            _merge_reported(phase, {
+                "phase_kind": clean_str(d.get("phaseKind") or d.get("kind")),
+                "role": clean_str(d.get("role")),
+                "model": canon,
+                "model_raw": raw,
+            }, fill_only=started and "status" in phase)
+            if started:
+                if "status" not in phase and "outcome" not in self._pending_fusions.get(fid, {}):
+                    self._active_fusion_id = fid
+                    self._active_fusion_phase_id = phase_id
+                _merge_reported(phase, {
+                    "conversation_scope": clean_str(d.get("conversationScope")),
+                    "effort": clean_str(d.get("effort") or d.get("reasoningEffort")),
+                })
+            else:
+                error = clean_str(d.get("errorMessage"))
+                _merge_reported(phase, {
+                    "status": clean_str(d.get("status")),
+                    "verdict": clean_str(d.get("verdict")),
+                    "duration_ms": clean_float(d.get("durationMs")),
+                    "ended_with_bg_work": d.get("endedWithBackgroundWork") if isinstance(d.get("endedWithBackgroundWork"), bool) else None,
+                    "projection_mode": clean_str(d.get("projectionMode")),
+                    "handoff_target_phase_id": clean_str(d.get("handoffTargetPhaseId")),
+                    "handoff_target_model": canonicalize_model(d.get("handoffTargetModel"))[0],
+                    **_fusion_usage(d),
+                    "error_reason": clean_str(d.get("errorReason")),
+                    "error_message": redact_text(error)[:500] if error else None,
+                })
+                phase.setdefault("status", "failed" if etype == "assistant.fusion_phase_failed" else "completed")
+                if self._active_fusion_id == fid and self._active_fusion_phase_id == phase_id:
+                    self._active_fusion_phase_id = None
+            return
+
+        slot = self._pending_fusions.setdefault(fid, {"session_id": self.session_id, "fusion_id": fid, "ts": when})
+        slot["ts"] = min(slot["ts"], when)
+        if etype in ("session.fusion_resolved", "session.fusion_route_failed"):
+            _merge_reported(slot, {
+                "synthetic_model": canonicalize_model(d.get("syntheticModel"))[0],
+                "policy": clean_str(d.get("policy")),
+                "fallback_model": canonicalize_model(d.get("fallbackModel"))[0],
+                "routing_latency_ms": clean_float(d.get("routingLatencyMs")),
+            })
+        if etype == "session.fusion_route_failed":
+            reason = clean_str(d.get("reason"))
+            if reason:
+                slot.setdefault("degraded_reason", reason)
+            attempt = {k: bound_ext_value(d[k]) for k in (
+                "attemptId", "reason", "fallbackModel", "routingLatencyMs", "syntheticModel", "policy",
+            ) if k in d and d[k] is not None}
+            if error := clean_str(d.get("errorMessage")):
+                attempt["errorMessage"] = redact_text(error)[:500]
+            failures = slot.setdefault("ext", {}).setdefault("route_failures", [])
+            failures.append(attempt)
+            self._emit_timeline(ts=when, event_id=event_id, parent_event_id=parent_id, event_type=etype,
+                                kind="fusion", agent_id=agent_id, status="route_failed",
+                                entity_table="fusion_runs", entity_key=fid)
+            return
+
+        if etype in ("session.fusion_resolved", "session.fusion_commit_started") and "outcome" not in slot:
+            if self._active_fusion_id != fid:
+                self._active_fusion_phase_id = None
             self._active_fusion_id = fid
-            primary, _ = canonicalize_model(d.get("primaryModel"))
-            secondary, _ = canonicalize_model(d.get("secondaryModel"))
-            judge, _ = canonicalize_model(d.get("judgeModel"))
-            repair, _ = canonicalize_model(d.get("repairModel"))
-            follow_up, _ = canonicalize_model(d.get("followUpModel"))
-            fallback, _ = canonicalize_model(d.get("fallbackModel"))
-            synth, _ = canonicalize_model(d.get("syntheticModel"))
-            self._pending_fusions[fid] = {
-                "session_id": self.session_id,
-                "fusion_id": fid,
-                "ts": when,
+        if etype == "session.fusion_resolved":
+            _merge_reported(slot, {
                 "interaction_id": clean_str(d.get("interactionId")),
                 "turn_id": clean_str(d.get("turnId")),
-                "synthetic_model": synth,
-                "policy": clean_str(d.get("policy")),
                 "policy_version": clean_str(d.get("policyVersion")),
                 "pattern": clean_str(d.get("pattern")),
                 "route_source": clean_str(d.get("routeSource")),
                 "rule_id": clean_str(d.get("ruleId")),
-                "primary_model": primary,
+                "primary_model": canonicalize_model(d.get("primaryModel"))[0],
                 "primary_effort": clean_str(d.get("primaryEffort")),
-                "secondary_model": secondary,
-                "judge_model": judge,
-                "repair_model": repair,
-                "follow_up_model": follow_up,
-                "fallback_model": fallback,
-                "routing_latency_ms": clean_float(d.get("routingLatencyMs")),
-                "scores": bound_ext_value(d.get("scores")) if d.get("scores") else None,
-                "phase_plan": bound_ext_value(d.get("phasePlan")) if d.get("phasePlan") else None,
-            }
+                "secondary_model": canonicalize_model(d.get("secondaryModel"))[0],
+                "judge_model": canonicalize_model(d.get("judgeModel"))[0],
+                "repair_model": canonicalize_model(d.get("repairModel"))[0],
+                "follow_up_model": canonicalize_model(d.get("followUpModel"))[0],
+                "scores": bound_ext_value(d.get("scores")),
+                "phase_plan": bound_ext_value(d.get("phasePlan")),
+            })
         elif etype == "session.fusion_commit_started":
-            self._active_fusion_id = fid
-            slot = self._pending_fusions.setdefault(fid, {"session_id": self.session_id, "fusion_id": fid, "ts": when})
-            if m := clean_str(d.get("sourceModel")):
-                slot["final_source_model"], _ = canonicalize_model(m)
-            if pid := clean_str(d.get("sourcePhaseId")):
-                slot["final_source_phase_id"] = pid
+            _merge_reported(slot, {
+                "final_source_model": canonicalize_model(d.get("sourceModel"))[0],
+                "final_source_phase_id": clean_str(d.get("sourcePhaseId")),
+            }, fill_only="outcome" in slot)
         elif etype == "session.fusion_completed":
-            slot = self._pending_fusions.pop(fid, {"session_id": self.session_id, "fusion_id": fid, "ts": when})
-            if m := clean_str(d.get("finalSourceModel")):
-                slot["final_source_model"], _ = canonicalize_model(m)
-            if pid := clean_str(d.get("finalSourcePhaseId")):
-                slot["final_source_phase_id"] = pid
-            slot.update({
+            _merge_reported(slot, {
+                "final_source_model": canonicalize_model(d.get("finalSourceModel"))[0],
+                "final_source_phase_id": clean_str(d.get("finalSourcePhaseId")),
                 "outcome": clean_str(d.get("outcome")),
                 "degraded_reason": clean_str(d.get("degradedReason")),
                 "phase_count": clean_int(d.get("phaseCount")),
                 "duration_ms": clean_float(d.get("durationMs")),
-                "request_count": clean_int(d.get("requestCount")),
-                "input_tokens": clean_int(d.get("inputTokens")),
-                "output_tokens": clean_int(d.get("outputTokens")),
-                "cached_tokens": clean_int(d.get("cachedTokens")),
-                "cache_write_tokens": clean_int(d.get("cacheWriteTokens")),
-                "nano_aiu": clean_int(d.get("nanoAiu") or d.get("totalNanoAiu")),
+                **_fusion_usage(d),
                 "lines_added": clean_int(d.get("linesAdded")),
                 "lines_removed": clean_int(d.get("linesRemoved")),
-                "files_modified": bound_ext_value(d.get("filesModified")) if d.get("filesModified") else None,
+                "files_modified": bound_ext_value(d.get("filesModified")),
             })
-            self.sink.emit("fusion_runs", slot)
+            slot.setdefault("outcome", "completed")
             if self._active_fusion_id == fid:
                 self._active_fusion_id = None
                 self._active_fusion_phase_id = None
@@ -2861,53 +3012,6 @@ class CopilotEventsReader:
                 name=slot.get("pattern") or slot.get("synthetic_model"),
                 status=slot.get("outcome"), duration_ms=slot.get("duration_ms"),
             )
-        elif etype == "assistant.fusion_phase_started":
-            phase_id = clean_str(d.get("phaseId")) or event_id
-            self._active_fusion_id = fid
-            self._active_fusion_phase_id = phase_id
-            canon, raw = canonicalize_model(d.get("model"))
-            self._pending_fusion_phases[(fid, phase_id)] = {
-                "session_id": self.session_id,
-                "fusion_id": fid,
-                "phase_id": phase_id,
-                "ts": when,
-                "phase_kind": clean_str(d.get("phaseKind") or d.get("kind")),
-                "role": clean_str(d.get("role")),
-                "conversation_scope": clean_str(d.get("conversationScope")),
-                "model": canon,
-                "model_raw": raw,
-                "effort": clean_str(d.get("effort") or d.get("reasoningEffort")),
-            }
-        elif etype in ("assistant.fusion_phase_completed", "assistant.fusion_phase_failed"):
-            phase_id = clean_str(d.get("phaseId")) or self._active_fusion_phase_id or event_id
-            slot = self._pending_fusion_phases.pop((fid, phase_id), {
-                "session_id": self.session_id, "fusion_id": fid, "phase_id": phase_id, "ts": when,
-            })
-            if m := clean_str(d.get("model")):
-                slot["model"], slot["model_raw"] = canonicalize_model(m)
-            if hm := clean_str(d.get("handoffTargetModel")):
-                slot["handoff_target_model"], _ = canonicalize_model(hm)
-            slot.update({
-                "phase_kind": slot.get("phase_kind") or clean_str(d.get("phaseKind") or d.get("kind")),
-                "role": slot.get("role") or clean_str(d.get("role")),
-                "status": clean_str(d.get("status")) or ("failed" if etype == "assistant.fusion_phase_failed" else None),
-                "verdict": clean_str(d.get("verdict")),
-                "duration_ms": clean_float(d.get("durationMs")),
-                "ended_with_bg_work": d.get("endedWithBackgroundWork") if isinstance(d.get("endedWithBackgroundWork"), bool) else None,
-                "projection_mode": clean_str(d.get("projectionMode")),
-                "handoff_target_phase_id": clean_str(d.get("handoffTargetPhaseId")),
-                "request_count": clean_int(d.get("requestCount")),
-                "input_tokens": clean_int(d.get("inputTokens")),
-                "output_tokens": clean_int(d.get("outputTokens")),
-                "cached_tokens": clean_int(d.get("cachedTokens")),
-                "cache_write_tokens": clean_int(d.get("cacheWriteTokens")),
-                "nano_aiu": clean_int(d.get("nanoAiu") or d.get("totalNanoAiu")),
-                "error_reason": clean_str(d.get("errorReason")),
-                "error_message": clean_str(d.get("errorMessage"), max_len=500),
-            })
-            self.sink.emit("fusion_phases", slot)
-            if self._active_fusion_phase_id == phase_id:
-                self._active_fusion_phase_id = None
 
     def _on_model_diagnostic(
         self, etype: str, d: Mapping[str, Any], ts: float | None, event_id: str, parent_id: str | None, agent_id: str
@@ -3152,13 +3256,15 @@ class CopilotEventsReader:
                 req["message_id"] = self._message_id_by_api_id[api_id]
             self.sink.emit("requests", req)
 
-        # 2. Emit any unclosed fusions cleanly.
-        for fid, frow in self._pending_fusions.items():
-            frow.setdefault("outcome", "incomplete")
+        # A terminal event may precede handoffs and route failures for the same key.
+        for frow in self._pending_fusions.values():
+            frow.setdefault("outcome", "route_failed" if frow.get("ext", {}).get("route_failures") else "incomplete")
             self.sink.emit("fusion_runs", frow)
-        for (_, _), prow in self._pending_fusion_phases.items():
+        self._pending_fusions.clear()
+        for prow in self._pending_fusion_phases.values():
             prow.setdefault("status", "incomplete")
             self.sink.emit("fusion_phases", prow)
+        self._pending_fusion_phases.clear()
 
         # 3. Emit mutable session_turns.
         for turn in self._turns.values():

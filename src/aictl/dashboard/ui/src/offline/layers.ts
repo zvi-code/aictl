@@ -5,7 +5,7 @@
  * window already shows; the server reads only the layers checked.
  */
 
-export type LayerId = 'flow' | 'thinking' | 'evidence' | 'memory' | 'timeline' | 'turns' | 'tools' | 'errors' | 'changes' | 'investigation'
+export type LayerId = 'flow' | 'thinking' | 'forensics' | 'evidence' | 'memory' | 'timeline' | 'turns' | 'tools' | 'errors' | 'changes' | 'investigation'
 
 /** The counts the session window already has (its header and tab counts). */
 export interface SessionCounts {
@@ -24,6 +24,7 @@ export interface SessionCounts {
 export interface Layer {
   id: LayerId
   label: string
+  description?: string
   /** Always in the copy (Flow). */
   required?: boolean
   /** Checked when the dialog opens. */
@@ -52,7 +53,10 @@ export const CONTENT_READS = 300
 
 export const LAYERS: readonly Layer[] = [
   { id: 'flow', label: 'Flow', required: true, checked: true, tabs: ['flow'], bytes: counts => PER.event * flowEvents(counts) + 20_000 },
-  { id: 'thinking', label: 'Thinking text', checked: true, tabs: [], bytes: counts => PER.thinking * n(counts.replies) },
+  { id: 'thinking', label: 'Thinking text', checked: true, tabs: ['thinking'], bytes: counts => PER.thinking * n(counts.replies) },
+  { id: 'forensics', label: 'Forensics (v2)', tabs: ['v2'],
+    description: 'Request waterfall, cache, fusion, hooks, permissions, workflows and lineage',
+    bytes: counts => 12_000 + PER.call * n(counts.replies) },
   { id: 'evidence', label: 'Source evidence', tabs: ['evidence'], bytes: counts => PER.evidence * flowEvents(counts) },
   { id: 'memory', label: 'Memory and rewind points', tabs: [], cap: CONTENT_READS,
     bytes: counts => PER.content * Math.min(CONTENT_READS, 4 * n(counts.checkpoints) + 10) },
@@ -93,7 +97,8 @@ export const missingLayerText = (label: string) => `Not included in this copy: s
 
 /** The size line of a layer in the save dialog: its estimate, or why it has none. */
 export const layerSize = (layer: Layer, counts: SessionCounts, format: (bytes: number) => string) =>
-  layer.shares ?? `about ${format(layer.bytes(counts))}${layer.cap ? `, at most ${layer.cap} reads` : ''}`
+  [layer.description, layer.shares ?? `about ${format(layer.bytes(counts))}${layer.cap ? `, at most ${layer.cap} reads` : ''}`]
+    .filter(Boolean).join(' · ')
 
 /** What a window other than the saved session's says in the copy (a subagent or another session opened from it). No
  * layer holds it: a copy holds one session's window, and a subagent's steps are in that session's Flow. */

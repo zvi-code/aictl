@@ -1,17 +1,17 @@
 {
-  "version": 1,
+  "version": 2,
   "screen": "health",
   "tree": [
     {
       "id": "health", "title": "Health highlights",
       "bands": [
         [{"id":"healthHighlights"}],
+        [{"id":"schemaDrift"}],
         [{"id":"nodeStatus"}],
         [{"id":"fleetUpdates"}],
         [{"id":"healthTrends"}],
         [{"id":"healthDiagnostics"}],
         [{"id":"storeHealth"}],
-        [{"id":"schemaDrift"}],
         [{"id":"ingestionTraffic"}],
         [{"id":"hostResources"}]
       ]

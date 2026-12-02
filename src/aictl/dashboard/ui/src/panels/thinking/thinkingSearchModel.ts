@@ -2,10 +2,37 @@
 // store (/api/board/thinking/search); nothing here counts rows.
 import type { DetailThinkingSearch } from '../../data/contract.gen'
 import { fmtNum, fmtShare } from '../../design/format'
+import { visibilityClasses, type ThinkingMetadata, type Visibility } from '../../drawer/thinkingModel'
 
-export type SearchBlock = DetailThinkingSearch['blocks'][number]
+export type SearchBlock = DetailThinkingSearch['blocks'][number] & ThinkingMetadata & { text_state?: string }
+type ProviderKind = { provider: string | null; visibility_class: string | null; block_kind: string | null
+  blocks: number; chars: number | null; encrypted_bytes: number | null }
+export type ThinkingSearch = Omit<DetailThinkingSearch, 'blocks'> & {
+  blocks: SearchBlock[]; by_provider_kind?: ProviderKind[]; excluded_hashes?: number
+}
+export const visibilityFilters = ['all', ...visibilityClasses] as const
+export type VisibilityFilter = typeof visibilityFilters[number]
+export function searchFilters(search: string) {
+  const params = new URLSearchParams(search)
+  return { visibility: visibilityFilters.find(v => v === params.get('visibility')) ?? 'all',
+    provider: params.get('provider')?.trim() ?? '' }
+}
+
+/** Multiple block kinds can contribute to one provider × visibility segment. Counts are not page counts. */
+export function providerBreakdown(rows: readonly ProviderKind[]) {
+  const segments = new Map<string, { id: string; provider: string; visibility: Visibility; blocks: number }>()
+  for (const row of rows) {
+    const provider = row.provider ?? ''
+    const visibility = visibilityClasses.find(v => v === row.visibility_class) ?? 'unknown'
+    const id = JSON.stringify([provider, visibility])
+    const segment = segments.get(id) ?? { id, provider, visibility, blocks: 0 }
+    segment.blocks += row.blocks
+    segments.set(id, segment)
+  }
+  return [...segments.values()]
+}
 export type SearchSort = 'ts' | 'chars'
-export type SearchState = { q: string; sort: SearchSort; ascending: boolean; offset: number }
+export type SearchState = { q: string; sort: SearchSort; ascending: boolean; offset: number; visibility?: VisibilityFilter; provider?: string }
 export const PAGE_SIZE = 50
 
 /** The query of one page: the search, its order and page, and the page's period, tools and model. */
@@ -16,6 +43,8 @@ export function searchQuery(state: SearchState, period: { since: number; until: 
     offset: String(state.offset), limit: String(PAGE_SIZE),
   })
   if (state.q.trim()) query.set('q', state.q.trim())
+  if (state.visibility && state.visibility !== 'all') query.set('visibility', state.visibility)
+  if (state.provider) query.set('provider', state.provider)
   if (tools) query.set('tool', tools.join(','))
   if (model && model !== 'all') query.set('model', model)
   return query
