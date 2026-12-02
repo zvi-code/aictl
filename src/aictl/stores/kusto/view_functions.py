@@ -44,7 +44,9 @@ import re
 
 from ...tool_targets import _SERVER_TOOL, AGENT_TOOLS, SHELL_TOOLS, SKILL_TOOLS, SQL_TOOLS
 from ...utils import BYTES_PER_TOKEN
-from .current import CURRENT_READ_MARGIN, HOUR
+
+HOUR = "event_hour"
+CURRENT_READ_MARGIN = "1h"
 
 _MCP_NAME = _SERVER_TOOL.pattern
 

@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol
 
 from ...health import ObservedKustoClient, OperationStats
-from .client import ROWID, VERSION, Result, connection_string, quote
+from .client import Result, connection_string, quote
 from .diagnostics import log_failure
 
 if TYPE_CHECKING:
@@ -293,24 +293,7 @@ class QueuedIngester:
         self._pending_rows = 0
 
     def ingest(self, table: str, rows: list[dict[str, Any]]) -> None:
-        markers = []
-        for row in rows:
-            version = datetime.fromisoformat(str(row[VERSION]).replace("Z", "+00:00"))
-            if version.tzinfo is None:
-                version = version.replace(tzinfo=timezone.utc)
-            markers.append((int(row[ROWID]), version.astimezone(timezone.utc).isoformat()))
-        offset = 0
-        for group in chunks([json_line(row) for row in rows], QUEUED_MAX_BYTES):
-            with self._lock:
-                full = self._pending_rows + len(group) > QUEUED_PENDING_ROWS
-            if full:
-                self.wait_for_pending()
-            source_id = self._enqueue(table, group)
-            submission = _QueuedSubmission(source_id, table, tuple(markers[offset : offset + len(group)]))
-            offset += len(group)
-            with self._lock:
-                self._pending[source_id] = submission
-                self._pending_rows += len(submission.markers)
+        self.ingest_lines(table, [json_line(row) for row in rows])
 
     def ingest_lines(self, table: str, lines: list[str]) -> None:
         """Submit append-only raw OTel rows; these do not have history-row version markers."""

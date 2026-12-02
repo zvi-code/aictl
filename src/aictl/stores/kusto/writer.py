@@ -1,4 +1,16 @@
-"""Bounded ingestion queues. The daemon schedules flushes outside collector threads."""
+# aictl - Cross-platform AI Tool Context Control + Dashboard
+# Copyright (c) 2026 Zvi Schneider. MIT License.
+"""Strict, bounded writer for Kusto v2 tables (Layout 15+).
+
+Differences from Layout 14's ``KustoWriter``:
+- Zero legacy SQLite columns (no ``rowid``, no duplicate hash ``id``, no unused ``_deleted``).
+- Enforces table ``write_mode``: ``append_once`` tables reject ``upsert()`` and ``delete()``;
+  ``mutable`` tables stamp ``_v`` and ``_deleted`` (where configured).
+- Rejects sentinel anti-patterns at write time: epoch-0 timestamps (``<= 1970-01-02``),
+  ``http_status == 0`` or outside ``100..599``, booleans passed for ``long``/``real``, and
+  malformed JSON strings in ``dynamic`` columns.
+- Keys never include mutable ``project``; ``node_id`` is always populated by the writer.
+"""
 
 from __future__ import annotations
 
@@ -10,39 +22,32 @@ import threading
 import time
 from collections import deque
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
 from ..base import InvalidRowError, Row, StoreError
 from .client import next_version, retrying, schema_cache_behind
-from .current import untimed_tombstone
-from .ingest import RowIngester, json_line, sound_line
-from .maintenance import TEXT_COLUMNS, TRIM_TIMESTAMPS
-from .schema import LEGACY_COLUMNS
-from .tables import TABLES, IngestionMode, Table
+from .ingest import RowIngester, json_line
+from .tables import TABLES, IngestionMode, TableV2
 
 log = logging.getLogger(__name__)
-_BATCH_BYTES = 900_000  # Fits one request on all three ingestion backends.
+
+_BATCH_BYTES = 900_000
 _BATCH_ROWS = 1000
-# How long ``pace`` holds a producer while the sender sends no batch, before it says the store does not keep up.
 PACE_WAIT_S = 60.0
+BLOB_CHUNK_CHARS = 200_000
+
+# Reject epoch-0 sentinels (<= 1970-01-02) and millisecond unit bugs (> year 2200).
+_EPOCH_MIN = 86_400.0
+_EPOCH_MAX = 7_258_118_400.0
+_HTTP_STATUS_COLUMNS = frozenset({"http_status", "HttpStatusCode", "StatusCode"})
 
 
 @dataclass(frozen=True)
 class _Pending:
     line: str
     size: int
-    text_ts: float | None = None
-
-
-def _without_text(line: str, columns: Iterable[str]) -> str:
-    """A queued row with its text columns emptied (its text is older than the trim watermark)."""
-    row = json.loads(line)
-    for column in columns:
-        if column in row:
-            row[column] = None
-    return sound_line(json.dumps(row, ensure_ascii=True, separators=(",", ":")))
 
 
 @dataclass
@@ -61,148 +66,300 @@ class _Queue:
     last_error_at: float | None = None
 
 
-def _column_type(value: Any, kind: str) -> bool:
-    if kind == "string":
-        return isinstance(value, str)
-    if kind == "bool":
-        # A collector's 0/1 flag is a bool; the writer stores it as one (stored_value).
-        return isinstance(value, bool) or (type(value) is int and value in (0, 1))
-    if kind == "long":
-        return type(value) is int and -(2**63) <= value < 2**63
-    if kind == "int":
-        return type(value) is int and -(2**31) <= value < 2**31
-    if kind == "real":
-        return type(value) in (float, int) and math.isfinite(value)
-    if kind == "datetime":
-        if isinstance(value, datetime):
-            return True
-        if isinstance(value, str):
-            try:
-                datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except ValueError:
-                return False
-            return True
-        # Collectors keep times as epoch seconds; the writer stores them as UTC datetimes.
-        return type(value) in (float, int) and math.isfinite(value) and _EPOCH_MIN <= value <= _EPOCH_MAX
-    return kind == "dynamic"
-
-
-# The epoch seconds a time column accepts: 1970 to 2200. A time outside is a unit error
-# (milliseconds), which the writer refuses rather than storing a date centuries away.
-_EPOCH_MIN = 0.0
-_EPOCH_MAX = 7_258_118_400.0
-
-
 def epoch_datetime(seconds: float) -> str:
-    """Epoch seconds as the ISO UTC text Kusto ingests into a ``datetime`` column, to the microsecond.
-
-    The one conversion of a time at ingest: equal floats give equal text, so a time in a key stays
-    one key."""
+    """Convert Unix epoch seconds to an ISO-8601 UTC string with microsecond precision."""
     us = round(seconds * 1_000_000)
     stamp = datetime.fromtimestamp(us // 1_000_000, tz=timezone.utc).replace(microsecond=us % 1_000_000, tzinfo=None)
     return stamp.isoformat(timespec="microseconds") + "Z"
 
 
-def stored_value(value: Any, kind: str) -> Any:
-    """*value*, valid for a column of *kind* (``_column_type``), as it is stored: epoch seconds as a UTC
-    datetime, a 0/1 flag as a bool, JSON text in a ``dynamic`` column as its structure."""
+def _valid_datetime(value: Any) -> bool:
+    if isinstance(value, datetime):
+        ts = (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
+        return _EPOCH_MIN <= ts <= _EPOCH_MAX
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        ts = (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+        return _EPOCH_MIN <= ts <= _EPOCH_MAX
+    if type(value) in (int, float) and math.isfinite(value):
+        return _EPOCH_MIN <= float(value) <= _EPOCH_MAX
+    return False
+
+
+def _valid_column(column: str, value: Any, kind: str) -> bool:
+    if value is None:
+        return True
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind == "long":
+        if type(value) is not int or not (-(2**63) <= value < 2**63):
+            return False
+        if column in _HTTP_STATUS_COLUMNS and not (100 <= value <= 599):
+            return False
+        return True
+    if kind == "real":
+        return type(value) in (float, int) and math.isfinite(value)
+    if kind == "datetime":
+        return _valid_datetime(value)
+    if kind == "dynamic":
+        if isinstance(value, (dict, list)):
+            return True
+        if isinstance(value, str):
+            try:
+                json.loads(value)
+            except ValueError:
+                return False
+            return True
+        return False
+    return False
+
+
+def _stored_value(value: Any, kind: str) -> Any:
     if value is None:
         return None
-    if kind == "datetime" and type(value) in (float, int):
-        return epoch_datetime(value)
-    if kind == "bool":
-        return bool(value)
-    if kind == "dynamic" and isinstance(value, (str, bytes)):
-        if not value:
-            return None
-        try:
-            return json.loads(value)
-        except ValueError:
-            # Not JSON: keep the text as a JSON string value rather than lose it.
-            return value
+    if kind == "datetime":
+        if type(value) in (int, float):
+            return epoch_datetime(float(value))
+        if isinstance(value, datetime):
+            if value.tzinfo is not None:
+                value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            return value.isoformat(timespec="microseconds") + "Z"
+        return value
+    if kind == "dynamic" and isinstance(value, str):
+        return json.loads(value)
     return value
 
 
-class KustoWriter:
+def _coerce_value(column: str, value: Any, kind: str) -> tuple[bool, Any]:
+    """Attempt safe type/sentinel coercion for tolerant ingestion. Returns ``(ok, coerced)``."""
+    if value is None:
+        return True, None
+    if _valid_column(column, value, kind):
+        return True, value
+    if kind == "long":
+        if column in _HTTP_STATUS_COLUMNS:
+            # 0 is a common "unreported" sentinel from older tools; treat as null.
+            if value == 0 or value == "0":
+                return True, None
+            if isinstance(value, str) and value.strip().isdigit():
+                parsed = int(value.strip())
+                return (True, parsed) if 100 <= parsed <= 599 else (False, None)
+            return False, None
+        if isinstance(value, str):
+            text = value.strip()
+            if text and (text.isdigit() or (text[0] in "+-" and text[1:].isdigit())):
+                parsed = int(text)
+                if -(2**63) <= parsed < 2**63:
+                    return True, parsed
+        if type(value) is float and math.isfinite(value) and value.is_integer():
+            parsed = int(value)
+            if -(2**63) <= parsed < 2**63:
+                return True, parsed
+        return False, None
+    if kind == "real":
+        if isinstance(value, str):
+            try:
+                parsed_f = float(value.strip())
+            except ValueError:
+                return False, None
+            return (True, parsed_f) if math.isfinite(parsed_f) else (False, None)
+        return False, None
+    if kind == "bool":
+        if type(value) is int and value in (0, 1):
+            return True, bool(value)
+        if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+            return True, value.strip().lower() == "true"
+        return False, None
+    if kind == "datetime":
+        if type(value) in (int, float) and math.isfinite(value):
+            num = float(value)
+            if num == 0.0:
+                return True, None
+            if 1e11 <= num <= _EPOCH_MAX * 1000.0:
+                sec = num / 1000.0
+                if _EPOCH_MIN <= sec <= _EPOCH_MAX:
+                    return True, sec
+        return False, None
+    if kind == "string":
+        if isinstance(value, (dict, list)):
+            return True, json.dumps(value, ensure_ascii=False, default=str)
+        return True, str(value)
+    if kind == "dynamic":
+        if isinstance(value, str):
+            return True, {"_raw_text": value}
+        return True, {"_raw": str(value)}
+    return False, None
+
+
+def sanitize_row(spec: TableV2, row: Row, *, fallback_ts: float | None = None) -> dict[str, Any]:
+    """Tolerantly normalize *row* to *spec* without dropping rows on drift or unknown fields.
+
+    Unknown keys are swept into ``ext`` (when the table defines ``ext:dynamic``), sentinels such
+    as ``http_status == 0`` or epoch-0 timestamps normalize to ``None``, stringified numbers are
+    parsed, and irreconcilable non-key mismatches become ``None`` with originals recorded in
+    ``ext._coerced``.
+    """
+    columns = dict(spec.columns)
+    owned = {"node_id"}
+    if spec.version:
+        owned.add(spec.version)
+    if spec.tombstone:
+        owned.add(spec.tombstone)
+    has_ext = "ext" in columns and columns["ext"] == "dynamic"
+    ext: dict[str, Any] = {}
+    if has_ext and isinstance(row.get("ext"), dict):
+        ext = dict(row["ext"])
+    coerced_notes: dict[str, Any] = {}
+    cleaned: dict[str, Any] = {}
+
+    for col, val in row.items():
+        if col in owned:
+            continue
+        if col not in columns:
+            if has_ext and val is not None:
+                ext.setdefault(str(col), val)
+            continue
+        if col == "ext" and has_ext:
+            if isinstance(val, dict):
+                ext.update(val)
+            elif val is not None:
+                coerced_notes["ext"] = str(val)[:500]
+            continue
+        ok, new_val = _coerce_value(col, val, columns[col])
+        if ok:
+            cleaned[col] = new_val
+        else:
+            cleaned[col] = None
+            coerced_notes[col] = val if isinstance(val, (int, float, bool, str)) else str(val)[:500]
+
+    # Ensure partitioned tables always have a valid time_column without failing on missing/epoch-0 ts.
+    if spec.partition in ("time", "session_time") and spec.time_column:
+        if cleaned.get(spec.time_column) is None:
+            cleaned[spec.time_column] = fallback_ts if fallback_ts is not None else time.time()
+            if has_ext:
+                ext["_ts_fallback"] = True
+    if spec.partition == "session_time" and spec.session_column and spec.session_column in spec.empty_key_ok:
+        cleaned.setdefault(spec.session_column, "")
+    if has_ext:
+        if coerced_notes:
+            prev = ext.get("_coerced") if isinstance(ext.get("_coerced"), dict) else {}
+            ext["_coerced"] = {**prev, **coerced_notes}
+        if ext:
+            cleaned["ext"] = ext
+    return cleaned
+
+
+def content_blob_rows(content: str, *, content_kind: str, first_seen_at: float | datetime) -> tuple[str, list[dict[str, Any]]]:
+    """Compute SHA-256 ``blob_hash`` and chunked ``content_blobs`` rows for *content*."""
+    raw = content.encode("utf-8", errors="replace")
+    digest = hashlib.sha256(raw).hexdigest()
+    chunks = [content[i : i + BLOB_CHUNK_CHARS] for i in range(0, len(content), BLOB_CHUNK_CHARS)] or [""]
+    rows = [
+        {
+            "blob_hash": digest,
+            "chunk_no": idx,
+            "chunk_count": len(chunks),
+            "content_kind": content_kind,
+            "size_bytes": len(raw),
+            "content": chunk,
+            "first_seen_at": first_seen_at,
+        }
+        for idx, chunk in enumerate(chunks)
+    ]
+    return digest, rows
+
+
+class KustoV2Writer:
+    """Bounded, schema-strict writer targeting Kusto v2 shared tables."""
+
     def __init__(
         self,
         ingester: RowIngester | None,
         *,
         node_id: str,
         capture: bool = True,
+        tables: Mapping[str, TableV2] = TABLES,
         max_rows: int = 10_000,
         max_bytes: int = 8_000_000,
         modes: Mapping[str, IngestionMode] | None = None,
         schema_warning: str | None = None,
-        trim_before=lambda: 0.0,
+        sanitize: bool = False,
     ) -> None:
         if max_rows < 1 or max_bytes < 1:
             raise ValueError("Queue row and byte limits must be positive")
         if capture and ingester is None:
             raise ValueError("Capture requires an ingester")
         self._ingester = ingester
-        self._capture = capture
         self._node_id = node_id
+        self._capture = capture
+        self._tables = tables
         self._max_rows = max_rows
         self._max_bytes = max_bytes
-        self._modes = {name: table.ingestion for name, table in TABLES.items()}
+        self._modes = {name: spec.ingestion for name, spec in tables.items()}
         if modes is not None:
             self._modes.update(modes)
         self._warning = schema_warning
-        self._trim_before = trim_before
+        self._sanitize = sanitize
         self._queues: dict[str, _Queue] = {}
         self._closed = False
         self._lock = threading.Lock()
-        # Notified whenever a batch was sent or failed: ``pace`` waits on it, never on the network.
         self._sent = threading.Condition(self._lock)
         self._batches_sent = 0
-        # True while a thread of its own flushes this writer (orchestrator.run_history_loop).
         self.sender_running = False
         self._flush_lock = threading.Lock()
 
     @property
     def node_id(self) -> str:
-        """The node this writer writes for: the ``node_id`` of every row it stores."""
         return self._node_id
 
     def append(self, table: str, rows: Iterable[Row]) -> None:
-        self._enqueue(table, rows, delete=False)
+        """Append immutable rows to an ``append_once`` table."""
+        spec = self._require_table(table)
+        if spec.write_mode != "append_once":
+            raise InvalidRowError(f"{table} is mutable; use upsert() instead of append()")
+        self._enqueue(table, spec, rows, delete=False)
 
     def upsert(self, table: str, rows: Iterable[Row]) -> None:
-        """Store complete versions. Omitted nullable values are cleared, not merged."""
-        self._enqueue(table, rows, delete=False)
+        """Write complete versions to a ``mutable`` table (stamps ``_v``)."""
+        spec = self._require_table(table)
+        if spec.write_mode != "mutable":
+            raise InvalidRowError(f"{table} is append_once; use append() instead of upsert()")
+        self._enqueue(table, spec, rows, delete=False)
 
     def delete(self, table: str, keys: Iterable[Row]) -> None:
-        """Store tombstones. Each row is the last known version of the row it deletes, or at least
-        its key and the table's ``tombstone_scope`` columns; the tombstone keeps every column given."""
-        self._enqueue(table, keys, delete=True)
+        """Write tombstones to a ``mutable`` table that defines a tombstone column."""
+        spec = self._require_table(table)
+        if not spec.tombstone:
+            raise InvalidRowError(f"{table} does not accept tombstones")
+        self._enqueue(table, spec, keys, delete=True)
 
-    def _enqueue(self, name: str, rows: Iterable[Row], *, delete: bool) -> None:
+    def _require_table(self, name: str) -> TableV2:
+        spec = self._tables.get(name)
+        if spec is None:
+            raise InvalidRowError(f"Unknown v2 table {name!r}")
+        return spec
+
+    def _enqueue(self, name: str, spec: TableV2, rows: Iterable[Row], *, delete: bool) -> None:
         if not self._capture:
             return
-        table = TABLES.get(name)
-        if table is None:
-            raise InvalidRowError(f"Unknown table {name!r}")
-        if delete and not table.tombstone:
-            raise InvalidRowError(f"{name} does not accept tombstones")
-        owned = {"node_id", table.version}
-        if table.tombstone:
-            owned.add(table.tombstone)
-        columns = dict(table.columns)
-        input_columns = set(columns) - owned
+        owned = {"node_id"}
+        if spec.version:
+            owned.add(spec.version)
+        if spec.tombstone:
+            owned.add(spec.tombstone)
+        columns = dict(spec.columns)
+        allowed = set(columns) - owned
         for row in rows:
             with self._lock:
                 if self._closed:
                     return
-                line = self._encode(name, table, row, columns, input_columns, delete=delete)
-                ts = None
-                if spec := TRIM_TIMESTAMPS.get(name) or TEXT_COLUMNS.get(name):
-                    ts = row.get(spec[0])
-                    if isinstance(ts, str):
-                        ts = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-                    if isinstance(ts, datetime):
-                        ts = (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp()
-                item = _Pending(line, len(line) + 1, ts)  # json_line returns ASCII.
+                line = self._encode(name, spec, row, columns, allowed, delete=delete)
+                item = _Pending(line, len(line) + 1)
                 queue = self._queues.setdefault(name, _Queue())
                 if item.size > min(self._max_bytes, _BATCH_BYTES):
                     queue.dropped += 1
@@ -212,51 +369,50 @@ class KustoWriter:
                 self._fit(queue)
 
     def _encode(
-        self, name: str, table: Table, row: Row, columns: dict[str, str], allowed: set[str], *, delete: bool
+        self,
+        name: str,
+        spec: TableV2,
+        row: Row,
+        columns: dict[str, str],
+        allowed: set[str],
+        *,
+        delete: bool,
     ) -> str:
         if not isinstance(row, dict):
             raise InvalidRowError(f"{name} expects row dictionaries")
+        if self._sanitize and not delete:
+            row = sanitize_row(spec, row)
         if unknown := row.keys() - allowed:
             raise InvalidRowError(f"{name}: unknown or writer-owned columns: {', '.join(sorted(map(str, unknown)))}")
-        if delete and (missing := [column for column in table.tombstone_scope if column not in row]):
-            # A view that filters on these before it reduces versions would drop a tombstone
-            # without them, and the deleted row would show again.
-            raise InvalidRowError(f"{name}: a tombstone carries {', '.join(missing)} of the row it deletes")
-        if delete and (problem := untimed_tombstone(name, row)):
-            raise InvalidRowError(problem)
-        for column in table.key:
-            if column == "node_id":
+        # Partitioned tables always require their time_column (and session_column unless explicitly empty-allowed).
+        if spec.partition in ("time", "session_time") and spec.time_column:
+            if row.get(spec.time_column) is None:
+                raise InvalidRowError(f"{name}: partitioned table requires non-null {spec.time_column}")
+        if spec.partition == "session_time" and spec.session_column and spec.session_column not in spec.empty_key_ok:
+            if not row.get(spec.session_column):
+                raise InvalidRowError(f"{name}: session_time partitioned table requires non-empty {spec.session_column}")
+        # Check natural primary key columns.
+        for col in spec.key:
+            if col == "node_id":
                 continue
-            value = row.get(column)
-            # Node-wide rows need no project. Some facts need no agent or source, and the
-            # total of a context report is the item of its kind that has no name; the row of a
-            # tool itself in tool_config has no section and no key.
-            if value is None or (
-                value == "" and column != "project"
-                and (name, column) not in {("session_context_items", "agent_id"), ("session_context_items", "name"),
-                                           ("data_quality_status", "source"), ("session_files", "agent_id"),
-                                           ("session_files", "tool_name"), ("session_digests", "agent_id"),
-                                           ("tool_config", "section"), ("tool_config", "key")}
-            ):
-                raise InvalidRowError(f"{name}: a deterministic key requires {column}")
-        for column, value in row.items():
+            val = row.get(col)
+            if val is None or (val == "" and col not in spec.empty_key_ok):
+                raise InvalidRowError(f"{name}: primary key requires {col}")
+        # Strict type and domain validation.
+        for col, val in row.items():
             try:
-                valid = value is None or _column_type(value, columns[column])
+                ok = _valid_column(col, val, columns[col])
             except OverflowError:
-                valid = False
-            if not valid:
-                raise InvalidRowError(f"{name}.{column} expects {columns[column]}")
-        record = dict.fromkeys(columns)
-        record.update({column: stored_value(value, columns[column]) for column, value in row.items()})
-        record.update(node_id=self._node_id, **{table.version: next_version()})
-        if name in LEGACY_COLUMNS:
-            identity = "\x00".join(str(record[key]) for key in table.key if key != "project")
-            rowid = int.from_bytes(hashlib.sha256(identity.encode("utf-8", errors="replace")).digest()[:7], "big")
-            record.update(rowid=rowid, _deleted=delete)
-            if "id" in columns:
-                record["id"] = rowid
-        if table.tombstone:
-            record[table.tombstone] = delete
+                ok = False
+            if not ok:
+                raise InvalidRowError(f"{name}.{col} invalid value for {columns[col]}: {val!r}")
+        record: dict[str, Any] = dict.fromkeys(columns)
+        record.update({col: _stored_value(val, columns[col]) for col, val in row.items()})
+        record["node_id"] = self._node_id
+        if spec.version:
+            record[spec.version] = next_version()
+        if spec.tombstone:
+            record[spec.tombstone] = delete
         try:
             return json_line(record)
         except (TypeError, ValueError, OverflowError, RecursionError) as exc:
@@ -271,15 +427,6 @@ class KustoWriter:
         return len(queue.rows) * 2 >= self._max_rows or queue.size * 2 >= self._max_bytes
 
     def pace(self, wait: float = PACE_WAIT_S) -> None:
-        """Hold the producer while a table's queue is at half its budget; fail if it stays crowded.
-
-        With a sender thread (``sender_running``, set by ``orchestrator.run_history_loop``) this only
-        waits for that thread and sends nothing itself: as long as it sends a batch every *wait*
-        seconds, and until a crowded table's send fails again. A producer that flushed here (the
-        session reader does, through ``ToolCalls.record`` and ``SessionFacts.write``) waited behind
-        the sender's lock and then for each crowded table's own store calls and retries: while the
-        cluster did not answer, the history read stopped for as long as those calls took.
-        """
         if not self._capture or self._ingester is None:
             return
         if not self.sender_running:
@@ -294,8 +441,6 @@ class KustoWriter:
             return
         deadline = time.monotonic() + wait
         with self._sent:
-            # A table that failed before this wait is sent again by the next pass: its error says
-            # nothing of now (after an outage it is left until the sender reaches that table).
             failures = {name: q.failures for name, q in self._queues.items()}
             while True:
                 crowded = [(name, q) for name, q in self._queues.items() if self._crowded(q)]
@@ -306,23 +451,22 @@ class KustoWriter:
                         raise StoreError(f"{name}: {q.error}")
                 left = deadline - time.monotonic()
                 if left <= 0:
-                    raise StoreError("the store does not take rows as fast as they come: "
-                                     f"{', '.join(f'{name} ({q.error})' if q.error else name for name, q in crowded)}"
-                                     " at half the queue budget")
+                    raise StoreError(
+                        "v2 store backpressure timeout: "
+                        + ", ".join(f"{name} ({q.error})" if q.error else name for name, q in crowded)
+                    )
                 batches = self._batches_sent
                 self._sent.wait(left)
                 if self._batches_sent != batches:
-                    deadline = time.monotonic() + wait  # the sender is draining: keep waiting
+                    deadline = time.monotonic() + wait
 
     def flush(self) -> None:
-        """Submit rows queued at entry. Keep failed batches for the next flush."""
         ingester = self._ingester
         if not self._capture or ingester is None:
             return
         with self._flush_lock:
             with self._lock:
-                # Identity of the tail bounds each flush even if producers are active.
-                tails = [(name, queue.rows[-1]) for name, queue in self._queues.items() if queue.rows]
+                tails = [(name, q.rows[-1]) for name, q in self._queues.items() if q.rows]
             for name, tail in tails:
                 self._flush_table(name, tail, ingester)
 
@@ -332,7 +476,6 @@ class KustoWriter:
             batch: list[_Pending] = []
             size = 0
             with self._lock:
-                # If producers dropped the original tail, all remaining rows are newer.
                 if not any(item is tail for item in queue.rows):
                     return
                 while queue.rows and len(batch) < _BATCH_ROWS and size + queue.rows[0].size <= _BATCH_BYTES:
@@ -343,85 +486,83 @@ class KustoWriter:
                         break
                 queue.size -= size
                 queue.in_flight = len(batch)
-            sent = batch
-
-            def submit(batch=batch):
-                nonlocal sent
-                if name in TRIM_TIMESTAMPS:
-                    before = self._trim_before()
-                    sent = [item for item in batch if item.text_ts is None or item.text_ts >= before]
-                elif name in TEXT_COLUMNS:
-                    before = self._trim_before()
-                    sent = [item if item.text_ts is None or item.text_ts >= before else
-                            replace(item, line=_without_text(item.line, TEXT_COLUMNS[name][1])) for item in batch]
-                if sent:
-                    with self._lock:
-                        queue.requests += 1
-                    ingester.ingest_lines(name, [item.line for item in sent])
-
             try:
-                also = schema_cache_behind if self._modes[name] == "streaming" else None
-                retrying(submit, f"ingest into {name}", also=also)
-            except Exception as exc:  # noqa: BLE001 - keep failed transport batches without blocking collectors
-                with self._lock:
+                retrying(
+                    lambda b=batch: ingester.ingest_lines(name, [item.line for item in b]),
+                    f"v2 ingest into {name}",
+                    also=schema_cache_behind,
+                )
+            except Exception as exc:  # noqa: BLE001
+                with self._sent:
                     queue.in_flight = 0
-                    queue.error = str(exc)
                     queue.failures += 1
+                    queue.error = str(exc)
                     queue.last_error_at = time.time()
-                    queue.rows.extendleft(reversed(batch))
-                    queue.size += size
+                    for item in reversed(batch):
+                        queue.rows.appendleft(item)
+                        queue.size += item.size
                     self._fit(queue)
                     self._sent.notify_all()
-                log.warning("Kusto ingestion into %s failed: %s", name, exc)
                 return
-            with self._lock:
+            with self._sent:
                 queue.in_flight = 0
-                queue.dropped += len(batch) - len(sent)
-                queue.sent += len(sent)
-                queue.bytes_sent += sum(item.size for item in sent)
-                if sent:
-                    queue.last_sent_at = time.time()
+                queue.requests += 1
+                queue.sent += len(batch)
+                queue.bytes_sent += size
                 queue.error = None
+                queue.last_sent_at = time.time()
                 self._batches_sent += 1
                 self._sent.notify_all()
             if batch[-1] is tail:
                 return
 
     def close(self) -> None:
-        """Stop capture and count queued rows left after the last flush."""
-        with self._flush_lock, self._lock:
+        if not self._capture:
+            return
+        self.flush()
+        with self._lock:
             if self._closed:
                 return
             self._closed = True
-            for queue in self._queues.values():
-                queue.lost += len(queue.rows)
-                queue.rows.clear()
-                queue.size = 0
-            if self._capture:
-                log.info("Kusto writer stopped: lost_at_exit=%d", sum(q.lost for q in self._queues.values()))
+            lost = 0
+            for q in self._queues.values():
+                if q.rows:
+                    q.lost += len(q.rows)
+                    lost += len(q.rows)
+                    q.rows.clear()
+                    q.size = 0
+        if lost:
+            log.info("KustoV2Writer closed with lost_at_exit=%d", lost)
 
     def health(self) -> dict[str, Any]:
         with self._lock:
+            has_error = any(q.error for q in self._queues.values())
+            status = "disabled" if not self._capture else "degraded" if has_error else "ok"
             return {
-                "status": "stopped" if self._closed else "active" if self._capture else "capture is off",
+                "status": status,
+                "node_id": self._node_id,
+                "capture": self._capture,
                 "warning": self._warning,
                 "tables": {
                     name: {
-                        "mode": mode,
+                        "mode": self._modes.get(name),
                         "queue_depth": len(q.rows),
                         "queue_bytes": q.size,
                         "in_flight": q.in_flight,
                         "rows_sent": q.sent,
+                        "bytes_sent": q.bytes_sent,
                         "rows_dropped": q.dropped,
                         "lost_at_exit": q.lost,
-                        "last_error": q.error,
+                        "requests": q.requests,
+                        "failures": q.failures,
                         "ingest_requests": q.requests,
                         "ingest_failures": q.failures,
-                        "bytes_sent": q.bytes_sent,
+                        "last_error": q.error,
                         "last_sent_at": q.last_sent_at,
-                        "last_error_at": q.last_error_at if q.error else None,
+                        "last_error_at": q.last_error_at,
                     }
-                    for name, mode in self._modes.items()
-                    for q in [self._queues.get(name) or _Queue()]
+                    for name, q in sorted(self._queues.items())
                 },
             }
+
+KustoWriter = KustoV2Writer

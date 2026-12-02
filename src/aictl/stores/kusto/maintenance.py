@@ -6,90 +6,63 @@ from datetime import datetime, timezone
 
 from ...state_file import StateFile, TextWatermark, restart_directory, sync_data_epoch
 from ..base import StoreError
-from . import current as C
 from . import layout as L
-from . import nodes as N
-from .client import KustoClientFactory, Result, kql_literal, query_memory_error, quote, retrying
+from . import views as V
+from .client import KustoClientFactory, Result, kql_literal, quote, retrying
 from .tables import TABLES
 
 
 def store_stats(settings):
-    """Keep extent metadata separate from logical current-row counts."""
-    from .reader import KustoReader
+    """Return physical extent metadata and query-counted row totals for Layout 15 tables."""
+    from .schema import count_tables, is_owned, querying
 
     client = KustoClientFactory.client(settings)
     command = ".show tables details | project TableName, TotalExtents, TotalRowCount, TotalExtentSize"
     response = retrying(lambda: client.execute_mgmt(settings.database, command), "Read table details")
-    from .schema import is_owned
-
     details = [row for row in Result.from_response(response).dicts() if is_owned(str(row["TableName"]))]
-    reader = KustoReader(client, settings.database)
-    counts = reader.read("health.totals", {"limit": 100})
-    if counts.truncated:
-        raise StoreError("Kusto returned incomplete logical counts")
-    sample_count = _logical_sample_count(reader)
-    rows = counts.rows + [{"table": "metrics", "rows": sample_count, "earliest_ts": None, "latest_ts": None,
-                           "files_total_bytes": None, "files_total_tokens": None}]
-    return details, sorted(rows, key=lambda row: row["table"])
-
-
-def _logical_sample_count(reader):
-    """Five-minute ranges are disjoint by logical key. Count them serially, never in the dashboard poll."""
-    buckets = reader.read("health.sample_buckets", {"limit": 20_000})
-    if buckets.truncated:
-        raise StoreError("Kusto returned incomplete sample count ranges")
-
-    def count(since, until):
-        params = {"null_timestamp": True} if since is None else {"since": since, "until": until}
-        try:
-            answer = reader.read("health.sample_count", params | {"limit": 1})
-        except StoreError as exc:
-            if since is None or until - since <= 1 or not query_memory_error(exc.__cause__ or exc):
-                raise
-            midpoint = (since + until) / 2
-            return count(since, midpoint) + count(midpoint, until)
-        if answer.truncated or len(answer.rows) != 1:
-            raise StoreError("Kusto returned an incomplete sample count")
-        return answer.rows[0]["rows"]
-
-    return sum(count(start, None if start is None else start + 300)
-               for start in (row["start"] for row in buckets.rows))
+    present = [str(row["TableName"]) for row in details]
+    counts = count_tables(querying(client, settings.database), present)
+    rows = [
+        {"table": name, "rows": counts[name][0], "earliest_ts": None, "latest_ts": counts[name][1],
+         "files_total_bytes": None, "files_total_tokens": None}
+        for name in sorted(present)
+    ]
+    return details, rows
 
 
 def schema_rows():
-    """Yield the canonical aictl table definitions, including raw OTLP tables."""
+    """Yield the canonical Layout 15 table definitions."""
     for name, spec in sorted(TABLES.items()):
         yield {
-            "table": name, "key": list(spec.key), "version": spec.version, "tombstone": spec.tombstone,
-            "retention_days": spec.retention_days, "ingestion": spec.ingestion,
+            "table": name,
+            "domain": spec.domain,
+            "write_mode": spec.write_mode,
+            "key": list(spec.key),
+            "version": spec.version,
+            "tombstone": spec.tombstone,
+            "retention_class": spec.retention_class,
+            "retention_hours": spec.retention_period_hours,
+            "retention_days": spec.retention_days,
+            "ingestion": spec.ingestion,
+            "partition": spec.partition,
             "columns": dict(spec.columns),
         }
 
-# Do not soft-delete raw signals that also hold counts or timings.
+
+# Tables holding conversation/content text that may be soft-deleted earlier than numeric history.
 TRIM_TIMESTAMPS = {
-    name: ("ts", "datetime") for name in (
-        "agents_text", "session_prompts", "session_digests", "session_thinking",
-    )
-}
-TRIM_TIMESTAMPS.update({
-    name: ("_v", "datetime") for name in (
-        "file_blobs", "tool_invocations_text",
-    )
-})
-TRIM_TIMESTAMPS["OTELPayloads"] = ("Timestamp", "datetime")
-# Tables whose rows hold the figures and the text of one data point: the time column, and the text
-# columns a trim empties. A trim does not delete these rows; text older than the trim watermark is
-# not written (the writer empties these columns of a row still queued), and readers hide older text.
-TEXT_COLUMNS = {
-    "session_steps": ("ts", ("text",)),
-    "events": ("ts", ("full_detail",)),
-    "hook_calls": ("ts", ("command", "output", "full_payload")),
-    "memory_snapshots": ("ts", ("content",)),
+    "content_blobs": ("first_seen_at", "datetime"),
+    "prompts": ("ts", "datetime"),
+    "thinking_blocks": ("ts", "datetime"),
+    "tool_io_text": ("ts", "datetime"),
+    "session_digests": ("ts", "datetime"),
+    "memory_snapshots": ("ts", "datetime"),
+    "OTELPayloads": ("Timestamp", "datetime"),
 }
 
 
 def trim_text(settings, before: float, *, dry_run: bool) -> list[str]:
-    """Soft-delete this node's old text, in this node's tables (or the shared ones before layout 2)."""
+    """Soft-delete this node's old text rows in Layout 15 shared tables."""
     if not math.isfinite(before):
         raise ValueError("The trim cutoff must be finite")
     client = KustoClientFactory.client(settings)
@@ -99,29 +72,24 @@ def trim_text(settings, before: float, *, dry_run: bool) -> list[str]:
         TextWatermark(StateFile(directory / "text_trim.json")).advance(before)
     node = kql_literal(settings.node_id, "string")
     instant = kql_literal(datetime.fromtimestamp(before, timezone.utc), "datetime")
-    names = this_node_tables(state, settings.node_id)
-    # A delete from a table leaves the rows its materialized views took already: the current view of a trimmed table
-    # (session_prompts_current, tool_invocations_text_current) is trimmed the same way.
+    modifier = " with (whatif=true)" if dry_run else ""
     completed = []
-    for table, (column, kind) in sorted(TRIM_TIMESTAMPS.items()):
-        name = names.get(table, table)
-        if state.have and name not in state.have:
-            continue  # this node has no such table
-        # Older W2 rows have no source time. Use their version time for the cutoff.
-        modifier = " with (whatif=true)" if dry_run else ""
-        cutoff = instant if kind == "datetime" else kql_literal(before, "real")
-        age = f"{column} < {cutoff}"
-        if column != "_v":
-            age += f" or (isnull({column}) and _v < {instant})"
-        command = (f".delete table {quote(name)} records{modifier} <| {quote(name)}"
-                   f" | where node_id == {node} | where {age}")
+    for table, (column, _kind) in sorted(TRIM_TIMESTAMPS.items()):
+        if state.have and table not in state.have:
+            continue
+        age = f"{column} < {instant}"
+        command = (
+            f".delete table {quote(table)} records{modifier} <| {quote(table)}"
+            f" | where node_id == {node} | where {age}"
+        )
         retrying(lambda command=command: client.execute_mgmt(settings.database, command), f"Trim {table}")
-        if table in C.CURRENT_TABLES and name.startswith(table + N.SEPARATOR):
-            view = C.physical(table, name.removeprefix(table + N.SEPARATOR))
-            if view in state.views:
-                command = (f".delete materialized-view {quote(view)} records{modifier} <| {quote(view)}"
-                           f" | where node_id == {node} | where {age}")
-                retrying(lambda command=command: client.execute_mgmt(settings.database, command), f"Trim {view}")
+        mv_name = f"{table}_current"
+        if mv_name in V.VIEWS and mv_name in state.views:
+            mv_cmd = (
+                f".delete materialized-view {quote(mv_name)} records{modifier} <| {quote(mv_name)}"
+                f" | where node_id == {node} | where {age}"
+            )
+            retrying(lambda mv_cmd=mv_cmd: client.execute_mgmt(settings.database, mv_cmd), f"Trim {mv_name}")
         completed.append(table)
     return completed
 
@@ -132,17 +100,8 @@ def check_layout(client, database, node_id=""):
     return check(client, database, node_id)
 
 
-def this_node_tables(state, node_id: str) -> dict[str, str]:
-    """{logical: physical} of *node_id*; on the shared tables of layout 1 each name is its own."""
-    from .schema import SHARED, logical_tables
-
-    if state.mode == SHARED:
-        return {}
-    return N.node_tables(node_id, logical_tables())
-
-
 def current_layout(client, database, node_id=""):
-    """This node's stored layout, read without changing anything; None without aictl data of it."""
+    """This node's stored layout, read without changing anything; None without aictl data."""
     return check_layout(client, database, node_id).stored
 
 
@@ -154,106 +113,105 @@ def restart_state(settings, stored):
     return sync_data_epoch(directory, stored.data_epoch, kept_data=stored.epoch_kept_data)
 
 
-def whole_database(state, all_nodes: bool) -> bool:
-    """A reset of every node: asked for, or the database still has the shared tables of layout 1."""
-    from .schema import SHARED
-
-    return all_nodes or state.mode == SHARED
-
-
 def reset_scope(settings, all_nodes: bool = False) -> bool:
-    """Whether a reset deletes every node's data (see whole_database)."""
-    return whole_database(check_layout(KustoClientFactory.client(settings), settings.database, settings.node_id),
-                          all_nodes)
+    """In Layout 15 shared tables, all_nodes drops tables/MVs; otherwise only target node rows are soft-deleted."""
+    del settings
+    return bool(all_nodes)
 
 
 def reset_plan(settings, node: str | None = None, *, all_nodes: bool = False) -> list[tuple[str, int | None]]:
-    """The tables a reset drops, with their row counts.
-
-    By default the tables of *node* (default: this node), nothing of another node. With
-    *all_nodes*, or while the database still has the shared tables of layout 1, every table
-    aictl owns, the registry included.
-    """
+    """The owned tables affected by a reset, with their extent row counts."""
+    del node, all_nodes
     from .schema import is_owned
 
     state = check_layout(KustoClientFactory.client(settings), settings.database, settings.node_id)
-    if whole_database(state, all_nodes):
-        return sorted((name, state.counts.get(name)) for name in state.have if is_owned(name))
-    mine = state.nodes.get(N.node_key(settings.node_id if node is None else node))
-    return sorted((name, state.counts.get(name)) for name in (mine.tables.values() if mine else ()))
+    return sorted((name, state.counts.get(name)) for name in state.have if is_owned(name))
 
 
 def reset_store(settings, tables: list[str] | None = None, *, node: str | None = None, all_nodes: bool = False):
-    """Drop one node's tables (default: this node's), or with *all_nodes* every aictl table, and start again.
-
-    Only tables aictl owns are dropped, and only those *tables* when given (the list the
-    user confirmed). A node reset gives that node a new data epoch; the other nodes' rows,
-    layouts and epochs stay. The functions stop reading the node before its tables are
-    dropped. This node's restart state follows its new epoch at once; another node reset
-    from here discards its restart state when it next starts.
-    """
+    """Reset either the whole database (drop owned MVs + tables + re-provision) or one node's rows."""
     from . import _configured_modes
-    from .current import drop_command as current_drop
-    from .current import owned as current_owned
     from .schema import (
         ensure_schema,
-        function_commands,
         is_owned,
-        logical_tables,
         management,
-        querying,
         record_command,
-        sync_functions,
     )
 
     client = KustoClientFactory.client(settings)
-    command, query = management(client, settings.database), querying(client, settings.database)
+    command = management(client, settings.database)
     target = settings.node_id if node is None else node
     state = check_layout(client, settings.database, settings.node_id)
-    whole = whole_database(state, all_nodes)
-    names = [name for name, _ in reset_plan(settings, target, all_nodes=whole)] if tables is None else list(tables)
+    names = [name for name, _ in reset_plan(settings, target, all_nodes=all_nodes)] if tables is None else list(tables)
     if unowned := {name for name in names if not is_owned(name)}:
-        raise StoreError(f"Refusing to drop tables aictl does not own: {', '.join(sorted(unowned))}")
-    if not whole:
-        theirs = state.nodes.get(N.node_key(target))
-        if other := set(names) - set(theirs.tables.values() if theirs else ()):
-            raise StoreError(f"Refusing to drop tables of another node: {', '.join(sorted(other))}")
-        if theirs is not None and names:
-            theirs.tables = {k: v for k, v in theirs.tables.items() if v not in set(names)}
-            for text in function_commands(state, logical_tables()):
-                command(text, "Database User (create) or Function Admin", "Create or alter the stored functions")
-    # A table cannot be dropped while a materialized view reads it: drop aictl's current views of these tables first.
-    for view in sorted(view for view, row in state.views.items()
-                       if str(row.get("SourceTable")) in set(names) and current_owned(view, str(row.get("SourceTable")))):
-        command(current_drop(view), "Database Admin", "Drop aictl current views")
-    if names:
-        command(f".drop tables ({', '.join(quote(name) for name in sorted(names))}) ifexists",
-                "Database Admin", "Drop aictl tables")
-    if not whole and target != settings.node_id:
-        # Another node's tables: record its new epoch; that node creates its tables when it starts.
-        command(record_command(version=L.LAYOUT_VERSION, compatible_since=L.COMPATIBLE_SINCE, epoch=uuid.uuid4().hex,
-                               node_id=target, kind="layout", detail="reset"),
-                "Database User or Table Ingestor", "Record the data layout")
-        final = sync_functions(command, query, settings.node_id, logical_tables())
-        return final.nodes.get(N.node_key(target))
-    status = ensure_schema(client, settings.database, modes=_configured_modes(settings), node_id=settings.node_id,
-                           cluster=settings.cluster, origin="reset", reset=True)
-    sync_data_epoch(restart_directory(settings.cluster, settings.database, settings.node_id), status.data_epoch,
-                    kept_data=False)
-    return status
+        raise StoreError(f"Refusing to touch tables aictl does not own: {', '.join(sorted(unowned))}")
 
+    if all_nodes:
+        # Drop owned materialized views backed by dropped tables first.
+        for view_name, row in sorted(state.views.items()):
+            if str(row.get("SourceTable")) in set(names) and V.owned_view(view_name):
+                command(V.drop_command(view_name), "Database Admin", "Drop materialized views")
+        if names:
+            command(
+                f".drop tables ({', '.join(quote(name) for name in sorted(names))}) ifexists",
+                "Database Admin",
+                "Drop aictl tables",
+            )
+        status = ensure_schema(
+            client,
+            settings.database,
+            modes=_configured_modes(settings),
+            node_id=settings.node_id,
+            cluster=settings.cluster,
+            origin="reset",
+            reset=True,
+        )
+        sync_data_epoch(
+            restart_directory(settings.cluster, settings.database, settings.node_id),
+            status.data_epoch,
+            kept_data=False,
+        )
+        return status
 
-def legacy_tables(settings) -> list[tuple[str, int, int]]:
-    """The shared tables the node_tables migration kept (legacy__*): name, rows, sealed extent bytes.
-
-    The rows are counted by query: table details leave out rows still in the row store.
-    """
-    from .schema import count_tables, querying
-
-    client = KustoClientFactory.client(settings)
-    state = check_layout(client, settings.database, settings.node_id)
-    counts = count_tables(querying(client, settings.database), state.renamed)
-    return [(name, counts[name][0], int(state.details.get(name, {}).get("TotalExtentSize") or 0))
-            for name in sorted(state.renamed)]
+    # Single-node reset on shared Layout 15 tables: soft-delete rows for target node_id.
+    node_lit = kql_literal(target, "string")
+    for name in sorted(names):
+        if name == "schema_version":
+            continue
+        command(
+            f".delete table {quote(name)} records <| {quote(name)} | where node_id == {node_lit}",
+            "Database Admin",
+            f"Delete rows of node {target} from {name}",
+        )
+    for view_name, row in sorted(state.views.items()):
+        if str(row.get("SourceTable")) in set(names) and V.owned_view(view_name):
+            command(
+                f".delete materialized-view {quote(view_name)} records <| {quote(view_name)} | where node_id == {node_lit}",
+                "Database Admin",
+                f"Delete rows of node {target} from {view_name}",
+            )
+    new_epoch = uuid.uuid4().hex
+    command(
+        record_command(
+            version=L.LAYOUT_VERSION,
+            compatible_since=L.COMPATIBLE_SINCE,
+            schema_fingerprint=L.fingerprint(),
+            epoch=new_epoch,
+            node_id=target,
+            kind="layout",
+            detail="reset",
+        ),
+        "Database User or Table Ingestor",
+        "Record node reset epoch",
+    )
+    if target == settings.node_id:
+        sync_data_epoch(restart_directory(settings.cluster, settings.database, settings.node_id), new_epoch, kept_data=False)
+    return L.StoredLayout(
+        version=L.LAYOUT_VERSION,
+        compatible_since=L.COMPATIBLE_SINCE,
+        fingerprint=L.fingerprint(),
+        data_epoch=new_epoch,
+        origin="reset",
+    )
 
 

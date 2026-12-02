@@ -50,7 +50,8 @@ def read_only_layout(client: Any, settings: KustoSettings) -> dict[str, Any]:
 
 
 def open_store(settings: KustoSettings | None = None, *, capture: bool = True, read_only: bool = False,
-               trim_before=lambda: 0.0) -> Store:
+               trim_before=lambda: 0.0, sanitize: bool = True) -> Store:
+    del trim_before  # Text retention is handled by Kusto retention policies and explicit trim_text commands.
     from .writer import KustoWriter
 
     if settings is None:
@@ -66,28 +67,32 @@ def open_store(settings: KustoSettings | None = None, *, capture: bool = True, r
         return Store(writer=KustoWriter(None, node_id=settings.node_id, capture=False))
 
     from .client import KustoClientFactory
+    from .otel_sink import OtelExportWriter
     from .reader import KustoReader
     from .schema import ensure_schema
     from .tables import tables_with_retention
 
     modes = _configured_modes(settings)
     client = KustoClientFactory.client(settings)
-    # Writes start only after the layout check: an incompatible layout raises here.
-    # The retention the user configured is what the schema applies.
     configured = {"tables": tables_with_retention(settings.retention)} if settings.retention else {}
     schema = ensure_schema(client, settings.database, modes=modes, node_id=settings.node_id,
                            cluster=settings.cluster, **configured)
     if not schema.streaming_available:
         modes = {name: "queued" if mode == "streaming" else mode for name, mode in modes.items()}
-    # The writer names logical tables; the ingester writes this node's tables (nodes.py).
     ingester = KustoClientFactory.native_ingester(
         replace(settings, streaming=None, ingestion="inline" if settings.is_local else "queued", table_ingestion=modes),
-        tables=schema.tables,
     )
-    writer = KustoWriter(ingester, node_id=settings.node_id, modes=modes, schema_warning=schema.warning,
-                         trim_before=trim_before)
-    from .otel_sink import OtelExportWriter
-
+    writer = KustoWriter(
+        ingester,
+        node_id=settings.node_id,
+        modes=modes,
+        schema_warning=schema.warning,
+        sanitize=sanitize,
+    )
     atexit.register(writer.close)
-    return Store(reader=KustoReader(client, settings.database, settings=settings), writer=writer,
-                 otlp=OtelExportWriter(writer, settings.node_id), layout=schema.layout)
+    return Store(
+        reader=KustoReader(client, settings.database, settings=settings),
+        writer=writer,
+        otlp=OtelExportWriter(writer, settings.node_id),
+        layout=schema.layout,
+    )

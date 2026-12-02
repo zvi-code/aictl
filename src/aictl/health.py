@@ -154,63 +154,51 @@ class OperationStats:
 
 TRAFFIC_LABELS = {
     "otel": "Raw OTel exports",
-    "hooks": "Hook calls",
-    "live-session": "Live sessions and transcripts",
-    "monitoring": "CPU and process monitoring",
-    "files-config": "Files and configuration",
-    "store": "Store bookkeeping",
+    "hooks": "Hook executions",
+    "live-session": "Sessions, turns, requests & tools",
+    "monitoring": "Host, process & live monitoring",
+    "files-config": "Workspace files, git & config",
+    "store": "Store ops & schema drift",
     "other": "Other tables",
 }
 
-SESSION_TABLES = frozenset({
-    "sessions", "requests", "tool_invocations", "session_prompts", "session_steps",
-    "turn_request_links", "session_usage", "skill_uses", "file_write_events", "context_events", "agents",
-    "session_commits", "session_processes", "session_folders", "session_artifacts", "session_sources", "session_loaded_files",
-    "session_context_items", "context_lists", "events", "hook_calls", "session_turns", "session_files", "session_outcomes",
-    "session_digests", "session_thinking", "session_totals",
-    "investigations", "investigation_sections", "investigation_items",
+_MONITORING = frozenset({
+    "system_snapshots", "process_snapshots", "session_processes",
+    "runtime_metrics", "runtime_events", "live_inflight",
 })
-
-
-_TEXT_SUFFIX = "_text"
-_SESSION_EXTRA = frozenset({
-    "copilot_session_messages", "cursor_session_messages", "vscode_chat_messages", "session_attribution",
-    "text_payloads",
-})
-_MONITORING = frozenset({"metrics", "system_snapshots", "process_snapshots", "tool_stats"})
 _FILES_CONFIG = frozenset({
-    "memory_snapshots", "tool_config", "environment_vars", "path_defs", "process_defs", "datapoint_catalog", "tools",
+    "workspace_files", "workspace_file_versions", "workspace_file_changes",
+    "git_head_moves", "memory_snapshots", "tool_config_snapshots", "datapoint_catalog",
 })
-_BOOKKEEPING = frozenset({"schema_version", "maintenance_state", "update_requests", "data_quality_status"})
+_BOOKKEEPING = frozenset({
+    "schema_version", "node_heartbeats", "index_breakdowns",
+    "data_quality_status", "update_requests", "session_sources", "schema_observations",
+})
 
 
 def logical_table(name: str) -> str:
-    """The logical table of a name the ingesters send: ``T__<node key>`` and ``legacy__T`` are physical tables of ``T``."""
-    from .stores.kusto.nodes import LEGACY_PREFIX, SEPARATOR
-
-    if name.startswith(LEGACY_PREFIX):
-        return name.removeprefix(LEGACY_PREFIX)
-    head, separator, _ = name.rpartition(SEPARATOR)
-    return head if separator and head else name
+    """Return the canonical table name (Layout 15 tables are shared physical tables)."""
+    return name
 
 
 def traffic_group(table: str) -> str:
-    """Return one traffic group for the table, given by its logical or its physical name."""
-    table = logical_table(table)
-    if table.upper().startswith("OTEL"):
+    """Return the traffic group for any Layout 15 table."""
+    from .stores.kusto.tables import TABLES
+
+    name = logical_table(table)
+    if name.upper().startswith("OTEL"):
         return "otel"
-    if table in _BOOKKEEPING:
+    if name == "hook_executions":
+        return "hooks"
+    if name in _BOOKKEEPING:
         return "store"
-    candidates = [table, table.removesuffix(_TEXT_SUFFIX)]
-    for name in candidates:
-        if name == "hook_calls":
-            return "hooks"
-        if name in SESSION_TABLES or name in _SESSION_EXTRA:
-            return "live-session"
-        if name in _MONITORING:
-            return "monitoring"
-        if name.startswith(("file", "ui_")) or name in _FILES_CONFIG:
-            return "files-config"
+    if name in _MONITORING:
+        return "monitoring"
+    if name in _FILES_CONFIG:
+        return "files-config"
+    spec = TABLES.get(name)
+    if spec is not None and spec.domain in ("session", "conversation", "execution", "orchestration", "context", "ops"):
+        return "live-session"
     return "other"
 
 

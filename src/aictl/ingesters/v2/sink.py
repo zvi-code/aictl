@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from ...context_audit import _redact
-from ...stores.kusto.v2.tables import TABLES, TableV2
-from ...stores.kusto.v2.writer import (
+from ...stores.kusto.tables import TABLES, TableV2
+from ...stores.kusto.writer import (
     _EPOCH_MAX,
     _EPOCH_MIN,
     KustoV2Writer,

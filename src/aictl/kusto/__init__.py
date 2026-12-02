@@ -43,50 +43,6 @@ DEFAULT_DATABASE = "aictl"
 AUTH_MODES = ("auto", "azcli", "device", "managed-identity", "none")
 INGESTION_MODES = ("queued", "streaming", "inline")
 
-AUTO_STREAMING_TABLES = frozenset(
-    {"events", "metrics", "system_snapshots", "process_snapshots", "tool_stats", "hook_calls",
-     "OTELLogs", "OTELMetrics", "OTELTraces", "OTELPayloads"}
-)
-
-AUTO_STREAMING_STATE_TABLES = frozenset({"session_steps", "turn_request_links"})
-
-# These tables hold state, unique-key upserts, or bootstrap data used immediately.
-AUTO_INLINE_TABLES = frozenset(
-    {
-        "schema_version",
-        "tools",
-        "sessions",
-        "session_processes",
-        "session_commits",
-        "agents",
-        "requests",
-        "context_events",
-        "tool_invocations",
-        "session_prompts",
-        "skill_uses",
-        "file_blobs",
-        "files",
-        "file_write_events",
-        "session_folders",
-        "session_artifacts",
-        "session_sources",
-        "session_loaded_files",
-        "session_context_items",
-        "context_lists",
-        "maintenance_state",
-        "update_requests",
-        "data_quality_status",
-        "path_defs",
-        "process_defs",
-        "memory_snapshots",
-        "datapoint_catalog",
-        "cursor_session_messages",
-        "copilot_session_messages",
-        "session_usage",
-        "vscode_chat_messages",
-    }
-)
-
 
 def validate_ingestion_mode(value: object, *, allow_auto: bool = False) -> str:
     modes = ("auto", *INGESTION_MODES) if allow_auto else INGESTION_MODES
@@ -182,12 +138,13 @@ class KustoSettings:
     def ingestion_mode(self, table: str) -> str:
         if table in self.table_ingestion:
             return self.table_ingestion[table]
-        if self.ingestion == "auto" and not self.is_local and (
-            table in AUTO_STREAMING_TABLES or table in AUTO_STREAMING_STATE_TABLES or table.endswith("_observations")
-        ):
-            return "streaming"
-        if self.ingestion == "auto" and table in AUTO_INLINE_TABLES:
-            return "inline"
+        if self.ingestion == "auto":
+            if self.is_local:
+                return "inline"
+            from ..stores.kusto.tables import TABLES
+
+            spec = TABLES.get(table)
+            return spec.ingestion if spec is not None else "streaming"
         return self.default_ingestion
 
     @property
@@ -267,9 +224,9 @@ class KustoSettings:
 
 def kusto_settings() -> KustoSettings | None:
     """Return the destination from the environment or config file, or None if unset."""
-    from ..platforms import load_config
-
     from dataclasses import replace
+
+    from ..platforms import load_config
 
     cfg = load_config()
     settings = KustoSettings.from_env(ingestion=cfg.kusto_ingestion, table_ingestion=cfg.kusto_table_ingestion)

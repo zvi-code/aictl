@@ -16,7 +16,7 @@ from ..cli_context import CliContext, removed_db_option
 from ..kusto import kusto_settings
 from ..platforms import config_path, show_config, write_default_config
 from ..stores.base import StoreError
-from ..stores.kusto import nodes as N
+from ..stores.kusto import layout as L
 from ..stores.kusto.tables import RETENTION_CLASSES
 
 # ─── db ─────────────────────────────────────────────────────────────────────
@@ -315,62 +315,37 @@ def _sealed(size, rows) -> str:
 
 
 def _print_nodes(state, settings, *, details: bool, counts=None, echo=click.echo) -> None:
-    """The nodes. *counts* (table -> (rows, newest ingestion)) comes from queries, only with ``--nodes``.
-
-    Table details leave out rows still in the row store and in unsealed extents, so they give
-    neither a row count nor a last ingestion: without *counts* those columns are not printed.
-    """
+    """Print reporting nodes and shared Layout 15 tables."""
     nodes = state.node_list()
     excluded = [n for n in nodes if not n["included"]]
-    echo(f"\nNodes: {len(nodes)}, {len(excluded)} not included in aggregate reads")
-    counted = counts is not None
-    head = f"  {'Node':<34} {'Key':<30} {'Layout':>6} {'Tables':>6} "
-    echo(head + (f"{'Rows':>12} {'Sealed size':>15}  {'Last ingestion':<24}" if counted else "") + "Included")
+    echo(f"\nNodes: {len(nodes)}, {len(excluded)} not included")
+    echo(f"  {'Node':<36} {'Layout':>6} {'Tables':>6} {'Epoch':<34} Included")
     for node in nodes:
-        mine = " (this node)" if node["node_key"] == N.node_key(settings.node_id) else ""
+        mine = " (this node)" if node["node_id"] == settings.node_id else ""
         layout = "-" if node["version"] is None else str(node["version"])
         included = "yes" if node["included"] else f"no: {node['reason']}"
-        line = (f"  {(node['node_id'] if node['node_id'] is not None else '?') + mine:<34} {node['node_key']:<30} "
-                f"{layout:>6} {node['tables']:>6} ")
-        if counted:
-            mine_counts = [counts[name] for name in state.nodes[node["node_key"]].tables.values()]
-            rows = sum(n for n, _ in mine_counts)
-            newest = max((t for _, t in mine_counts if t is not None), default=None)
-            line += f"{rows:>12,} {_sealed(node['sealed_bytes'], rows):>15}  {N.utc_text(newest):<24}"
-        echo(line + included)
-        if node["data_epoch"]:
-            echo(f"    data epoch {node['data_epoch']}")
-        if details and counted:
-            mine_node = state.nodes[node["node_key"]]
-            for logical, name in sorted(mine_node.tables.items()):
-                row = state.details.get(name, {})
-                rows, newest = counts[name]
-                echo(f"      {logical:<38} {rows:>12,} rows {int(row.get('TotalExtents') or 0):>5} sealed extents "
-                     f"{_sealed(row.get('TotalExtentSize'), rows):>15}  {N.utc_text(newest)}")
-    if not counted:
-        echo("\nRow counts, sizes and last ingestion are read from the tables: run aictl db layout --nodes.")
-    if state.legacy:
-        echo(f"\nShared tables of layout 1 not yet migrated: {len(state.legacy)}"
-             + (f" ({sum(counts[n][0] for n in state.legacy):,} rows)" if counted else "."))
-    if state.renamed:
-        echo(f"\nLegacy shared tables kept by the migration: {len(state.renamed)} tables"
-             + (f", {sum(counts[n][0] for n in state.renamed):,} rows, sealed size "
-                f"{_sealed(sum(int(state.details.get(n, {}).get('TotalExtentSize') or 0) for n in state.renamed), sum(counts[n][0] for n in state.renamed))}"
-                if counted else "")
-             + ". A reset of the whole database drops them: aictl db reset --all-nodes")
+        epoch = str(node.get("data_epoch") or "-")[:32]
+        echo(f"  {(node['node_id'] or '?') + mine:<36} {layout:>6} {node['tables']:>6} {epoch:<34} {included}")
+    if details and counts is not None:
+        echo("\nShared Layout 15 tables:")
+        for name, (rows, newest) in sorted(counts.items()):
+            row = state.details.get(name, {})
+            echo(
+                f"  {name:<36} {rows:>12,} rows {int(row.get('TotalExtents') or 0):>5} sealed extents "
+                f"{_sealed(row.get('TotalExtentSize'), rows):>15}  {L.utc_text(newest)}"
+            )
+    elif not details:
+        echo("\nRow counts and last ingestion are read by query: run aictl db layout --nodes.")
 
 
 @db.command()
-@click.option("--nodes", "show_nodes", is_flag=True, help="Count the rows of every table by query and list each "
-                                                           "node's tables: rows, sealed extents and size, "
-                                                           "last ingestion")
+@click.option("--nodes", "show_nodes", is_flag=True, help="Count rows of every Layout 15 table by query")
 @_store_options
 @click.pass_context
 def layout(ctx, show_nodes, kusto_cluster, kusto_database):
-    """Show this node's stored layout, this aictl's layout, the verdict, every node and the changelog."""
-    from ..stores.kusto import layout as L
+    """Show the stored Layout 15 schema state, reporting nodes, materialized views, and changelog."""
     from ..stores.kusto.client import KustoClientFactory
-    from ..stores.kusto.schema import SHARED, check_layout, count_tables, querying
+    from ..stores.kusto.schema import check_layout, count_tables, is_owned, querying
 
     settings = _target_settings(ctx, kusto_cluster, kusto_database)
     try:
@@ -381,15 +356,13 @@ def layout(ctx, show_nodes, kusto_cluster, kusto_database):
         raise click.ClickException(str(exc)) from exc
     stored, verdict = state.stored, state.verdict
     click.echo(f"Database:            {settings.database} on {settings.cluster}")
-    click.echo(f"Tables:              {'shared by all nodes (layout 1 or older)' if state.mode == SHARED else 'one set per node' if state.mode == 'nodes' else 'none yet'}")
-    click.echo(f"This node:           {settings.node_id} (table key {N.node_key(settings.node_id)})")
+    click.echo(f"Tables:              {len(state.have)} shared physical tables, {len(state.views)} materialized views")
+    click.echo(f"This node:           {settings.node_id}")
     click.echo(f"Stored layout:       {L.describe(L.UNVERSIONED if stored is None and state.has_data else stored)}")
     if stored is not None:
         click.echo(f"  compatible since:  {stored.compatible_since}")
         click.echo(f"  data epoch:        {stored.data_epoch or '-'} (began by {stored.origin or '-'})")
         click.echo(f"  written by aictl:  {stored.aictl_version or '-'} at {stored.written_at or '-'}")
-        if stored.migrations_done:
-            click.echo(f"  migrations done:   {', '.join(sorted(m for m in stored.migrations_done if '/' not in m))}")
     click.echo(f"This aictl:          layout {L.LAYOUT_VERSION}, reads layouts {L.COMPATIBLE_SINCE} to "
                f"{L.LAYOUT_VERSION}")
     click.echo(f"Verdict:             {verdict}")
@@ -397,11 +370,9 @@ def layout(ctx, show_nodes, kusto_cluster, kusto_database):
         click.echo("\n" + str(state.error(settings.cluster, settings.database)))
     counts = None
     if show_nodes:
-        counts = {}
+        owned = [name for name in sorted(state.have) if is_owned(name)]
         try:
-            for names in [*(node.tables.values() for _, node in sorted(state.nodes.items())),
-                          [*state.legacy, *state.renamed]]:
-                counts.update(count_tables(query, names))
+            counts = count_tables(query, owned)
         except StoreError as exc:
             raise click.ClickException(str(exc)) from exc
     _print_nodes(state, settings, details=show_nodes, counts=counts)
@@ -689,7 +660,7 @@ def retention_set(ctx, retention_class, period, yes, all_nodes):
     settings, mgmt, query = _retention_commands(ctx)
     try:
         change, lower = kusto_retention.plan(retention_class, hours, mgmt,
-                                             node_key=N.node_key(getattr(settings, "node_id", "") or ""),
+                                             node_key=getattr(settings, "node_id", "") or "",
                                              all_nodes=all_nodes)
         removed = kusto_retention.removals(lower, hours, query)
     except Exception as exc:

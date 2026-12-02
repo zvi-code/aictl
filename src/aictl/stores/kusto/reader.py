@@ -27,7 +27,7 @@ from .project_scope import restricted_query
 from .query_cpu import _cpu_ticks
 from .session_scope import MODELS_PARAMETER, SESSIONS_PARAMETER, TOOLS_PARAMETER
 from .session_scope import PARAMETERS as SCOPE_PARAMETERS
-from .view_functions import _COMMENT_OR_STRING, REDUCE_ONCE, definitions, reduce_once, with_functions
+from .view_functions import definitions, with_functions
 
 _SCOPE = "all_nodes requested_node requested_project"
 _EVENT = f"{_SCOPE} since until requested_tool requested_kinds requested_session raw_session"
@@ -968,7 +968,7 @@ class KustoReader:
         query fails; the caller then reads the parts one by one."""
         from azure.kusto.data import ClientRequestProperties
 
-        from .current import CURRENT_READ_MARGIN, CURRENT_TABLES, HOUR, logical
+        from .views import VIEWS
 
         sessions = sorted(set(sessions))
         if not parts or not sessions:
@@ -980,7 +980,6 @@ class KustoReader:
         props.set_option("deferpartialqueryfailures", False)
         props.set_parameter("aictl_sessions", _parameter("session_keys", sessions))
         declared = ["aictl_sessions:dynamic"]
-        # One function per view text (a view read twice with other parameters is planned once), one call per part.
         functions: dict[str, tuple[int, str, str, str]] = {}
         calls, limits = [], []
         for i, (view, params) in enumerate(parts):
@@ -1001,16 +1000,12 @@ class KustoReader:
             calls.append(f"aictl_view{functions[text][0]}({', '.join(f'aictl_p{i}_{name}' for name in names)});")
             limits.append(limit)
         shared: list[tuple[str, str]] = []
-        current = {logical(table) for table in CURRENT_TABLES}
-        # A current view is read from the hour the first of the sessions started (as the views' session_hours does),
-        # open where a session's row does not say.
-        sources = [(logical(table), f"{logical(table)} | where session_id in (aictl_sessions)"
-                    f" | where isnull(aictl_first_at) or {HOUR} >= bin(aictl_first_at, 1h) - {CURRENT_READ_MARGIN}")
-                   for table in sorted(CURRENT_TABLES)]
-        sources += [(table, f"{table} | where session_id in (aictl_sessions)") for table in _SESSION_KEYED_TABLES]
+        session_sources = sorted(
+            {*_SESSION_KEYED_TABLES, *(name for name in VIEWS if name.endswith("_current") or name.startswith("session_"))}
+        )
+        sources = [(table, f"{table} | where session_id in (aictl_sessions)") for table in session_sources]
         bodies = {key: body for key, (_j, _view, _signature, body) in functions.items()}
         for table, source in sources:
-            # A table read as a source: after "(", "=", ",", ";" or "union", and before "|", ";" or ")".
             pattern = re.compile(rf"(?:(?<=[(=,;])|(?<=\bunion)|^)(\s*){table}(?=\s*[|;)])", re.M)
             uses = [key for key, (_j, view, _signature, body) in functions.items()
                     if view in _READS_ONLY_ITS_SESSIONS.get(table, ()) and pattern.search(body)]
@@ -1019,24 +1014,12 @@ class KustoReader:
             shared.append((table, source))
             for key in uses:
                 bodies[key] = pattern.sub(rf"\g<1>aictl_{table}", bodies[key])
-        # Every current view the parts read is a shared read: its rows are reduced to the current ones once, there
-        # (REDUCE_ONCE), and the views' own reductions (current_rows, current_rows_around) take them as they are.
-        # A part that reads a current view of its own keeps the reductions as they are written. Measured on a
-        # 36,000-call session, reducing once pays from three views that reduce: the detail's overview takes 30 %
-        # less cluster time, its turns (two such views) 15 % more.
         joined = "\n".join(bodies.values())
-        code = _COMMENT_OR_STRING.sub(" ", f"{joined}\n{definitions(joined)}")
-        reducing = sum(1 for body in bodies.values() if re.search(r"invoke\s+current_rows", body))
-        once = reducing >= _REDUCE_ONCE_FROM and any(name in current for name, _source in shared) and not any(
-            re.search(rf"(?<![\w.]){name}(?!\w)", code) for name in current)
-        # The shared functions any part calls (view_functions.py), defined once for all of them.
-        called = "\n".join(filter(None, [reduce_once() if once else "", definitions(joined, reduced=once)]))
+        called = definitions(joined)
         text = "\n".join([
             f"declare query_parameters({', '.join(declared)});",
             *([called] if called else []),
-            *(_SESSION_LIVES if any(name in current for name, _source in shared) else []),
-            *(f"let aictl_{name} = materialize({source}"
-              f"{f' | invoke {REDUCE_ONCE}()' if once and name in current else ''});" for name, source in shared),
+            *(f"let aictl_{name} = materialize({source});" for name, source in shared),
             *(f"let aictl_view{j} = ({signature}) {{\n{bodies[key].strip()}\n}};"
               for key, (j, _view, signature, _body) in functions.items()),
             *calls,

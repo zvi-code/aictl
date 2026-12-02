@@ -29,7 +29,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from ...kusto import KustoSettings, engine_url
-from .client import ROWID, VERSION, KustoClientFactory, Result, kql_literal, quote
+from .client import VERSION, KustoClientFactory, Result, kql_literal, quote
 from .tables import TABLES, Table
 
 DELETED = "_deleted"
@@ -40,8 +40,9 @@ NODE = "node_id"
 # Tables this node's daemon writes on a timer whether or not any AI tool is working: a change in
 # one of them alone does not make the feed poll fast. It is still published like any other change.
 BACKGROUND_TABLES = frozenset({
-    "metrics", "OTELMetrics", "system_snapshots", "process_snapshots", "data_quality_status",
-    "datapoint_catalog", "maintenance_state", "schema_version",
+    "runtime_metrics", "OTELMetrics", "system_snapshots", "process_snapshots",
+    "data_quality_status", "datapoint_catalog", "node_heartbeats", "index_breakdowns",
+    "schema_version", "schema_observations",
 })
 
 
@@ -138,10 +139,11 @@ class _Spec:
     metadata: tuple[str, ...] = ()
     first_key_type: str = "long"
     tombstone: str | None = None
+    has_version: bool = False
 
     @property
     def versioned(self) -> bool:
-        return bool(self.key)
+        return self.has_version and bool(self.key)
 
     @property
     def key_expression(self) -> str:
@@ -259,13 +261,18 @@ def _specs(tables: Mapping[str, Table]) -> dict[str, _Spec]:
     for name, table in tables.items():
         columns = dict(table.columns)
         metadata = tuple(
-            dict.fromkeys((*table.key, *(n for n in (ROWID, "session_id", "project_path") if n in columns)))
+            dict.fromkeys((*table.key, *(n for n in ("session_id", "project_path") if n in columns)))
         )
         # Node scope is already fixed. Use the first data key for pagination.
-        key = tuple(k for k in table.key if k not in ("project", NODE)) + tuple(
-            k for k in table.key if k in ("project", NODE)
+        key = tuple(k for k in table.key if k != NODE) + tuple(k for k in table.key if k == NODE)
+        result[name] = _Spec(
+            name,
+            key,
+            metadata,
+            columns[key[0]] if key else "long",
+            table.tombstone,
+            has_version=table.version is not None,
         )
-        result[name] = _Spec(name, key, metadata, columns[key[0]] if key else "long", table.tombstone)
     return result
 
 
@@ -560,18 +567,13 @@ class SharedKustoReader:
         return rows
 
     def _discover(self) -> None:
-        from . import nodes
-
         rows = self._execute(".show database schema | project TableName, ColumnName", management=True)
         columns: dict[str, set[str]] = {}
         physical: dict[str, set[str]] = {}
         for row in rows:
             name = str(row["TableName"])
-            # A node table counts for its logical table, which a stored function of that name reads.
-            node_table = nodes.parse(name, None, self._known)
-            logical = node_table.logical if node_table is not None else name
-            columns.setdefault(logical, set()).add(str(row["ColumnName"]))
-            physical.setdefault(logical, set()).add(name)
+            columns.setdefault(name, set()).add(str(row["ColumnName"]))
+            physical.setdefault(name, set()).add(name)
         self._physical = {name: tuple(sorted(tables)) for name, tables in physical.items()}
         available = {}
         for name in self._requested:

@@ -27,8 +27,8 @@ view reaches them through its session rows.
 
 from __future__ import annotations
 
-from .current import CURRENT_TABLES, logical
 from .tables import TABLES
+from .views import VIEWS
 
 TOOLS_PARAMETER = "scope_tools"
 MODELS_PARAMETER = "scope_models"
@@ -36,7 +36,6 @@ SESSIONS_PARAMETER = "scope_sessions"
 PARAMETERS = (TOOLS_PARAMETER, MODELS_PARAMETER, SESSIONS_PARAMETER)
 
 _IDS = "aictl_scope_ids"
-# The most session ids one read is narrowed to (the limit of make_set). A store holds far fewer sessions per filter.
 _MAX_SESSIONS = 1_000_000
 
 
@@ -45,57 +44,47 @@ def _columns(table: str) -> set[str]:
 
 
 def _marker(table: str) -> str | None:
-    """The tombstone column to keep beside the chosen rows, when the table's tombstones do not carry the session."""
     spec = TABLES[table]
-    carried = "session_id" in spec.key or "session_id" in spec.tombstone_scope
+    carried = "session_id" in spec.key
     return None if carried or spec.tombstone is None else spec.tombstone
 
 
-# Every table whose rows belong to a session, and the tombstone column kept with its filter (None: none needed).
+# Every Layout 15 table and materialized view whose rows belong to a session.
 SESSION_SCOPED: dict[str, str | None] = {table: _marker(table) for table in TABLES if "session_id" in _columns(table)}
-# Their current views (current.py) hold the same columns.
-SESSION_SCOPED |= {logical(table): SESSION_SCOPED[table] for table in CURRENT_TABLES if table in SESSION_SCOPED}
-
-# The same rule as `canon` in the Insights views: how a model is spelled when it is compared with a chosen one.
-_CANON = "iff(tolower(trim(' ', model)) startswith 'claude-', replace_string(tolower(trim(' ', model)), '.', '-'), model)"
+SESSION_SCOPED |= {
+    view_name: SESSION_SCOPED[view.source_table]
+    for view_name, view in VIEWS.items()
+    if view.source_table in SESSION_SCOPED and view_name not in ("daily_skill_usage_mv", "daily_fusion_mv", "daily_hook_health_mv")
+}
 
 
 def chosen_sessions(*, tools: bool, models: bool, projects: str = "") -> list[str]:
-    """The statements that name the chosen sessions' ids. They read ``sessions`` and ``requests_current`` as stored,
-    so they come before the statements that shadow those tables. *projects*: the project filter to read them through.
-    """
+    """Compute the chosen session_ids from Layout 15 native MVs and append-once requests."""
     lets = []
     if tools:
         lets.append(
-            f"let aictl_scope_tool_sessions = sessions{projects}"
-            " | extend _gone=column_ifexists('_deleted', false)"
-            " | summarize arg_max(_v, _gone, tool) by ['project'], node_id, session_id"
-            f" | where not(coalesce(_gone, false)) and tool in ({TOOLS_PARAMETER})"
-            " | distinct node_id, session_id;")
+            "let aictl_scope_tool_sessions = sessions_current"
+            " | where not(coalesce(_deleted, false))"
+            f"{projects} | where tool in ({TOOLS_PARAMETER})"
+            " | distinct node_id, session_id;"
+        )
     if models:
-        # The current row of each request of the period, read as the views read it: the shared read of the hours
-        # around the range (view_functions.py). A null end keeps every hour there, and no row below.
-        lets += [
-            f"let aictl_scope_model_sessions = requests_current{projects}"
-            " | invoke current_rows_around(since, until)"
-            " | project node_id, session_id, ts, model"
-            " | extend aictl_ts = (ts - datetime(1970-01-01)) / 1s"
-            f" | where aictl_ts >= since and aictl_ts < until and {_CANON} in ({MODELS_PARAMETER})"
-            " | distinct node_id, session_id;",
-        ]
+        lets.append(
+            "let aictl_scope_model_sessions = session_hourly_rollup_mv"
+            " | where isnull(since) or event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h"
+            " | where isnull(until) or event_hour <= unixtime_seconds_todatetime(min_of(max_of(until, 0.0), 32503680000.0)) + 1h"
+            f" | where model in ({MODELS_PARAMETER})"
+            " | distinct node_id, session_id;"
+        )
     if tools and models:
         chosen = "aictl_scope_tool_sessions | join kind=inner aictl_scope_model_sessions on node_id, session_id"
     else:
         chosen = "aictl_scope_tool_sessions" if tools else "aictl_scope_model_sessions"
-    # One value, computed once and compared as a constant list: a table of ids read by `in` at every reference of
-    # every table cost two to three times the cluster CPU on the larger views (measured, 30 days of a fleet).
     lets.append(f"let {_IDS} = toscalar({chosen} | summarize make_set(session_id, {_MAX_SESSIONS}));")
     return lets
 
 
 def filter_of(table: str, ids: str = _IDS) -> str:
-    """The filter that keeps the chosen sessions' rows of *table* (and the tombstones its rows need).
-    *ids*: the name that holds the chosen ids (the computed value, or the ``scope_sessions`` parameter)."""
     marker = SESSION_SCOPED[table]
     keep = f"session_id in ({ids})"
     return f" | where {keep} or coalesce({marker}, false)" if marker else f" | where {keep}"
