@@ -12,45 +12,40 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from aictl.stores.kusto.current import CURRENT_TABLES, logical
 from aictl.stores.kusto.tables import TABLES
+from aictl.stores.kusto.v2.queries import QUERIES_V2
+from aictl.stores.kusto.views import VIEWS
 
 ROOT = Path(__file__).resolve().parent.parent / "src" / "aictl"
 QUERIES = ROOT / "stores" / "kusto" / "queries"
 _STRING = re.compile(r"@?'(?:[^'\\\n]|\\.)*'|@?\"(?:[^\"\\\n]|\\.)*\"")
 _COMMENT = re.compile(r"//[^\n]*")
 
-# Tables read by KQL that code builds rather than a view: table -> (module under src/aictl, what reads it).
 CODE_READERS = {
-    "schema_version": ("stores/kusto/nodes.py", "the stored function aictl_nodes() reads each node's layout row"),
-    "turn_request_links": ("dashboard/drawer_kql.py", "the KQL tab's preset of a session's cost by turn joins the links"),
+    "schema_version": ("stores/kusto/schema.py", "aictl_nodes() and check_layout() read each node's layout row"),
     "OTELMetrics": ("stores/kusto/live_reader.py", "the live feed polls new metric rows"),
 }
 
-# Tables no view and no code reader reads, with the reason. An entry here is a finding, not a design:
-# the data is written (or defined) and shown nowhere.
 UNREAD = {
-    "session_files": "written per session (files read, edited, created); no view reads it yet: the drawer counts "
-                     "files from tool_invocations and file_write_events",
-    "text_payloads": "the full text of values over large_payload_bytes; the views show the preview in the value's own "
-                     "row, and no view joins the full text back",
-    "hook_calls": "written per hook call from POST /api/hooks; the views read hook activity from events",
-    "otel_trace_sessions": "written by the OTel receiver to name a trace's session; no view resolves spans through it",
-    "memory_snapshots": "written by session evidence; only maintenance trims its text, no view reads it",
-    "OTELLogs": "aictl's OTel log rows; the views read the tools' telemetry from events (kind otel:*)",
-    "OTELPayloads": "chunks of OTel values too large for their row; only maintenance trims it, no view reads it",
-    "session_attribution": "defined only: session_facts.py defines attribution, but no code calls it",
+    "OTELLogs": "raw OTel log export table; dashboard reads derived session facts and runtime_events",
+    "OTELPayloads": "chunked OTel payload overflow table; trimmed by maintenance",
+    "workspace_file_changes": "live filesystem watcher events; available for direct KQL forensics",
+    "git_head_moves": "live git HEAD reflog moves; available for direct KQL forensics",
 }
 
 
 def view_tables() -> dict[str, set[str]]:
-    """Each table and the views that read it (by name, or by its current view)."""
-    names = {**{name: name for name in TABLES}, **{logical(name): name for name in CURRENT_TABLES}}
+    """Each Layout 15 table and the views (queries/*.kql + QUERIES_V2) that read it directly or via MV."""
+    names = {**{name: name for name in TABLES}, **{mv: spec.source_table for mv, spec in VIEWS.items()}}
     found: dict[str, set[str]] = {}
     for path in sorted(QUERIES.glob("*.kql")):
         code = _STRING.sub("''", _COMMENT.sub("", path.read_text(encoding="utf-8")))
         for word in set(re.findall(r"[A-Za-z_]\w*", code)) & names.keys():
             found.setdefault(names[word], set()).add(path.stem)
+    for vname, spec in QUERIES_V2.items():
+        code = _STRING.sub("''", _COMMENT.sub("", spec.kql))
+        for word in set(re.findall(r"[A-Za-z_]\w*", code)) & names.keys():
+            found.setdefault(names[word], set()).add(f"v2:{vname}")
     return found
 
 

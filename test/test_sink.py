@@ -127,7 +127,7 @@ class TestPersistence:
         sink = SampleSink(history_store=Store(writer=writer))
         sink.emit("test", 1.0)
         [(op, table, [row])] = writer.operations
-        assert (op, table, row["metric"], row["value"]) == ("append", "metrics", "test", 1.0)
+        assert (op, table, row["metric"], row["value"]) == ("append", "runtime_metrics", "test", 1.0)
 
     def test_no_db_flush_returns_zero(self):
         sink = SampleSink()

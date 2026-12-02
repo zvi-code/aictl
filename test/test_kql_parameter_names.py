@@ -18,8 +18,8 @@ from pathlib import Path
 
 import pytest
 
-from aictl.stores.kusto.current import CURRENT_TABLES, logical
 from aictl.stores.kusto.tables import TABLES
+from aictl.stores.kusto.views import VIEWS
 
 QUERIES = Path(__file__).resolve().parent.parent / "src" / "aictl" / "stores" / "kusto" / "queries"
 _DECLARE = re.compile(r"declare query_parameters\((.*?)\);", re.S)
@@ -33,20 +33,19 @@ def _parameters(text: str) -> set[str]:
 
 
 def shadowed_reads(text: str) -> list[str]:
-    """The parameters named like a column that a statement reads after ``arg_max(_v, *)``."""
+    """Parameters named like a column that a statement reads after an unprojected table/MV read."""
     text = _STRING.sub("''", _COMMENT.sub("", text))
-    # The columns of the tables this view reads, not of every table.
     read = {table for table in TABLES if re.search(rf"\b{table}\b", text)}
-    read |= {table for table in CURRENT_TABLES if re.search(rf"\b{logical(table)}\b", text)}
+    read |= {view.source_table for name, view in VIEWS.items() if re.search(rf"\b{name}\b", text)}
     columns = {name for table in read for name, _kind in TABLES[table].columns}
-    currents = [logical(table) for table in CURRENT_TABLES]
+    mvs = list(VIEWS)
     names = _parameters(text) & columns
     found = []
     for statement in _DECLARE.sub("", text).split(";"):
         for name in sorted(names):
             for use in re.finditer(rf"\b{name}\b", statement):
                 before = statement[:use.start()]
-                keep = max(before.rfind("arg_max(_v, *)"), *(before.rfind(view) for view in currents))
+                keep = max(before.rfind("arg_max(_v, *)"), *(before.rfind(view) for view in mvs))
                 if keep >= 0 and not re.search(r"\|\s*project(?:-\w+)?\b", before[keep:]) and not re.match(
                         rf"\s*let\s+\w+\s*=\s*{name}\s*$", statement):
                     found.append(name)
@@ -61,11 +60,10 @@ def test_no_view_reads_a_parameter_that_a_column_shadows(path):
 
 def test_the_rule_finds_the_shape_that_failed():
     declared = "declare query_parameters(requested_model:string = '', row_limit:long);\n"
-    broken = declared + "requests\n| summarize arg_max(_v, *) by id\n| where isempty(requested_model) or model == requested_model\n"
-    fixed = (declared + "let wanted_model = requested_model;\nrequests\n| summarize arg_max(_v, *) by id\n"
+    broken = declared + "agents\n| summarize arg_max(_v, *) by agent_id\n| where isempty(requested_model) or model == requested_model\n"
+    fixed = (declared + "let wanted_model = requested_model;\nagents\n| summarize arg_max(_v, *) by agent_id\n"
              "| where isempty(wanted_model) or model == wanted_model\n")
     assert shadowed_reads(broken) == ["requested_model"]
     assert shadowed_reads(fixed) == []
-    # A current view has every column of its table from its first operator on.
-    current = declared + "requests_current\n| where isempty(requested_model) or model == requested_model\n"
-    assert shadowed_reads(current) == ["requested_model"]
+    mv = declared + "agents_current\n| where isempty(requested_model) or model == requested_model\n"
+    assert shadowed_reads(mv) == ["requested_model"]

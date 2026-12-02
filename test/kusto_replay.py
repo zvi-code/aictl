@@ -17,13 +17,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from aictl.stores import Store
-from aictl.stores.kusto.current import SUFFIX as CURRENT_SUFFIX
-from aictl.stores.kusto.current import current_names
-from aictl.stores.kusto.current import view_query as current_view_query
 from aictl.stores.kusto.reader import KustoReader
 from aictl.stores.kusto.recorded import RecordedKustoClient, UnrecordedQueryError
 from aictl.stores.kusto.tables import TABLES
-from aictl.stores.kusto.writer import stored_value
+from aictl.stores.kusto.views import VIEWS
+from aictl.stores.kusto.writer import _stored_value as stored_value
 
 DATABASE = "aictl_perf_test"
 # The cluster a recording run records from (conftest moves AICTL_KUSTO_CLUSTER here, out of the code's reach).
@@ -165,16 +163,15 @@ def _query_with_facts(facts, text, packed, bind):
     if _BYPASS.search(code) or text.lstrip().startswith("."):
         raise ValueError("This KQL bypasses inline fixture tables")
     names = set(_IDENTIFIER.findall(code))
-    # A current view (stores/kusto/current.py) is its materialized view's own query over the inline table.
-    currents = sorted(names & current_names())
-    tables = sorted((names & TABLES.keys()) | {name.removesuffix(CURRENT_SUFFIX) for name in currents})
+    # A Layout 15 materialized view (stores/kusto/views.py) is its own query over its inline source table.
+    mvs = sorted(names & VIEWS.keys())
+    tables = sorted((names & TABLES.keys()) | {VIEWS[name].source_table for name in mvs})
     prefix = "".join(facts.inline(table, packed, bind) for table in tables)
     # Inline rows carry no ingestion time: a view reads every seeded row as ingested at INGESTED_AT.
     if "ingestion_time()" in code:
         text = text.replace("ingestion_time()", INGESTED_AT)
-    for name in currents:
-        table = name.removesuffix(CURRENT_SUFFIX)
-        prefix += f"let {name} = {current_view_query(table, table, TABLES[table].key)};\n"
+    for name in mvs:
+        prefix += f"let {name} = {VIEWS[name].query};\n"
     # Keep query parameter declarations at the start of the script.
     if text.startswith("declare query_parameters"):
         declaration, query = text.split(";", 1)

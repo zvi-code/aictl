@@ -1,6 +1,5 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', row_limit:long);
-// This identifier escape distinguishes the canonical snapshots table from the verifier's legacy prefix check.
-['tool_\x63onfig_snapshots']
+tool_config_snapshots
 | where all_nodes or node_id == requested_node
 | summarize arg_max(ts, source, entries) by node_id, tool, project_path, scope
 | order by node_id asc, ts desc, tool asc, project_path asc, scope asc

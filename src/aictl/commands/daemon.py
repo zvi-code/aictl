@@ -271,7 +271,7 @@ def _check_store_layout(cfg, *, interactive: bool, echo=click.echo, confirm=clic
     from ..stores.base import StoreError
     from ..stores.kusto import layout as L
     from ..stores.kusto.client import KustoClientFactory
-    from ..stores.kusto.schema import SHARED, check_layout
+    from ..stores.kusto.schema import check_layout
     from .admin import confirm_and_reset
 
     try:
@@ -288,13 +288,14 @@ def _check_store_layout(cfg, *, interactive: bool, echo=click.echo, confirm=clic
     echo(text, err=True)
     try:
         if confirm_and_reset(settings, yes=False, echo=lambda line: echo(line, err=True),
-                             confirm=lambda text, **kw: confirm(text, err=True, **kw)):
+                             confirm=lambda text, **kw: confirm(text, err=True, **kw), all_nodes=True):
             return
     except StoreError as exc:
         raise click.ClickException(str(exc)) from exc
-    raise click.ClickException("Not reset. The stored data was left as it is. Run: aictl db reset"
-                               + ("" if state.mode == SHARED else f" --node {settings.node_id}")
-                               + L.target_options(settings.cluster, settings.database))
+    raise click.ClickException(
+        "Not reset. The stored data was left as it is. Run: aictl db reset --all-nodes"
+        + L.target_options(settings.cluster, settings.database)
+    )
 
 
 def _env_port() -> int | None:

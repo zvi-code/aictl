@@ -67,8 +67,8 @@ def test_queued_writer_leaves_batching_to_dm_and_does_not_poll_visibility():
     queue, client = QueueClient(), FakeClient()
     ingester = QueuedIngester(KustoSettings(DM), client, queue)
     writer = KustoWriter(ingester, node_id="test")
-    writer.upsert("sessions", [{"project": "", "session_id": "one"}, {"project": "", "session_id": "two"}])
-    writer.append(LOGS, [{"project": "", "RowKey": "raw"}])
+    writer.upsert("sessions", [{"session_id": "one"}, {"session_id": "two"}])
+    writer.append(LOGS, [{"RowKey": "raw", "Timestamp": 1_760_000_000.0, "SessionId": "one"}])
     writer.flush()
     assert len(queue.calls) == 2 and not client.queries and not client.commands
     _, payload, props = queue.calls[0]
@@ -84,7 +84,7 @@ def test_failed_submission_is_retried_without_changing_backend_or_payload():
     queue.error = RuntimeError("enqueue failed")
     ingester = QueuedIngester(KustoSettings(DM, ingestion="queued"), client, queue)
     writer = KustoWriter(ingester, node_id="test")
-    writer.upsert("sessions", [{"project": "", "session_id": "s"}])
+    writer.upsert("sessions", [{"session_id": "s"}])
     writer.flush()
     assert len(queue.calls) == 1
     queue.error = None

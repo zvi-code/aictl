@@ -271,8 +271,7 @@ def test_without_a_filter_the_sources_are_the_current_rows_of_the_window():
     assert kql.startswith("let report_days = 7;\n")
     assert "let report_requests = report_request_rows;" in kql and "let report_tool_calls = report_tool_rows;" in kql
     assert "in~" not in kql and "session_id in" not in kql
-    assert kql.count("summarize arg_max(_v, *) by node_id, id | where _deleted == false and ts >= report_since") == 2
-    assert kql.count('node_id = column_ifexists("node_id", "")') == 2 and "MachineId" not in kql
+    assert kql.count("| where ts >= unixtime_seconds_todatetime(report_since)") == 2
     assert kql.count("report_session = tostring(pack_array(node_id, session_id))") == 2
     assert kql.count("report_stream = tostring(pack_array(node_id, session_id, agent_id))") == 2
     assert filter_prelude(None).startswith("let report_days = 0;\n")

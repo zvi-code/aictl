@@ -16,7 +16,7 @@ from aictl.stores.kusto.client import KustoClientFactory, Result
 from aictl.stores.kusto.reader import KustoReader
 from aictl.stores.kusto.recorded import UnrecordedQueryError
 from aictl.stores.kusto.schema import SchemaStatus, ensure_schema
-from aictl.stores.kusto.tables import SESSION_HISTORY_TABLES, TABLE_RETENTION_CLASS, TABLES, tables_with_retention
+from aictl.stores.kusto.tables import TABLE_RETENTION_CLASS, TABLES, tables_with_retention
 
 RECORDINGS = Path(__file__).parent / "recordings"
 SETTINGS = KustoSettings("https://recording.invalid", "test_db", auth="none")
@@ -35,7 +35,7 @@ assert open_store().health() == {"status": "no store configured"}
 assert "aictl.stores.kusto" not in sys.modules
 from aictl.kusto import KustoSettings
 store = open_store("kusto", settings=KustoSettings("https://recording.invalid"), capture=False)
-assert store.reader is None and store.writer.health()["status"] == "capture is off"
+assert store.reader is None and store.writer.health()["status"] == "disabled"
 assert "aictl.stores.kusto.writer" in sys.modules
 assert "aictl.kusto.connection" not in sys.modules
 """,
@@ -47,38 +47,28 @@ assert "aictl.kusto.connection" not in sys.modules
         open_store("missing")
 
 
-def test_native_tables_use_scoped_keys_and_text_tables_have_their_own_retention_class():
+def test_native_tables_use_layout15_keys_and_retention_classes():
     assert not any(name.startswith("ui_") for name in TABLES)
     for name, spec in TABLES.items():
         columns = dict(spec.columns)
         assert len(columns) == len(spec.columns)
         assert set(spec.key) <= columns.keys() and "rowid" not in spec.key
-        assert columns["project"] == "string" and spec.key[:2] == ("project", "node_id")
-        assert columns[spec.version] == "datetime"
+        assert "project" not in spec.key and spec.key[0] == "node_id"
+        if spec.version:
+            assert columns[spec.version] == "datetime"
         assert spec.ingestion in {"queued", "streaming"}
         if spec.tombstone:
             assert columns[spec.tombstone] == "bool"
-        if moved := TABLES.get(f"{name}_text"):
-            # A text table is kept as long as its metadata table: one data point, one retention.
-            assert TABLE_RETENTION_CLASS[f"{name}_text"] == TABLE_RETENTION_CLASS[name]
-            assert spec.retention_days == 365
-            assert moved.retention_period_hours == spec.retention_period_hours
-            assert moved.key[:len(spec.key)] == spec.key
 
 
-def test_session_history_and_text_are_kept_for_a_year_by_default_and_text_can_be_kept_less():
-    assert SESSION_HISTORY_TABLES <= TABLES.keys()
-    for name in ("sessions", "session_usage", "requests", "session_sources"):
+def test_session_history_and_text_retention_overrides():
+    for name in ("sessions", "requests", "session_sources"):
         assert TABLES[name].retention_days == 365 and TABLE_RETENTION_CLASS[name] == "history"
-    texts = [name for name in TABLES
-             if name.endswith("_text") or name in ("session_prompts", "vscode_chat_messages", "copilot_session_messages")]
-    # Every text is kept a year by default, tool call and hook text as long as their calls.
-    assert {name: TABLES[name].retention_literal for name in texts if TABLES[name].retention_literal != "365d"} == {}
-    assert TABLES["system_snapshots"].retention_days == TABLES["metrics"].retention_days == 365
-    shorter = tables_with_retention({"text": 14 * 24, "message": 14 * 24, "file_text": 14 * 24})
-    assert all(shorter[name].retention_days == 14 for name in texts
-               if TABLE_RETENTION_CLASS[name] in ("text", "message", "file_text"))
-    assert shorter["session_prompts"].retention_days == shorter["sessions"].retention_days == 365
+    shorter = tables_with_retention({"message": 14 * 24, "thinking": 14 * 24, "blobs": 14 * 24})
+    assert shorter["session_messages"].retention_days == 14
+    assert shorter["session_thinking"].retention_days == 14
+    assert shorter["content_blobs"].retention_days == 14
+    assert shorter["requests"].retention_days == 365
 
 
 def response(columns=(), rows=()):
@@ -191,22 +181,24 @@ def test_schema_widens_tables_then_falls_back_when_streaming_policy_denied():
     def execute(database, text):
         assert database == "db"
         sent.append(text)
-        if text.startswith(".show tables details"):  # files exists and is empty: a new database
-            return response(("TableName", "TotalRowCount"), [("files", 0)])
-        if text.startswith(".show"):
-            return response(("TableName", "ColumnName", "ColumnType"), [("files", "path", "System.String")])
+        if text.startswith(".show tables details"):
+            return response(("TableName", "TotalRowCount"), [("workspace_files", 0)])
+        if text.startswith(".show database schema"):
+            return response(("TableName", "ColumnName", "ColumnType"), [("workspace_files", "path", "System.String")])
         if "streamingingestion enable" in text:
             raise RuntimeError("Not authorized")
         return response()
 
-    status = ensure_schema(SimpleNamespace(execute_mgmt=execute, execute_query=lambda *_: response()), "db",
-                           tables={"files": TABLES["files"]})
-    assert not status.streaming_available and "Database Admin" in status.warning
-    assert "['project']:string" in next(s for s in sent if s.startswith(".create-merge"))
-    assert "365.00:00:00" in next(s for s in sent if s.startswith(".alter tables (['files__"))
-    record = max(i for i, s in enumerate(sent) if s.startswith(".set-or-append ['schema_version'] <|"))
-    # The stored functions are regenerated after this node's layout row is recorded.
-    assert any(s.startswith(".create-or-alter function") for s in sent[record:])
+    status = ensure_schema(
+        SimpleNamespace(execute_mgmt=execute, execute_query=lambda *_: response()),
+        "db",
+        tables={"workspace_files": TABLES["workspace_files"], "schema_version": TABLES["schema_version"]},
+        views={},
+    )
+    assert not status.streaming_available and "Database Admin" in (status.warning or "")
+    assert "['project_path']:string" in next(s for s in sent if s.startswith(".create-merge"))
+    assert "365.00:00:00" in next(s for s in sent if s.startswith(".alter tables ("))
+    assert any(s.startswith(".set-or-append ['schema_version'] <|") for s in sent)
     assert not any(s.startswith(".clear") for s in sent)
 
 
@@ -216,9 +208,12 @@ def test_schema_names_required_role_when_retention_is_denied():
             raise RuntimeError("Forbidden")
         return response()
 
-    with pytest.raises(StorePermissionError, match="Set retention for .*session_steps__unattributed requires Table Admin"):
+    with pytest.raises(StorePermissionError, match="Set table retention policy requires Table Admin"):
         ensure_schema(
-            SimpleNamespace(execute_mgmt=execute), "db", tables={"session_steps": TABLES["session_steps"]}
+            SimpleNamespace(execute_mgmt=execute, execute_query=lambda *_: response()),
+            "db",
+            tables={"session_messages": TABLES["session_messages"]},
+            views={},
         )
 
 
@@ -227,19 +222,19 @@ def test_open_store_applies_streaming_fallback_to_writer(monkeypatch):
 
     def provision(_, database, *, modes, node_id, cluster):
         assert database == SETTINGS.database and node_id == SETTINGS.node_id and cluster == SETTINGS.cluster
-        assert modes["files"] == modes["metrics"] == "streaming"
-        assert modes["file_history"] == "queued"
+        assert modes["workspace_files"] == modes["runtime_metrics"] == "streaming"
+        assert modes["tool_config_snapshots"] == "queued"
         return SchemaStatus(False, "Database Admin permission missing")
 
     monkeypatch.setattr(schema, "ensure_schema", provision)
     with KustoClientFactory.replay(RECORDINGS / "quiet" / "kusto.jsonl.gz") as client:
         store = open_store("kusto", settings=SETTINGS)
-        store.writer.append("files", [{"project": "", "path": "one"}])
+        store.writer.upsert("workspace_files", [{"path": "one", "last_changed_at": 1_760_000_000.0}])
         store.writer.flush()
         health = store.health()["writer"]
-        assert health["tables"]["files"]["mode"] == "queued"
+        assert health["tables"]["workspace_files"]["mode"] == "queued"
         assert "Database Admin" in health["warning"]
-        assert client.ingestions[0][0] == "files"
+        assert client.ingestions[0][0] == "workspace_files"
 
 
 def test_factory_replays_real_recording_and_rejects_unknown_queries():
@@ -302,9 +297,6 @@ def test_board_agents_keys_every_agent_by_its_session():
     result = reader.read("board.agents", {"session_keys": ["1:ns-a", "1:ns-b"], "limit": 10})
     assert [(r["session_id"], r["agent_id"]) for r in result.rows] == [("s-a", "a1"), ("s-b", "a1")]
     text = " ".join(seen[0].split())
-    assert "summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id" in text
-    assert "join kind=leftouter tasks on ['project'], node_id, session_id, agent_id" in text
-    assert "summarize arg_max(_v, *) by node_id, session_id, agent_id" in text
-    assert "session_id=tostring(column_ifexists('session_id', ''))" in text
+    assert "agents_current" in text
     # No grouping or join of agents by agent id alone.
-    assert not re.search(r"\b(by|on) (\['project'\], )?node_id, agent_id\b", text)
+    assert not re.search(r"\b(by|on) node_id, agent_id\b", text)
