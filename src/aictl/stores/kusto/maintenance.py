@@ -52,11 +52,10 @@ def schema_rows():
 # Tables holding conversation/content text that may be soft-deleted earlier than numeric history.
 TRIM_TIMESTAMPS = {
     "content_blobs": ("first_seen_at", "datetime"),
-    "prompts": ("ts", "datetime"),
-    "thinking_blocks": ("ts", "datetime"),
+    "session_messages": ("ts", "datetime"),
+    "session_thinking": ("ts", "datetime"),
     "tool_io_text": ("ts", "datetime"),
     "session_digests": ("ts", "datetime"),
-    "memory_snapshots": ("ts", "datetime"),
     "OTELPayloads": ("Timestamp", "datetime"),
 }
 

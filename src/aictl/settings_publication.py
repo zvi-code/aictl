@@ -77,63 +77,68 @@ def publication_rows(payload: dict, project_path: str, ts: float) -> tuple[list[
 
 
 class SettingsPublisher:
-    """Writes this node's settings to the store when they differ from the last publication."""
+    """Writes this node's settings to Layout 15 ``tool_config_snapshots`` when changed."""
 
     def __init__(self, writer) -> None:
         self._writer = writer
         self._last: tuple[str, dict] | None = None
 
     def publish(self, tool_configs: list[dict], project_path: str, ts: float) -> bool:
-        """Write a publication if the settings changed. True when one was written."""
+        import hashlib
+
         from .monitoring.live_sources import _config_payload
 
         payload = _config_payload(tool_configs)
         if self._last == (project_path, payload):
             return False
-        settings, variables = publication_rows(payload, project_path, ts)
-        if not settings:
+        rows: list[dict[str, Any]] = []
+        for config in payload.get("tool_configs") or []:
+            tool = str(config.get("tool") or "")
+            if not tool:
+                continue
+            body = json.dumps(config, sort_keys=True, separators=(",", ":"), default=str)
+            cfg_hash = hashlib.sha256(body.encode("utf-8", errors="replace")).hexdigest()[:32]
+            rows.append({
+                "tool": tool,
+                "project_path": project_path or "",
+                "scope": "effective",
+                "config_hash": cfg_hash,
+                "ts": ts,
+                "source": str(config.get("source") or "effective_config"),
+                "entries": _bounded(config),
+            })
+        if not rows:
             return False
-        self._writer.append("tool_config", settings)
-        if variables:
-            self._writer.append("environment_vars", variables)
+        self._writer.append("tool_config_snapshots", rows)
         self._last = (project_path, payload)
         return True
 
 
 def node_settings(rows: list[dict], label=lambda node: node) -> list[dict]:
-    """Each node's newest publication, from the rows of the view ``settings.published``.
-
-    The records have the shape of the topic ``configuration.file``'s ``tool_configs``."""
+    """Each node's newest ``tool_config_snapshots`` rows formatted like ``configuration.file``."""
     nodes: dict[str, dict] = {}
     for row in rows:
-        node = nodes.setdefault(row["node_id"], {"node_id": label(row["node_id"]), "published_at": row["ts"],
-                                                 "project_path": row["project_path"], "tools": {}})
-        tool = node["tools"].setdefault(row["tool"], {"record": None, "rows": {}, "env": []})
-        detail = row.get("detail")
-        if isinstance(detail, str):
-            detail = json.loads(detail) if detail else None
-        if not isinstance(detail, dict):
-            continue
-        if row["row_type"] == "env":
-            tool["env"].append((row["seq"], detail))
-        elif not row["section"] and not row["key"]:
-            tool["record"] = detail
-        else:
-            tool["rows"].setdefault(row["section"], []).append((row["seq"], row["key"], detail))
+        nid = row.get("node_id") or ""
+        node = nodes.setdefault(
+            nid,
+            {
+                "node_id": label(nid),
+                "published_at": row.get("ts"),
+                "project_path": row.get("project_path") or "",
+                "tools": {},
+            },
+        )
+        tool_name = str(row.get("tool") or "")
+        entries = row.get("entries")
+        if isinstance(entries, str):
+            try:
+                entries = json.loads(entries)
+            except ValueError:
+                entries = None
+        if isinstance(entries, dict) and tool_name:
+            node["tools"][tool_name] = {**entries, "tool": tool_name}
     out = []
     for node in nodes.values():
-        configs = []
-        for name, tool in sorted(node.pop("tools").items()):
-            record = dict(tool["record"] or {"tool": name})
-            titles = [s for s in record.get("sections") or [] if isinstance(s, dict)]
-            order = [str(s.get("id") or "other") for s in titles] + sorted(set(tool["rows"]) - {str(s.get("id") or "other") for s in titles})
-            by_id = {str(s.get("id") or "other"): s for s in titles}
-            record["sections"] = [
-                {**by_id.get(section, {"id": section}), "rows": [d for _s, _k, d in sorted(tool["rows"][section], key=lambda r: (r[0], r[1]))]}
-                for section in order if tool["rows"].get(section)
-            ]
-            record["env_vars"] = [d for _s, d in sorted(tool["env"], key=lambda r: r[0])]
-            record["tool"] = name
-            configs.append(record)
-        out.append({**node, "tool_configs": configs})
+        tools_map = node.pop("tools")
+        out.append({**node, "tool_configs": [tools_map[k] for k in sorted(tools_map)]})
     return sorted(out, key=lambda n: (n["node_id"] == "legacy", n["node_id"]))

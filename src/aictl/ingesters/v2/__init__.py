@@ -20,6 +20,7 @@ from .copilot import (
     parse_workspace_yaml,
     recursive_folder_signature,
 )
+from .cursor import DEFAULT_CURSOR_DB, CursorSessionReader
 from .models import (
     ReasoningSummary,
     ThinkingBlock,
@@ -70,6 +71,8 @@ __all__ = [
     "CopilotEventsReader",
     "CopilotSessionReader",
     "CopilotStoreV2Reader",
+    "CursorSessionReader",
+    "DEFAULT_CURSOR_DB",
     "KustoV2Sink",
     "MemoryV2Sink",
     "ReasoningSummary",

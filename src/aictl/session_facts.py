@@ -20,7 +20,7 @@ from .session_lifecycle import END_GRACE_S, END_OBSERVED, PROCESS_SOURCE
 from .state_file import StateFile
 from .stores import writer_or_discard
 from .stores.base import InvalidRowError
-from .stores.kusto.tables import TABLE_RETENTION_CLASS, TABLES
+from .stores.kusto.tables import TABLE_RETENTION_CLASS
 from .tool_calls import call_key
 
 _LIMIT = 20_000
@@ -32,8 +32,8 @@ _COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creati
              "cost_usd", "request_count", "tool_call_count")
 # What a telemetry report of a model call knows and its transcript line may not.
 _TELEMETRY_ONLY = ("duration_ms", "ttft_ms", "prompt_id", "pid", "finish_reason", "request_id", "response_id")
-# What a request tombstone must carry of the row it deletes; a waiting telemetry call keeps it.
-_TOMBSTONE_SCOPE = TABLES["requests"].tombstone_scope
+# Layout 15 requests are append-once (no tombstones).
+_TOMBSTONE_SCOPE: tuple[str, ...] = ()
 _FAMILIES = {
     "prompts": "session_prompts", "skills": "skill_uses", "context_events": "context_events",
     "loaded_files": "session_loaded_files", "context_items": "session_context_items",

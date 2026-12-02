@@ -44,6 +44,7 @@ RATE_WINDOW_S = 600.0
 TICK_S = 5.0
 PENDING_STATES = ("waiting", "reread", "changed")
 READER_LABELS = {
+    "v2-backfill": "Unified v2 session reader",
     "transcript-usage": "Transcript reader",
     "copilot-session-store": "Copilot session store",
     "vscode-chat-logs": "VS Code chat logs",
@@ -598,14 +599,14 @@ class NodeStatus:
         if not due:
             return False
         try:
-            self.writer.upsert(
-                "maintenance_state",
+            self.writer.append(
+                "node_heartbeats",
                 [
                     {
-                        "project": "",
-                        "key": SNAPSHOT_KEY,
-                        "value": float(now),
-                        "text": json.dumps(record, separators=(",", ":"), default=str),
+                        "ts": float(now),
+                        "state": str(record.get("state") or "current"),
+                        "aictl_version": str(record.get("version") or ""),
+                        "status": record,
                     }
                 ],
             )

@@ -12,7 +12,6 @@ Contains:
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import sys
@@ -808,7 +807,7 @@ class CollectionService:
                 "node_source": settings.node_id_source,
                 "ingestion_mode": settings.ingestion,
                 "retention_days": TABLES["system_snapshots"].retention_days,
-                "content_retention_days": TABLES["session_steps"].retention_days,
+                "content_retention_days": TABLES["session_messages"].retention_days,
             }
 
             self._history_thread = threading.Thread(target=run_history_loop, args=(self._history_stop, writer, self.store),
@@ -1001,6 +1000,12 @@ def start_server(
 
     # Start HTTP server (presentation layer)
     server = _DashboardHTTPServer((host, port), _DashboardHandler, store, allowed, root, start_ingesters_now=False)
+    # Attach Layout 15 v2 reader so /api/v2/* routes are active whenever Kusto is configured.
+    kusto_reader = getattr(getattr(store, "history_store", None), "reader", None)
+    if kusto_reader is not None and getattr(kusto_reader, "_client", None) is not None:
+        from .stores.kusto.v2.reader import KustoV2Reader
+
+        server.v2_reader = KustoV2Reader(kusto_reader._client, kusto_reader._database)
     server.ready.clear()
     serving = threading.Thread(target=server.serve_forever, name="aictl-http", daemon=True)
     serving.start()
@@ -1150,48 +1155,20 @@ class SnapshotPersistence:
         self._settings = SettingsPublisher(self._writer)
 
     def persist(self, snap: _DashboardSnapshot, tool_rows: list[tuple]) -> None:
-        """Send changed samples, changed tool settings, file inventory, and session facts."""
+        """Send changed samples, changed tool settings, file inventory, and monitor events (Layout 15)."""
         try:
             self._persist_samples(snap, tool_rows)
         except Exception:
             log.warning("Snapshot samples could not be handed to the writer", exc_info=True)
         try:
-            # Every node's Settings in All nodes scope are read from these rows.
             self._settings.publish(list(snap.tool_configs or []), snap.root, snap.timestamp)
         except Exception:
             log.warning("Tool settings could not be handed to the writer", exc_info=True)
         self._sync_files(snap)
         try:
-            from .records import EventRow
-            # Persist events from live monitor
             if snap.events:
-                self._facts.events(
-                    [
-                        EventRow(
-                            ts=e.get("ts", snap.timestamp),
-                            tool=e.get("tool", ""),
-                            kind=e.get("kind", ""),
-                            detail=e.get("detail", {}),
-                            session_id=e.get("detail", {}).get("session_id", ""),
-                            pid=int(e.get("detail", {}).get("pid", 0) or 0),
-                        )
-                        for e in snap.events
-                        if e.get("tool") and e.get("kind")
-                    ],
-                    source="monitor",
-                )
-                # Also write to sessions table for session_start/end events
+                self._persist_monitor_events(snap.events, snap.timestamp)
                 self._persist_session_events(snap.events, snap.timestamp)
-            # The agent-team scan (snap.agent_teams) is for the live view only. The transcript
-            # reader stores sessions and agents from evidence in each line: the scan named a
-            # session by its folder (wrong for a resumed session's copied subagents) and took
-            # the session's folder from a subagent's, which can be another worktree.
-
-            # All metric emission now happens at collection time
-            # (collectors + DiscoveryCollector + collect() enrichment).
-            # No snapshot-level emission needed.
-
-            # Refresh dynamic source provenance for the datapoint catalog.
             try:
                 self._catalog.refresh(snap)
             except Exception as exc:
@@ -1199,15 +1176,88 @@ class SnapshotPersistence:
         except Exception as exc:
             log.warning("DB write failed: %s", exc)
 
+    def _persist_monitor_events(self, events: list[dict], fallback_ts: float) -> None:
+        """Route live monitor events to Layout 15 ``runtime_events``, ``workspace_file_changes``, and ``git_head_moves``."""
+        import hashlib
+
+        runtime_rows: list[dict] = []
+        file_change_rows: list[dict] = []
+        head_move_rows: list[dict] = []
+        for idx, ev in enumerate(events):
+            tool = str(ev.get("tool") or "")
+            kind = str(ev.get("kind") or "")
+            if not tool or not kind:
+                continue
+            detail = ev.get("detail") if isinstance(ev.get("detail"), dict) else {}
+            ts = float(ev.get("ts") or fallback_ts)
+            sid = str(detail.get("native_session_id") or detail.get("session_id") or "")
+            pid = int(detail.get("pid") or 0) or None
+            proj = str(detail.get("project_path") or detail.get("project") or detail.get("cwd") or "")
+            raw_key = f"mon|{tool}|{kind}|{sid}|{pid or 0}|{ts:.6f}|{idx}"
+            key_hash = hashlib.sha256(raw_key.encode("utf-8", errors="replace")).hexdigest()[:32]
+            runtime_rows.append({
+                "source_key": f"monitor:{key_hash}",
+                "ts": ts,
+                "tool": tool,
+                "kind": kind,
+                "session_id": sid or None,
+                "pid": pid,
+                "project_path": proj or None,
+                "seq": idx,
+                "detail": detail,
+            })
+            if kind == "file_modified" and detail.get("path"):
+                file_change_rows.append({
+                    "change_id": f"fc:{key_hash}",
+                    "ts": ts,
+                    "repo": proj,
+                    "path": str(detail.get("path") or ""),
+                    "change": str(detail.get("change") or "modified"),
+                    "git_status": str(detail.get("git_status") or "") or None,
+                    "tracked": detail.get("tracked") if isinstance(detail.get("tracked"), bool) else None,
+                    "size_bytes": detail.get("size_bytes") if isinstance(detail.get("size_bytes"), int) else None,
+                    "growth_bytes": detail.get("growth_bytes") if isinstance(detail.get("growth_bytes"), int) else None,
+                    "lines_added": detail.get("lines_added") if isinstance(detail.get("lines_added"), int) else None,
+                    "lines_removed": detail.get("lines_removed") if isinstance(detail.get("lines_removed"), int) else None,
+                    "session_id": sid or None,
+                    "attribution_confidence": "high" if sid else "unattributed",
+                    "tool_hint": str(detail.get("tool_hint") or tool) or None,
+                    "renamed_from": str(detail.get("renamed_from") or "") or None,
+                })
+            elif kind == "git_head" and (detail.get("new") or detail.get("old")):
+                head_move_rows.append({
+                    "move_id": f"gh:{key_hash}",
+                    "ts": ts,
+                    "repo": proj,
+                    "action": str(detail.get("action") or "move"),
+                    "old_sha": str(detail.get("old") or "") or None,
+                    "new_sha": str(detail.get("new") or "") or None,
+                    "message": str(detail.get("message") or "")[:500] or None,
+                    "session_id": sid or None,
+                    "attribution_confidence": "high" if sid else "unattributed",
+                })
+        if runtime_rows:
+            self._writer.append("runtime_events", runtime_rows)
+        if file_change_rows:
+            self._writer.append("workspace_file_changes", file_change_rows)
+        if head_move_rows:
+            self._writer.append("git_head_moves", head_move_rows)
+
     def _persist_samples(self, snap: _DashboardSnapshot, tool_rows: list[tuple]) -> None:
         writer = self._writer
         ts = snap.timestamp
         host = dict(
-            cpu_percent=round(snap.total_cpu, 2), cpu_per_core=json.dumps(snap.cpu_per_core),
-            active_processes=snap.total_processes, memory_used_mb=round(snap.total_mem_mb, 1),
-            files=snap.total_files, tokens=snap.total_tokens, mcp=snap.total_mcp_servers,
-            mem_tokens=snap.total_memory_tokens, memory_entries=snap.total_memory_entries,
-            live_sessions=snap.total_live_sessions, live_tokens=snap.total_live_estimated_tokens,
+            cpu_percent=round(snap.total_cpu, 2),
+            cpu_per_core=list(snap.cpu_per_core) if snap.cpu_per_core else [],
+            active_processes=snap.total_processes,
+            memory_used_mb=round(snap.total_mem_mb, 1),
+            files=snap.total_files,
+            tokens=snap.total_tokens,
+            mcp=snap.total_mcp_servers,
+            mem_tokens=snap.total_memory_tokens,
+            memory_entries=snap.total_memory_entries,
+            live_sessions=snap.total_live_sessions,
+            live_tokens=snap.total_live_estimated_tokens,
             live_in_rate=round(snap.total_live_inbound_rate_bps, 2),
             live_out_rate=round(snap.total_live_outbound_rate_bps, 2),
         )
@@ -1217,44 +1267,41 @@ class SnapshotPersistence:
 
             memory = host_memory()
             used, total = memory["memory_used_bytes"], memory["memory_total_bytes"]
-            host.update(project="", ts=ts, daemon_pid=os.getpid(), capture_mode=self.capture_mode(),
-                        settings_captured_at=ts,
-                        host_cpu_percent=(sum(snap.cpu_per_core) / len(snap.cpu_per_core)
-                                          if snap.cpu_per_core else None),
-                        host_memory_used_mb=used / (1024 ** 2) if used is not None else None,
-                        host_memory_total_mb=total / (1024 ** 2) if total is not None else None)
+            host.update(
+                ts=ts,
+                daemon_pid=os.getpid(),
+                capture_mode=self.capture_mode(),
+                settings_captured_at=ts,
+                host_cpu_percent=(sum(snap.cpu_per_core) / len(snap.cpu_per_core) if snap.cpu_per_core else None),
+                host_memory_used_mb=used / (1024 ** 2) if used is not None else None,
+                host_memory_total_mb=total / (1024 ** 2) if total is not None else None,
+            )
             host.update(self.node_settings)
             if sample_health:
                 self._next_health_sample = ts + 30
                 try:
-                    host["node_health_counters"] = json.dumps(
-                        {"pid": os.getpid(), "at": ts,
-                         "store": self.transport_sample() if self.transport_sample is not None else {},
-                         "runtime": self.runtime_sample() if self.runtime_sample is not None else {}},
-                        separators=(",", ":"),
-                    )
+                    host["node_health_counters"] = {
+                        "pid": os.getpid(),
+                        "at": ts,
+                        "store": self.transport_sample() if self.transport_sample is not None else {},
+                        "runtime": self.runtime_sample() if self.runtime_sample is not None else {},
+                    }
                 except Exception:
                     log.debug("Node runtime sample failed", exc_info=True)
             writer.append("system_snapshots", [host])
         processes = []
         for tool, cpu, mem, _, _ in tool_rows:
             pid = int(call_key(tool), 16) % 2_000_000_000
-            row = dict(tool=tool, pid=pid, cpu_percent=None if cpu is None else round(cpu, 2),
-                       memory_rss_mb=None if mem is None else round(mem, 1))
+            row = dict(
+                tool=tool,
+                pid=pid,
+                cpu_percent=None if cpu is None else round(cpu, 2),
+                memory_rss_mb=None if mem is None else round(mem, 1),
+            )
             if self._sample_changed(tool, row, ts):
-                processes.append(row | {"project": "", "ts": ts})
+                processes.append(row | {"ts": ts})
         if processes:
             writer.append("process_snapshots", processes)
-        telemetry = [
-            {name: t.get(name, default) for name, default in (
-                ("tool", ""), ("source", ""), ("confidence", 0), ("input_tokens", 0),
-                ("output_tokens", 0), ("cache_read_tokens", 0), ("cache_creation_tokens", 0),
-                ("total_sessions", 0), ("total_messages", 0), ("cost_usd", 0), ("model", ""),
-            )} | dict(project="", ts=ts, by_model=json.dumps(t.get("by_model", {})), by_project="{}")
-            for t in self._changed_telemetry(snap.tool_telemetry or [], ts)
-        ]
-        if telemetry:
-            writer.append("tool_stats", telemetry)
 
     def _sample_changed(self, key: str, values: dict, ts: float) -> bool:
         previous = self._last_samples.get(key)
@@ -1326,87 +1373,54 @@ class SnapshotPersistence:
                 log.debug("file-sync: failed to record data-quality signal", exc_info=True)
 
     def _persist_session_events(self, events: list[dict], fallback_ts: float) -> None:
-        """Write session_start/session_end events to the sessions table."""
+        """Publish live session process activity to Layout 15 ``live_inflight`` and ``session_processes``."""
         try:
-            from . import session_lifecycle
-            from .records import CallFacts, SessionRow, launch_flags_event
-
-            updates = []
-            links = []
-            launches = []
-            retired = []
-            facts = self._facts
-            # A family bound in this same batch never gets its monitor row written first.
-            bound_now = {e["detail"].get("session_id") for e in events
-                         if e.get("kind") == "session_bound" and isinstance(e.get("detail"), dict)}
-
-            def process_row(session_id: str, detail: dict, tool: str, ts: float, **extra) -> SessionRow:
-                """A row from process evidence: never an empty tool or a 1970 start."""
-                started = (float(detail.get("native_started_at") or 0.0)
-                           or float(detail.get("process_started_at") or 0.0) or ts)
-                return SessionRow(session_id, tool or "unknown", int(detail.get("pid", 0) or 0),
-                                  detail.get("cwd") or detail.get("project") or "", started_at=started,
-                                  source=session_lifecycle.PROCESS_SOURCE, **extra)
-
+            inflight_upserts: list[dict] = []
+            inflight_deletes: list[dict] = []
+            proc_links: list[dict] = []
             for e in events:
                 kind = e.get("kind", "")
-                detail = e.get("detail", {})
-                sid = detail.get("session_id", "")
+                detail = e.get("detail") if isinstance(e.get("detail"), dict) else {}
+                sid = str(detail.get("native_session_id") or detail.get("session_id") or "")
                 if not sid:
                     continue
-                ts = e.get("ts", fallback_ts)
-                tool = e.get("tool", "")
-                project = detail.get("project", "")
-                native = detail.get("native_session_id") or ""
-                ev_pid = int(detail.get("pid", 0) or 0)
-                if native and kind in ("session_start", "session_bound", "session_alive"):
-                    # The process family belongs to the tool's own session: link it there and
-                    # keep that row open; a monitor row for it would list the agent twice. The
-                    # row only fills fields the tool's own records have not set.
-                    updates.append((process_row(native, detail, tool, ts), ts, False))
-                    if kind != "session_alive":
-                        pids = {ev_pid, int(detail.get("evidence_pid", 0) or 0)} - {0}
-                        links.extend((native, pid, tool, ts, "lead", project) for pid in sorted(pids))
-                        if isinstance(detail.get("launch"), dict):
-                            launches.append(launch_flags_event(native, tool, detail["launch"], ts))
-                    if kind == "session_bound":
-                        retired.append((sid, project, native))
-                        previous = detail.get("previous_native_session_id") or ""
-                        if previous and previous != native:
-                            before = dict(detail, native_started_at=detail.get("previous_native_started_at") or 0.0)
-                            updates.append((process_row(previous, before, tool, ts, ended_at=ts,
-                                                        end_reason=session_lifecycle.SWITCHED), ts, True))
-                elif kind == "session_start":
-                    if sid in bound_now:
-                        continue
-                    row = SessionRow(sid, tool, ev_pid, project,
-                                     started_at=float(detail.get("process_started_at") or 0.0) or ts,
-                                     source="correlator")
-                    updates.append((row, ts, False))
-                    links.append((sid, ev_pid, tool, ts, "lead", project))
-                elif kind == "session_merged":
-                    # Another monitor session of the same process family holds these processes now.
-                    retired.append((sid, project, native or str(detail.get("into") or "")))
-                elif kind == "session_end":
-                    reason = detail.get("end_reason") or session_lifecycle.IDLE
-                    if native:
-                        updates.append((process_row(native, detail, tool, ts, ended_at=ts, end_reason=reason),
-                                        ts, True))
-                        continue
-                    row = SessionRow(
-                        sid, tool, project_path=project, started_at=ts, ended_at=ts, end_reason=reason,
-                        source="correlator",
-                        input_tokens=detail.get("input_tokens", 0),
-                        output_tokens=detail.get("output_tokens", 0),
-                        files_modified=detail.get("files_modified", 0),
-                    )
-                    updates.append((row, ts, True))
-            facts.sessions(updates)
-            facts.links(links)
-            if launches:
-                facts.write(CallFacts(context_events=launches), only="context_events")
-            if retired:
-                facts.retire(retired)
+                ts = float(e.get("ts") or fallback_ts)
+                tool = str(e.get("tool") or "unknown")
+                ev_pid = int(detail.get("pid") or 0)
+                started = float(detail.get("native_started_at") or detail.get("process_started_at") or 0.0) or ts
+                if kind in ("session_start", "session_bound", "session_alive"):
+                    inflight_upserts.append({
+                        "session_id": sid,
+                        "entity_kind": "session",
+                        "entity_id": sid,
+                        "tool": tool,
+                        "started_at": started,
+                        "updated_at": ts,
+                        "status": "running",
+                        "name": str(detail.get("cwd") or detail.get("project") or "")[:200],
+                        "detail": {"pid": ev_pid, "kind": kind},
+                    })
+                    if kind != "session_alive" and ev_pid > 0:
+                        proc_links.append({
+                            "session_id": sid,
+                            "pid": ev_pid,
+                            "joined_at": ts,
+                            "tool": tool,
+                            "role": "lead",
+                        })
+                elif kind in ("session_end", "session_merged"):
+                    inflight_deletes.append({
+                        "session_id": sid,
+                        "entity_kind": "session",
+                        "entity_id": sid,
+                        "updated_at": ts,
+                    })
+            if inflight_upserts:
+                self._writer.upsert("live_inflight", inflight_upserts)
+            if inflight_deletes:
+                self._writer.delete("live_inflight", inflight_deletes)
+            if proc_links:
+                self._writer.append("session_processes", proc_links)
         except Exception as exc:
             log.warning("Session event persistence failed: %s", exc)
 

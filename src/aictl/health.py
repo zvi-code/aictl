@@ -168,7 +168,7 @@ _MONITORING = frozenset({
 })
 _FILES_CONFIG = frozenset({
     "workspace_files", "workspace_file_versions", "workspace_file_changes",
-    "git_head_moves", "memory_snapshots", "tool_config_snapshots", "datapoint_catalog",
+    "git_head_moves", "tool_config_snapshots", "datapoint_catalog",
 })
 _BOOKKEEPING = frozenset({
     "schema_version", "node_heartbeats", "index_breakdowns",

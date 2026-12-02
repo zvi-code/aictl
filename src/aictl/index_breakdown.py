@@ -892,10 +892,20 @@ def compact(node: dict, max_ids: int = PUBLISHED_IDS, max_bytes: int = PUBLISHED
 
 
 def publish(writer: Any, node: dict) -> int:
-    """Write the node's breakdown as its snapshot row; returns its size in bytes."""
+    """Write the node's breakdown to Layout 15 ``index_breakdowns`` (24h retention); returns serialized size."""
     text = compact(node)
-    writer.upsert("maintenance_state", [{"project": "", "key": SNAPSHOT_KEY, "value": float(node["computed_at"]),
-                                         "text": text}])
+    parsed = json.loads(text)
+    summary = {
+        "origin": node.get("origin"),
+        "computed_at": node.get("computed_at"),
+        "reader_state": node.get("reader_state"),
+        "tools": len(node.get("tools") or []),
+        "projects": len(node.get("projects") or []),
+    }
+    writer.append(
+        "index_breakdowns",
+        [{"ts": float(node["computed_at"]), "summary": summary, "breakdown": parsed}],
+    )
     return len(text)
 
 

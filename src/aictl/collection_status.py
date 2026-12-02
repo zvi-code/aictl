@@ -46,10 +46,20 @@ class CollectionStatus:
             if (ts is None and (status, message) == (previous.get("status"), previous.get("message"))
                     and 0 <= now - previous["updated_at"] < 60):
                 return
-            row = dict(component=component, source=source, status=status, kind=kind, severity=severity,
-                       message=message, detail=json.dumps(detail or {}, default=str), updated_at=now,
-                       last_ok_at=now if status == "ok" else previous.get("last_ok_at", 0.0),
-                       count=previous.get("count", 0) + 1, project="")
+            prev_ok = previous.get("last_ok_at")
+            valid_prev_ok = prev_ok if isinstance(prev_ok, (int, float)) and prev_ok >= 86400.0 else None
+            row = dict(
+                component=component,
+                source=source,
+                status=status,
+                kind=kind,
+                severity=severity,
+                message=message,
+                detail=detail if isinstance(detail, dict) else {},
+                updated_at=now,
+                last_ok_at=now if status == "ok" else valid_prev_ok,
+                count=previous.get("count", 0) + 1,
+            )
             self.writer.upsert("data_quality_status", [row])
             self.rows[key] = row
             self.dirty = True
@@ -100,13 +110,7 @@ def _catalog_rows():
 
 
 class DatapointCatalog:
-    """Write the datapoint catalog to the store.
-
-    The first sync of each process writes every definition: the state file records what this
-    node wrote, not what the store still holds, and a store that lost rows (a re-created table,
-    a migration that did not carry them) would otherwise never be refilled. Later syncs write
-    only the definitions that changed since, so the steady state stays one write per change.
-    """
+    """Hash-gated Layout 15 ``datapoint_catalog`` publisher (zero restart duplication)."""
 
     def __init__(self, writer, state: StateFile | None = None) -> None:
         self.writer = writer_or_discard(writer)
@@ -114,41 +118,40 @@ class DatapointCatalog:
         self.rows = load_state(state)
         self.last_refresh = -float("inf")
         self.changed = False
-        self.written = False  # whether this process has written the full catalog yet
+        self.written = False
+        self._published_hash: str = str(self.rows.get("_catalog_hash") or "")
 
     def sync(self, builders=None) -> int:
+        del builders
+        from .stores.kusto.ops import catalog_content_hash
+
         definitions = _catalog_rows()
         if not definitions:
             return 0
         now = time.time()
-        rows = {}
-        changed = []
+        entries = []
         for definition in definitions:
-            data = dict(zip(_CATALOG_FIELDS, definition), project="")
-            key = data["key"]
-            previous = self.rows.get(key, {})
-            data["source_dynamic"] = (previous.get("source_dynamic", "{}") if builders is None else
-                                      json.dumps(builders.get(key, {}), sort_keys=True, default=str))
-            rows[key] = data
-            if data != previous or not self.written:
-                changed.append(dict(data, updated_at=now))
-        removed = self.rows.keys() - rows.keys()
-        self.changed = bool(changed or removed)
-        if changed:
-            self.writer.upsert("datapoint_catalog", changed)
+            data = dict(zip(_CATALOG_FIELDS, definition))
+            data["dynamic_source"] = bool(data.get("dynamic_source"))
+            entries.append(data)
+        catalog_hash = catalog_content_hash(entries)
+        if catalog_hash == self._published_hash and self.written:
+            self.changed = False
+            return 0
+        out = [{**entry, "catalog_hash": catalog_hash, "updated_at": now} for entry in entries]
+        self.writer.append("datapoint_catalog", out)
+        self._published_hash = catalog_hash
         self.written = True
-        if removed:
-            self.writer.delete("datapoint_catalog", [dict(project="", key=key) for key in sorted(removed)])
-        if self.changed and self.state is not None:
-            self.state.replace(rows)
-        self.rows = rows
-        return len(changed)
+        self.changed = True
+        self.rows = {"_catalog_hash": catalog_hash, **{entry["key"]: entry for entry in entries}}
+        if self.state is not None:
+            self.state.replace(self.rows)
+        return len(out)
 
     def refresh(self, snapshot) -> int:
+        del snapshot
         now = time.monotonic()
         if now - self.last_refresh < 30:
             return 0
-        from .sink import _build_provenance
-
         self.last_refresh = now
-        return self.sync(_build_provenance(snapshot))
+        return self.sync()

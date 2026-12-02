@@ -13,7 +13,7 @@ import zlib
 from pathlib import Path
 
 from ..memory_changes import claude_write_key, fill_write
-from ..records import EventRow, FileWriteRow, HookCallRow, SessionRow, ToolInvocationRow, _dedup_key
+from ..records import FileWriteRow, HookCallRow, _dedup_key
 from .otel_receiver import (
     _load_otlp_proto,
 )
@@ -399,15 +399,56 @@ class IngestRoutes:
         hook_pid = int(data.get("pid", 0) or 0)
         facts = self.server.store.session_facts
         evidence = self.server.store.session_evidence
+        writer = getattr(getattr(self.server.store, "history_store", None), "writer", None)
         hook_call = _hook_call_row(
             data, tool=tool, event=event_name, session_id=session_id, cwd=cwd, pid=hook_pid, received_at=received_at
         )
         ts = facts.hook_time(hook_call.call_id, ts)
+        eff_sid = session_id or f"hook:{tool}"
+        keep_text = bool(facts.keeps_text())
+
+        def _emit_v2_hook() -> None:
+            if writer is None:
+                return
+            output_blob_hash = None
+            if keep_text and hook_call.output:
+                from ..stores.kusto.writer import content_blob_rows
+
+                output_blob_hash, blob_rows = content_blob_rows(
+                    hook_call.output, content_kind="hook_output", first_seen_at=ts
+                )
+                writer.append("content_blobs", blob_rows)
+            writer.append(
+                "hook_executions",
+                [
+                    {
+                        "session_id": eff_sid,
+                        "hook_call_id": hook_call.call_id,
+                        "ts": ts,
+                        "duration_ms": hook_call.duration_ms or None,
+                        "overhead_ms": hook_call.overhead_ms or None,
+                        "tool": tool,
+                        "source": hook_call.source or "hook",
+                        "agent_id": hook_call.agent_id or "",
+                        "tool_call_id": hook_call.tool_use_id or None,
+                        "tool_name": hook_call.tool_name or None,
+                        "hook_type": event_name,
+                        "success": hook_call.exit_code in (None, 0) and event_name != "PostToolUseFailure",
+                        "decision": hook_call.decision or None,
+                        "exit_code": hook_call.exit_code,
+                        "payload_bytes": hook_call.payload_bytes or None,
+                        "stdout_bytes": hook_call.stdout_bytes or None,
+                        "stderr_bytes": hook_call.stderr_bytes or None,
+                        "command_hash": hook_call.command_hash or None,
+                        "payload": hook_call.payload if keep_text else None,
+                        "output_blob_hash": output_blob_hash,
+                    }
+                ],
+            )
+
         meta = data.get("aictl_hook")
         if isinstance(meta, dict) and isinstance(meta.get("wrapped"), dict):
-            # A user's own hook, run through the wrapper: aictl's hook on the same
-            # event reports the event itself, so only the call is stored.
-            facts.hook(hook_call)
+            _emit_v2_hook()
             self._json_response_raw(b'{"ok":true}')
             return
         _HOOK_SKIP = {"event", "hook_event_name", "session_id", "tool", "cwd", "ts", "pid"}
@@ -416,57 +457,128 @@ class IngestRoutes:
             detail["pid"] = hook_pid
 
         event_record = {"ts": ts, "tool": tool, "kind": f"hook:{event_name}", "detail": detail}
-
-        facts.events([EventRow(ts, tool, event_record["kind"], detail, session_id, hook_pid)],
-                     source="hook", source_key=hook_call.call_id)
-        facts.hook(hook_call)
-        if event_name in ("Init", "SessionStart"):
-            facts.session(SessionRow(session_id, tool, hook_pid, cwd, model=detail.get("model", ""),
-                                     started_at=ts, source="hook"), activity=ts)
-            facts.link(session_id, hook_pid, tool, ts, "lead", cwd)
-            _maybe_snapshot_claude_memory(evidence, data, session_id, cwd, "start", ts)
-        elif event_name in ("Stop", "SessionEnd"):
-            terminal = event_name == "SessionEnd"
-            started_at = facts.started_at(session_id)
-            facts.session(SessionRow(
-                session_id, tool, project_path=cwd, model=detail.get("model", ""),
-                started_at=started_at or ts, ended_at=ts if terminal else None,
-                end_reason="hook" if terminal else "", source="hook",
-                input_tokens=int(detail.get("input_tokens", 0) or 0),
-                output_tokens=int(detail.get("output_tokens", 0) or 0),
-                cache_read_tokens=int(detail.get("cache_read_tokens", 0) or 0),
-                cache_creation_tokens=int(detail.get("cache_creation_tokens", 0) or 0),
-                cost_usd=float(detail.get("cost_usd", 0) or 0),
-            ), activity=ts, terminal=terminal)
-            _maybe_snapshot_claude_memory(evidence, data, session_id, cwd, "end", ts)
-            if evidence.writer is not None and terminal and cwd and started_at:
-                threading.Thread(
-                    target=evidence.commits, args=(session_id, cwd, started_at, ts),
-                    daemon=True, name=f"git-attr-{session_id[:8]}",
-                ).start()
-        if event_name in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
-            tool_name = detail.get("tool_name", "")
-            if tool_name:
-                start = event_name == "PreToolUse"
-                failed = event_name == "PostToolUseFailure" or bool(detail.get("is_error"))
-                raw_result = detail.get("tool_response") or detail.get("result") or detail.get("error") or ""
-                input_val = self.server.store.tool_calls.hook(
-                    ToolInvocationRow(
-                        ts=ts, session_id=session_id, tool=tool, tool_name=tool_name, pid=hook_pid,
-                        project_path=cwd, is_error=int(not start and failed),
-                        input=detail.get("input", detail.get("tool_input", {})),
-                        result_summary=str(raw_result)[:500] if not start else "",
-                        source="hook", source_event_id=detail.get("tool_use_id") or "",
-                    ),
-                    start=start,
+        _emit_v2_hook()
+        if writer is not None:
+            writer.append(
+                "runtime_events",
+                [
+                    {
+                        "source_key": f"hook:{hook_call.call_id}",
+                        "ts": ts,
+                        "tool": tool,
+                        "kind": f"hook:{event_name}",
+                        "session_id": eff_sid,
+                        "pid": hook_pid or None,
+                        "project_path": cwd or None,
+                        "seq": 0,
+                        "detail": detail if keep_text else {"session_id": session_id, "cwd": cwd},
+                    }
+                ],
+            )
+            if event_name in ("Init", "SessionStart"):
+                writer.upsert(
+                    "live_inflight",
+                    [
+                        {
+                            "session_id": eff_sid,
+                            "entity_kind": "session",
+                            "entity_id": eff_sid,
+                            "tool": tool,
+                            "started_at": ts,
+                            "updated_at": ts,
+                            "status": "running",
+                            "name": cwd[:200] if cwd else tool,
+                            "detail": {"pid": hook_pid, "source": "hook"},
+                        }
+                    ],
                 )
-                if not start and not failed:
-                    file_write = _extract_file_write_row(
-                        ts=ts, session_id=session_id, tool=tool, tool_name=tool_name,
-                        detail=detail, tool_input=input_val,
+                if hook_pid > 0:
+                    writer.append(
+                        "session_processes",
+                        [{"session_id": eff_sid, "pid": hook_pid, "joined_at": ts, "tool": tool, "role": "lead"}],
                     )
-                    if file_write:
-                        facts.file_writes([file_write], transcript=False)
+                _maybe_snapshot_claude_memory(evidence, data, session_id, cwd, "start", ts)
+            elif event_name in ("Stop", "SessionEnd"):
+                terminal = event_name == "SessionEnd"
+                if terminal:
+                    writer.delete(
+                        "live_inflight",
+                        [{"session_id": eff_sid, "entity_kind": "session", "entity_id": eff_sid, "updated_at": ts}],
+                    )
+                _maybe_snapshot_claude_memory(evidence, data, session_id, cwd, "end", ts)
+                started_at = facts.started_at(session_id)
+                if evidence.writer is not None and terminal and cwd and started_at:
+                    threading.Thread(
+                        target=evidence.commits,
+                        args=(session_id, cwd, started_at, ts),
+                        daemon=True,
+                        name=f"git-attr-{session_id[:8]}",
+                    ).start()
+            if event_name in ("PreToolUse", "PostToolUse", "PostToolUseFailure"):
+                tool_name = detail.get("tool_name", "")
+                call_id = _hook_call_id(detail) or hook_call.call_id
+                if tool_name:
+                    if event_name == "PreToolUse":
+                        writer.upsert(
+                            "live_inflight",
+                            [
+                                {
+                                    "session_id": eff_sid,
+                                    "entity_kind": "tool_call",
+                                    "entity_id": call_id,
+                                    "tool": tool,
+                                    "agent_id": hook_call.agent_id or "",
+                                    "started_at": ts,
+                                    "updated_at": ts,
+                                    "status": "running",
+                                    "name": tool_name,
+                                }
+                            ],
+                        )
+                    else:
+                        writer.delete(
+                            "live_inflight",
+                            [
+                                {
+                                    "session_id": eff_sid,
+                                    "entity_kind": "tool_call",
+                                    "entity_id": call_id,
+                                    "updated_at": ts,
+                                }
+                            ],
+                        )
+                        failed = event_name == "PostToolUseFailure" or bool(detail.get("is_error"))
+                        if not failed:
+                            file_write = _extract_file_write_row(
+                                ts=ts,
+                                session_id=eff_sid,
+                                tool=tool,
+                                tool_name=tool_name,
+                                detail=detail,
+                                tool_input=detail.get("input", detail.get("tool_input", {})),
+                            )
+                            if file_write is not None:
+                                writer.append(
+                                    "file_events",
+                                    [
+                                        {
+                                            "session_id": eff_sid,
+                                            "file_event_key": file_write.dedup_key or f"hook-fe:{hook_call.call_id}",
+                                            "ts": ts,
+                                            "tool": tool,
+                                            "agent_id": file_write.agent_id or "",
+                                            "tool_call_id": file_write.source_event_id or None,
+                                            "tool_name": tool_name,
+                                            "action": file_write.operation,
+                                            "path": file_write.path,
+                                            "mechanism": "hook",
+                                            "actor": "agent",
+                                            "after_bytes": file_write.size_bytes or None,
+                                            "detail": file_write.detail if isinstance(file_write.detail, dict) else None,
+                                            "source": "hook:PostToolUse",
+                                        }
+                                    ],
+                                )
 
         # Feed into entity state tracker
         self.server.entity_tracker.process_event(event_record)
@@ -627,7 +739,7 @@ class IngestRoutes:
             return
         store = self.server.store
         receiver = self.server.otel_receiver
-        facts = store.session_facts
+        writer = getattr(getattr(store, "history_store", None), "writer", None)
 
         def samples_received(samples):
             sink = store._sink
@@ -643,26 +755,48 @@ class IngestRoutes:
                     samples_received(samples)
                 else:
                     events = receiver.parse_logs(data)
-                    store.tool_calls.record(receiver.extract_tool_invocations(events))
-                facts.events(events, source=signal)
-                requests = receiver.extract_requests(events)
-                facts.requests(requests)
-                for request in requests:
-                    sid, ts = request.session_id, request.source_ts or request.ts
-                    if sid:
-                        facts.session(SessionRow(sid, request.tool, request.pid, started_at=ts, source="otel"))
-                        facts.link(sid, request.pid, request.tool, ts, "lead")
+                if writer is not None and events:
+                    now = time.time()
+                    rt_rows = []
+                    for idx, ev in enumerate(events):
+                        raw_key = f"otel|{signal}|{ev.tool}|{ev.kind}|{ev.session_id}|{ev.ts:.6f}|{idx}"
+                        rt_rows.append({
+                            "source_key": "otel:" + hashlib.sha256(raw_key.encode("utf-8", errors="replace")).hexdigest()[:32],
+                            "ts": ev.ts or now,
+                            "tool": ev.tool or "otel",
+                            "kind": ev.kind or f"otel:{signal}",
+                            "session_id": ev.session_id or None,
+                            "pid": ev.pid or None,
+                            "seq": idx,
+                            "detail": ev.detail if isinstance(ev.detail, dict) else None,
+                        })
+                    writer.append("runtime_events", rt_rows)
                 links = receiver.take_trace_links()
-                try:
-                    facts.trace_links(links)
-                except Exception:
-                    receiver.restore_trace_links(links)
-                    raise
+                if writer is not None and links:
+                    now = time.time()
+                    alias_rows = [
+                        {
+                            "alias_id": f"trace:{trace_id}",
+                            "alias_kind": "otel_trace",
+                            "canonical_session_id": sid,
+                            "tool": "otel",
+                            "source": "otlp",
+                            "first_seen_at": now,
+                        }
+                        for trace_id, sid in links
+                        if trace_id and sid
+                    ]
+                    if alias_rows:
+                        try:
+                            writer.append("session_aliases", alias_rows)
+                        except Exception:
+                            receiver.restore_trace_links(links)
+                            raise
                 if signal == "logs" and events:
                     store.request_refresh()
         except Exception:
             logger.exception("Error processing OTel %s", signal)
             self.server.otel_receiver.stats.errors += 1
-            self.send_error(503 if facts.writer is not None else 500, "OTel processing failed; retry the export")
+            self.send_error(503 if writer is not None else 500, "OTel processing failed; retry the export")
             return
         self._json_response_raw(b'{"ok":true}')

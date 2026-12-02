@@ -501,17 +501,29 @@ class SampleSink:
 
             rows = []
             for metric, value, tags, sample_ts in accepted:
+                # Avoid duplicating raw OTel metrics in runtime_metrics (already in OTELMetrics).
+                if metric.startswith("otel."):
+                    continue
                 serialized = json.dumps(tags, sort_keys=True, default=str)
                 project = str(tags.get("project_path") or tags.get("cwd") or "")
-                rows.append(dict(ts=sample_ts, metric=metric, value=value, tags=serialized,
-                                 tool=str(tags.get("tool") or tags.get("aictl.tool") or ""),
-                                 project=project, project_path=project, session_id=str(tags.get("session_id") or ""),
-                                 seq=int(call_key(serialized, repr(value)), 16) & (2**63 - 1)))
-            try:
-                self._writer.append("metrics", rows)
-            except Exception:
-                self._forget_dedup(accepted)
-                raise
+                rows.append(
+                    dict(
+                        ts=sample_ts,
+                        metric=metric,
+                        seq=int(call_key(serialized, repr(value)), 16) & (2**63 - 1),
+                        value=float(value),
+                        tool=str(tags.get("tool") or tags.get("aictl.tool") or ""),
+                        project_path=project,
+                        session_id=str(tags.get("session_id") or ""),
+                        tags=dict(tags) if isinstance(tags, dict) else {},
+                    )
+                )
+            if rows:
+                try:
+                    self._writer.append("runtime_metrics", rows)
+                except Exception:
+                    self._forget_dedup(accepted)
+                    raise
         with self._lock:
             for metric, value, tags, sample_ts in accepted:
                 self._lru_set_latest(metric, (sample_ts, value, tags))

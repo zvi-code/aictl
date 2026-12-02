@@ -196,7 +196,7 @@ class UpdatePoller:
     def _result(self, request: dict, status: str, message: str = "", *, before: str | None = None,
                 after: str = "") -> None:
         self.writer.upsert(TABLE, [{
-            "project": "", "request_id": request["request_id"], "kind": "result",
+            "request_id": request["request_id"], "kind": "result",
             "target_commit": request.get("target_commit", ""), "branch": request.get("branch", ""),
             "requested_by": request.get("requested_by", ""), "requested_at": request.get("requested_at"),
             "targets": list(request.get("targets") or []), "status": status,

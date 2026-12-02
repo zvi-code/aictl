@@ -135,7 +135,7 @@ def _session_first(table: str) -> bool:
     """Whether a view of *table* may filter on the session before it reduces versions: the table has no
     tombstones, or its tombstones keep the session (in the key or the tombstone scope, tables.py)."""
     stored = TABLES.get(table)
-    return stored is not None and (stored.tombstone is None or "session_id" in {*stored.key, *stored.tombstone_scope})
+    return stored is not None and (stored.tombstone is None or "session_id" in stored.key)
 
 
 def _literal(value: str) -> str:

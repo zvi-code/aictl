@@ -26,13 +26,14 @@ from .copilot import (
     CopilotStoreV2Reader,
     recursive_folder_signature,
 )
+from .cursor import DEFAULT_CURSOR_DB, CursorSessionReader
 from .observer import SchemaObserver
 from .sink import KustoV2Sink, V2Sink
 from .vscode import AgentHostReader, VSCodeSessionReader, read_workspace_folder
 
 log = logging.getLogger(__name__)
 
-ALL_TOOLS = frozenset({"copilot", "vscode", "claude", "codex"})
+ALL_TOOLS = frozenset({"copilot", "vscode", "claude", "codex", "cursor"})
 
 
 @dataclass(slots=True)
@@ -52,6 +53,7 @@ class BackfillOptions:
     vscode_user_dir: Path | None = None
     claude_home: Path | None = None
     codex_home: Path | None = None
+    cursor_db_path: Path | None = None
 
 
 @dataclass
@@ -76,6 +78,7 @@ class BackfillSummary:
     codex_sessions: int = 0
     codex_skipped: int = 0
     codex_state_sessions: int = 0
+    cursor_messages: int = 0
     schema_observations: int = 0
     errors: list[str] = field(default_factory=list)
     elapsed_s: float = 0.0
@@ -100,6 +103,7 @@ class BackfillSummary:
             "codex_sessions": self.codex_sessions,
             "codex_skipped": self.codex_skipped,
             "codex_state_sessions": self.codex_state_sessions,
+            "cursor_messages": self.cursor_messages,
             "schema_observations": self.schema_observations,
             "error_count": len(self.errors),
             "elapsed_s": round(self.elapsed_s, 2),
@@ -194,6 +198,8 @@ class V2BackfillRunner:
             self._run_claude(summary, cutoff)
         if "codex" in self.options.tools:
             self._run_codex(summary, cutoff)
+        if "cursor" in self.options.tools:
+            self._run_cursor(summary, cutoff)
 
         summary.schema_observations = self.observer.flush_to(self.sink)
         self._state["event_sessions"] = sorted(event_backed)
@@ -493,3 +499,18 @@ class V2BackfillRunner:
                     summary.codex_state_sessions += reader.read_state_db(dbp, rollout_sessions=rollout_sids)
                 except Exception as exc:  # noqa: BLE001
                     summary.errors.append(f"codex state db {dbp.name}: {exc}")
+
+    def _run_cursor(self, summary: BackfillSummary, cutoff: float) -> None:
+        dbp = self.options.cursor_db_path or DEFAULT_CURSOR_DB
+        if not dbp.is_file():
+            return
+        wm_all: dict[str, dict[str, int]] = self._state["store_watermarks"]
+        wm = wm_all.setdefault(str(dbp), {})
+        after_id = int(wm.get("messages", 0))
+        reader = CursorSessionReader(self.sink, observer=self.observer)
+        try:
+            count, high_id = reader.read_db(dbp, after_id=after_id, cutoff_ts=cutoff)
+            summary.cursor_messages += count
+            wm["messages"] = high_id
+        except Exception as exc:  # noqa: BLE001
+            summary.errors.append(f"cursor {dbp.name}: {exc}")

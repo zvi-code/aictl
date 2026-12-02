@@ -23,23 +23,36 @@ class SectionTooLarge(ValueError):
 
 
 def header_row(header: dict[str, Any]) -> Row:
-    return {"project": header.get("project_path") or "", **header}
+    return {k: v for k, v in header.items() if k != "project"}
 
 
 def section_row(investigation: dict[str, Any], section: dict[str, Any]) -> Row:
     size = len(json.dumps(section.get("data"), default=str))
     if size > DATA_MAX_BYTES:
         raise SectionTooLarge(f"section {section['section']} holds {size} bytes of figures, over {DATA_MAX_BYTES}")
-    return {"project": investigation.get("project_path") or "", "investigation_id": investigation["investigation_id"],
-            "session_id": investigation["session_id"], **section}
+    return {
+        "investigation_id": investigation["investigation_id"],
+        "session_id": investigation["session_id"],
+        **{k: v for k, v in section.items() if k != "project"},
+    }
 
 
 def item_rows(investigation: dict[str, Any], section: str, run: int, items: list[dict[str, Any]]) -> list[Row]:
-    return [{"project": investigation.get("project_path") or "", "investigation_id": investigation["investigation_id"],
-             "session_id": investigation["session_id"], "section": section, "ordinal": ordinal, "run": run,
-             "kind": item.get("kind", ""), "ts": item.get("ts"), "name": str(item.get("name", ""))[:400],
-             "agent_id": item.get("agent_id", ""), "detail": item.get("detail", {})}
-            for ordinal, item in enumerate(items)]
+    return [
+        {
+            "investigation_id": investigation["investigation_id"],
+            "session_id": investigation["session_id"],
+            "section": section,
+            "ordinal": ordinal,
+            "run": run,
+            "kind": item.get("kind", ""),
+            "ts": item.get("ts"),
+            "name": str(item.get("name", ""))[:400],
+            "agent_id": item.get("agent_id", ""),
+            "detail": item.get("detail", {}),
+        }
+        for ordinal, item in enumerate(items)
+    ]
 
 
 def write_header(writer: Writer, header: dict[str, Any]) -> None:
