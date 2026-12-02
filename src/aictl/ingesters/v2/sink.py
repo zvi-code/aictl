@@ -154,12 +154,21 @@ class KustoV2Sink:
         *,
         keep_text: bool = True,
         max_blob_chars: int = 2_000_000,
+        pace_every: int = 500,
     ) -> None:
         self.writer = writer
         self.keep_text = keep_text
         self.max_blob_chars = max_blob_chars
+        self._pace_every = max(1, pace_every)
+        self._since_pace = 0
         self._seen_blobs: set[str] = set()
         self.counts: dict[str, int] = defaultdict(int)
+
+    def _maybe_pace(self, n: int) -> None:
+        self._since_pace += n
+        if self._since_pace >= self._pace_every:
+            self._since_pace = 0
+            self.writer.pace()
 
     def emit(self, table: str, row: dict[str, Any]) -> None:
         spec = TABLES[table]
@@ -168,6 +177,7 @@ class KustoV2Sink:
         else:
             self.writer.append(table, [row])
         self.counts[table] += 1
+        self._maybe_pace(1)
 
     def emit_many(self, table: str, rows: Iterable[dict[str, Any]]) -> None:
         batch = list(rows)
@@ -179,6 +189,7 @@ class KustoV2Sink:
         else:
             self.writer.append(table, batch)
         self.counts[table] += len(batch)
+        self._maybe_pace(len(batch))
 
     def store_blob(
         self,

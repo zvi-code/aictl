@@ -29,7 +29,7 @@ from .session_routes import SessionRoutes
 from .settings_routes import SettingsRoutes
 
 # These read whole conversations or any project, so they answer this machine only.
-_LOCAL_ONLY_ROUTES = ("/api/copilot-sessions", "/api/session-evidence", "/api/context-audit", "/api/effective-models", "/api/board/", "/api/history/board", "/api/live", "/api/settings/file", "/api/settings/tools")
+_LOCAL_ONLY_ROUTES = ("/api/copilot-sessions", "/api/session-evidence", "/api/context-audit", "/api/effective-models", "/api/board/", "/api/history/board", "/api/live", "/api/settings/file", "/api/settings/tools", "/api/v2/")
 
 _SCOPED_BOARD_ROUTES = frozenset({
     "/api/board/agent", "/api/board/agent/flow", "/api/board/agent/transcript", "/api/board/agent/resolve",
@@ -211,6 +211,16 @@ class _DashboardHandler(SessionRoutes, SettingsRoutes, MetricsRoutes, RequestMet
             from .offline_bundle import serve as serve_bundle
 
             serve_bundle(self, url.query)
+            return
+        if path.startswith("/api/v2/"):
+            from .v2_routes import handle_v2_get
+
+            status, body = handle_v2_get(path, url.query, getattr(self.server, "v2_reader", None))
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
         endpoint = GET_ROUTES.get(_route_key(path))
         if endpoint == "history_board":

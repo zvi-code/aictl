@@ -87,6 +87,7 @@ main = LazyGroup(
         "disable": ".commands.disable:disable",
         "audit": ".commands.disable:audit",
         "session": ".commands.session:session_group",
+        "v2": ".commands.v2:v2_group",
     },
 )
 
