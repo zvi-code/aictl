@@ -155,6 +155,7 @@ HANDLED_COPILOT_EVENTS = frozenset({
     # Fused replies & auto mode
     "session.auto_mode_resolved", "session.fusion_resolved", "session.fusion_commit_started",
     "session.fusion_completed", "assistant.fusion_phase_started", "assistant.fusion_phase_completed",
+    "assistant.fusion_phase_failed",
     # Model diagnostics
     "model.turn_started", "model.model_call_started", "model.model_call_success",
     "model.model_call_failure", "model.message", "model.response", "model.messages_snapshot",
@@ -968,7 +969,8 @@ class CopilotEventsReader:
             self._on_compaction_or_context(etype, d, ts, event_id, parent_id, agent_id)
         elif etype in ("session.auto_mode_resolved", "session.fusion_resolved",
                        "session.fusion_commit_started", "session.fusion_completed",
-                       "assistant.fusion_phase_started", "assistant.fusion_phase_completed"):
+                       "assistant.fusion_phase_started", "assistant.fusion_phase_completed",
+                       "assistant.fusion_phase_failed"):
             self._on_fusion(etype, d, ts, event_id, parent_id, agent_id)
         elif etype.startswith("model."):
             self._on_model_diagnostic(etype, d, ts, event_id, parent_id, agent_id)
@@ -2876,7 +2878,7 @@ class CopilotEventsReader:
                 "model_raw": raw,
                 "effort": clean_str(d.get("effort") or d.get("reasoningEffort")),
             }
-        elif etype == "assistant.fusion_phase_completed":
+        elif etype in ("assistant.fusion_phase_completed", "assistant.fusion_phase_failed"):
             phase_id = clean_str(d.get("phaseId")) or self._active_fusion_phase_id or event_id
             slot = self._pending_fusion_phases.pop((fid, phase_id), {
                 "session_id": self.session_id, "fusion_id": fid, "phase_id": phase_id, "ts": when,
@@ -2888,7 +2890,7 @@ class CopilotEventsReader:
             slot.update({
                 "phase_kind": slot.get("phase_kind") or clean_str(d.get("phaseKind") or d.get("kind")),
                 "role": slot.get("role") or clean_str(d.get("role")),
-                "status": clean_str(d.get("status")),
+                "status": clean_str(d.get("status")) or ("failed" if etype == "assistant.fusion_phase_failed" else None),
                 "verdict": clean_str(d.get("verdict")),
                 "duration_ms": clean_float(d.get("durationMs")),
                 "ended_with_bg_work": d.get("endedWithBackgroundWork") if isinstance(d.get("endedWithBackgroundWork"), bool) else None,
