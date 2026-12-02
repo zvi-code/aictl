@@ -22,13 +22,16 @@ def _default_checkpoint_path() -> Path:
     return base / "aictl" / "v2_backfill_state.json"
 
 
-def _connect_kusto(cluster: str, database: str, auth: str = "az-cli") -> tuple[Any, Any]:
+def _connect_kusto(cluster: str, database: str, auth: str = "") -> tuple[Any, Any]:
     from azure.kusto.data import KustoClient
 
     from ..stores.kusto import KustoSettings
     from ..stores.kusto.client import connection_string
 
-    settings = KustoSettings(cluster=cluster, database=database, auth=auth)
+    kwargs: dict[str, Any] = {"cluster": cluster, "database": database}
+    if auth:
+        kwargs["auth"] = auth
+    settings = KustoSettings(**kwargs)
     client = KustoClient(connection_string(settings))
     return settings, client
 
@@ -42,7 +45,7 @@ def v2_group() -> None:
 @click.option("--cluster", required=True, help="Kusto cluster URI (e.g. https://<cluster>.kusto.windows.net).")
 @click.option("--database", default="aictl_v2", show_default=True, help="Target Kusto v2 database name.")
 @click.option("--node-id", default=_default_node_id, show_default="hostname", help="Node identifier to register.")
-@click.option("--auth", default="az-cli", show_default=True, help="Kusto authentication mode.")
+@click.option("--auth", default="", help="Kusto authentication mode (default: KustoSettings auto).")
 def v2_ensure(cluster: str, database: str, node_id: str, auth: str) -> None:
     from ..stores.kusto.v2 import ensure_schema
 
@@ -65,7 +68,7 @@ def v2_ensure(cluster: str, database: str, node_id: str, auth: str) -> None:
 @click.option("--cluster", default="", help="Kusto cluster URI (omit with --dry-run).")
 @click.option("--database", default="aictl_v2", show_default=True, help="Target Kusto v2 database name.")
 @click.option("--node-id", default=_default_node_id, show_default="hostname", help="Node identifier.")
-@click.option("--auth", default="az-cli", show_default=True, help="Kusto authentication mode.")
+@click.option("--auth", default="", help="Kusto authentication mode (default: KustoSettings auto).")
 @click.option("--since-days", type=float, default=30.0, show_default=True, help="Only scan sessions modified within N days (0 = all).")
 @click.option("--limit", type=int, default=None, help="Maximum sessions per tool.")
 @click.option("--tools", default="copilot,vscode,claude,codex", show_default=True, help="Comma-separated tools to backfill.")
@@ -134,7 +137,7 @@ def v2_backfill(
 @v2_group.command("verify", help="Run automated ground-truth hygiene and MV health checks on Kusto v2.")
 @click.option("--cluster", required=True, help="Kusto cluster URI.")
 @click.option("--database", default="aictl_v2", show_default=True, help="Target Kusto v2 database.")
-@click.option("--auth", default="az-cli", show_default=True, help="Kusto authentication mode.")
+@click.option("--auth", default="", help="Kusto authentication mode (default: KustoSettings auto).")
 def v2_verify(cluster: str, database: str, auth: str) -> None:
     from ..stores.kusto.v2 import KustoV2Reader
 
@@ -153,7 +156,7 @@ def v2_verify(cluster: str, database: str, auth: str) -> None:
 @click.option("--list", "list_views", is_flag=True, help="List all available v2 KQL views.")
 @click.option("--cluster", default="", help="Kusto cluster URI.")
 @click.option("--database", default="aictl_v2", show_default=True, help="Target Kusto v2 database.")
-@click.option("--auth", default="az-cli", show_default=True, help="Kusto authentication mode.")
+@click.option("--auth", default="", help="Kusto authentication mode (default: KustoSettings auto).")
 @click.option("--days", type=int, default=30, show_default=True, help="Lookback window in days.")
 @click.option("--session", "sid", default="", help="Session ID for single-session forensic views.")
 @click.option("--limit", "limit_rows", type=int, default=50, show_default=True, help="Row limit.")
@@ -205,7 +208,7 @@ def v2_query(
 @click.option("--steps", default="", help="Comma-separated migration step names (omit for all).")
 @click.option("--since-days", type=int, default=None, help="Optional lookback days for time-partitioned tables.")
 @click.option("--dry-run", is_flag=True, help="Print generated KQL plan without executing.")
-@click.option("--auth", default="az-cli", show_default=True, help="Kusto authentication mode.")
+@click.option("--auth", default="", help="Kusto authentication mode (default: KustoSettings auto).")
 def v2_migrate(
     cluster: str,
     database: str,
