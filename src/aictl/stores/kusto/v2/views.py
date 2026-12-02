@@ -133,7 +133,7 @@ def _current_view(
     )
 
 
-# ── 14 entity *_current MVs ────────────────────────────────────────────────
+# ── 15 entity *_current MVs ────────────────────────────────────────────────
 _CURRENT_SPEC: tuple[tuple[str, bool], ...] = (
     ("sessions", False),
     ("agents", False),
@@ -144,6 +144,7 @@ _CURRENT_SPEC: tuple[tuple[str, bool], ...] = (
     ("session_folders", False),
     ("session_context_items", False),
     ("session_digests", False),
+    ("workspace_files", False),
     ("session_sources", False),
     ("schema_observations", False),
     ("investigations", False),

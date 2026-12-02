@@ -243,3 +243,15 @@ class V2OpsPublisher:
 
     def publish_git_head_move(self, row: Mapping[str, Any]) -> None:
         self._write("git_head_moves", [dict(row)])
+
+    def publish_runtime_event(self, row: Mapping[str, Any]) -> None:
+        self._write("runtime_events", [dict(row)])
+
+    def publish_workspace_files(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        self._write("workspace_files", [dict(r) for r in rows])
+
+    def publish_workspace_file_versions(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        self._write("workspace_file_versions", [dict(r) for r in rows])
+
+    def publish_session_loaded_files(self, rows: Iterable[Mapping[str, Any]]) -> None:
+        self._write("session_loaded_files", [dict(r) for r in rows])

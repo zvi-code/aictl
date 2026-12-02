@@ -37,9 +37,9 @@ _META = re.compile(r"- ([A-Za-z ]+): (.+)")
 def test_v2_layout_counts_and_changelog_invariants():
     assert LAYOUT_VERSION == 15
     assert COMPATIBLE_SINCE == 15
-    assert len(TABLES) == 52
-    assert len(VIEWS) == 19
-    assert sum(1 for v in VIEWS.values() if v.kind == "current") == 14
+    assert len(TABLES) == 56
+    assert len(VIEWS) == 20
+    assert sum(1 for v in VIEWS.values() if v.kind == "current") == 15
     assert sum(1 for v in VIEWS.values() if v.kind == "rollup") == 5
     assert CHANGES[-1].version == LAYOUT_VERSION
     assert len(fingerprint()) == 64
@@ -200,8 +200,8 @@ def test_ensure_schema_provisions_fresh_db_and_is_idempotent():
 
     client = FakeClient(on_mgmt=mgmt, on_query=query)
     status1 = ensure_schema(client, "aictl_v2", node_id="node-a")
-    assert len(status1.tables_created) == 52
-    assert len(status1.views_created) == 19
+    assert len(status1.tables_created) == 56
+    assert len(status1.views_created) == 20
     assert set(created_tables) == set(TABLES)
     assert set(created_views) == set(VIEWS)
     assert "aictl_nodes" in created_fns
