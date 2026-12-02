@@ -1,13 +1,8 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real, until:real, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-file_write_events_secs
+file_events
+| invoke rows_around(since, until)
 | where all_nodes or node_id == requested_node
-| extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-| where not(column_ifexists('_deleted',false)) and ts between (since .. until)
-| where column_ifexists('actor','') != 'outside_session'
-| order by ts desc,node_id asc,key asc
+| where action !in~ ('read','rewind_snapshot','editing_snapshot') and actor != 'outside_session'
+| order by ts desc,node_id asc,file_event_key asc,session_id asc
 | take row_limit
-| project ts, session_id, tool, tool_name, path
+| project ts=(ts - datetime(1970-01-01)) / 1s, session_id, tool, tool_name, path

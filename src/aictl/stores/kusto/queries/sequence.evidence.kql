@@ -2,77 +2,124 @@ declare query_parameters(all_nodes:bool=true, requested_node:string='', requeste
     since:real=0.0, until:real=1.0e20, keep_text:bool=true, text_floor:real=0.0,
     evidence_filters:dynamic=dynamic({}), search_terms:dynamic=dynamic([]), context_group:string='',
     page_offset:long=0, include_detail:bool=false, include_spans:bool=false, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// A step's text is a column of its own row (null while text is not kept).
-let session_step_text_secs = session_steps | where isnotnull(['text'])
-    | project step_key, session_id, ts = (ts - datetime(1970-01-01)) / 1s, ['text'], ['project'], node_id, _v;
-let session_steps_secs = session_steps | extend ts = (ts - datetime(1970-01-01)) / 1s, estimated = tolong(estimated);
-let retained = session_step_text_secs
-    | where keep_text and session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by ['project'], node_id, step_key
-    | where not(column_ifexists('_deleted',false)) and ts >= text_floor
-    | project ['project'], node_id, session_id, step_key, content=text;
-let steps = session_steps_secs
+let epoch = datetime(1970-01-01);
+let messages = materialize(session_messages
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by ['project'], node_id, step_key
-    | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until
-    | join kind=leftouter retained on ['project'], node_id, session_id, step_key
-    | project step_key, ts, session_id, kind, tool, project_path, agent_id, parent_agent_id, turn_id, round_id,
-              message_id, request_id, tool_call_id, trace_id, span_id, parent_span_id, source, source_order, role, name,
-              phase, text_status, context_tokens, context_limit, before_tokens, after_tokens, input_tokens, output_tokens,
-              estimated, exit_code, system_tokens, conversation_tokens, tool_tokens, content;
-let spans = union isfuzzy=true
-    (datatable(node_id:string,SessionId:string,TraceID:string,SpanID:string,ParentID:string,StartTime:datetime,
-        EndTime:datetime,Tool:string,ToolName:string,TurnId:string,ToolCallId:string,OperationName:string,
-        InputTokens:long,OutputTokens:long,AgentName:string,Model:string,DurationMs:long,TraceAttributes:dynamic,
-        CacheReadInputTokens:long,CacheWriteInputTokens:long,ReasoningOutputTokens:long,
-        ReportedSkillNames:string,ReportedMcpServers:string,ReportedContext:dynamic)[]),
-    (OTELTraces | project node_id, SessionId, TraceID, SpanID, ParentID, StartTime, EndTime, Tool, ToolName,
-        TurnId, ToolCallId, OperationName, InputTokens, OutputTokens, AgentName, Model, DurationMs, TraceAttributes,
-        CacheReadInputTokens, CacheWriteInputTokens, ReasoningOutputTokens, ReportedSkillNames, ReportedMcpServers, ReportedContext)
+    | invoke rows_around(since,until)
+    | where (ts - epoch) / 1s >= since and (ts - epoch) / 1s < until
+    | project node_id, session_id, ts, tool, agent_id, interaction_id, role, message_key, message_id, source,
+        phase, request_key, api_call_id, text, text_bytes, blob_hash);
+let timeline_rows = materialize(session_timeline
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke rows_around(since,until)
+    | where (ts - epoch) / 1s >= since and (ts - epoch) / 1s < until
+    | extend message_role=case(event_type == 'user.message','user',event_type == 'assistant.message','assistant',
+        event_type == 'system.message','system',''));
+// Prefer the message fact when the timeline also records it. Some producers omit the entity pointer.
+let timeline_only = union
+    (timeline_rows | where entity_table == 'session_messages'
+        | join kind=leftanti (messages | project node_id, entity_key=message_key) on node_id, entity_key),
+    (timeline_rows | where entity_table != 'session_messages'
+        | join kind=leftanti (messages | project node_id, ts, interaction_id, agent_id, message_role=role)
+            on node_id, ts, interaction_id, agent_id, message_role);
+let message_order = timeline_rows | where entity_table == 'session_messages'
+    | summarize source_order=min(seq) by node_id, message_key=entity_key;
+let projects = sessions_current
+    | where session_id == requested_session and (all_nodes or node_id == requested_node) and not(coalesce(_deleted,false))
+    | project node_id, project_path;
+let request_facts = requests
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | project node_id, referenced_request=request_key, service_request_id, input_tokens, output_tokens, tool_tokens;
+let tool_facts = tool_invocations
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | project node_id, tool_call_id, exit_code, tool_request_key=request_key;
+let compaction_facts = compactions_and_rollovers
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | project node_id, referenced_compaction=event_id, before_tokens, after_tokens, system_tokens, conversation_tokens,
+        compact_tool_tokens=tool_tokens;
+let steps = union
+    (timeline_only
+        | extend referenced_request=iff(entity_table == 'requests',entity_key,''),
+            referenced_compaction=iff(entity_table == 'compactions_and_rollovers',entity_key,'')
+        | lookup kind=leftouter request_facts on node_id, referenced_request
+        | lookup kind=leftouter tool_facts on node_id, tool_call_id
+        | lookup kind=leftouter compaction_facts on node_id, referenced_compaction
+        | extend ts=(ts - epoch) / 1s
+        | extend visible=keep_text and ts >= text_floor
+        | project node_id, step_key=coalesce(event_id,strcat('timeline:',seq)), ts, session_id,
+            ['kind']=case(['kind'] == 'tool','tool_call',['kind'] == 'subagent','agent',
+                ['kind'] == 'compaction' or event_type == 'session.context_changed','context',
+                ['kind'] == 'turn' and entity_table == 'requests','model_call',['kind']),
+            tool, agent_id, parent_agent_id=tostring(ext.parent_agent_id), turn_id=interaction_id, round_id=tostring(ext.round_id),
+            message_id=tostring(ext.message_id), request_id=coalesce(service_request_id,api_call_id,referenced_request,tool_request_key),
+            tool_call_id, trace_id, span_id, parent_span_id=tostring(ext.parent_span_id), source=event_type, source_order=seq,
+            role=message_role, name, phase=coalesce(phase,iff(['kind'] == 'compaction',event_type,status)),
+            text_status=case(isempty(preview),'not_reported',not(visible),'withheld','truncated'),
+            context_tokens, context_limit, before_tokens, after_tokens, input_tokens, output_tokens, estimated=long(null),
+            exit_code, system_tokens, conversation_tokens, tool_tokens=coalesce(tool_tokens,compact_tool_tokens),
+            content=iff(visible,preview,''), blob_hash=''),
+    (messages
+        | lookup kind=leftouter message_order on node_id, message_key
+        | extend ts=(ts - epoch) / 1s
+        | extend visible=keep_text and ts >= text_floor
+        | project node_id, step_key=message_key, ts, session_id, tool, agent_id,
+            ['kind']=iff(role == 'user' and isnotempty(agent_id),'agent_prompt','message'), turn_id=interaction_id,
+            message_id, request_id=coalesce(api_call_id,request_key), source, source_order, role, phase,
+            text_status=case(not(visible),'withheld',isempty(text) and isnotempty(blob_hash),'expired',isempty(text),'not_reported',
+                text_bytes > string_size(text),'truncated','captured'),
+            content=iff(visible,text,''), blob_hash=iff(visible,blob_hash,''))
+    | lookup kind=leftouter projects on node_id;
+let spans = OTELTraces
     | where include_spans and SessionId == requested_session and (all_nodes or node_id == requested_node)
     | where isnotempty(TraceID) and isnotempty(SpanID)
     | summarize arg_max(EndTime, *) by node_id, TraceID, SpanID
-    | extend ts=(StartTime-datetime(1970-01-01))/1s
+    | extend ts=(StartTime - epoch) / 1s
     | where ts >= since and ts < until
     | project step_key=strcat('otel:',TraceID,':',SpanID), ts, session_id=SessionId,
         ['kind']=case(isnotempty(ToolCallId),'tool_call',isnotnull(InputTokens) or isnotnull(OutputTokens),'model_call','span'),
-        tool=Tool, turn_id=TurnId, tool_call_id=ToolCallId, trace_id=TraceID, span_id=SpanID,
-        parent_span_id=ParentID, agent_name=AgentName, model=Model, duration_ms=DurationMs,
+        tool=Tool, turn_id=coalesce(InteractionId,TurnId), tool_call_id=ToolCallId, trace_id=TraceID, span_id=SpanID,
+        parent_span_id=ParentID, agent_id=AgentId, parent_agent_id=ParentAgentId, agent_name=AgentName, request_id=RequestId,
+        model=Model, duration_ms=DurationMs,
         cache_read_tokens=coalesce(CacheReadInputTokens,tolong(TraceAttributes['gen_ai.usage.cache_read.input_tokens'])),
         cache_write_tokens=coalesce(CacheWriteInputTokens,tolong(TraceAttributes['gen_ai.usage.cache_write.input_tokens'])),
         reasoning_tokens=coalesce(ReasoningOutputTokens,tolong(TraceAttributes['gen_ai.usage.reasoning.output_tokens'])),
-        reported_skills=coalesce(ReportedContext.skills,iff(isnotempty(ReportedSkillNames),split(ReportedSkillNames,'\n'),
-            parse_json(tostring(TraceAttributes['github.copilot.context.skills'])))),
-        reported_mcp_servers=coalesce(ReportedContext.mcp_servers,iff(isnotempty(ReportedMcpServers),split(ReportedMcpServers,'\n'),
-            parse_json(tostring(TraceAttributes['github.copilot.context.mcp_server_names'])))),
+        reported_skills=coalesce(ReportedContext.skills,todynamic(ReportedSkillNames),
+            parse_json(tostring(TraceAttributes['github.copilot.context.skills']))),
+        reported_mcp_servers=coalesce(ReportedContext.mcp_servers,todynamic(ReportedMcpServers),
+            parse_json(tostring(TraceAttributes['github.copilot.context.mcp_server_names']))),
         source='otel', name=coalesce(ToolName,OperationName), phase=iff(isnull(EndTime),'started','ended'),
-        input_tokens=InputTokens, output_tokens=OutputTokens, text_status='not_reported', content='';
-union steps, spans
-| where (context_group != 'usage' or (kind in ('round','model_call','span') and (isnotnull(input_tokens) or isnotnull(output_tokens))))
-    and (context_group != 'changes' or kind == 'session_command' or
-         (kind == 'context' and (name == 'reset' or phase contains 'compact' or phase contains 'reset' or phase contains 'truncat')))
-    and (context_group != 'inputs' or kind == 'skill' or array_length(reported_skills) > 0 or array_length(reported_mcp_servers) > 0)
-| where (isempty(tostring(evidence_filters.kind)) or kind == tostring(evidence_filters.kind))
-    and (isempty(tostring(evidence_filters.agent_id)) or agent_id == tostring(evidence_filters.agent_id))
-    and (isempty(tostring(evidence_filters.turn_id)) or turn_id == tostring(evidence_filters.turn_id))
-    and (isempty(tostring(evidence_filters.round_id)) or round_id == tostring(evidence_filters.round_id))
-    and (isempty(tostring(evidence_filters.tool_call_id)) or tool_call_id == tostring(evidence_filters.tool_call_id))
-    and (isempty(tostring(evidence_filters.request_id)) or request_id == tostring(evidence_filters.request_id))
-    and (isempty(tostring(evidence_filters.step_key)) or step_key == tostring(evidence_filters.step_key))
-    and (isempty(tostring(evidence_filters.message_id)) or message_id == tostring(evidence_filters.message_id))
-    and (isempty(tostring(evidence_filters.trace_id)) or trace_id == tostring(evidence_filters.trace_id))
-    and (isempty(tostring(evidence_filters.span_id)) or span_id == tostring(evidence_filters.span_id))
-| mv-apply term=iff(array_length(search_terms)==0,dynamic(['']),search_terms) to typeof(string) on (
-    summarize misses=countif(isnotempty(term) and not(kind contains term or name contains term or role contains term
-        or phase contains term or tool_call_id contains term or turn_id contains term or agent_id contains term or content contains term))
-)
-| where misses == 0
-| extend sort_ts=iff(isempty(context_group),ts,-ts)
-| order by sort_ts asc nulls last, source_order asc nulls last, step_key asc
-| serialize n=row_number()
-| where n > page_offset
-| take row_limit
-| extend text_preview=substring(content,0,240), text=iff(include_detail,substring(content,0,32768),'')
-| project-away n, sort_ts, misses, content
+        input_tokens=InputTokens, output_tokens=OutputTokens, text_status='not_reported', content='', blob_hash='';
+let page = materialize(union steps, spans
+    | where (context_group != 'usage' or (['kind'] in ('round','model_call','span') and (isnotnull(input_tokens) or isnotnull(output_tokens))))
+        and (context_group != 'changes' or ['kind'] == 'session_command' or
+             (['kind'] == 'context' and (name == 'reset' or phase contains 'compact' or phase contains 'reset' or phase contains 'truncat')))
+        and (context_group != 'inputs' or ['kind'] == 'skill' or array_length(reported_skills) > 0 or array_length(reported_mcp_servers) > 0)
+    | where (isempty(tostring(evidence_filters.kind)) or ['kind'] == tostring(evidence_filters.kind))
+        and (isempty(tostring(evidence_filters.agent_id)) or agent_id == tostring(evidence_filters.agent_id))
+        and (isempty(tostring(evidence_filters.turn_id)) or turn_id == tostring(evidence_filters.turn_id))
+        and (isempty(tostring(evidence_filters.round_id)) or round_id == tostring(evidence_filters.round_id))
+        and (isempty(tostring(evidence_filters.tool_call_id)) or tool_call_id == tostring(evidence_filters.tool_call_id))
+        and (isempty(tostring(evidence_filters.request_id)) or request_id == tostring(evidence_filters.request_id))
+        and (isempty(tostring(evidence_filters.step_key)) or step_key == tostring(evidence_filters.step_key))
+        and (isempty(tostring(evidence_filters.message_id)) or message_id == tostring(evidence_filters.message_id))
+        and (isempty(tostring(evidence_filters.trace_id)) or trace_id == tostring(evidence_filters.trace_id))
+        and (isempty(tostring(evidence_filters.span_id)) or span_id == tostring(evidence_filters.span_id))
+    | mv-apply term=iff(coalesce(array_length(search_terms),0) == 0,dynamic(['']),search_terms) to typeof(string) on (
+        summarize misses=countif(isnotempty(term) and not(['kind'] contains term or name contains term or role contains term
+            or phase contains term or tool_call_id contains term or turn_id contains term or agent_id contains term or content contains term))
+    )
+    | where misses == 0
+    | extend sort_ts=iff(isempty(context_group),ts,-ts)
+    | order by sort_ts asc nulls last, source_order asc nulls last, step_key asc, node_id asc
+    | extend n=row_number()
+    | where n > page_offset
+    | take row_limit
+    | project-away sort_ts, misses);
+let hashes = toscalar(page | where include_detail and isnotempty(blob_hash) | summarize make_set(blob_hash));
+page
+| lookup kind=leftouter (blob_texts(hashes) | project blob_hash, full_text=content) on blob_hash
+| order by n asc
+| extend text_preview=substring(coalesce(content,full_text),0,240), text=iff(include_detail,substring(coalesce(full_text,content),0,32768),'')
+| extend text_status=iff(text_status == 'expired' and isnotempty(full_text),'captured',text_status)
+| project-away n, node_id, blob_hash, full_text, content
 | project data=pack_all()

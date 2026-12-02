@@ -2,35 +2,23 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', requested_tool:string, requested_path:string,
     since:real, until:real, row_limit:long
 );
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let session_usage_secs = session_usage | extend started_at = (started_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s, updated_at = (updated_at - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-let usage = session_usage_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | project ['project'], node_id, usage_session=tolower(session_id), usage_input=input_tokens, usage_output=output_tokens;
-let runs = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(column_ifexists('_deleted', false), false))
+let runs = materialize(sessions_current
+    | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
     | where session_id != 'aictl-verify' and tool == requested_tool and project_path == requested_path
-    | where started_at >= since and isnotnull(ended_at) and ended_at >= until);
-// A run's tokens are its model requests' input and output, as the drawer's header sums them (requests.cells): a
-// session_usage row is a summary the tool wrote at one time and can be older than the run's last requests. A run with
-// no request row takes the summary, then the session row's own figures.
-let request_usage = requests_current
-    | where session_id in ((runs | project session_id))
-    | invoke current_rows()
+    | where started_at >= unixtime_seconds_todatetime(since) and ended_at >= unixtime_seconds_todatetime(until)
+    | project node_id, session_id, started_at, ended_at, input_tokens, output_tokens,
+        files_modified=files_changed, cost_usd=coalesce(billed_cost_usd, estimated_list_usd));
+// Prefer the recorded requests; fall back to the session totals when no request reports tokens.
+let request_usage = requests
+    | where session_id in (runs | project session_id)
     | where all_nodes or node_id == requested_node
     | summarize request_input=sum(input_tokens), request_output=sum(output_tokens),
                 counted=countif(isnotnull(input_tokens) or isnotnull(output_tokens)) by node_id, session_id
     | where counted > 0;
 runs
-| extend usage_session=tolower(coalesce(extract(@'(?i)[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', 0, session_id), session_id))
-| join kind=leftouter usage on ['project'], node_id, usage_session
-| join kind=leftouter request_usage on node_id, session_id
-| project node_id, session_id, started_at, ended_at, input_tokens=coalesce(request_input, usage_input, input_tokens),
-          output_tokens=coalesce(request_output, usage_output, output_tokens), files_modified, cost_usd
+| lookup kind=leftouter request_usage on node_id, session_id
 | order by ended_at desc, node_id asc, session_id asc
 | take row_limit
+| project node_id, session_id, started_at=(started_at - datetime(1970-01-01)) / 1s,
+          ended_at=(ended_at - datetime(1970-01-01)) / 1s, input_tokens=coalesce(request_input, input_tokens),
+          output_tokens=coalesce(request_output, output_tokens), files_modified, cost_usd

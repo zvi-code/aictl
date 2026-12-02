@@ -2,41 +2,28 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real, session_keys:dynamic,
     search_text:string, extended:bool = false, row_limit:long
 );
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// Every hour of session_prompts_current is read: not every use here keeps only the rows of the range.
-let session_prompts_secs = session_prompts_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let facts = materialize(
-    union (session_prompts_secs | extend fact_table='session_prompts'),
-          (tool_invocations_secs | extend fact_table='tool_invocations'),
-          (file_write_events_secs | extend fact_table='file_write_events')
-    | where all_nodes or node_id == requested_node
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, *) by fact_table, ['project'], node_id, fact_key
-    | where not(coalesce(column_ifexists('_deleted', false), false)) and ts between (since .. until)
-);
-// The retained text of the sessions' calls in the window.
-let retained = tool_invocations_text_current
-    | where all_nodes or node_id == requested_node
-    | where session_id in (key_sessions(session_keys))
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | where dedup_key in ((facts | where fact_table == 'tool_invocations' | project dedup_key))
-    | invoke current_rows_around(since, until)
-    | project ['project'], node_id, fact_key=dedup_key, retained_target=target;
-facts
-| join kind=leftouter retained on ['project'], node_id, fact_key
-| where (fact_table == 'session_prompts' and text contains search_text)
-     or (fact_table == 'tool_invocations' and
-         (coalesce(retained_target, column_ifexists('target', '')) contains search_text or (extended and tool_name contains search_text)))
-     or (extended and fact_table == 'file_write_events' and path contains search_text)
+let session_ids = key_sessions(session_keys);
+let wanted = (node:string, sid:string) {
+    (all_nodes or node == requested_node) and sid in (session_ids)
+    and strcat(strlen(node), ':', node, sid) in (session_keys)
+};
+let prompts = materialize(session_messages
+    | where role == 'user' and wanted(node_id, session_id)
+    | invoke rows_around(since, until)
+    | project node_id, session_id, text, blob_hash);
+let prompt_blobs = prompts | where isnotempty(blob_hash) and not(text contains search_text);
+let hashes = toscalar(prompt_blobs | summarize make_set(blob_hash));
+let matching_blobs = blob_texts(hashes) | where content contains search_text | project blob_hash;
+union (prompts | where text contains search_text | project node_id, session_id),
+      (prompt_blobs | where blob_hash in (matching_blobs) | project node_id, session_id),
+      (tool_invocations | where wanted(node_id, session_id)
+        | invoke rows_around(since, until)
+        | where target contains search_text or (extended and tool_name contains search_text)
+        | project node_id, session_id),
+      (file_events | where extended and wanted(node_id, session_id) and action in~ ('edit', 'create', 'write', 'delete')
+        | invoke rows_around(since, until)
+        | where path contains search_text
+        | project node_id, session_id)
 | distinct node_id, session_id
 | order by node_id asc, session_id asc
 | take row_limit

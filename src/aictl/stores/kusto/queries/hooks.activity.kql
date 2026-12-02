@@ -1,75 +1,51 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real, until:real = 1.0e20,
                          counts_only:bool = false, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-let events_secs = events | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-let skill_uses_secs = skill_uses_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let scoped_events = () { events_secs
-    | where (all_nodes or node_id == requested_node) and ts between (since .. until)
-    | extend event_key=iff(isempty(source_key), strcat('legacy:', tostring(seq)), source_key),
-             deleted=column_ifexists('_deleted', false),
-             relevant=kind startswith 'hook:' or (not(counts_only) and kind contains 'subagent')
-};
-// Prune keys that cannot contribute, not versions of those keys.
-let hook_keys = scoped_events() | where relevant | distinct event_key;
-let hook_events = materialize(scoped_events()
-    | where event_key in (hook_keys)
-    | extend d=parse_json(iff(relevant, detail, ''))
-    | extend verified=coalesce(tobool(d._aictl_verify), false),
-             name=coalesce(tostring(d.tool_name), tostring(d.name), 'unknown'),
-             skill=coalesce(tostring(d.skill_name), tostring(d.tool_input.skill), tostring(d.tool_input.name),
-                            tostring(d.input.skill), tostring(d.input.name), 'unknown'),
-             agent_id=coalesce(tostring(d.agent_id), tostring(d.subagent_id)), agent_type=tostring(d.agent_type)
-    | summarize arg_max(_v, deleted, relevant, verified, ts, tool, kind, name, skill, agent_id, agent_type)
-        by node_id, ['project'], event_key
-    | where not(coalesce(deleted, false)) and relevant and not(verified)
-    | project node_id, ['project'], event_key, ts, tool, kind, name, skill, agent_id, agent_type);
-let session_tools = sessions_secs
+let hooks = materialize(hook_executions
+    | where all_nodes or node_id == requested_node
+    | where session_id != 'aictl-verify' and isnotempty(hook_type) and not(coalesce(tobool(payload['_aictl_verify']), false))
+    | invoke rows_around(since, until)
+    | project ts=(ts - datetime(1970-01-01)) / 1s, tool, hook_type, payload, tool_name);
+let session_tools = sessions_current
+    | where not(coalesce(_deleted, false)) and not(counts_only) and (all_nodes or node_id == requested_node)
+    | project node_id, session_id, session_tool=tool;
+let stored_tools = union
+    (tool_invocations | where not(counts_only) and tool_name !~ 'Skill'
+        | project row_type='call', name=tool_name, node_id, session_id, ts, tool),
+    (skill_uses | where not(counts_only)
+        | project row_type='skill', name, node_id, session_id, ts, tool)
+    | where session_id != 'aictl-verify' and (all_nodes or node_id == requested_node)
+    | invoke rows_around(since, until)
+    | lookup kind=leftouter session_tools on node_id, session_id
+    | summarize count=count() by row_type, name=coalesce(name, 'unknown'),
+        tool=coalesce(iff(tool in ('', 'unknown', 'unattributed'), '', tool), session_tool, tool, 'unknown');
+let subagents = materialize(runtime_events
     | where not(counts_only) and (all_nodes or node_id == requested_node)
-    | extend deleted=column_ifexists('_deleted', false)
-    | summarize arg_max(_v, deleted, tool) by node_id, ['project'], session_id
-    | where not(coalesce(deleted, false))
-    | project node_id, ['project'], session_id, session_tool=tool;
-let stored_tools =
-    union (tool_invocations_secs | project category='call', entry=tool_name, node_id, ['project'], dedup_key,
-                                      id, _v, deleted=column_ifexists('_deleted', false), ts, session_id, tool),
-          (skill_uses_secs | project category='skill', entry=name, node_id, ['project'], dedup_key,
-                                id, _v, deleted=column_ifexists('_deleted', false), ts, session_id, tool)
-    | where not(counts_only) and (all_nodes or node_id == requested_node)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, deleted, entry, ts, session_id, tool) by category, node_id, ['project'], fact_key
-    | where not(coalesce(deleted, false))
-        and ts between (since .. until) and session_id != 'aictl-verify'
-    | where category != 'call' or entry != 'Skill'
-    | join kind=leftouter session_tools on node_id, ['project'], session_id
-    | summarize count=count() by category, tool=coalesce(iff(tool in ('', 'unknown', 'unattributed'), '', tool), session_tool, tool, 'unknown'),
-                                  name=coalesce(entry, 'unknown');
-let subagents = hook_events | where not(counts_only) and kind contains 'subagent';
+    | where ['kind'] contains 'subagent' and not(coalesce(tobool(detail['_aictl_verify']), false))
+    | invoke rows_around(since, until)
+    | project node_id, source_key, ts=(ts - datetime(1970-01-01)) / 1s, tool, ['kind'],
+        agent_id=coalesce(tostring(detail['agent_id']), tostring(detail['subagent_id'])),
+        agent_type=tostring(detail['agent_type']));
 union
-    (hook_events | where kind startswith 'hook:' | summarize count=count(), last_ts=max(ts) by tool, kind
+    (hooks | summarize count=count(), last_ts=max(ts) by tool,
+        ['kind']=iff(hook_type startswith 'hook:', hook_type, strcat('hook:', hook_type))
         | extend row_type='hook'),
-    (hook_events | where not(counts_only) and kind == 'hook:PostToolUse'
-        | extend row_type=iff(name == 'Skill', 'hook_skill', 'hook_call')
-        | extend name=iff(row_type == 'hook_skill', skill, name)
+    (hooks | where not(counts_only) and hook_type in~ ('PostToolUse', 'hook:PostToolUse')
+        | extend name=coalesce(tool_name, tostring(payload['tool_name']), tostring(payload['toolName']), 'unknown')
+        | extend row_type=iff(name =~ 'Skill', 'hook_skill', 'hook_call')
+        | extend name=iff(row_type == 'hook_skill', coalesce(tostring(payload['skill_name']), tostring(payload['tool_input']['skill']),
+            tostring(payload['tool_input']['name']), tostring(payload['input']['skill']), tostring(payload['input']['name']), 'unknown'), name)
         | summarize count=count() by tool, name, row_type),
-    (stored_tools | extend row_type=category | project-away category),
-    (subagents | summarize count=count() by tool, kind | extend row_type='subagent'),
-    (subagents | order by ts desc, node_id asc, ['project'] asc, event_key asc | take 10
-        | project row_type='recent', ts, tool, kind, agent_id, agent_type, event_key),
-    (agents_secs | where not(counts_only) and (all_nodes or node_id == requested_node)
-        | extend deleted=column_ifexists('_deleted', false)
-        | summarize arg_max(_v, deleted, is_sidechain, started_at, ended_at, tool) by node_id, ['project'], session_id, agent_id
-        | where not(coalesce(deleted, false)) and is_sidechain == 1
-            and (started_at between (since .. until) or ended_at between (since .. until))
-        | summarize starts=countif(started_at between (since .. until)), stops=countif(ended_at between (since .. until))
-                    by tool=coalesce(tool, 'unknown')
+    (stored_tools),
+    (subagents | summarize count=count() by tool, ['kind'] | extend row_type='subagent'),
+    (subagents | order by ts desc, node_id asc, source_key asc | take 10
+        | project row_type='recent', ts, tool, ['kind'], agent_id, agent_type, source_key),
+    (agents_current
+        | where not(counts_only) and not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
+        | extend start=(started_at - datetime(1970-01-01)) / 1s, stop=(ended_at - datetime(1970-01-01)) / 1s
+        | extend started=start between (since .. until), stopped=stop between (since .. until)
+        | where started or stopped
+        | summarize starts=countif(started), stops=countif(stopped) by tool=coalesce(tool, 'unknown')
         | extend row_type='agent')
-| order by row_type asc, ts desc nulls last, tool asc, kind asc, name asc, event_key asc
+| order by row_type asc, ts desc nulls last, tool asc, ['kind'] asc, name asc, source_key asc
 | take row_limit
+| project row_type, tool, ['kind'], count, last_ts, ts, agent_id, agent_type, name, starts, stops

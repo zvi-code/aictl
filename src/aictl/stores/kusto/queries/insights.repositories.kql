@@ -1,11 +1,11 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real, until:real, restrict_tools:bool = false,
     requested_tools:dynamic = dynamic([]), requested_models:dynamic = dynamic([]), step:real = 604800.0, row_limit:long);
-// The work by repository: what each repository cost at list price and what its sessions produced.
+// The work by repository: what each repository cost and what its sessions produced.
 // A session counts in the period when it made a model request or a tool call in it; its figures are those of the period.
 // With tools chosen, the sessions of those tools; with a model chosen, the sessions that made a request of it (all
-// their figures). Spend is list price (cost_usd of each request; a request stored at 0 with tokens is unpriced).
+// their figures). Spend uses billed cost, or list price when billed cost is absent.
 // Agent working time is the sum of the session's turns (first to last line of each turn), each at most 24 hours;
-// a session left open between turns adds nothing. Files changed are distinct paths of file_write_events the agent
+// a session left open between turns adds nothing. Files changed are distinct paths of file_events writes the agent
 // wrote (a change the tool reports as made outside the session is left out); lines as the tool reported them.
 // A commit is a successful shell call that runs `git commit` (not printed by echo or searched for by grep, not
 // --dry-run), as in insights.verified_commits. A session changed nothing when it wrote no file and made no commit.
@@ -17,73 +17,38 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // (prompt_sizes, as utils.estimate_tokens_from_size), summed, with the median and the largest; a prompt stored before layout 9 is
 // sized by its stored text, cut at 8,000 characters (cut_prompts). The meta row has the median of all of them.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let requests_secs = requests_current
-    | invoke current_rows_around(since, until)
+let requests_secs = requests
+    | invoke rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
+let tool_invocations_secs = tool_invocations
+    | invoke rows_around(since, until)
+    | extend failed=coalesce(is_error, false) or coalesce(exit_code, 0) != 0
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows_around(since, until)
+let file_changes_secs = file_events
+    | invoke rows_around(since, until)
+    | where isnotempty(action) and action !in~ ('read', 'rewind_snapshot')
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let session_prompts_secs = session_prompts_current
-    | invoke current_rows_around(since, until)
+let user_messages_secs = session_messages
+    | invoke rows_around(real(null), until)
+    | where role == 'user' and not(coalesce(is_autopilot_continuation, false)) and isempty(parent_agent_task_id)
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let session_turns_secs = session_turns | extend ts = (ts - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
+let session_turns_secs = session_turns_current
+    | where all_nodes or node_id == requested_node
+    | summarize arg_max(_v, *) by node_id, session_id, interaction_id
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s;
+let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 let Day = 86400.0;
 let CommitRe = @'(?i)(?:^|[\s;&|({"''])(?:[^\s;&|({"'']*[/\\])?git(?:\.exe)?["'']?(?:\s+-c\s+\S+|\s+--no-p\S*|\s+--(?:git-dir|work-tree)=\S+)*\s+commit(?:[\s"'';)]|$)';
 let PrintedRe = @'(?i)\b(?:echo|printf|grep|egrep|fgrep|rg|Write-Host|Write-Output|Select-String|findstr)\s+(?:-\S+\s+)*["'']?\s*$';
 // The canonical model id the page's model filter names (data/model_pricing.canonical_model_id).
 let canon = (m:string) { iff(tolower(trim(' ', m)) startswith 'claude-', replace_string(tolower(trim(' ', m)), '.', '-'), m) };
 // <repository map>
-// Where a project folder belongs, per node: the repository root the node's own Index snapshot found on disk for it
-// (the main work tree of a linked worktree, else git's top folder), else the root a commit made in one of its
-// sessions was filed under, else the folder of the session whose agent worked in it as a worktree, else the folder
-// above a .claude/worktrees/<name> or .worktrees/<name> folder. A root that itself belongs elsewhere is followed once.
-// Any of these makes the folder a repository; so does a session there that recorded a git branch. Otherwise it is a
-// folder. Rows: node_id, path, root, repository.
+// Use the session's repository when recorded, otherwise its Git root or project folder.
 let session_rows = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(_deleted, false))
-    | project node_id, session_id, path=['project'], tool, started_at, branch=isnotempty(git_branch));
-let root_evidence = union
-    (maintenance_state
-        | where (all_nodes or node_id == requested_node) and key == 'index_breakdown'
-        | summarize arg_max(_v, *) by ['project'], node_id, key
-        | summarize arg_max(value, text) by node_id
-        | mv-expand item=parse_json(text).projects
-        | extend path=tostring(item.path), git_root=tostring(item.git_root), worktree_of=tostring(item.worktree_of)
-        | where isnotempty(path) and isnotempty(git_root)
-        | project node_id, path, root=iff(isnotempty(worktree_of), worktree_of, git_root), rank=1),
-    (session_commits
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
-        | where isnotempty(['project'])
-        | distinct node_id, session_id, root=['project']
-        | join kind=inner (session_rows | project node_id, session_id, path) on node_id, session_id
-        | summarize sessions=count() by node_id, path, root
-        | summarize arg_max(sessions, root) by node_id, path
-        | project node_id, path, root, rank=2),
-    (agents
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-        | where not(coalesce(_deleted, false)) and isnotempty(worktree_path)
-        | distinct node_id, session_id, worktree_path
-        | join kind=inner (session_rows | project node_id, session_id, root=path) on node_id, session_id
-        | where root != worktree_path
-        | summarize arg_max(root, *) by node_id, path=worktree_path
-        | project node_id, path, root, rank=3),
-    (session_rows
-        | distinct node_id, path
-        | extend root=replace_regex(path, @'[/\\](?:\.claude[/\\]worktrees|\.worktrees)[/\\][^/\\]+[/\\]?$', '')
-        | where isnotempty(root) and root != path
-        | project node_id, path, root, rank=4);
-let first_root = root_evidence | summarize arg_min(rank, root) by node_id, path | project node_id, path, root;
-let repo_map = materialize(first_root
-    | join kind=leftouter (first_root | project node_id, path_up=path, root_up=root) on $left.node_id == $right.node_id, $left.root == $right.path_up
-    | project node_id, path, root=iff(isnotempty(root_up) and root_up != path, root_up, root), repository=true);
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, path=project_path, tool, started_at,
+              repo=coalesce(repository, git_root, project_path),
+              repository=isnotempty(repository) or isnotempty(git_root) or isnotempty(git_branch));
 // </repository map>
 let reqs = materialize(requests_secs
     | where all_nodes or node_id == requested_node
@@ -106,10 +71,8 @@ let chosen = materialize(session_rows
     | join kind=inner active on node_id, session_id
     | where not(restrict_tools) or tool in (requested_tools)
     | where array_length(requested_models) == 0 or strcat(node_id, '/', session_id) in (model_sessions | project strcat(node_id, '/', session_id))
-    | join kind=leftouter repo_map on node_id, path
-    | extend repo=iff(isnotempty(root), root, path), repository=coalesce(repository, false) or branch
     | project node_id, session_id, tool, path, repo, repository, started_at);
-let prompts = materialize(session_prompts_secs
+let prompts = materialize(user_messages_secs
     | where all_nodes or node_id == requested_node
     | where ts < until and isempty(agent_id)
     | project node_id, session_id, ts, tool, head=substring(text, 0, 100), chars=strlen(text)
@@ -128,7 +91,6 @@ let opened = prompts
     | where by_opening >= 3;
 let first_turn = session_turns_secs
     | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, prompt_id
     | where not(coalesce(_deleted, false)) and ts < until
     | summarize arg_min(ts, origin) by node_id, session_id;
 let starts = chosen
@@ -142,16 +104,15 @@ let starts = chosen
               known=isnotnull(by_prompt) or isnotempty(origin);
 let turns = session_turns_secs
     | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, prompt_id
     | where not(coalesce(_deleted, false)) and ts >= since and ts < until
     | summarize agent_s=sum(iff(ended_at > ts, min_of(ended_at - ts, Day), 0.0)), turns=count() by node_id, session_id;
-let writes = materialize(file_write_events_secs
+let writes = materialize(file_changes_secs
     | where all_nodes or node_id == requested_node
     | where ts >= since and ts < until and actor != 'outside_session'
     | project node_id, session_id, ts, path, lines_added, lines_removed);
 let per_session = materialize(chosen
-    | lookup kind=leftouter (reqs | summarize requests=count(), priced=countif(cost_usd > 0), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)),
-                                            unpriced=countif(coalesce(cost_usd, 0.0) <= 0 and tokens > 0) by node_id, session_id) on node_id, session_id
+    | lookup kind=leftouter (reqs | summarize requests=count(), priced=countif(isnotnull(cost_usd)), cost_usd=sum(cost_usd),
+                                            unpriced=countif(isnull(cost_usd) and tokens > 0) by node_id, session_id) on node_id, session_id
     | lookup kind=leftouter (calls | summarize calls=count(), failed=countif(failed), tests=countif(test), commits=countif(commit) by node_id, session_id)
         on node_id, session_id
     | lookup kind=leftouter (writes | summarize writes=count(), files=dcount(path), lines_added=sum(lines_added), lines_removed=sum(lines_removed),
@@ -163,7 +124,7 @@ let per_session = materialize(chosen
              writes=coalesce(writes, 0), files=coalesce(files, 0), lines_added=coalesce(lines_added, 0), lines_removed=coalesce(lines_removed, 0),
              lines_unknown=coalesce(lines_unknown, 0), turns=coalesce(turns, 0), known=coalesce(known, false), scripted=coalesce(scripted, false));
 // The person's prompts to the main agent in the period, each with its estimated tokens (prompt_sizes).
-let prompt_rows = materialize(session_prompts_secs
+let prompt_rows = materialize(user_messages_secs
     | where all_nodes or node_id == requested_node
     | where ts >= since and ts < until and isempty(agent_id)
     | invoke prompt_sizes()
@@ -177,7 +138,7 @@ let repo_files = writes
     | summarize files=dcount(strcat(node_id, '|', path)) by repo;
 let repo_models = reqs
     | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
-    | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by repo, model;
+    | summarize requests=count(), cost_usd=sum(cost_usd) by repo, model;
 let repo_rows = materialize(per_session
     | summarize projects=dcount(path), nodes=dcount(node_id), sessions=count(), scripted=countif(known and scripted),
                 person=countif(known and not(scripted)), cost_usd=sum(cost_usd), priced=sum(priced), requests=sum(requests),
@@ -209,7 +170,7 @@ union
         | project row_type='session', repo, node_id, session_id, tool, cost_usd, requests, agent_s, files, commits, calls, failed,
                   scripted=iff(known, tolong(scripted), long(null)), started_at),
     (union
-        (reqs | project node_id, session_id, ts, cost_usd=iff(cost_usd > 0, cost_usd, 0.0), commits=0),
+        (reqs | project node_id, session_id, ts, cost_usd, commits=0),
         (calls | where commit | project node_id, session_id, ts, cost_usd=0.0, commits=1)
         | join kind=inner (chosen | project node_id, session_id, repo) on node_id, session_id
         | extend row_type=iff(repo in (ranked), 'bin', 'other_bin'), repo=iff(repo in (ranked), repo, '')

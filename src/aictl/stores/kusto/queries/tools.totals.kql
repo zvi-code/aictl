@@ -3,16 +3,11 @@ declare query_parameters(
     requested_agent:string = '', row_limit:long
 );
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let tool_invocations_secs = tool_invocations_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let tool_calls = materialize(tool_invocations_secs
-| where session_id == requested_session and (all_nodes or node_id == requested_node)
-| extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-| where not(coalesce(column_ifexists('_deleted', false), false))
-| where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
-| invoke call_detail());
+let tool_calls = materialize(tool_invocations
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
+    | invoke call_detail());
 // A timed call: one with a duration. 0 ms is a duration (a read_agent call that returned at once), not a missing one,
 // when the call ended (a result or an error) and its tool reports durations (another call of it took longer): a
 // source that measures none stores 0 for every call, and an open call has no result yet.

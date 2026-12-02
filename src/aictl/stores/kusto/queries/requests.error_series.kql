@@ -7,10 +7,11 @@ let wanted = (t:real, n:string, s:string, m:string, e:long) {
     and (isempty(requested_model) or m == requested_model)
     and strcat(strlen(n), ':', n, s) in (session_keys)
 };
-requests_current
+requests
 | where all_nodes or node_id == requested_node
-| invoke current_rows_around(since, until)
-| extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error)
+| where session_id in (key_sessions(session_keys))
+| invoke rows_around(since, until)
+| extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
 | where wanted(ts, node_id, session_id, model, is_error)
 | extend g=min_of(grid - 1, tolong((ts - since) / ((until - since) / grid)))
 | summarize calls=count(), last_ts=max(ts) by node_id, session_id, error_type, http_status, g

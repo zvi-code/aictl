@@ -5,12 +5,10 @@ declare query_parameters(
 // the period, by id. An Insights card narrowed by the filter is read for these sessions only (session_scope.py).
 // A model is compared as the Insights views spell it: a Claude model in lower case with '-' for '.'.
 let canon = (m:string) { iff(tolower(trim(' ', m)) startswith 'claude-', replace_string(tolower(trim(' ', m)), '.', '-'), m) };
-let requests_secs = requests_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-requests_secs
+requests
+| invoke rows_around(since, until)
 | where all_nodes or node_id == requested_node
-| where ts >= since and ts < until and canon(model) in (requested_models)
+| where (ts - datetime(1970-01-01)) / 1s < until and canon(model) in (requested_models)
 | distinct session_id
 | order by session_id asc
 | take row_limit

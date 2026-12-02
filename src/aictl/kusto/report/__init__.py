@@ -149,16 +149,33 @@ def _strings(values: tuple[str, ...]) -> str:
 
 
 def _source(table: str, where: str, nodes: tuple[str, ...]) -> str:
-    # Old current stores may not have the column yet. Never fill it from the report
-    # host or OTel attributes. Match the physical key (including empty for legacy)
-    # before reducing versions; a tombstone on one node cannot hide another's row.
     ids = tuple("" if name.lower() == "legacy" else name.lower() for name in nodes)
     by_node = f" | where node_id in ({_strings(ids)})" if ids else ""
-    # Stored times are UTC datetimes and flags bools; the report queries read epoch seconds and 0/1.
+    if table == "requests":
+        adapt = (
+            "requests"
+            f"{by_node}"
+            " | where ts >= unixtime_seconds_todatetime(report_since)"
+            " | extend id = request_key, ts = (ts - datetime(1970-01-01)) / 1s,"
+            " is_error = tolong(coalesce(is_error, false)),"
+            " cost_usd = coalesce(billed_cost_usd, estimated_list_usd)"
+        )
+    else:
+        adapt = (
+            "tool_invocations"
+            f"{by_node}"
+            " | where ts >= unixtime_seconds_todatetime(report_since)"
+            " | join kind=leftouter (tool_io_text | project node_id, session_id, tool_call_id, _io_input = tostring(input)) on node_id, session_id, tool_call_id"
+            " | project-away node_id1, session_id1, tool_call_id1"
+            " | extend id = tool_call_id, ts = (ts - datetime(1970-01-01)) / 1s,"
+            " is_error = tolong(coalesce(is_error, false)),"
+            " input = coalesce(_io_input, '')"
+        )
     return (
-        f'{table} | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error)'
-        f' | extend node_id = column_ifexists("node_id", ""){by_node}'
-        f" | summarize arg_max(_v, *) by node_id, id | where _deleted == false and {where}"
+        f"{adapt}"
+        " | join kind=leftouter (sessions_current | where not(coalesce(_deleted, false)) | project node_id, session_id, project_path) on node_id, session_id"
+        " | project-away node_id1, session_id1"
+        f" | where {where}"
         " | extend report_session = tostring(pack_array(node_id, session_id)),"
         " report_stream = tostring(pack_array(node_id, session_id, agent_id))"
     )
@@ -273,16 +290,6 @@ def run_section(
     props.set_option(ClientRequestProperties.request_timeout_option_name, REPORT_TIMEOUT)
     started = time.perf_counter()
     try:
-        from ...stores.kusto.client import Result
-        from ..observations import LAYOUT_QUERY, UnresolvedObservationsError, has_current_store
-
-        layout = Result.from_response(_execute(client, database, LAYOUT_QUERY, props, _throttled))
-        names = {str(r["TableName"]) for r in layout.dicts()
-                 if "TableName" in r and r.get("DatabaseName", database) == database}
-        families = ("requests", "tool_invocations")
-        if not has_current_store(names) or not set(families) <= names:
-            reason = "legacy observation store" if names else "cutover state is unavailable"
-            raise UnresolvedObservationsError(families, reason=reason)
         response = _execute(client, database, kql, props, _throttled)
         for table in response.primary_results:
             columns = [c.column_name for c in table.columns]

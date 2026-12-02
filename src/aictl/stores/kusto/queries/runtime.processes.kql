@@ -1,16 +1,12 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', restrict_tools:bool = false,
                          requested_tools:dynamic = dynamic([]), row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let session_processes_secs = session_processes | extend joined_at = (joined_at - datetime(1970-01-01)) / 1s;
-let current = materialize(session_processes_secs
+let current = materialize(session_processes
     | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by node_id, ['project'], session_id, pid
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-      and (not(restrict_tools) or tool in (requested_tools))
-    | project node_id, ['project'], session_id, pid, tool, role, joined_at);
+    | summarize arg_max(joined_at, tool, role) by node_id, session_id, pid
+    | where not(restrict_tools) or tool in (requested_tools)
+    | project node_id, session_id, pid, tool, role, joined_at=(joined_at - datetime(1970-01-01)) / 1s);
 union (current | summarize total=count() | extend row_type='total'),
-      (current | order by joined_at desc nulls last, node_id asc, pid asc, session_id asc, ['project'] asc
+      (current | order by joined_at desc nulls last, node_id asc, pid asc, session_id asc
                | take 1000 | extend row_type='process')
-| order by row_type desc, joined_at desc nulls last, node_id asc, pid asc, session_id asc, ['project'] asc
+| order by row_type desc, joined_at desc nulls last, node_id asc, pid asc, session_id asc
 | take row_limit
-| project-away ['project']

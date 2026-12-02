@@ -1,52 +1,37 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_path:string,
     since:real=0.0, until:real=1.0e20, keep_text:bool=true, edit_limit:long=200, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let file_blobs_secs = file_blobs | extend created_at = (created_at - datetime(1970-01-01)) / 1s;
-let file_history_secs = file_history | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let edits = materialize(file_write_events_secs
-    | where all_nodes or node_id == requested_node
-    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | where not(column_ifexists('_deleted',false)) and path == requested_path and ts between (since .. until)
-    | order by ts desc,node_id asc,key asc
-    | take edit_limit);
-let source_edits = edits | where keep_text and isnotempty(source_event_id) | distinct node_id,source_event_id;
-let matching_tools = materialize(tool_invocations_secs
-    | where all_nodes or node_id == requested_node
-    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | where not(column_ifexists('_deleted',false)) and ts <= until
-    | join kind=leftsemi source_edits on node_id,source_event_id
-    | summarize arg_max(ts, *) by node_id,source_event_id);
-// The retained text of the matching calls, read for their sessions and the hours from the first to the last.
-let tool_text = tool_invocations_text_current
-    | where keep_text and (all_nodes or node_id == requested_node)
-    | where session_id in ((matching_tools | distinct session_id)) and dedup_key in ((matching_tools | project dedup_key))
-    | invoke current_rows_around(toscalar(matching_tools | summarize min(ts)), toscalar(matching_tools | summarize max(ts)))
-    | project ['project'],node_id,key=dedup_key,retained_input=input;
-let inputs = matching_tools | join kind=leftouter tool_text on ['project'],node_id,key
-    | project node_id,source_event_id,input=coalesce(retained_input,column_ifexists('input',''));
-let revisions = materialize(file_history_secs
-    | where keep_text and not(all_nodes) and node_id == requested_node and path == requested_path and ts <= until
-    | summarize arg_max(_v, *) by ['project'],node_id,path,ts
-    | where not(column_ifexists('_deleted',false))
-    | order by ts desc,['project'] asc | take 2);
-let blobs = file_blobs_secs
-    | where keep_text and not(all_nodes) and node_id == requested_node and hash in (revisions | project blob_hash)
-    | summarize arg_max(_v, *) by ['project'],node_id,hash
-    | where not(column_ifexists('_deleted',false)) and created_at <= until
-    | project ['project'],node_id,blob_hash=hash,blob_content=content,found_blob=true;
+let edits = materialize(file_events
+    | invoke rows_around(since, until)
+    | where (all_nodes or node_id == requested_node) and path == requested_path
+    | where action !in~ ('read','rewind_snapshot','editing_snapshot')
+    | order by ts desc,node_id asc,file_event_key asc,session_id asc
+    | take edit_limit
+    | project node_id,ts,session_id,tool_call_id,file_event_key,
+        detail=tostring(bag_merge(bag_pack('lines_added',coalesce(lines_added,tolong(detail.lines_added)),
+            'lines_removed',coalesce(lines_removed,tolong(detail.lines_removed))), detail)));
+let call_keys = materialize(edits | where keep_text and isnotempty(tool_call_id)
+    | distinct node_id,session_id,tool_call_id);
+let tool_text = materialize(tool_io_text
+    | where keep_text and session_id in (call_keys | distinct session_id)
+        and tool_call_id in (call_keys | distinct tool_call_id)
+    | join kind=leftsemi call_keys on node_id,session_id,tool_call_id
+    | project node_id,session_id,tool_call_id,input=tostring(input),input_blob_hash);
+let revisions = materialize(workspace_file_versions
+    | invoke rows_around(real(null), until)
+    | where keep_text and not(all_nodes) and node_id == requested_node and path == requested_path
+    | order by ts desc | take 2
+    | project node_id,ts,blob_hash);
+let hashes = toscalar(union (revisions | project blob_hash), (tool_text | project blob_hash=input_blob_hash)
+    | where isnotempty(blob_hash) | summarize make_set(blob_hash));
+let blobs = materialize(blob_texts(hashes) | project blob_hash,content,found_blob=true);
+let inputs = tool_text | join kind=leftouter blobs on $left.input_blob_hash == $right.blob_hash
+    | project node_id,session_id,tool_call_id,input=coalesce(content,input);
 union
-    (edits | join kind=leftouter inputs on node_id,source_event_id
-        | project row_type='edit',node_id,ts,session_id,detail=tostring(detail),source_event_id,input,key),
-    (revisions | join kind=leftouter blobs on ['project'],node_id,blob_hash
-        | project row_type='revision',node_id,ts,content=iff(coalesce(found_blob,false),blob_content,
-            column_ifexists('content','')),found_blob)
-| order by row_type asc,ts desc,node_id asc,key asc
+    (edits | join kind=leftouter inputs on node_id,session_id,tool_call_id
+        | project row_type='edit',node_id,ts,session_id,detail,source_event_id=tool_call_id,input,file_event_key),
+    (revisions | join kind=leftouter blobs on blob_hash
+        | project row_type='revision',node_id,ts,content,found_blob=coalesce(found_blob,false))
+| order by row_type asc,ts desc,node_id asc,file_event_key asc,session_id asc
 | take row_limit
-| project-away key
+| extend ts=(ts - datetime(1970-01-01)) / 1s
+| project-away file_event_key

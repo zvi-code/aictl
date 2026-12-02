@@ -6,9 +6,8 @@ declare query_parameters(
 // investigation (requested_investigation) or all. Pages by after_row. Times are returned as epoch seconds.
 let wanted = requested_investigation;
 let cursor_row = after_row;
-investigations
+investigations_current
 | where (all_nodes or node_id == requested_node) and (isempty(wanted) or investigation_id == wanted)
-| summarize arg_max(_v, *) by ['project'], node_id, investigation_id
 | where isempty(requested_session) or session_id == requested_session
 | extend row_key=strcat(tostring(9000000000000 - tolong((updated_at - datetime(1970-01-01)) / 1ms)), ':', node_id, ':', investigation_id)
 | where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0

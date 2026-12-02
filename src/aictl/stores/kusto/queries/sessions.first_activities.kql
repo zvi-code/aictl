@@ -1,22 +1,11 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', session_keys:dynamic, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let requests_secs = requests_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_prompts_secs = session_prompts_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-union (requests_secs | extend fact_table='requests'),
-      (tool_invocations_secs | extend fact_table='tool_invocations'),
-      (session_prompts_secs | extend fact_table='session_prompts')
+let wanted = key_sessions(session_keys);
+union (requests | where session_id in (wanted) | project node_id, session_id, ts),
+      (tool_invocations | where session_id in (wanted) | project node_id, session_id, ts),
+      (session_messages | where session_id in (wanted) and role == 'user' | project node_id, session_id, ts)
 | where all_nodes or node_id == requested_node
-| extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-| summarize arg_max(_v, *) by fact_table, ['project'], node_id, fact_key
-| where not(coalesce(column_ifexists('_deleted', false), false))
 | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | summarize first_ts=min(ts) by node_id, session_id
+| extend first_ts=(first_ts - datetime(1970-01-01)) / 1s
 | order by node_id asc, session_id asc
 | take row_limit

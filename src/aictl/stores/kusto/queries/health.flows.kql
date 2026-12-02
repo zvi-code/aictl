@@ -1,16 +1,12 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real = 0.0, until:real = 1.0e20, step:real = 60.0, row_limit:long);
 // Per-table writer counters from saved node snapshots. A rate is counted only
 // between two snapshots of the same daemon process, as in health.series.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let system_snapshots_secs = system_snapshots | extend ts = (ts - datetime(1970-01-01)) / 1s, settings_captured_at = (settings_captured_at - datetime(1970-01-01)) / 1s;
 let flows = materialize(
-    system_snapshots_secs
-    | where (all_nodes or node_id == requested_node) and ts between (since .. until)
-    | summarize arg_max(_v, *) by node_id, ['project'], ts
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | summarize arg_max(_v, *) by node_id, ts
-    | extend c = parse_json(node_health_counters)
-    | extend pid = tolong(c.pid), writer_tables = c.store.writer.tables
+    system_snapshots
+    | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | extend ts = (ts - datetime(1970-01-01)) / 1s,
+             pid = tolong(node_health_counters.pid), writer_tables = node_health_counters.store.writer.tables
     | where isnotnull(writer_tables)
     | project node_id, ts, pid, writer_tables
     | mv-expand tbl = writer_tables

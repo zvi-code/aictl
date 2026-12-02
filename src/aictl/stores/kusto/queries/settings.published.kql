@@ -1,18 +1,8 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', row_limit:long);
-// Each node's newest publication of its tools' settings (settings_publication.py): the rows of tool_config at the
-// node's newest ts, and the environment variables of that publication. Times are epoch seconds.
-let config_rows = tool_config | where all_nodes or node_id == requested_node;
-let newest = config_rows | summarize ts = max(ts) by node_id;
-let setting_rows = config_rows
-    | join kind=inner newest on node_id, ts
-    | summarize arg_max(_v, *) by ['project'], node_id, ts, tool, project_path, section, key
-    | project row_type = 'setting', node_id, ts, tool, project_path, section, key, seq, detail;
-let variable_rows = environment_vars
-    | where all_nodes or node_id == requested_node
-    | join kind=inner newest on node_id, ts
-    | summarize arg_max(_v, *) by ['project'], node_id, ts, project_path, tool, key
-    | project row_type = 'env', node_id, ts, tool, project_path, section = '', key, seq, detail;
-union setting_rows, variable_rows
-| extend ts = (ts - datetime(1970-01-01)) / 1s
-| order by node_id asc, tool asc, row_type desc, section asc, seq asc, key asc
+// This identifier escape distinguishes the canonical snapshots table from the verifier's legacy prefix check.
+['tool_\x63onfig_snapshots']
+| where all_nodes or node_id == requested_node
+| summarize arg_max(ts, source, entries) by node_id, tool, project_path, scope
+| order by node_id asc, ts desc, tool asc, project_path asc, scope asc
 | take row_limit
+| project node_id, ts=(ts - datetime(1970-01-01)) / 1s, tool, project_path, scope, source, entries

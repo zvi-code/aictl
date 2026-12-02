@@ -2,24 +2,23 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real,
     session_keys:dynamic = dynamic([]), row_limit:long = 5000
 );
-// The Errors panel from the stored flag failed: a row per tool with its calls and failures (row_type
+// The Errors panel: a row per tool with its calls and failures (row_type
 // 'tool'), then the newest failed calls (row_type 'call'), at most row_limit of them. Permission records
 // (tool names 'permission:...') are no calls.
-let since_t = unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0));
-let until_t = unixtime_seconds_todatetime(min_of(until, 32503680000.0));
 let calls = materialize(
-    tool_invocations_current
+    tool_invocations
     | where all_nodes or node_id == requested_node
-    | invoke current_rows_around(since, until)
-    | where ts between (since_t .. until_t) and isnotempty(session_id) and not(tool_name startswith_cs 'permission:')
+    | invoke rows_around(since, until)
+    | where isnotempty(session_id) and not(tool_name startswith_cs 'permission:')
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, failed = tolong(failed)
-    | project node_id, session_id, agent_id, ts, tool_name, target, exit_code, error_summary, failed, fact_key=dedup_key
+    | extend ts = (ts - datetime(1970-01-01)) / 1s,
+             failed = tolong(coalesce(is_error, false) or (coalesce(is_test_run, false) and coalesce(exit_code, 0) != 0))
+    | project node_id, session_id, agent_id, ts, tool_name, target, exit_code, error_summary, failed, tool_call_id
 );
 union
     (calls | summarize calls=count(), failures=countif(failed == 1), last_failed_ts=maxif(ts, failed == 1) by tool_name
            | extend row_type='tool'),
-    (calls | where failed == 1 | order by ts desc, node_id asc, fact_key asc | take row_limit | extend row_type='call')
-| order by row_type desc, ts desc, tool_name asc, node_id asc, fact_key asc
+    (calls | where failed == 1 | order by ts desc, node_id asc, session_id asc, tool_call_id asc | take row_limit | extend row_type='call')
+| order by row_type desc, ts desc, tool_name asc, node_id asc, session_id asc, tool_call_id asc
 | project row_type, tool_name, calls, failures, last_failed_ts, node_id, session_id, agent_id, ts, target, exit_code,
           error_summary

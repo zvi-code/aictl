@@ -2,10 +2,17 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real, grid:long,
     requested_session:string = '', session_keys:dynamic = dynamic([]), row_limit:long
 );
-requests_current
+let session_paths = sessions_current
+    | where not(coalesce(_deleted, false))
+    | where all_nodes or node_id == requested_node
+    | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | project node_id, session_id, project_path;
+requests
 | where all_nodes or node_id == requested_node
-| invoke current_rows_around(since, until)
-| extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error)
+| invoke rows_around(since, until)
+| extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false)),
+         cost_usd = coalesce(billed_cost_usd, estimated_list_usd)
 | where ts between (since .. until) and isnotempty(session_id)
 | where isempty(requested_session) or session_id == requested_session
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
@@ -14,7 +21,7 @@ requests_current
 // a cell of its own, so its tokens are never priced at read time like a stored zero is.
 | extend cost_known=isnotnull(cost_usd)
 // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a call.
-| summarize arg_max(ts, tool, project_path), calls=countif(model != '<synthetic>'),
+| summarize arg_max(ts, tool), calls=countif(model != '<synthetic>'),
             input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
             cache_read_tokens=sum(cache_read_tokens), cache_creation_tokens=sum(cache_creation_tokens),
             errors=countif(is_error != 0), first_ts=min(ts), last_ts=max(ts), last_error=maxif(ts, is_error != 0),
@@ -23,5 +30,7 @@ requests_current
         by node_id, session_id, agent_id, model, g, cost_known
 | extend cost_usd=iff(prices == 0, real(null), sum_cost)
 | project-away ts, prices, sum_cost
+| join kind=leftouter session_paths on node_id, session_id
+| project-away node_id1, session_id1
 | order by node_id asc, session_id asc, agent_id asc, model asc, g asc, cost_known desc
 | take row_limit

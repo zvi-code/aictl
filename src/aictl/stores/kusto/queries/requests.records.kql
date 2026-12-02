@@ -2,11 +2,16 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', requested_project:string = '', requested_session:string,
     row_limit:long
 );
+let session_paths = sessions_current
+    | where not(coalesce(_deleted, false))
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | project node_id, session_id, project_path;
 let calls = materialize(
-    requests_current
-    | where session_id == requested_session and (all_nodes or node_id == requested_node) and (isempty(requested_project) or ['project'] == requested_project)
-    | invoke current_rows()
-    | extend is_error = tolong(is_error)
+    requests
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | lookup kind=leftouter session_paths on node_id, session_id
+    | where isempty(requested_project) or project_path == requested_project
+    | extend is_error = tolong(coalesce(is_error, false))
     | project model, duration_ms, is_error
 );
 // The calls themselves, a page at a time, are requests.calls.

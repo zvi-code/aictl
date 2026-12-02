@@ -1,46 +1,24 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', row_limit:long);
-// Every project the store holds sessions for, in any period: the exact value the project filter matches
-// (the `project` key of a session row), how many sessions ran there, and when the last one was active.
-// Then what the store knows of the repository that holds a project (row_type 'root'):
-// - commit: a commit a session made is filed under the root of the repository that holds the session's
-//   folder, as git names it (a linked worktree names its main repository; ingesters/call_facts.py);
-// - worktree: Claude Code records the worktree an agent of a session worked in; the worktree belongs to
-//   the repository the session ran in.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-let session_commits_secs = session_commits | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-let s = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(_deleted, false)) and isnotempty(['project'])
-    | project node_id, session_id, project_path=['project'],
-        active_ts=max_of(coalesce(last_activity_at, 0.0), coalesce(ended_at, 0.0), coalesce(started_at, 0.0)));
-let folders = s
-    | summarize sessions=count(), last_ts=max(active_ts), nodes=dcount(node_id), node_set=make_set(node_id, 16) by project_path
-    | extend node_ids=strcat_array(array_sort_asc(node_set), ',')
-    | extend last_ts=iff(last_ts > 0, last_ts, real(null)), row_type='project', root='', evidence='';
-let commit_roots = session_commits_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
-    | where not(coalesce(column_ifexists('_deleted', false), false)) and isnotempty(['project'])
-    | project node_id, session_id, root=['project']
-    | distinct node_id, session_id, root
-    | join kind=inner (s | project node_id, session_id, project_path) on node_id, session_id
-    | where root != project_path
-    | summarize sessions=dcount(strcat(node_id, '/', session_id)) by project_path, root
-    | extend row_type='root', evidence='commit', node_ids='';
-let worktree_roots = agents_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-    | where not(coalesce(_deleted, false)) and isnotempty(worktree_path)
-    | project node_id, session_id, project_path=worktree_path
-    | distinct node_id, session_id, project_path
-    | join kind=inner (s | project node_id, session_id, root=project_path) on node_id, session_id
-    | where root != project_path
-    | summarize sessions=dcount(strcat(node_id, '/', session_id)) by project_path, root
-    | extend row_type='root', evidence='worktree', node_ids='';
-union folders, commit_roots, worktree_roots
+// Sessions supply session counts and their recorded Git roots. Workspace and runtime rows can add
+// a project before any session has been stored for it, without increasing the session count.
+let session_projects = materialize(sessions_current
+    | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node) and isnotempty(project_path)
+    | project node_id, project_path, git_root, active_at=max_of(last_activity_at, ended_at, started_at));
+let folders = union
+    (session_projects | summarize sessions=count(), last_at=max(active_at) by node_id, project_path),
+    (workspace_files_current
+        | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node) and isnotempty(project_path)
+        | summarize last_at=max(max_of(mtime, first_seen_at, last_read_at, last_changed_at)) by node_id, project_path),
+    (runtime_events | where (all_nodes or node_id == requested_node) and isnotempty(project_path)
+        | summarize last_at=max(ts) by node_id, project_path)
+    | summarize sessions=sum(sessions), last_at=max(last_at), nodes=dcount(node_id), node_set=make_set(node_id, 16) by project_path
+    | project row_type='project', project_path, sessions, last_ts=(last_at - datetime(1970-01-01)) / 1s, nodes,
+        node_ids=strcat_array(array_sort_asc(node_set), ','), root='', evidence='';
+let roots = session_projects
+    | where isnotempty(git_root) and git_root != project_path
+    | summarize sessions=count() by project_path, root=git_root
+    | extend row_type='root', evidence='git', node_ids='';
+union folders, roots
 | order by row_type asc, last_ts desc nulls last, project_path asc, evidence asc, root asc
 | take row_limit
 | project row_type, project_path, sessions, last_ts, nodes, node_ids, root, evidence

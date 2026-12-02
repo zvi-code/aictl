@@ -8,7 +8,7 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 //   script  a command line, not a text tool (grep, rg, sed, cat, ...), that names a Kusto cluster URL and a Kusto
 //           client (KustoClient, azure.kusto, Kusto.Data, execute_query, execute_mgmt, Invoke-KustoQuery): the query
 //           text is the first quoted string that starts with a dot command or reads like a query (Name | operator)
-// The text is the call's stored arguments (tool_invocations_text), else its stored command line. Command lines that
+// The text is the call's stored arguments (tool_io_text), else its stored command line. Command lines that
 // name kusto or kql and are none of these are counted as not recognised, so the blind spot shows.
 // A run is a management command when its text starts with a dot; one whose verb is create, alter, drop, ingest, set,
 // append, delete, purge, rename, move, replace, clear, attach, detach or update changes schema or data (a change);
@@ -23,8 +23,15 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // per shape shown (shape:<shape_key>) and per project shown (project:<name>); the result bytes of each large run
 // (large:<fact_key>). The view reads the requests of the period only to rank the repositories.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows_around(since, until)
+let session_projects = sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, project_path;
+let tool_invocations_secs = tool_invocations
+    | invoke rows_around(since, until)
+    | extend failed=coalesce(is_error, false) or coalesce(exit_code, 0) != 0
+    | where all_nodes or node_id == requested_node
+    | join kind=leftouter session_projects on node_id, session_id
+    | project-away node_id1, session_id1
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let KustoName = @'(?i)kusto|kql|adx|dataexplorer';
 // The program starts the command line or a part of it (after ; & | or an opening bracket); a path before it is allowed.
@@ -36,10 +43,10 @@ let ChangeVerbs = dynamic(['create', 'create-or-alter', 'create-merge', 'create-
     'append', 'set-or-append', 'set-or-replace', 'delete', 'purge', 'rename', 'move', 'replace', 'clear', 'attach', 'detach', 'update']);
 let calls = materialize(tool_invocations_secs
     | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, tool, tool_name, target_kind, target, command_name,
+    | extend fact_key=tool_call_id
+    | project node_id, fact_key, ts, session_id, tool, tool_name, target_kind, target, command_name,
               mcp_server, mcp_tool, failed, duration_ms, output_bytes, error_summary, project_path
-    | where not(coalesce(deleted, false)) and ts >= since and ts < until
+    | where ts >= since and ts < until
     // Every form below holds the word kusto or kql: a term test first keeps the regular expressions to those rows.
     | extend is_mcp=isnotempty(mcp_server) or tool_name startswith_cs 'mcp__',
              named=target_kind == 'command' and target has_any ('kusto', 'kql')
@@ -51,19 +58,19 @@ let calls = materialize(tool_invocations_secs
         named, 'mention',
         '')
     | where isnotempty(route)
-    | project ['project'], node_id, fact_key, ts, session_id, tool, route, target, failed=coalesce(failed, false), duration_ms,
+    | project node_id, fact_key, ts, session_id, tool, route, target, failed=coalesce(failed, false), duration_ms,
               output_bytes, error_summary, project_name=coalesce(extract(@'([^/\\]+)[/\\]*$', 1, project_path), ''));
-let texted = materialize(calls | where route != 'mention' | project session_id, fact_key);
-let texts = tool_invocations_text_current
-    | where all_nodes or node_id == requested_node
-    | where session_id in ((texted | distinct session_id)) and dedup_key in ((texted | project fact_key))
-    | invoke current_rows_around(since, until)
-    | project ['project'], node_id, fact_key=dedup_key, input;
-let runs = materialize(calls
-    | where route != 'mention'
-    | lookup kind=leftouter texts on ['project'], node_id, fact_key
-    | extend args=parse_json(iff(input startswith '{', input, '{}'))
-    | extend line=coalesce(tostring(args.command), tostring(args.cmd), iff(input startswith '{', '', input), target)
+let texted = materialize(calls | where route != 'mention');
+let texts = tool_io_text
+    | invoke rows_around(since, until)
+    | where (all_nodes or node_id == requested_node) and session_id in ((texted | distinct session_id))
+    | project node_id, session_id, fact_key=tool_call_id, input;
+let runs = materialize(texted
+    | join kind=leftouter texts on node_id, session_id, fact_key
+    | project-away node_id1, session_id1, fact_key1
+    | extend args=parse_json(tostring(input))
+    | extend line=coalesce(tostring(args.command), tostring(args.cmd),
+                           iff(gettype(args) == 'string', tostring(args), ''), target)
     | extend text=case(
         route == 'mcp', coalesce(tostring(args.query), tostring(args.csl), tostring(args.kql), tostring(args.command),
                                  tostring(args.text), tostring(args.queryText)),
@@ -103,78 +110,34 @@ let runs = materialize(calls
              large=coalesce(output_bytes, 0) >= 100000
     | project node_id, session_id, fact_key, ts, tool, route, failed, failure, duration_ms, output_bytes, large, project_name,
               run_kind, verb, change, cluster, database, shape_key, snippet=substring(shape, 0, 160), text);
-let requests_secs = requests_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
+let requests_secs = requests
+    | invoke rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 let rank_requests = requests_secs
     | where all_nodes or node_id == requested_node
     | where ts >= since and ts < until
     | project node_id, session_id, cost_usd;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
+let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // <repository map>
-// Where a project folder belongs, per node: the repository root the node's own Index snapshot found on disk for it
-// (the main work tree of a linked worktree, else git's top folder), else the root a commit made in one of its
-// sessions was filed under, else the folder of the session whose agent worked in it as a worktree, else the folder
-// above a .claude/worktrees/<name> or .worktrees/<name> folder. A root that itself belongs elsewhere is followed once.
-// Any of these makes the folder a repository; so does a session there that recorded a git branch. Otherwise it is a
-// folder. Rows: node_id, path, root, repository.
+// Use the session's repository when recorded, otherwise its Git root or project folder.
 let session_rows = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(_deleted, false))
-    | project node_id, session_id, path=['project'], tool, started_at, branch=isnotempty(git_branch));
-let root_evidence = union
-    (maintenance_state
-        | where (all_nodes or node_id == requested_node) and key == 'index_breakdown'
-        | summarize arg_max(_v, *) by ['project'], node_id, key
-        | summarize arg_max(value, text) by node_id
-        | mv-expand item=parse_json(text).projects
-        | extend path=tostring(item.path), git_root=tostring(item.git_root), worktree_of=tostring(item.worktree_of)
-        | where isnotempty(path) and isnotempty(git_root)
-        | project node_id, path, root=iff(isnotempty(worktree_of), worktree_of, git_root), rank=1),
-    (session_commits
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
-        | where isnotempty(['project'])
-        | distinct node_id, session_id, root=['project']
-        | join kind=inner (session_rows | project node_id, session_id, path) on node_id, session_id
-        | summarize sessions=count() by node_id, path, root
-        | summarize arg_max(sessions, root) by node_id, path
-        | project node_id, path, root, rank=2),
-    (agents
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-        | where not(coalesce(_deleted, false)) and isnotempty(worktree_path)
-        | distinct node_id, session_id, worktree_path
-        | join kind=inner (session_rows | project node_id, session_id, root=path) on node_id, session_id
-        | where root != worktree_path
-        | summarize arg_max(root, *) by node_id, path=worktree_path
-        | project node_id, path, root, rank=3),
-    (session_rows
-        | distinct node_id, path
-        | extend root=replace_regex(path, @'[/\\](?:\.claude[/\\]worktrees|\.worktrees)[/\\][^/\\]+[/\\]?$', '')
-        | where isnotempty(root) and root != path
-        | project node_id, path, root, rank=4);
-let first_root = root_evidence | summarize arg_min(rank, root) by node_id, path | project node_id, path, root;
-let repo_map = materialize(first_root
-    | join kind=leftouter (first_root | project node_id, path_up=path, root_up=root) on $left.node_id == $right.node_id, $left.root == $right.path_up
-    | project node_id, path, root=iff(isnotempty(root_up) and root_up != path, root_up, root), repository=true);
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, path=project_path, tool, started_at,
+              repo=coalesce(repository, git_root, project_path),
+              repository=isnotempty(repository) or isnotempty(git_root) or isnotempty(git_branch));
 // </repository map>
 // <repository rank>
-// The repository of a session: the root its folder has in the repository map, else the folder itself; a session
-// with no folder has none. The ranked repositories: the 8 whose requests in the period cost the most at list price
-// (cost_usd of each request; one stored at 0 counts 0), ties by sessions with a request, then by root. Every other
-// repository, and a session with no folder, is "other": repo ''. insights.repo_rank lists the 8 by this same text,
+// The eight repositories whose requests in the period cost the most, ties by sessions with a request, then repo.
+// Every other repository, and sessions with no repository or project folder, use repo ''.
+// insights.repo_rank uses the same ranking,
 // so the colours of the screen and the segments of every card agree. Rows: session_repo (node_id, session_id, repo),
 // repo_costs (repo, cost_usd, requests, sessions) and ranked_repos (the same and rank); repo_of(rows) gives rows that
-// carry node_id and session_id the column repo: their ranked root, or ''. The view defines rank_requests before this
+// carry node_id and session_id the column repo: their ranked repository, or ''. The view defines rank_requests before this
 // block: its requests in the node scope and the period, one row each (node_id, session_id, cost_usd), so that a view
 // that reads them already does not read them twice.
-let session_repo = materialize(session_rows
-    | join kind=leftouter (repo_map | project node_id, path, root) on node_id, path
-    | summarize repo=max(iff(isnotempty(root), root, path)) by node_id, session_id);
+let session_repo = session_rows | project node_id, session_id, repo;
 let repo_costs = materialize(rank_requests
-    | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by node_id, session_id
+    | summarize requests=count(), cost_usd=sum(cost_usd) by node_id, session_id
     | join kind=inner session_repo on node_id, session_id
     | where isnotempty(repo)
     | summarize cost_usd=sum(cost_usd), requests=sum(requests), sessions=count() by repo);

@@ -8,10 +8,9 @@ declare query_parameters(
 let wanted = requested_investigation;
 let wanted_section = requested_section;
 let cursor_row = tolong(after_row);
-investigation_items
+investigation_items_current
 | where investigation_id == wanted and section == wanted_section and (all_nodes or node_id == requested_node)
 | where isempty(after_row) or ordinal > cursor_row
-| summarize arg_max(_v, *) by ['project'], node_id, investigation_id, section, ordinal
 | order by ordinal asc
 | take row_limit
-| project node_id, ordinal, kind, ts=(ts - datetime(1970-01-01)) / 1s, name, agent_id, run, detail, _page_cursor=tostring(ordinal)
+| project node_id, ordinal, ['kind'], ts=(ts - datetime(1970-01-01)) / 1s, name, agent_id, run, detail, _page_cursor=tostring(ordinal)

@@ -4,17 +4,15 @@ declare query_parameters(
 // The newest stored row of each agent of some sessions, with every column the writer takes:
 // a caller that adds a field to a row writes the row whole (agent_meta_backfill).
 // An agent id is unique only within its session: every key and dedup includes session_id.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-agents_secs
-| where all_nodes or node_id == requested_node
+agents_current
+| where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
+| where session_id in (key_sessions(session_keys))
 | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-| summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-| where not(coalesce(column_ifexists('_deleted', false), false))
-| order by session_id asc, agent_id asc, ['project'] asc
+| order by session_id asc, agent_id asc, node_id asc
 | take row_limit
-| project agent_id, session_id, tool, model, is_sidechain, started_at, ended_at, completed, input_tokens, output_tokens,
-    cache_read_tokens, cache_creation_tokens, cost_usd, description, spawn_depth, parent_agent_id, parent_tool_use_id,
-    resolved_model, status, ['project'], cwd=tostring(column_ifexists('cwd', '')),
-    git_branch=tostring(column_ifexists('git_branch', '')), worktree_path=tostring(column_ifexists('worktree_path', '')),
-    observed_at=todouble(column_ifexists('observed_at', real(null)))
+| project agent_id, session_id, tool, model, is_sidechain=long(1), started_at=(started_at - datetime(1970-01-01)) / 1s,
+    ended_at=(ended_at - datetime(1970-01-01)) / 1s, completed=tolong(status == 'completed' or isnotnull(ended_at)),
+    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+    cost_usd=coalesce(billed_cost_usd, estimated_list_usd), description, spawn_depth, parent_agent_id,
+    parent_tool_use_id=parent_tool_call_id, resolved_model=model, status, ["project"]='', cwd, git_branch, worktree_path,
+    observed_at=(observed_at - datetime(1970-01-01)) / 1s

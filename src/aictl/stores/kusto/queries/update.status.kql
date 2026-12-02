@@ -1,13 +1,13 @@
 // The newest fleet update requests (or one), each with every node's result (remote_update.py, the Nodes view).
 // One row per request (row_type "request") and per node result (row_type "result"). update_requests takes no delete rows.
 declare query_parameters(requested_request:string = '', request_limit:long = 10, row_limit:long);
-let update_rows = update_requests | summarize arg_max(_v, *) by ['project'], node_id, request_id, kind;
+let update_rows = update_requests | summarize arg_max(_v, *) by node_id, request_id, ['kind'];
 let asked = update_rows
-    | where kind == 'request' and (requested_request == '' or request_id == requested_request)
+    | where ['kind'] == 'request' and (requested_request == '' or request_id == requested_request)
     | top request_limit by requested_at desc;
-let answered = update_rows | where kind == 'result' and request_id in ((asked | project request_id));
+let answered = update_rows | where ['kind'] == 'result' and request_id in ((asked | project request_id));
 union asked, answered
-| extend row_type = kind, secs = (requested_at - datetime(1970-01-01)) / 1s, at = (ts - datetime(1970-01-01)) / 1s
+| extend row_type = ['kind'], secs = (requested_at - datetime(1970-01-01)) / 1s, at = (ts - datetime(1970-01-01)) / 1s
 | order by secs desc, request_id asc, row_type asc, node_id asc
 | take row_limit
 | project row_type, request_id, node_id, target_commit, branch, requested_by, requested_at=secs, targets, status,

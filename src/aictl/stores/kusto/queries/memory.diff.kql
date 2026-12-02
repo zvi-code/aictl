@@ -1,14 +1,11 @@
-// The two contents a diff is computed from, by their file_blobs hashes (a version's content_hash,
+// The two contents a diff is computed from, by hash (a version's content_hash,
 // a change's before_hash and after_hash). At most two rows; a hash whose content is not kept (text
 // off, expired, or a file whose content is never stored) returns no row.
 declare query_parameters(all_nodes:bool=true, requested_node:string='', keep_text:bool=true,
     first_hash:string='', second_hash:string='');
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let file_blobs_secs = file_blobs | extend created_at = (created_at - datetime(1970-01-01)) / 1s;
-file_blobs_secs
-| where keep_text and isnotempty(['hash']) and ['hash'] in (first_hash, second_hash)
-    and (all_nodes or node_id == requested_node)
-| summarize arg_max(_v, *) by ['project'],node_id,['hash']
-// The same content may be stored by several nodes: one copy is enough.
-| summarize arg_max(_v, *) by ['hash']
-| project side=iff(['hash'] == first_hash, 'first', 'second'), ['hash'], content, size_bytes
+let hashes = toscalar(content_blobs
+    | where keep_text and (all_nodes or node_id == requested_node)
+        and isnotempty(blob_hash) and blob_hash in (first_hash, second_hash)
+    | summarize make_set(blob_hash));
+blob_texts(hashes)
+| project side=iff(blob_hash == first_hash, 'first', 'second'), ['hash']=blob_hash, content, size_bytes

@@ -1,67 +1,53 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_session:string,
     since:real=0.0, until:real=1.0e20, after_row:string='', row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let events_secs = events | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// An event's whole detail with its text is a column of its own row (null while text is not kept).
-let events_text_secs = events | where isnotnull(full_detail)
-    | project source_key, detail = full_detail, ['project'], node_id, _v, ts = (ts - datetime(1970-01-01)) / 1s;
-let requests_secs = requests_current
-    | where session_id == requested_session
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_prompts_secs = session_prompts_current
-    | where session_id == requested_session
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let tool_invocations_secs = tool_invocations_current
-    | where session_id == requested_session
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let cursor_row = parse_json(after_row);
-let calls = materialize(requests_secs
+let calls = materialize(requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until);
-let ev = materialize(events_secs
+    | invoke rows_around(since, until)
+    | extend ts=(ts - datetime(1970-01-01)) / 1s
+    | where ts >= since and ts < until
+    | project node_id, ts, key=request_key, model, output_tokens, source);
+let ev = materialize(runtime_events
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | extend key=iff(isempty(source_key),strcat(ts,':',kind,':',seq),source_key)
-    | summarize arg_max(_v, *) by ['project'],node_id,key
-    | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until);
-let texts = union isfuzzy=true
-    (datatable(['project']:string,node_id:string,source_key:string,_v:datetime,detail:dynamic,_deleted:bool)[]),
-    (events_text_secs | project ['project'], node_id, source_key, _v, detail, _deleted=column_ifexists('_deleted',false))
-    | where (all_nodes or node_id == requested_node) and source_key in (ev | project source_key)
-    | summarize arg_max(_v, *) by ['project'],node_id,source_key
-    | where not(_deleted)
-    | project ['project'],node_id,key=source_key,retained_detail=detail;
+    | invoke rows_around(since, until)
+    | extend ts=(ts - datetime(1970-01-01)) / 1s
+    | where ts >= since and ts < until
+    | project node_id, ts, ['kind'], key=source_key, detail, detail_blob_hash);
+let hashes = toscalar(ev | where isnotempty(detail_blob_hash) | summarize make_set(detail_blob_hash));
 let signals = materialize(ev
-    | join kind=leftouter texts on ['project'],node_id,key
-    | extend detail=coalesce(retained_detail,detail)
-    | project ['project'], node_id, ts, kind, key, detail=tostring(detail));
-let source_calls = materialize(union
-    (calls | where source == 'transcript' | project ts),
-    (tool_invocations_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
-        | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-        | where not(column_ifexists('_deleted',false)) and source == 'transcript' and ts >= since and ts < until | project ts),
-    (session_prompts_secs | where session_id == requested_session and (all_nodes or node_id == requested_node)
-        | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-        | where not(column_ifexists('_deleted',false)) and ts >= since and ts < until | project ts));
+    | lookup kind=leftouter (blob_texts(hashes)) on $left.detail_blob_hash == $right.blob_hash
+    | project node_id, ts, ['kind'], key, detail=coalesce(content, tostring(detail)));
+let source_calls = union
+    (calls | where source in ('transcript', 'compaction') | project ts),
+    (tool_invocations
+        | where session_id == requested_session and (all_nodes or node_id == requested_node) and source == 'transcript'
+        | invoke rows_around(since, until)
+        | project ts=(ts - datetime(1970-01-01)) / 1s),
+    (session_messages
+        | where session_id == requested_session and (all_nodes or node_id == requested_node) and role == 'user'
+        | invoke rows_around(since, until)
+        | project ts=(ts - datetime(1970-01-01)) / 1s);
+let hooks = hook_executions
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | where source == 'hook'
+    | invoke rows_around(since, until)
+    | project ts=(ts - datetime(1970-01-01)) / 1s
+    | where ts >= since and ts < until;
 union
-    (source_calls | summarize rows=count() | project row_type='source', values=pack_array(rows)),
-    (ev | where kind startswith 'hook:' | summarize rows=count(), last_ts=max(ts)
+    (source_calls | where ts >= since and ts < until | summarize rows=count() | project row_type='source', values=pack_array(rows)),
+    (hooks | summarize rows=count(), last_ts=max(ts)
         | project row_type='hooks', values=pack_array(rows,last_ts)),
-    (signals | where kind startswith 'otel:' | project row_type='signal',['project'],node_id,ts,key,values=pack_array(ts,kind,detail)),
+    (signals | where ['kind'] startswith 'otel:' | project row_type='signal',node_id,ts,key,values=pack_array(ts,['kind'],detail)),
     (signals | where detail contains_cs '"rate_limits"'
-        | order by ts desc,key asc,node_id asc,['project'] asc | take 1 | project row_type='rate',values=pack_array(ts,detail)),
-    (calls | where toscalar(ev | where kind startswith 'otel:' | count) > 0
-        | project row_type='call',['project'],node_id,ts,key,values=pack_array(dedup_key,ts,model,output_tokens))
+        | order by ts desc,key asc,node_id asc | take 1 | project row_type='rate',values=pack_array(ts,detail)),
+    (calls | where toscalar(ev | where ['kind'] startswith 'otel:' | count) > 0
+        | project row_type='call',node_id,ts,key,values=pack_array(key,ts,model,output_tokens))
 | where isempty(after_row) or case(
     row_type != tostring(cursor_row[0]), strcmp(row_type,tostring(cursor_row[0])) > 0,
     isnull(ts) != isnull(cursor_row[1]), isnotnull(ts),
     ts != toreal(cursor_row[1]), ts > toreal(cursor_row[1]),
     key != tostring(cursor_row[2]), strcmp(key,tostring(cursor_row[2])) > 0,
-    node_id != tostring(cursor_row[3]), strcmp(node_id,tostring(cursor_row[3])) > 0,
-    strcmp(['project'],tostring(cursor_row[4])) > 0)
-| order by row_type asc, ts asc nulls first, key asc, node_id asc, ['project'] asc
+    strcmp(node_id,tostring(cursor_row[3])) > 0)
+| order by row_type asc, ts asc nulls first, key asc, node_id asc
 | take row_limit
-| project row_type, values, _page_cursor=tostring(pack_array(row_type,ts,key,node_id,['project']))
+| project row_type, values, _page_cursor=tostring(pack_array(row_type,ts,key,node_id))

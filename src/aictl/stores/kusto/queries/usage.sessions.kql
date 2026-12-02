@@ -3,35 +3,92 @@ declare query_parameters(
     since:real = real(null), until:real = real(null), requested_session:string = '',
     without_requests:bool = false, session_keys:dynamic = dynamic([]), row_limit:long
 );
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// A session of the range may have made its calls before the range, so every hour of requests_current is read:
-// the sessions with a call are left out whenever they made it.
-// The sessions are chosen first: a tombstone carries the session.
-let requests_secs = requests_current
+// The window selects overlapping sessions, but their totals and daily splits cover their whole lives.
+let request_sessions = session_hourly_rollup_mv
     | where without_requests and (all_nodes or node_id == requested_node)
     | where isempty(requested_session) or session_id == requested_session
-    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_usage_secs = session_usage | extend started_at = (started_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s, updated_at = (updated_at - datetime(1970-01-01)) / 1s;
-let usage = session_usage_secs
-    | where all_nodes or node_id == requested_node
-    | where isempty(requested_project) or ['project'] == requested_project
+    | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
+    | distinct node_id, session_id;
+let selected = materialize(sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | where isempty(requested_project) or project_path == requested_project
     | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where (isnull(since) or last_activity_at >= since) and (isnull(until) or coalesce(started_at, 0.0) <= until);
-let request_sessions = requests_secs
-    | where without_requests and (all_nodes or node_id == requested_node)
-    | where isempty(requested_project) or ['project'] == requested_project
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where isnotempty(session_id) and (isempty(requested_session) or session_id == requested_session)
-    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | summarize by node_id, session_id;
-usage
-| join kind=leftanti request_sessions on node_id, session_id
-| order by node_id asc, session_id asc, ['project'] asc
-| take row_limit
-| project-away _v, ['project']
+    | extend started_at=(started_at - datetime(1970-01-01)) / 1s,
+             last_activity_at=(last_activity_at - datetime(1970-01-01)) / 1s
+    | where (isnull(since) or last_activity_at >= since) and (isnull(until) or coalesce(started_at, 0.0) <= until)
+    | join kind=leftanti request_sessions on node_id, session_id
+    | order by node_id asc, session_id asc
+    | take row_limit
+    | project node_id, session_id, tool, project_path, model=coalesce(final_model, initial_model, ''),
+              models_summary, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, request_count,
+              tool_call_count, turn_count, started_at, last_activity_at, nano_aiu, premium_requests, billed_cost_usd,
+              estimated_list_usd, source, quality=data_quality, quality_reason, cost_quality, unpriced_models,
+              updated_at=(_v - datetime(1970-01-01)) / 1s);
+let selected_keys = selected | project node_id, session_id;
+// Coalesce costs per request, before summing: hourly sums cannot distinguish mixed billed and estimated costs.
+let per_model_day = materialize(requests
+    | where not(without_requests) and (all_nodes or node_id == requested_node)
+    | where session_id in ((selected_keys | project session_id))
+    | join kind=leftsemi selected_keys on node_id, session_id
+    | extend day=format_datetime(ts, 'yyyy-MM-dd'), model=coalesce(model, 'unknown'),
+             cost=coalesce(billed_cost_usd, estimated_list_usd)
+    | summarize calls=countif(model != '<synthetic>'), input=sum(input_tokens), output=sum(output_tokens),
+                cache_read=sum(cache_read_tokens), cache_write=sum(cache_creation_tokens), credits=sum(nano_aiu),
+                cost=sum(cost), priced=countif(isnotnull(cost)), list_usd=sum(estimated_list_usd),
+                listed=countif(isnotnull(estimated_list_usd))
+        by node_id, session_id, day, model);
+let usage_values = (calls:long, input:long, output:long, cache_read:long, cache_write:long,
+                    credits:long, cost:real, priced:long, list_usd:real, listed:long) {
+    bag_merge(bag_pack('requests', calls, 'input_tokens', input, 'output_tokens', output,
+                       'cache_read_tokens', cache_read, 'cache_creation_tokens', cache_write),
+        iff(credits != 0, bag_pack('billing_amount', credits / 1e9), dynamic({})),
+        iff(priced > 0, bag_pack('cost_usd', cost), dynamic({})),
+        iff(listed > 0, bag_pack('estimated_list_usd', list_usd), dynamic({})))
+};
+let models = per_model_day
+    | summarize calls=sum(calls), input=sum(input), output=sum(output), cache_read=sum(cache_read),
+                cache_write=sum(cache_write), credits=sum(credits), cost=sum(cost), priced=sum(priced),
+                list_usd=sum(list_usd), listed=sum(listed) by node_id, session_id, model
+    | summarize model_usage=make_bag(bag_pack(model,
+        usage_values(calls, input, output, cache_read, cache_write, credits, cost, priced, list_usd, listed)))
+        by node_id, session_id;
+let daily_totals = per_model_day
+    | summarize calls=sum(calls), input=sum(input), output=sum(output), cache_read=sum(cache_read),
+                cache_write=sum(cache_write), credits=sum(credits), cost=sum(cost), priced=sum(priced),
+                list_usd=sum(list_usd), listed=sum(listed), models=make_bag(bag_pack(model,
+                    usage_values(calls, input, output, cache_read, cache_write, credits, cost, priced, list_usd, listed)))
+        by node_id, session_id, day;
+let request_totals = daily_totals
+    | summarize request_calls=sum(calls), request_input=sum(input), request_output=sum(output),
+                request_cache_read=sum(cache_read), request_cache_write=sum(cache_write), request_credits=sum(credits),
+                request_cost=sum(cost), priced_calls=sum(priced), request_list_usd=sum(list_usd), listed_calls=sum(listed),
+                daily_usage=make_bag(bag_pack(day, bag_merge(bag_pack('models', models),
+                    usage_values(calls, input, output, cache_read, cache_write, credits, cost, priced, list_usd, listed))))
+        by node_id, session_id;
+let tool_totals = session_tools_hourly_mv
+    | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | where session_id in ((selected_keys | project session_id))
+    | join kind=leftsemi selected_keys on node_id, session_id
+    | summarize counted_tools=sum(calls) by node_id, session_id;
+selected
+| join kind=leftouter request_totals on node_id, session_id
+| join kind=leftouter models on node_id, session_id
+| lookup kind=leftouter tool_totals on node_id, session_id
+// A session with no request facts can still report totals, but has no reliable daily split.
+| extend credits=coalesce(nano_aiu, request_credits)
+| project node_id, session_id, tool, project_path, model, source, quality, quality_reason, cost_quality, cost_reason='',
+          unpriced_models=tostring(coalesce(unpriced_models, dynamic([]))),
+          models_json=tostring(coalesce(model_usage, models_summary, dynamic({}))),
+          daily_json=tostring(coalesce(daily_usage, dynamic({}))),
+          input_tokens=coalesce(request_input, input_tokens, 0), output_tokens=coalesce(request_output, output_tokens, 0),
+          cache_read_tokens=coalesce(request_cache_read, cache_read_tokens, 0),
+          cache_creation_tokens=coalesce(request_cache_write, cache_creation_tokens, 0),
+          request_count=coalesce(request_calls, request_count, 0), tool_call_count=coalesce(counted_tools, tool_call_count, 0),
+          turn_count=coalesce(turn_count, 0), started_at, last_activity_at, updated_at,
+          cost_usd=coalesce(iff(priced_calls > 0, request_cost, real(null)), billed_cost_usd, estimated_list_usd),
+          estimated_list_usd=coalesce(iff(listed_calls > 0, request_list_usd, real(null)), estimated_list_usd),
+          billing_unit=iff(tool startswith_cs 'copilot' or credits != 0 or isnotnull(premium_requests), 'ai_credits', ''),
+          billing_amount=iff(credits != 0, credits / 1e9, real(null)), premium_requests
+| order by node_id asc, session_id asc

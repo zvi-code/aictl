@@ -2,23 +2,22 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real,
     session_keys:dynamic = dynamic([]), row_limit:long = 5000
 );
-// The Testing panel from the stored flags (is_test_run, test_label, failed): a row per label with its
+// The Testing panel from is_test_run and test_label: a row per label with its
 // counts (row_type 'label'), then the newest runs (row_type 'run'), at most row_limit of them.
-let since_t = unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0));
-let until_t = unixtime_seconds_todatetime(min_of(until, 32503680000.0));
 let runs = materialize(
-    tool_invocations_current
+    tool_invocations
     | where all_nodes or node_id == requested_node
-    | invoke current_rows_around(since, until)
-    | where ts between (since_t .. until_t) and is_test_run and isnotempty(session_id)
+    | invoke rows_around(since, until)
+    | where is_test_run and isnotempty(session_id)
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, failed = tolong(failed)
-    | project node_id, session_id, agent_id, ts, test_label, failed, exit_code, duration_ms, fact_key=dedup_key
+    | extend ts = (ts - datetime(1970-01-01)) / 1s,
+             failed = tolong(coalesce(is_error, false) or coalesce(exit_code, 0) != 0)
+    | project node_id, session_id, agent_id, ts, test_label, failed, exit_code, duration_ms, tool_call_id
 );
 union
     (runs | summarize runs=count(), failed=countif(failed == 1), last_ts=max(ts),
                       p50_ms=percentile(iff(duration_ms > 0, duration_ms, real(null)), 50) by test_label
           | extend row_type='label'),
-    (runs | order by ts desc, node_id asc, fact_key asc | take row_limit | extend row_type='run')
-| order by row_type asc, ts desc, test_label asc, node_id asc, fact_key asc
+    (runs | order by ts desc, node_id asc, session_id asc, tool_call_id asc | take row_limit | extend row_type='run')
+| order by row_type asc, ts desc, test_label asc, node_id asc, session_id asc, tool_call_id asc
 | project row_type, test_label, runs, failed, last_ts, p50_ms, node_id, session_id, agent_id, ts, exit_code, duration_ms

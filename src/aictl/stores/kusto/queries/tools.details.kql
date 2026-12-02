@@ -6,19 +6,15 @@ declare query_parameters(
 // skill, the host fetched, what an MCP call did). Every call of a tool is in exactly one row, an empty detail_kind for a
 // tool with no step below its name, so the rows of a tool add up to its calls. Permission records are no calls.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// The node, the tool and the sessions are chosen before the versions are reduced (a tombstone carries all three, and
-// session_id is what the string index answers: key_sessions), so a drawer of one tool reduces that tool's calls of
-// the window only, never every call of every node (tests: test_drawer_view_costs.py).
-let tool_invocations_secs = tool_invocations_current
-    | where all_nodes or node_id == requested_node
-    | where isempty(requested_tool_name) or tool_name == requested_tool_name
-    | where not(restrict_sessions) or session_id in (key_sessions(session_keys))
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-tool_invocations_secs
-| where not(coalesce(column_ifexists('_deleted', false), false))
-| where ts between (since .. until) and not(tool_name startswith_cs 'permission:')
+tool_invocations
+| where all_nodes or node_id == requested_node
+| where isempty(requested_tool_name) or tool_name == requested_tool_name
+| where not(restrict_sessions) or session_id in (key_sessions(session_keys))
 | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+| invoke rows_around(since, until)
+| where not(tool_name startswith_cs 'permission:')
+| extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
+| where ts between (since .. until)
 | invoke call_detail()
 | summarize calls=count(), failures=countif(is_error != 0), timed=countif(duration_ms > 0),
             timed_duration=sumif(duration_ms, duration_ms > 0), max_duration=maxif(duration_ms, duration_ms > 0),

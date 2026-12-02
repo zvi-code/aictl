@@ -2,8 +2,6 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real,
     requested_session:string = '', kind_filter:string, session_keys:dynamic = dynamic([]), after_row:string='', row_limit:long
 );
-let since_t = unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0));
-let until_t = unixtime_seconds_todatetime(min_of(until, 32503680000.0));
 let cursor_row = parse_json(after_row);
 // Each kind returns only the text its reader uses: the result summary for failures, the input
 // signature for loops. The other kinds return those columns empty. The loop finder compares the
@@ -22,64 +20,24 @@ let command_tool = (name:string) {
 let names_runner = (t:string) {
     replace_regex(tolower(t), @"['""]", '') matches regex @"(^|[\s;&|()/\\])((pytest|vitest|jest|tox|ctest|unittest|mocha|playwright|nox)(\.(exe|cmd|bat|com|ps1))?|(npm|pnpm|yarn|bun|go|cargo|make|dotnet|mvn|gradle|gradlew|deno|swift|mix)(\.(exe|cmd|bat|com|ps1))?(?:[\s()]|<<-?\s*[a-z_][\w-]*)+test)($|[\s;&|()<>\\])"
 };
-// The range is applied to the stored datetime; times are read as epoch seconds and flags as 0/1 after it.
-// The sessions are chosen before that reduction too: a call tombstone carries session_id.
-let current_calls = materialize(
-    tool_invocations_current
+let calls = materialize(
+    tool_invocations
     | where all_nodes or node_id == requested_node
-    | where isempty(requested_session) or session_id == requested_session
+    | where isnotempty(session_id) and (isempty(requested_session) or session_id == requested_session)
     | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke current_rows_around(since, until)
-    | where ts between (since_t .. until_t)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), fact_key=dedup_key,
-             test_flag=tobool(column_ifexists('is_test_run', bool(null)))
-);
-let eligible = (t:real, n:string, s:string, name:string, error:long, confirmation:string) {
-    t between (since .. until) and isnotempty(s)
-    and (isempty(requested_session) or s == requested_session)
-    and (array_length(session_keys) == 0 or strcat(strlen(n), ':', n, s) in (session_keys))
-    and case(kind_filter == 'confirms', isnotempty(confirmation),
-             kind_filter == 'pending', confirmation == 'pending',
-             kind_filter == 'failures', error == 1 and not(name startswith_cs 'permission:'),
-             kind_filter == 'loops', not(name startswith_cs 'permission:'),
-             kind_filter == 'tests', command_tool(name),
+    | invoke rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
+    | where ts between (since .. until)
+    | where case(kind_filter == 'confirms', isnotempty(confirm),
+             kind_filter == 'pending', confirm == 'pending',
+             kind_filter == 'failures', is_error == 1 and not(tool_name startswith_cs 'permission:'),
+             kind_filter == 'loops', not(tool_name startswith_cs 'permission:'),
+             kind_filter == 'tests', command_tool(tool_name) and coalesce(is_test_run, names_runner(target)),
              false)
-};
-// The retained text of the calls of *keys*: its current rows (no tombstones). The keys are applied first, before the
-// versions are reduced (a reduction per key gives the same rows for those keys): reduced first, each read reduced the
-// text of every call of the fleet's window, three reads a query, and the read ran past the 60 s timeout on a dev cluster.
-let retained = (keys:(dedup_key:string)) {
-    tool_invocations_text_current
-    | where dedup_key in (keys)
-    | where all_nodes or node_id == requested_node
-    | where isempty(requested_session) or session_id == requested_session
-    | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
-    | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke session_hours(all_nodes, requested_node, requested_session)
-    | invoke current_rows_around(since, until)
-    | project ['project'], node_id, dedup_key, _v, input, result_summary, target, _deleted=false
-};
-// A test run is what the writer flagged from the whole command line (is_test_run, tool_calls.panel_flags). A call
-// without the flag has a test-like target in some version, in the call or in its retained text: only the text of
-// the window's unflagged command calls is searched (the whole text table took 8 CPU-seconds a read).
-let text_tests = retained(current_calls
-        | where kind_filter == 'tests' and command_tool(tool_name) and isnull(test_flag) | project dedup_key=fact_key)
-    | where names_runner(target)
-    | distinct dedup_key;
-// The current calls the kind selects; a test run names a test runner in its target or retained text.
-let calls = materialize(current_calls
-    | where eligible(ts,node_id,session_id,tool_name,is_error,confirm)
-    | extend inline_test=kind_filter == 'tests' and names_runner(target)
-    | where kind_filter != 'tests' or coalesce(test_flag, inline_test or fact_key in (text_tests))
-    | project ['project'], node_id, fact_key, _v, id, ts, session_id, agent_id, tool_name, is_error, exit_code,
-              duration_ms, confirm, confirm_wait_ms, inline_test, test_flag, dedup_key, inline_target=target
+    | project node_id, session_id, tool_call_id, ts, agent_id, tool_name, target, is_error, exit_code,
+              duration_ms, confirm, confirm_wait_ms, error_summary
 );
-let test_targets = retained(calls | where kind_filter == 'tests' and isnull(test_flag) | project dedup_key)
-    | extend has_target=isnotempty(target), is_test=names_runner(target)
-    | summarize arg_max(_v, _deleted, has_target, is_test) by ['project'], node_id, dedup_key
-    | where not(coalesce(_deleted, false))
-    | project ['project'], node_id, fact_key=dedup_key, has_target, is_test;
 // The loop finder (find_loops) reads the calls of one agent in order. A loop is made of failing
 // calls (an error, or a nonzero exit) and edits; any other call ends it, and so does a run of
 // such calls: of each run only its first call is returned. The edit test is a superset of the
@@ -91,49 +49,40 @@ let streamed = union
     (calls | where kind_filter != 'loops'),
     (calls | where kind_filter == 'loops'
         | extend agent_part=iff(isempty(agent_id) or agent_id == session_id, '', agent_id),
-                 failing=coalesce(is_error, 0) != 0 or (isnotnull(exit_code) and exit_code != 0),
+                 failing=is_error != 0 or coalesce(exit_code, 0) != 0,
                  edit=tool_name matches regex @"(?i)edit|write|patch|replace|create_?file|insert|^create$"
         | extend relevant=failing or edit,
                  plain_edit=edit and not(failing) and tool_name matches regex @"^[A-Za-z0-9_]+$"
                      and not(tool_name startswith_cs 'mcp_')
-        | sort by node_id asc, session_id asc, agent_part asc, ts asc, id asc nulls first, fact_key asc, ['project'] asc
+        | sort by node_id asc, session_id asc, agent_part asc, ts asc, tool_call_id asc
         | extend stream_start=row_number(1, prev(node_id) != node_id or prev(session_id) != session_id
                                             or prev(agent_part) != agent_part) == 1
         | extend keep=stream_start or (relevant and not(plain_edit and prev(plain_edit))) or (not(relevant) and prev(relevant))
         | where keep
         | project-away agent_part, failing, edit, relevant, plain_edit, stream_start, keep);
 let page = materialize(streamed
-    | lookup kind=leftouter test_targets on ['project'], node_id, fact_key
-    | where kind_filter != 'tests' or coalesce(test_flag, iff(has_target, is_test, inline_test))
     | where isempty(after_row) or case(
         ts != toreal(cursor_row[0]), ts > toreal(cursor_row[0]),
         node_id != tostring(cursor_row[1]), strcmp(node_id,tostring(cursor_row[1])) > 0,
-        isnull(id) != isnull(cursor_row[2]), isnotnull(id),
-        id != tolong(cursor_row[2]), id > tolong(cursor_row[2]),
-        fact_key != tostring(cursor_row[3]), strcmp(fact_key,tostring(cursor_row[3])) > 0,
-        strcmp(['project'],tostring(cursor_row[4])) > 0)
-    | sort by ts asc,node_id asc,id asc nulls first,fact_key asc,['project'] asc
-    | take row_limit
-    | project-away has_target, is_test, inline_test, test_flag, dedup_key);
-let text_keys = page
-    | where not(wants_input) or coalesce(is_error, 0) != 0 or (isnotnull(exit_code) and exit_code != 0)
-    | project fact_key;
-// The retained text of the calls on the page (read by their keys, not through calls: a join of the page
-// with a statement over calls exceeded Kusto's 64 MB limit on a 100,000-call week).
-let text_rows = retained(text_keys | project dedup_key=fact_key)
-    | project ['project'], node_id, dedup_key, _v, _deleted, target,
-              input=iff(wants_input, input, ''), result_summary=iff(wants_summary, result_summary, '')
-    | summarize arg_max(_v, _deleted, input, result_summary, target) by ['project'], node_id, dedup_key
-    | where not(coalesce(_deleted, false))
-    | project ['project'], node_id, fact_key=dedup_key,
-              retained_signature=iff(kind_filter == 'loops' and isnotempty(input), hash_sha256(input), ''),
-              retained_summary=result_summary, retained_target=target;
+        session_id != tostring(cursor_row[2]), strcmp(session_id,tostring(cursor_row[2])) > 0,
+        strcmp(tool_call_id,tostring(cursor_row[3])) > 0)
+    | sort by ts asc, node_id asc, session_id asc, tool_call_id asc
+    | take row_limit);
+// Read text for the page's failures only, after the page is chosen.
+let text_keys = materialize(page
+    | where wants_summary or (wants_input and (is_error != 0 or coalesce(exit_code, 0) != 0))
+    | project session_id, tool_call_id);
+let text_rows = tool_io_text
+    | where all_nodes or node_id == requested_node
+    | where session_id in ((text_keys | distinct session_id)) and tool_call_id in ((text_keys | project tool_call_id))
+    | invoke rows_around(since, until)
+    | project node_id, session_id, tool_call_id, result_preview,
+        input_signature=iff(wants_input and isnotempty(tostring(input)),
+                            coalesce(input_blob_hash, hash_sha256(tostring(input))), '');
 page
-| join kind=leftouter text_rows on ['project'], node_id, fact_key
-// A call outside text_keys (a loop call that did not fail) returns no target, as text_keys says.
-| extend with_text=not(wants_input) or coalesce(is_error, 0) != 0 or (isnotnull(exit_code) and exit_code != 0)
-| extend target=coalesce(retained_target, iff(with_text, inline_target, '')), result_summary=coalesce(retained_summary, ''),
-         input_signature=coalesce(retained_signature, '')
-| order by ts asc,node_id asc,id asc nulls first,fact_key asc,['project'] asc
+| join kind=leftouter text_rows on node_id, session_id, tool_call_id
+| extend target=iff(not(wants_input) or is_error != 0 or coalesce(exit_code, 0) != 0, target, ''),
+    result_summary=iff(wants_summary, coalesce(result_preview, error_summary), '')
+| order by ts asc, node_id asc, session_id asc, tool_call_id asc
 | project node_id, session_id, agent_id, ts, tool_name, target, is_error, exit_code, duration_ms, confirm, confirm_wait_ms,
-          result_summary, input_signature, _page_cursor=tostring(pack_array(ts,node_id,id,fact_key,['project']))
+          result_summary, input_signature, _page_cursor=tostring(pack_array(ts, node_id, session_id, tool_call_id, 15))

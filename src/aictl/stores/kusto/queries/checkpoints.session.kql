@@ -1,38 +1,80 @@
-// The checkpoints of one session, oldest first, with what each captured: compactions (tokens before
-// and after, what was dropped and kept), rewind points (files, lines), Copilot checkpoints,
-// truncations and context resets, each with its summary (session_digests) where it left one.
-// A summary over large_payload_bytes is a preview here; summary_hash names its whole text in file_blobs.
+// Context lifecycle events and rewind points, with summaries where retained.
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_project:string='',
     requested_session:string, after_row:string='', row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let session_digests_secs = session_digests | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let cursor_row = parse_json(after_row);
-let digests = session_digests_secs
-    | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by ['project'],node_id,session_id,agent_id,kind,seq
-    | where kind in ('compact_summary','checkpoint')
-    | project digest_project=['project'], digest_node=node_id, digest_agent=agent_id, digest_kind=kind, digest_seq=seq,
-        summary_title=['title'], summary=['text'], summary_hash=text_hash, summary_bytes=text_bytes;
-context_events_secs
-// context_events takes no delete rows, and a key's versions are one event of one session.
-| where session_id == requested_session and (all_nodes or node_id == requested_node)
-    and (isempty(requested_project) or ['project'] == requested_project)
-| extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-| summarize arg_max(_v, *) by ['project'],node_id,key
-| where kind in ('compaction','rewind_point','checkpoint','truncation','context_reset')
-| join kind=leftouter digests on $left.['project'] == $right.digest_project, $left.node_id == $right.digest_node,
-    $left.agent_id == $right.digest_agent,
-    $left.summary_kind == $right.digest_kind, $left.summary_seq == $right.digest_seq
-| where isempty(after_row) or case(
-    ts != toreal(cursor_row[0]), ts > toreal(cursor_row[0]),
-    key != tostring(cursor_row[1]), strcmp(key,tostring(cursor_row[1])) > 0,
-    node_id != tostring(cursor_row[2]), strcmp(node_id,tostring(cursor_row[2])) > 0,
-    strcmp(['project'],tostring(cursor_row[3])) > 0)
-| order by ts asc, key asc, node_id asc, ['project'] asc
-| take row_limit
-| project node_id, ts, key, ['kind'], agent_id, tool, ['trigger'], checkpoint_no, message_id, files_count,
-    lines_added, lines_removed, before_tokens, after_tokens, dropped_messages, dropped_tokens,
-    cumulative_dropped_tokens, preserved_messages, path, tool_call_id, prompt_id, turn_index, detail=tostring(detail),
-    summary_kind, summary_seq, summary_title, summary, summary_hash, summary_bytes,
-    _page_cursor=tostring(pack_array(ts,key,node_id,['project']))
+let project_nodes = toscalar(sessions_current
+    | where isnotempty(requested_project) and session_id == requested_session and project_path == requested_project
+        and (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | summarize make_set(node_id));
+let in_scope = (node:string, sid:string) {
+    sid == requested_session and (all_nodes or node == requested_node)
+        and (isempty(requested_project) or node in (project_nodes))
+};
+let events = materialize(union
+    (compactions_and_rollovers
+        | where in_scope(node_id,session_id) and ['kind'] in (
+            'compaction','rewind','rewind_point','checkpoint','truncation','context_cleared','context_reset',
+            'rollover','rollover_checkpoint')
+        | project node_id,ts,key=event_id,agent_id,tool,['trigger'],checkpoint_no,summary_blob_hash,
+            ['kind']=case(['kind'] == 'rewind','rewind_point',['kind'] == 'context_cleared','context_reset',['kind']),
+            message_id=coalesce(tostring(ext.message_id),iff(['kind'] == 'rewind',history_position_event_id,'')),
+            files_count=tolong(ext.files_count),
+            lines_added=tolong(ext.lines_added), lines_removed=tolong(ext.lines_removed),
+            before_tokens, after_tokens, dropped_messages=messages_removed, dropped_tokens=tokens_removed,
+            cumulative_dropped_tokens=tolong(ext.cumulative_dropped_tokens),
+            preserved_messages=coalesce(tolong(ext.preserved_messages),after_messages),
+            path=checkpoint_path, tool_call_id=tostring(ext.tool_call_id), prompt_id=interaction_id, turn_index,
+            detail=tostring(bag_merge(bag_pack('success',success,'outcome',outcome,'error',error),ext,metrics))),
+    (session_config_events
+        | where in_scope(node_id,session_id) and ['kind'] == 'rewind_point'
+        | project node_id,ts,key=event_id,agent_id,tool,['kind'],['trigger'],
+            message_id=coalesce(tostring(detail.event_id),tostring(detail.snapshot_id)),
+            files_count=tolong(detail.file_count), prompt_id=interaction_id, turn_index, detail=tostring(detail)));
+let digests = materialize(session_digests_current
+    | where in_scope(node_id,session_id) and ['kind'] in ('compact_summary','checkpoint','recovery_checkpoint')
+    | project node_id,agent_id,digest_event=event_id,digest_hash=blob_hash,digest_kind=['kind'],digest_seq=seq,
+        digest_title=['title'],digest_preview=preview,digest_bytes=size_bytes,ts,tool);
+let digest_links = digests
+    | extend links=pack_array(iff(isempty(digest_event),'',strcat('event:',digest_event)),
+        iff(isempty(digest_hash),'',strcat('blob:',digest_hash)),
+        iff(digest_kind == 'checkpoint', strcat('checkpoint:',digest_seq),''))
+    | mv-expand digest_link=links to typeof(string)
+    | where isnotempty(digest_link)
+    | summarize arg_max(digest_seq, digest_kind, digest_title, digest_preview, digest_hash, digest_bytes)
+        by node_id,agent_id,digest_link;
+// A checkpoint file can be present without a corresponding lifecycle event.
+let standalone = digests
+    | where digest_kind == 'checkpoint'
+    | join kind=leftanti (events | project node_id,agent_id,digest_event=key) on node_id,agent_id,digest_event
+    | join kind=leftanti (events | where ['kind'] == 'checkpoint' and isnotnull(checkpoint_no)
+        | project node_id,agent_id,digest_seq=checkpoint_no) on node_id,agent_id,digest_seq
+    | project node_id,ts,key=strcat('digest:checkpoint:',agent_id,':',digest_seq),agent_id,tool,
+        ['kind']='checkpoint',['trigger']='store',checkpoint_no=digest_seq,summary_blob_hash=digest_hash;
+let page = materialize(union events, standalone
+    | extend ts=(ts - datetime(1970-01-01)) / 1s
+    | where isempty(after_row) or case(
+        ts != toreal(cursor_row[0]), ts > toreal(cursor_row[0]),
+        key != tostring(cursor_row[1]), strcmp(key,tostring(cursor_row[1])) > 0,
+        strcmp(node_id,tostring(cursor_row[2])) > 0)
+    | order by ts asc,key asc,node_id asc
+    | take row_limit);
+let linked = materialize(page
+    | extend digest_link=case(
+        isnotempty(summary_blob_hash) and ['kind'] == 'rollover_checkpoint', strcat('blob:',summary_blob_hash),
+        isnotnull(checkpoint_no) and ['kind'] == 'checkpoint', strcat('checkpoint:',checkpoint_no),
+        strcat('event:',key))
+    | join kind=leftouter digest_links on node_id,agent_id,digest_link
+    | extend summary_hash=coalesce(digest_hash,summary_blob_hash),
+        summary_kind=coalesce(digest_kind,iff(isnotempty(summary_blob_hash),
+            iff(['kind'] == 'rollover_checkpoint','recovery_checkpoint','compact_summary'),'')),
+        summary_seq=coalesce(digest_seq,checkpoint_no,iff(isnotempty(summary_blob_hash),long(0),long(null))));
+let preview_hashes = toscalar(linked | where isempty(digest_preview) and isnotempty(summary_hash)
+    | summarize make_set(summary_hash));
+linked
+| join kind=leftouter (blob_texts(preview_hashes) | project summary_hash=blob_hash,content,size_bytes) on summary_hash
+| order by ts asc,key asc,node_id asc
+| project node_id,ts,key,['kind'],agent_id,tool,['trigger'],checkpoint_no,message_id,files_count,lines_added,lines_removed,
+    before_tokens,after_tokens,dropped_messages,dropped_tokens,cumulative_dropped_tokens,preserved_messages,path,
+    tool_call_id,prompt_id,turn_index,detail,summary_kind,summary_seq,summary_title=digest_title,
+    summary=coalesce(digest_preview,substring(content,0,500)),summary_hash,summary_bytes=coalesce(digest_bytes,size_bytes),
+    _page_cursor=tostring(pack_array(ts,key,node_id))

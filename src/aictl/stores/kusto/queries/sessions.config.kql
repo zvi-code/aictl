@@ -1,22 +1,22 @@
 // The configuration a session ran under, oldest first: the launch flags of its process, the values
 // at start and resume, and every change of model, effort, mode, permissions, managed override,
-// feature flags, assignment context, subagent configuration and working folder (context_events
-// kinds config.*). setting names what a row sets; previous_value and new_value are the values
+// feature flags, assignment context, subagent configuration and working folder (config.* events).
+// setting names what a row sets; previous_value and new_value are the values
 // the tool reported ("" when it reported none), previous_effort and new_effort the reasoning
 // effort a model change or start reported. detail keeps every field as reported.
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_project:string='',
     requested_session:string, after_row:string='', row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let cursor_row = parse_json(after_row);
-context_events_secs
-// context_events takes no delete rows, and a key's versions are one event of one session.
+let session_projects = sessions_current
+    | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
+    | where session_id == requested_session
+    | project node_id, session_id, project_path;
+session_config_events
 | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    and (isempty(requested_project) or ['project'] == requested_project)
     and ['kind'] startswith 'config.'
-| extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-| summarize arg_max(_v, *) by ['project'],node_id,key
-| extend fields=parse_json(iff(isempty(detail),'{}',detail))
+| lookup kind=leftouter session_projects on node_id, session_id
+| where isempty(requested_project) or project_path == requested_project
+| extend key=event_id, ts=(ts - datetime(1970-01-01)) / 1s, fields=detail
 // The launch flags as one line: --flag=value, or --flag for a switch.
 | mv-apply flag=iff(['kind'] == 'config.launch_flags', fields['flags'], dynamic([])) to typeof(dynamic) on (
     summarize flag_text=strcat_array(make_list(iff(isempty(tostring(flag['value'])), tostring(flag['flag']),
@@ -28,6 +28,7 @@ context_events_secs
         ['kind'] == 'config.permissions_change' and isnotempty(tostring(fields['allowAllPermissionMode'])), 'allow_all',
         ['kind'] == 'config.permissions_change', 'permission_mode',
         ['kind'] == 'config.context_changed', 'cwd',
+        ['kind'] == 'config.permission-mode', 'permission_mode',
         substring(['kind'], 7)),
     previous_value=case(
         ['kind'] == 'config.model_change', tostring(fields['previousModel']),
@@ -49,16 +50,21 @@ context_events_secs
         ['kind'] in ('config.feature_flags','config.assignment_context'), tostring(fields['hash']),
         ['kind'] == 'config.subagent_configured', tostring(fields['model']),
         ['kind'] == 'config.context_changed', tostring(fields['cwd']),
+        ['kind'] == 'config.permission-mode', tostring(fields['permissionMode']),
+        ['kind'] == 'config.mode', tostring(fields['mode']),
         ''),
     previous_effort=tostring(fields['previousReasoningEffort']),
     new_effort=tostring(fields['reasoningEffort'])
 | where isempty(after_row) or case(
+    isnull(ts) != isnull(cursor_row[0]), isnotnull(ts),
     ts != toreal(cursor_row[0]), ts > toreal(cursor_row[0]),
     key != tostring(cursor_row[1]), strcmp(key,tostring(cursor_row[1])) > 0,
-    node_id != tostring(cursor_row[2]), strcmp(node_id,tostring(cursor_row[2])) > 0,
-    strcmp(['project'],tostring(cursor_row[3])) > 0)
-| order by ts asc, key asc, node_id asc, ['project'] asc
+    strcmp(node_id,tostring(cursor_row[2])) > 0)
+| order by ts asc nulls first, key asc, node_id asc
 | take row_limit
-| project node_id, ts, key, ['kind'], agent_id, tool, source=['trigger'], setting, previous_value, new_value,
-    previous_effort, new_effort, turn_index, prompt_id, detail=tostring(detail),
-    _page_cursor=tostring(pack_array(ts,key,node_id,['project']))
+| project node_id, ts, key, ['kind'], agent_id, tool, source=trigger,
+    setting=coalesce(tostring(fields['setting']), setting),
+    previous_value=coalesce(tostring(fields['previous_value']), previous_value),
+    new_value=coalesce(tostring(fields['new_value']), new_value),
+    previous_effort, new_effort, turn_index, prompt_id=coalesce(tostring(fields['prompt_id']), tostring(fields['promptId'])),
+    detail=tostring(detail), _page_cursor=tostring(pack_array(ts,key,node_id))

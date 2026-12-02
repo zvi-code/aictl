@@ -1,26 +1,13 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real = 0.0, until:real = 1.0e20,
                          report_mode:string, include_unreported:bool = false, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// The period bounds the stored datetime, so the cluster reads only the extents in it. A report's counter
-// sample (kilobytes each) is read only for the one report per node that is shown: carried through every
-// report of a week it ran the cluster out of memory (E_LOW_MEMORY_CONDITION) in the fleet scope.
-let since_at = datetime(1970-01-01) + since * 1s;
-let until_at = iff(until >= 4102444800.0, datetime(2100-01-01), datetime(1970-01-01) + until * 1s);
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
+// Keep the full counter payload out of the scan for the newest report.
 let snapshots = materialize(system_snapshots
-    | where ts between (since_at .. until_at) and (all_nodes or node_id == requested_node)
+    | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
     | where report_mode != 'runtime' or isnotempty(node_id)
     | extend has_counters = isnotnull(node_health_counters) and tostring(node_health_counters) != ''
-    | summarize arg_max(_v, deleted=column_ifexists('_deleted', false), settings_captured_at, files, ai_token_rate, daemon_pid,
-                          node_source, capture_mode, ingestion_mode, retention_days, content_retention_days,
-                          live_sessions, active_processes, host_cpu_percent, host_memory_used_mb,
-                          host_memory_total_mb, live_in_rate, live_out_rate, has_counters)
-        by node_id, ['project'], stored_at=ts
-    | where not(coalesce(deleted, false))
-    | extend ts = (stored_at - datetime(1970-01-01)) / 1s,
-             settings_captured_at = (settings_captured_at - datetime(1970-01-01)) / 1s
-    | extend captured_at=iff(report_mode == 'settings', settings_captured_at, ts)
-    | project node_id, captured_at, ts, stored_at, _v, ['project'], has_counters, files, ai_token_rate, daemon_pid,
+    | project node_id, captured_at=iff(report_mode == 'settings', settings_captured_at, ts), stored_at=ts,
+              has_counters, files, ai_token_rate, daemon_pid,
               node_source, capture=capture_mode, ingestion=ingestion_mode, retention_days, content_retention_days,
               active_sessions=live_sessions, active_processes, cpu_percent=host_cpu_percent,
               memory_used_mb=host_memory_used_mb, memory_total_mb=host_memory_total_mb,
@@ -28,32 +15,29 @@ let snapshots = materialize(system_snapshots
 // The newest report of each node that carries a counter sample, and then that sample alone.
 let sampled = materialize(snapshots
     | where has_counters and report_mode in ('runtime','health')
-    | partition hint.strategy=native by node_id (
-        sort by ts desc, _v desc, ['project'] asc | take 1
-      )
-    | project node_id, ['project'], stored_at, _v);
+    | summarize stored_at=max(stored_at) by node_id);
 let samples = sampled
     | join kind=inner (system_snapshots
-        | where ts between (since_at .. until_at) and (all_nodes or node_id == requested_node)
+        | invoke rows_around(since, until)
+        | where all_nodes or node_id == requested_node
         | where ts >= toscalar(sampled | summarize min(stored_at))
-        | project node_id, ['project'], stored_at=ts, _v, counter_sample=tostring(node_health_counters)
-      ) on node_id, ['project'], stored_at, _v
+        | project node_id, stored_at=ts, counter_sample=tostring(node_health_counters)
+      ) on node_id, stored_at
     | project node_id, counter_sample;
 // Take the top row per node without a fleet-wide sort/row number or a lossy composite key.
 let reported = materialize(snapshots
     | partition hint.strategy=native by node_id (
-        sort by captured_at desc nulls last, ts desc, _v desc, ['project'] asc
+        sort by captured_at desc nulls last, stored_at desc
         | take 1
       )
-    | project-away _v, ['project'], stored_at, has_counters
+    | extend captured_at=(captured_at - datetime(1970-01-01)) / 1s, ts=(stored_at - datetime(1970-01-01)) / 1s
+    | project-away stored_at, has_counters
     | join kind=leftouter samples on node_id
     | project-away node_id1);
 union reported,
-      (sessions_secs | where include_unreported and (all_nodes or node_id == requested_node)
-        | join kind=leftanti (reported | project node_id) on node_id
-        | project node_id, ['project'], session_id, _v, deleted=column_ifexists('_deleted', false)
-        | summarize arg_max(_v, deleted) by node_id, ['project'], session_id
-        | where not(coalesce(deleted, false))
-        | distinct node_id)
+      (sessions_current | where include_unreported and (all_nodes or node_id == requested_node)
+        and not(coalesce(_deleted, false))
+        | distinct node_id
+        | join kind=leftanti (reported | project node_id) on node_id)
 | order by node_id asc
 | take row_limit

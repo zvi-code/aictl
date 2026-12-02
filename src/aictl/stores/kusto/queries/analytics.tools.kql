@@ -3,28 +3,19 @@ declare query_parameters(
     restrict_tools:bool = false, requested_tools:dynamic = dynamic([]), row_limit:long
 );
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let events_secs = events | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let officials = sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by node_id, ['project'], session_id
-    | where not(coalesce(column_ifexists('_deleted', false), false)) and isnotempty(session_id)
-    | summarize arg_max(_v, tool) by node_id, session_id
+let officials = sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
     | project node_id, session_id, session_tool=tool;
-let hooks = materialize(events_secs
-    | where (all_nodes or node_id == requested_node) and kind in ('hook:PreToolUse', 'hook:PostToolUse')
-    | extend facts=parse_json(detail)
-    | extend call_id=tostring(facts.tool_use_id)
+let hooks = materialize(runtime_events
+    | where (all_nodes or node_id == requested_node) and ['kind'] in ('hook:PreToolUse', 'hook:PostToolUse')
+    | extend call_id=tostring(detail.tool_use_id)
     | where isnotempty(call_id)
-    | project node_id, session_id, tool, call_id, kind, ts,
-              tool_name=tostring(facts.tool_name), is_error=tolong(tobool(facts.is_error)));
+    | project node_id, session_id, tool, call_id, ['kind'], ts=(ts - datetime(1970-01-01)) / 1s,
+              tool_name=tostring(detail.tool_name), is_error=tolong(tobool(detail.is_error)));
 let pairs = materialize(hooks
-    | where kind == 'hook:PreToolUse'
+    | where ['kind'] == 'hook:PreToolUse'
     | where (isnull(since) or ts >= since) and (isnull(until) or ts <= until)
-    | join kind=inner (hooks | where kind == 'hook:PostToolUse'
+    | join kind=inner (hooks | where ['kind'] == 'hook:PostToolUse'
         | project node_id, session_id, call_id, end_ts=ts, failed=is_error) on node_id, session_id, call_id
     | project node_id, session_id, tool, tool_name, ts, duration_ms=(end_ts-ts)*1000.0, is_error=failed
     | join kind=leftouter officials on node_id, session_id
@@ -33,13 +24,11 @@ let pairs = materialize(hooks
 let use_hooks = toscalar(pairs
     | where isnotnull(since) or isnotnull(until) or not(restrict_tools) or cli_tool in (requested_tools)
     | take 1 | count) > 0;
-let invocations = tool_invocations_secs
-    | where not(use_hooks)
-    | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where (isnull(since) or ts >= since) and (isnull(until) or ts <= until)
-    | project node_id, session_id, tool, tool_name, ts, duration_ms=coalesce(duration_ms, 0.0), is_error
+let invocations = tool_invocations
+    | invoke rows_around(since, until)
+    | where not(use_hooks) and (all_nodes or node_id == requested_node)
+    | project node_id, session_id, tool, tool_name, ts=(ts - datetime(1970-01-01)) / 1s,
+              duration_ms=coalesce(duration_ms, 0.0), is_error=tolong(is_error)
     | join kind=leftouter officials on node_id, session_id
     | extend cli_tool=iff(tool in ('', 'any', 'unknown'), session_tool, tool)
     | project cli_tool, tool_name, ts, duration_ms, is_error;

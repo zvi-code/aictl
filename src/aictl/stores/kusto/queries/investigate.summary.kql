@@ -12,61 +12,54 @@ declare query_parameters(
 //   distinct folders and branches they ran in), models (distinct models of the requests), thinking_blocks and
 //   thinking_ms of every agent, subagent_prompts (prompts given to subagents) and their bytes.
 let cursor_row = after_row;
-let requests_rows = requests_current
+let requests_rows = requests
     | where session_id == requested_session
-    | invoke current_rows()
     | where all_nodes or node_id == requested_node
     | summarize first_request=min(ts), last_request=max(ts), models=make_set_if(model, isnotempty(model) and model != '<synthetic>', 32),
-                thinking_blocks=sum(coalesce(thinking_blocks, long(0))), thinking_ms=sumif(thinking_ms, thinking_ms > 0)
+                thinking_blocks=sum(coalesce(thinking_visible_blocks, long(0))), thinking_ms=sumif(thinking_ms, thinking_ms > 0)
     | extend joiner=1;
-let tool_invocations_rows = tool_invocations_current
+let tool_invocations_rows = tool_invocations
     | where session_id == requested_session
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
     | summarize first_call=min(ts), last_call=max(ts), first_test=minif(ts, coalesce(is_test_run, false)),
-                first_passed_test=minif(ts, coalesce(is_test_run, false) and not(coalesce(failed, false) or coalesce(is_error, false)))
+                first_passed_test=minif(ts, coalesce(is_test_run, false) and not(coalesce(is_error, false)))
     | extend joiner=1;
-let session_prompts_rows = session_prompts_current
-    | where session_id == requested_session
-    | invoke current_rows()
+let prompt_rows = session_messages
+    | where session_id == requested_session and role == 'user'
     | where all_nodes or node_id == requested_node
     | invoke prompt_sizes()
     | summarize first_prompt=minif(ts, isempty(agent_id)), last_prompt=maxif(ts, isempty(agent_id)),
                 subagent_prompts=countif(isnotempty(agent_id)), subagent_prompt_bytes=sumif(prompt_bytes, isnotempty(agent_id))
     | extend joiner=1;
-let file_write_events_rows = file_write_events_current
+let file_rows = file_events
     | where session_id == requested_session
-    | invoke current_rows()
-    | where (all_nodes or node_id == requested_node) and actor != 'outside_session'
+    | where (all_nodes or node_id == requested_node) and actor != 'outside_session' and action != 'read'
     | summarize first_write=min(ts)
     | extend joiner=1;
 let commit_rows = session_commits
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, ts) by ['project'], node_id, session_id, sha
     | summarize first_commit=min(ts)
     | extend joiner=1;
-let agent_rows = agents
+let agent_rows = agents_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-    | where not(coalesce(_deleted, false))
-    | summarize subagents=count(), subagents_completed=countif(coalesce(completed, false)),
+    | where not(coalesce(_deleted, false)) and isnotempty(agent_id) and agent_id != session_id
+    | summarize subagents=count(), subagents_completed=countif(status == 'completed'),
                 subagents_in_worktrees=countif(isnotempty(worktree_path)), subagent_folders=count_distinctif(cwd, isnotempty(cwd)),
                 subagent_branches=count_distinctif(git_branch, isnotempty(git_branch)), deepest=max(spawn_depth)
     | extend joiner=1;
-let session_rows = sessions
+let session_rows = sessions_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
     | where not(coalesce(_deleted, false))
     | top 1 by _v desc
-    | project tool, project_path, model, git_branch, started_at, ended_at, last_activity_at, end_reason,
+    | project tool, project_path, model=coalesce(final_model, initial_model), git_branch, started_at, ended_at, last_activity_at, end_reason,
               resumed=isnotempty(resumed_from), name=iff(keep_text, ['title'], ''), joiner=1;
 print joiner=1, row_key='session'
 | where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
 | lookup kind=leftouter session_rows on joiner
 | lookup kind=leftouter requests_rows on joiner
 | lookup kind=leftouter tool_invocations_rows on joiner
-| lookup kind=leftouter session_prompts_rows on joiner
-| lookup kind=leftouter file_write_events_rows on joiner
+| lookup kind=leftouter prompt_rows on joiner
+| lookup kind=leftouter file_rows on joiner
 | lookup kind=leftouter commit_rows on joiner
 | lookup kind=leftouter agent_rows on joiner
 | take row_limit

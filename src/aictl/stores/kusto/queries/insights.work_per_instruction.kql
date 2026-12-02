@@ -1,7 +1,7 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real, until:real, row_limit:long);
 // Work per instruction: the tool calls the main agent (agent id empty or equal to the session id) made between two
 // turns of a person, and how long the person took to answer after the agent stopped.
-// A person's turn is a session_prompts row of the main agent, or the answer to a question the agent asked (a call
+// A person's turn is a user message of the main agent, or the answer to a question the agent asked (a call
 // named like the ingest's wait tools or AskUserQuestion). The readers already leave out compaction summaries, tool
 // results, hook and meta lines, local commands, Copilot messages another agent or the autopilot sent, and VS Code
 // requests the system started. Session-control commands (/compact, /autocompact, /model, /clear, /effort) are not
@@ -16,34 +16,33 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // instruction. Chains are cut in time order (a person's turn first at equal times) before the period selects them by
 // their start; rows before the period can only belong to chains that started before it.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let requests_secs = requests_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-// Every hour of session_prompts_current is read: not every use here keeps only the rows of the range.
-let session_prompts_secs = session_prompts_current
-    | invoke current_rows()
+let requests_secs = requests
+    | invoke rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
+// The first user message can predate the selected period.
+let user_messages_secs = session_messages
+    | invoke rows_around(real(null), until)
+    | where role == 'user' and not(coalesce(is_autopilot_continuation, false)) and isempty(parent_agent_task_id)
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let session_steps_secs = session_steps | extend ts = (ts - datetime(1970-01-01)) / 1s, estimated = tolong(estimated);
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows_around(since, until)
+let tool_invocations_secs = tool_invocations
+    | invoke rows_around(since, until)
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let ask_names = dynamic(['ask_user', 'askuser', 'ask_question', 'askuserquestion', 'vscode_askquestions']);
 let agent_names = dynamic(['Agent', 'Task', 'task', 'runSubagent', 'run_subagent']);
-let store_source = 'copilot-session-store';
+let store_source = 'store';
 let day_s = 86400.0;
 // A wait shorter than this is a prompt the person sent while the agent was still working, logged when the agent took
 // it: it is counted as queued, not as an answer.
 let queued_s = 2.0;
-let prompts = materialize(session_prompts_secs
+let prompts = materialize(user_messages_secs
     | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false),
-             head=substring(text, 0, 100), text_chars=strlen(text)
+    | extend head=substring(text, 0, 100), text_chars=strlen(text)
     | extend exact=hash(head), opening=hash(substring(replace_regex(tolower(head), @'[0-9]+', '#'), 0, 40)),
              control=head matches regex @'^/(compact|autocompact|model|clear|effort)(\s|$)',
              slash=head startswith '/', sched=head startswith '<scheduled-task'
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, text_chars, exact, opening,
+    | project node_id, ts, session_id, agent_id, tool, text_chars, exact, opening,
               control, slash, sched
-    | where not(coalesce(deleted, false)) and isempty(agent_id) and not(control)
+    | where isempty(agent_id) and not(control)
     | project node_id, session_id, ts, tool, text_chars, exact, opening, slash, sched);
 let templates = prompts
     | where text_chars >= 20 and not(slash)
@@ -61,21 +60,12 @@ let openers = starts
     | summarize sessions=count() by node_id, tool, opening
     | where sessions >= 3
     | project node_id, tool, opening, opener_template=true;
-// Copilot assistant turn ends, and the marker of a session known only from session-store.db. session_steps has no
-// tombstone, so it is filtered before the version reduction.
-let steps = materialize(session_steps_secs
-    | where all_nodes or node_id == requested_node
-    | where tool in ('copilot-cli', 'copilot-desktop') and source in ('assistant.turn_end', store_source)
-    | project ['project'], node_id, step_key, _v, ts, session_id, agent_id, source
-    | summarize arg_max(_v, *) by ['project'], node_id, step_key);
 let calls = materialize(tool_invocations_secs
     | where all_nodes or node_id == requested_node
-    // A tombstone written with its key only has no ts: it must reach the reduction.
     | where (ts >= since or isnull(ts)) and (isempty(agent_id) or agent_id == session_id)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, tool, tool_name, target_kind, duration_ms,
+    | project node_id, ts, session_id, tool, tool_name, target_kind, duration_ms,
               source
-    | where not(coalesce(deleted, false)) and not(tool_name startswith_cs 'permission:')
+    | where not(tool_name startswith_cs 'permission:')
     // w: 1 the person's answer to the agent's question (not the agent's work), 2 a call. A duration over 24 hours is a
     // recording error: the call then ends at its start.
     | extend ask=tolower(tool_name) in (ask_names)
@@ -84,7 +74,9 @@ let calls = materialize(tool_invocations_secs
               e=iff(ask, real(null), ts + iff(duration_ms between (0.0 .. 86400000.0), duration_ms, 0.0) / 1000));
 let store_only = union
         (calls | where store | project node_id, session_id),
-        (steps | where source == store_source | project node_id, session_id)
+        (sessions_current
+            | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false)) and source == store_source
+            | project node_id, session_id)
     | distinct node_id, session_id;
 let in_period = materialize(marked
     | where ts >= since and ts < until
@@ -95,83 +87,37 @@ let in_period = materialize(marked
               store=coalesce(store, false), start_text=text_chars > 0);
 let led = in_period | where not(scripted) and not(store) | project node_id, session_id, tool;
 // The requests of every agent are read once: the main agent's are the model calls; all of the period's rank the
-// repositories by their list-price cost (rank_requests, as insights.repo_rank does).
+// repositories by their cost (rank_requests, as insights.repo_rank does).
 let request_rows = materialize(requests_secs
     | where all_nodes or node_id == requested_node
     | where ts >= since or isnull(ts)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, duration_ms, cost_usd
-    | where not(coalesce(deleted, false))
+    | project node_id, ts, session_id, agent_id, tool, duration_ms, cost_usd
     | project node_id, session_id, agent_id, ts, tool, duration_ms, cost_usd);
 let model_calls = request_rows
     | where isempty(agent_id) or agent_id == session_id
     | project node_id, session_id, ts, tool, duration_ms;
 let rank_requests = request_rows | where ts >= since and ts < until | project node_id, session_id, cost_usd;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
+let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // <repository map>
-// Where a project folder belongs, per node: the repository root the node's own Index snapshot found on disk for it
-// (the main work tree of a linked worktree, else git's top folder), else the root a commit made in one of its
-// sessions was filed under, else the folder of the session whose agent worked in it as a worktree, else the folder
-// above a .claude/worktrees/<name> or .worktrees/<name> folder. A root that itself belongs elsewhere is followed once.
-// Any of these makes the folder a repository; so does a session there that recorded a git branch. Otherwise it is a
-// folder. Rows: node_id, path, root, repository.
+// Use the session's repository when recorded, otherwise its Git root or project folder.
 let session_rows = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(_deleted, false))
-    | project node_id, session_id, path=['project'], tool, started_at, branch=isnotempty(git_branch));
-let root_evidence = union
-    (maintenance_state
-        | where (all_nodes or node_id == requested_node) and key == 'index_breakdown'
-        | summarize arg_max(_v, *) by ['project'], node_id, key
-        | summarize arg_max(value, text) by node_id
-        | mv-expand item=parse_json(text).projects
-        | extend path=tostring(item.path), git_root=tostring(item.git_root), worktree_of=tostring(item.worktree_of)
-        | where isnotempty(path) and isnotempty(git_root)
-        | project node_id, path, root=iff(isnotempty(worktree_of), worktree_of, git_root), rank=1),
-    (session_commits
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
-        | where isnotempty(['project'])
-        | distinct node_id, session_id, root=['project']
-        | join kind=inner (session_rows | project node_id, session_id, path) on node_id, session_id
-        | summarize sessions=count() by node_id, path, root
-        | summarize arg_max(sessions, root) by node_id, path
-        | project node_id, path, root, rank=2),
-    (agents
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-        | where not(coalesce(_deleted, false)) and isnotempty(worktree_path)
-        | distinct node_id, session_id, worktree_path
-        | join kind=inner (session_rows | project node_id, session_id, root=path) on node_id, session_id
-        | where root != worktree_path
-        | summarize arg_max(root, *) by node_id, path=worktree_path
-        | project node_id, path, root, rank=3),
-    (session_rows
-        | distinct node_id, path
-        | extend root=replace_regex(path, @'[/\\](?:\.claude[/\\]worktrees|\.worktrees)[/\\][^/\\]+[/\\]?$', '')
-        | where isnotempty(root) and root != path
-        | project node_id, path, root, rank=4);
-let first_root = root_evidence | summarize arg_min(rank, root) by node_id, path | project node_id, path, root;
-let repo_map = materialize(first_root
-    | join kind=leftouter (first_root | project node_id, path_up=path, root_up=root) on $left.node_id == $right.node_id, $left.root == $right.path_up
-    | project node_id, path, root=iff(isnotempty(root_up) and root_up != path, root_up, root), repository=true);
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, path=project_path, tool, started_at,
+              repo=coalesce(repository, git_root, project_path),
+              repository=isnotempty(repository) or isnotempty(git_root) or isnotempty(git_branch));
 // </repository map>
 // <repository rank>
-// The repository of a session: the root its folder has in the repository map, else the folder itself; a session
-// with no folder has none. The ranked repositories: the 8 whose requests in the period cost the most at list price
-// (cost_usd of each request; one stored at 0 counts 0), ties by sessions with a request, then by root. Every other
-// repository, and a session with no folder, is "other": repo ''. insights.repo_rank lists the 8 by this same text,
+// The eight repositories whose requests in the period cost the most, ties by sessions with a request, then repo.
+// Every other repository, and sessions with no repository or project folder, use repo ''.
+// insights.repo_rank uses the same ranking,
 // so the colours of the screen and the segments of every card agree. Rows: session_repo (node_id, session_id, repo),
 // repo_costs (repo, cost_usd, requests, sessions) and ranked_repos (the same and rank); repo_of(rows) gives rows that
-// carry node_id and session_id the column repo: their ranked root, or ''. The view defines rank_requests before this
+// carry node_id and session_id the column repo: their ranked repository, or ''. The view defines rank_requests before this
 // block: its requests in the node scope and the period, one row each (node_id, session_id, cost_usd), so that a view
 // that reads them already does not read them twice.
-let session_repo = materialize(session_rows
-    | join kind=leftouter (repo_map | project node_id, path, root) on node_id, path
-    | summarize repo=max(iff(isnotempty(root), root, path)) by node_id, session_id);
+let session_repo = session_rows | project node_id, session_id, repo;
 let repo_costs = materialize(rank_requests
-    | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by node_id, session_id
+    | summarize requests=count(), cost_usd=sum(cost_usd) by node_id, session_id
     | join kind=inner session_repo on node_id, session_id
     | where isnotempty(repo)
     | summarize cost_usd=sum(cost_usd), requests=sum(requests), sessions=count() by repo);
@@ -189,15 +135,20 @@ let repo_of = (rows:(node_id:string, session_id:string)) {
 // </repository rank>
 // The agent's replies: model calls of the main agent. A Copilot CLI or Copilot app session's usage rows may come
 // from the session store, stamped near the next prompt rather than when the reply ended, so for those two tools the
-// end of each main-agent turn (assistant.turn_end) stands in for the replies. A model call's ts is its end, except in
+// recorded end of a main-agent turn stands in for the reply. A model call's ts is its end, except in
 // VS Code, whose rows stamp the start and carry the duration.
 let replies = union
     (model_calls
         | where tool !in ('copilot-cli', 'copilot-desktop')
         | project node_id, session_id, ts, w=3, delegated=false,
                   e=ts + iff(tool == 'copilot-vscode' and duration_ms between (0.0 .. 86400000.0), duration_ms / 1000, 0.0)),
-    (steps
-        | where source == 'assistant.turn_end' and ts >= since and isempty(agent_id)
+    (session_turns_current
+        | where all_nodes or node_id == requested_node
+        | summarize arg_max(_v, ts, ended_at, _deleted, agent_id, tool) by node_id, session_id, interaction_id
+        | where not(coalesce(_deleted, false)) and ended_at > ts
+            and tool in ('copilot-cli', 'copilot-desktop') and (isempty(agent_id) or agent_id == session_id)
+        | extend ts=(ended_at - datetime(1970-01-01)) / 1s
+        | where ts >= since
         | project node_id, session_id, ts, w=3, delegated=false, e=ts);
 let chains = materialize(union
         (marked | where person and ts >= since | project node_id, session_id, ts, w=0, delegated=false, e=real(null)),

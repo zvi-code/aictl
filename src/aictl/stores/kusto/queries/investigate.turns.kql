@@ -26,69 +26,59 @@ declare query_parameters(
 let tail_start = todatetime(tail_from);
 let read_end = todatetime(read_until);
 let cursor_row = after_row;
-let requests_rows = requests_current
+let requests_rows = requests
     | where session_id == requested_session
-    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
-    | project ts, fact='request', key=dedup_key, main=isempty(agent_id), model,
+    | project ts, fact='request', key=tostring(pack_array(node_id, request_key)), main=isempty(agent_id), model,
               input_tokens=coalesce(input_tokens, long(0)), output_tokens=coalesce(output_tokens, long(0)),
               cache_read_tokens=coalesce(cache_read_tokens, long(0)), cache_creation_tokens=coalesce(cache_creation_tokens, long(0)),
-              cost_usd, duration_ms, thinking_ms, failed=coalesce(is_error, false);
-let tool_invocations_rows = tool_invocations_current
+              cost_usd=coalesce(billed_cost_usd, estimated_list_usd), duration_ms, thinking_ms, failed=coalesce(is_error, false);
+let tool_invocations_rows = tool_invocations
     | where session_id == requested_session
-    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
     | where not(tool_name startswith_cs 'permission:')
     | invoke call_category()
-    | project ts, fact='tool', key=dedup_key, main=isempty(agent_id), duration_ms, confirm, confirm_wait_ms, category,
-              failed=coalesce(failed, false) or coalesce(is_error, false), interrupted=coalesce(interrupted, false),
+    | project ts, fact='tool', key=tostring(pack_array(node_id, tool_call_id)), main=isempty(agent_id), duration_ms, confirm, confirm_wait_ms, category,
+              failed=coalesce(is_error, false), interrupted=coalesce(interrupted, false),
               path=iff(category == 'reads', target, ''), output_bytes=coalesce(output_bytes, long(0));
-let session_prompts_rows = session_prompts_current
-    | where session_id == requested_session
-    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
-    | invoke current_rows()
+let prompt_rows = session_messages
+    | where session_id == requested_session and role == 'user'
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
     | where isempty(agent_id)
     | invoke prompt_sizes()
-    | project ts, fact='prompt', key=dedup_key, prompt_id, prompt_bytes, whole, prompt_file,
+    | project ts, fact='prompt', key=tostring(pack_array(node_id, message_key)), node_id, interaction_id,
+              prompt_bytes, whole, prompt_file=tostring(prompt_files[0]),
               preview=iff(keep_text, substring(text, 0, 300), '');
-let file_write_events_rows = file_write_events_current
+let file_rows = file_events
     | where session_id == requested_session
-    | where isnull(tail_start) or event_hour >= bin(tail_start, 1h) - 1h
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
-    | where actor != 'outside_session'
-    | project ts, fact='write', key=dedup_key, path, lines_added, lines_removed;
+    | where actor != 'outside_session' and action != 'read'
+    | project ts, fact='write', key=file_event_key, path, lines_added, lines_removed;
 let commit_rows = session_commits
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, ts) by ['project'], node_id, session_id, sha
     | summarize ts=min(ts) by sha
     | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
     | project ts, fact='commit', key=sha;
-let compaction_rows = context_events
+let compaction_rows = compactions_and_rollovers
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, ts, kind, agent_id) by ['project'], node_id, dedup_key
-    | where kind == 'compaction' and isempty(agent_id)
+    | where ['kind'] == 'compaction' and coalesce(success, true) and isempty(agent_id)
     | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
-    | project ts, fact='compaction', key=dedup_key;
-let spawn_rows = agents
+    | project ts, fact='compaction', key=event_id;
+let spawn_rows = agents_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, started_at, _deleted) by ['project'], node_id, session_id, agent_id
-    | where not(coalesce(_deleted, false)) and isnotnull(started_at)
+    | where not(coalesce(_deleted, false)) and isnotnull(started_at) and isnotempty(agent_id) and agent_id != session_id
     | where (isnull(tail_start) or started_at >= tail_start) and (isnull(read_end) or started_at <= read_end)
     | project ts=started_at, fact='spawn', key=agent_id;
-let turn_rows = materialize(session_turns
+let turn_rows = materialize(session_turns_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, ts, origin, permission_mode, _deleted) by ['project'], node_id, session_id, prompt_id
     | where not(coalesce(_deleted, false))
-    | project prompt_id, ts, origin, permission_mode);
+    | summarize arg_max(_v, ts, origin, permission_mode) by node_id, interaction_id
+    | project node_id, interaction_id, ts, origin=iff(origin == 'user','human',origin), permission_mode);
 let notice_rows = turn_rows
     | where isnotempty(origin) and origin != 'human'
     | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
-    | project ts, fact='notice', key=prompt_id;
-let placed = materialize(union session_prompts_rows, requests_rows, tool_invocations_rows, file_write_events_rows, commit_rows,
+    | project ts, fact='notice', key=interaction_id;
+let placed = materialize(union prompt_rows, requests_rows, tool_invocations_rows, file_rows, commit_rows,
         compaction_rows, spawn_rows, notice_rows
     | extend anchor=fact == 'prompt'
     | order by ts asc, anchor desc, fact asc, key asc
@@ -102,7 +92,8 @@ let context_sizes = placed
     | project turn, ctx_first, ctx_last, ctx_peak;
 placed
 | summarize ts=minif(ts, anchor), first_ts=min(ts), last_ts=max(ts),
-            prompt_id=take_anyif(prompt_id, anchor), prompt_bytes=take_anyif(prompt_bytes, anchor), whole=take_anyif(whole, anchor),
+            prompt_node=take_anyif(node_id, anchor), prompt_interaction=take_anyif(interaction_id, anchor),
+            prompt_bytes=take_anyif(prompt_bytes, anchor), whole=take_anyif(whole, anchor),
             prompt_file=take_anyif(prompt_file, anchor), preview=take_anyif(preview, anchor),
             requests=countif(fact == 'request' and model != '<synthetic>'), main_requests=countif(fact == 'request' and main and model != '<synthetic>'),
             request_errors=countif(fact == 'request' and failed),
@@ -133,7 +124,7 @@ placed
             notices=countif(fact == 'notice')
     by turn
 | lookup kind=leftouter context_sizes on turn
-| lookup kind=leftouter (turn_rows | summarize take_any(origin, permission_mode) by prompt_id) on prompt_id
+| lookup kind=leftouter turn_rows on $left.prompt_node == $right.node_id, $left.prompt_interaction == $right.interaction_id
 | extend row_type='turn', row_key=strcat('turn:', tostring(1000000000 + turn))
 | where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
 | order by row_key asc

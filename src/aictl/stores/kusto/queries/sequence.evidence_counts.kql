@@ -1,14 +1,27 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_session:string, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let session_steps_secs = session_steps | extend ts = (ts - datetime(1970-01-01)) / 1s, estimated = tolong(estimated);
-session_steps_secs
-| where session_id == requested_session and (all_nodes or node_id == requested_node)
-| summarize arg_max(_v, *) by ['project'], node_id, step_key
-| where not(coalesce(column_ifexists('_deleted', false), false))
-// A tool call has two source steps, the model's request of it and the tool's start: calls counts each call once (by its
-// id; a step with no call id is a call of its own).
-| summarize steps=count(), calls=count_distinct(iff(isempty(tool_call_id), strcat('step:', step_key), tool_call_id))
-    by step_kind=['kind']
-| extend calls=iff(step_kind == 'tool_call', calls, long(null))
+let messages = materialize(session_messages
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | project node_id, ts, interaction_id, agent_id, message_key, role);
+let timeline_rows = materialize(session_timeline
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | project node_id, ts, interaction_id, agent_id, entity_table, entity_key, event_type, ['kind'], seq, tool_call_id
+    | extend message_role=case(event_type == 'user.message','user',event_type == 'assistant.message','assistant',
+        event_type == 'system.message','system',''));
+// Count the same canonical message and metadata records that the detail view displays.
+let timeline_only = union
+    (timeline_rows | where entity_table == 'session_messages'
+        | join kind=leftanti (messages | project node_id, entity_key=message_key) on node_id, entity_key),
+    (timeline_rows | where entity_table != 'session_messages'
+        | join kind=leftanti (messages | project node_id, ts, interaction_id, agent_id, message_role=role)
+            on node_id, ts, interaction_id, agent_id, message_role);
+union
+    (timeline_only
+        | project step_kind=case(['kind'] == 'tool','tool_call',['kind'] == 'subagent','agent',
+                ['kind'] == 'compaction' or event_type == 'session.context_changed','context',
+                ['kind'] == 'turn' and entity_table == 'requests','model_call',['kind']),
+            call_key=tostring(pack_array(node_id,iff(isempty(tool_call_id),'step','call'),coalesce(tool_call_id,tostring(seq))))),
+    (messages | project step_kind=iff(role == 'user' and isnotempty(agent_id),'agent_prompt','message'))
+| summarize steps=count(), calls=count_distinctif(call_key,step_kind == 'tool_call') by step_kind
+| extend calls=iff(step_kind == 'tool_call',calls,long(null))
 | order by steps desc, step_kind asc
 | take row_limit

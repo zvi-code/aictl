@@ -1,21 +1,21 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real=0.0, until:real=1.0e20,
     requested_session:string='', session_keys:dynamic=dynamic([]), restrict_sessions:bool=false,
     requested_paths:dynamic=dynamic([]), after_row:string='', row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let cursor_row = parse_json(after_row);
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-file_write_events_secs
+file_events
+| invoke rows_around(since, until)
 | where (all_nodes or node_id == requested_node)
     and (isempty(requested_session) or session_id == requested_session)
-| extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-| where not(column_ifexists('_deleted',false)) and ts between (since .. until)
 // A change the tool saw made outside the session is not the session's edit.
-| where column_ifexists('actor','') != 'outside_session'
+| where action !in~ ('read','rewind_snapshot','editing_snapshot') and actor != 'outside_session'
 | where not(restrict_sessions) or strcat(strlen(node_id),':',node_id,session_id) in (session_keys)
 | where array_length(requested_paths)==0 or path in (requested_paths)
-| extend added=tolong(parse_json(detail).lines_added), removed=tolong(parse_json(detail).lines_removed)
+| project node_id, path, session_id, tool, ts=(ts - datetime(1970-01-01)) / 1s,
+    added=coalesce(lines_added,tolong(detail.lines_added)), removed=coalesce(lines_removed,tolong(detail.lines_removed))
+| join kind=leftouter (sessions_current
+    | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
+        and (isempty(requested_session) or session_id == requested_session)
+    | project node_id,session_id,project_path) on node_id,session_id
 | summarize project_path=max(project_path), session_id=max(session_id), edits=count(),
     sessions=count_distinct(session_id), last_ts=max(ts), tool=max(tool),
     added=sum(added), removed=sum(removed), added_n=countif(isnotnull(added)), removed_n=countif(isnotnull(removed))

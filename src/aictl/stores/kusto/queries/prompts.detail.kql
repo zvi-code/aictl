@@ -2,57 +2,40 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', requested_session:string,
     prompt_ts:real, open_end:real, row_limit:long
 );
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let requests_secs = requests_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_prompts_secs = session_prompts_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let tool_invocations_secs = tool_invocations_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let facts = materialize(
-    union (session_prompts_secs | extend fact_table='session_prompts'),
-          (requests_secs | extend fact_table='requests'),
-          (tool_invocations_secs | extend fact_table='tool_invocations')
-    | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, *) by fact_table, ['project'], node_id, fact_key
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-);
-let prompt = materialize(
-    facts
-    | where fact_table == 'session_prompts' and ts between ((prompt_ts - 0.001) .. (prompt_ts + 0.001))
-    | extend distance=abs(ts - prompt_ts)
-    | top 1 by distance asc
-    | project node_id, start=ts, text, prompt_file, project_path
-);
+let prompts = session_messages
+    | where session_id == requested_session and role == 'user' and (all_nodes or node_id == requested_node);
+let target_ts = unixtime_seconds_todatetime(prompt_ts);
+let prompt = materialize(prompts
+    | where ts between ((target_ts - 1ms) .. (target_ts + 1ms))
+    | order by abs(ts - target_ts) asc, node_id asc, message_key asc
+    | take 1
+    | project node_id, session_id, start=ts, text, prompt_file=tostring(prompt_files[0]));
 let start_ts = toscalar(prompt | project start);
 let node = toscalar(prompt | project node_id);
 let end_ts = coalesce(toscalar(
-    facts | where fact_table == 'session_prompts' and node_id == node and isempty(agent_id) and ts > start_ts
+    prompts | where node_id == node and (isempty(agent_id) or agent_id == session_id) and ts > start_ts
     | summarize min(ts)
-), open_end);
-let usage = facts
-    | where node_id == node and ts >= start_ts and ts < end_ts
-    | summarize calls=countif(fact_table == 'requests'),
-                subagent_calls=countif(fact_table == 'requests' and isnotempty(agent_id)),
-                input_tokens=sumif(input_tokens, fact_table == 'requests'),
-                output_tokens=sumif(output_tokens, fact_table == 'requests'),
-                cache_read_tokens=sumif(cache_read_tokens, fact_table == 'requests'),
-                cache_creation_tokens=sumif(cache_creation_tokens, fact_table == 'requests'),
-                timed=countif(fact_table == 'requests' and duration_ms != 0),
-                reply_ms=sumif(duration_ms, fact_table == 'requests' and duration_ms != 0),
-                cost_usd=sumif(cost_usd, fact_table == 'requests'),
-                tool_calls=countif(fact_table == 'tool_invocations' and not(tool_name startswith_cs 'permission:'))
+), unixtime_seconds_todatetime(open_end));
+let session_projects = sessions_current
+    | where not(coalesce(_deleted, false)) and session_id == requested_session and node_id == node
+    | project node_id, session_id, project_path;
+let usage = requests
+    | where session_id == requested_session and node_id == node and ts >= start_ts and ts < end_ts
+    | summarize calls=count(), subagent_calls=countif(isnotempty(agent_id) and agent_id != session_id),
+        input_tokens=sum(input_tokens), output_tokens=sum(output_tokens), cache_read_tokens=sum(cache_read_tokens),
+        cache_creation_tokens=sum(cache_creation_tokens), timed=countif(duration_ms != 0), reply_ms=sum(duration_ms),
+        cost_usd=sum(coalesce(billed_cost_usd, estimated_list_usd))
+    | extend join_key=1;
+let invocations = tool_invocations
+    | where session_id == requested_session and node_id == node and ts >= start_ts and ts < end_ts
+    | where not(tool_name startswith_cs 'permission:')
+    | summarize tool_calls=count()
     | extend join_key=1;
 prompt
+| lookup kind=leftouter session_projects on node_id, session_id
 | extend join_key=1
 | join kind=inner usage on join_key
+| join kind=inner invocations on join_key
 | take row_limit
 | project text, prompt_file, project_path,
     input_tokens=iff(calls == 0, long(null), input_tokens), output_tokens=iff(calls == 0, long(null), output_tokens),

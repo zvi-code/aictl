@@ -13,38 +13,33 @@ let range_start = todatetime(from_at);
 let range_end = todatetime(to_at);
 let wanted_agent = requested_agent;
 let cursor_row = parse_json(after_row);
-// Oldest first: a page after a cursor reads only the hours from its time on.
+// Keep a small margin around the epoch-second cursor, then compare it exactly below.
 let cursor_at = iff(isempty(after_row), datetime(null), unixtime_seconds_todatetime(toreal(cursor_row[0])));
-let read_start = iff(isnull(cursor_at), range_start, iff(isnull(range_start), cursor_at, max_of(range_start, cursor_at)));
-let requests_rows = requests_current
+let read_start = max_of(range_start, cursor_at - 1s);
+let requests_rows = requests
     | where row_kind == 'requests' and session_id == requested_session
     | invoke session_hours(all_nodes, requested_node, requested_session)
-    | where isnull(read_start) or event_hour >= bin(read_start, 1h) - 1h
-    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
-    | invoke current_rows()
     | where all_nodes or node_id == requested_node
-    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where (isnull(read_start) or ts >= read_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
-    | project node_id, ts, key=dedup_key, agent_id, model,
+    | project node_id, ts, key=tostring(pack_array(node_id, request_key)), agent_id, model,
               tokens=coalesce(input_tokens, long(0)) + coalesce(output_tokens, long(0)) + coalesce(cache_read_tokens, long(0))
                   + coalesce(cache_creation_tokens, long(0)),
-              cost_usd, duration_ms, failed=tolong(coalesce(is_error, false)), tool_name='', detail='', exit_code='';
-let call_rows = tool_invocations_current
+              cost_usd=coalesce(billed_cost_usd, estimated_list_usd), duration_ms,
+              failed=tolong(coalesce(is_error, false)), tool_name='', detail='', exit_code='';
+let call_rows = tool_invocations
     | where row_kind == 'calls' and session_id == requested_session
     | invoke session_hours(all_nodes, requested_node, requested_session)
-    | where isnull(read_start) or event_hour >= bin(read_start, 1h) - 1h
-    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
-    | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
+    | where (isnull(read_start) or ts >= read_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
     | invoke call_detail()
     | where isempty(key_tool) or (tool_name == key_tool and detail == key_detail)
     | invoke call_category()
     | where isempty(key_category) or category == key_category
-    | extend failed=tolong(coalesce(failed, false) or coalesce(is_error, false))
+    | extend failed=tolong(coalesce(is_error, false))
     | where failed_only != '1' or failed == 1
-    | project node_id, ts, key=dedup_key, agent_id, model='', tokens=long(null), cost_usd=real(null), duration_ms,
+    | project node_id, ts, key=tostring(pack_array(node_id, tool_call_id)), agent_id, model='', tokens=long(null), cost_usd=real(null), duration_ms,
               failed, tool_name, detail, exit_code=tostring(exit_code);
 union requests_rows, call_rows
 | extend ts = (ts - datetime(1970-01-01)) / 1s

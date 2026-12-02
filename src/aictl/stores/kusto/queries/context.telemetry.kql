@@ -1,12 +1,50 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real=0.0, until:real=1.0e20, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let tool_stats_secs = tool_stats | extend ts = (ts - datetime(1970-01-01)) / 1s;
-tool_stats_secs
-| where (all_nodes or node_id == requested_node) and ts between (since .. until)
-| summarize arg_max(_v, *) by ['project'],node_id,ts,tool
-| where not(column_ifexists('_deleted',false))
-| summarize arg_max(ts, *) by node_id,tool
+// Use rollups for whole hours and individual requests for hours cut by either endpoint.
+let since_at = unixtime_seconds_todatetime(min_of(max_of(since,0.0),32503680000.0));
+let until_at = unixtime_seconds_todatetime(min_of(max_of(until,0.0),32503680000.0));
+let whole_start = bin(since_at + 1h - 1tick,1h);
+let whole_end = bin(until_at,1h);
+let usage = materialize(union
+    (session_hourly_rollup_mv
+        | where event_hour >= whole_start and event_hour < whole_end and (all_nodes or node_id == requested_node)
+        | project node_id,session_id,tool,model,calls,input_tokens,output_tokens,cache_read_tokens,
+            cache_creation_tokens,billed_cost_usd,billed_cost_calls,last_ts),
+    (requests
+        | invoke rows_around(since, until)
+        | where (ts < whole_start or ts >= whole_end) and (all_nodes or node_id == requested_node)
+        | summarize calls=count(),input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),
+            cache_read_tokens=sum(cache_read_tokens),cache_creation_tokens=sum(cache_creation_tokens),
+            billed_cost_usd=sum(billed_cost_usd),billed_cost_calls=countif(isnotnull(billed_cost_usd)),last_ts=max(ts)
+            by node_id,session_id,tool,model));
+let models = usage
+    | summarize input_tokens=sum(input_tokens),output_tokens=sum(output_tokens) by node_id,tool,model
+    | extend model_tokens=input_tokens+output_tokens
+    | summarize arg_max(model_tokens,model),
+        by_model=make_bag_if(bag_pack(model,bag_pack('input_tokens',input_tokens,'output_tokens',output_tokens)),isnotempty(model))
+        by node_id,tool
+    | project node_id,tool,model,by_model;
+let projects = usage
+    | summarize input_tokens=sum(input_tokens),output_tokens=sum(output_tokens) by node_id,session_id,tool
+    | join kind=inner (sessions_current
+        | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted,false)) and isnotempty(project_path)
+        | project node_id,session_id,project_path) on node_id,session_id
+    | summarize input_tokens=sum(input_tokens),output_tokens=sum(output_tokens) by node_id,tool,project_path
+    | summarize by_project=make_bag(bag_pack(project_path,bag_pack('input_tokens',input_tokens,'output_tokens',output_tokens)))
+        by node_id,tool;
+let messages = session_messages
+    | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | summarize total_messages=count() by node_id,tool;
+usage
+| summarize ts=max(last_ts),input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),
+    cache_read_tokens=sum(cache_read_tokens),cache_creation_tokens=sum(cache_creation_tokens),
+    total_sessions=count_distinct(session_id),calls=sum(calls),billed_calls=sum(billed_cost_calls),
+    billed_usd=sum(billed_cost_usd) by node_id,tool
+| join kind=leftouter models on node_id,tool
+| join kind=leftouter projects on node_id,tool
+| join kind=leftouter messages on node_id,tool
 | order by node_id asc,tool asc
 | take row_limit
-| project node_id,ts,tool,source,confidence,input_tokens,output_tokens,cache_read_tokens,
-    cache_creation_tokens,total_sessions,total_messages,cost_usd,model,by_model,by_project
+| project node_id,ts=(ts - datetime(1970-01-01)) / 1s,tool,source='requests',confidence=real(null),
+    input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,total_sessions,total_messages,
+    cost_usd=iff(billed_calls == calls,billed_usd,real(null)),model,by_model,by_project

@@ -1,29 +1,40 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real, until:real, row_limit:long);
 // Sessions that show a problem pattern in the period, one flag per signal:
-//   compaction: 3 or more compaction rows in context_events (any agent of the session);
+//   compaction: 3 or more compaction rows (any agent of the session);
 //   failure_streak: a run of 3 or more consecutive failed tool calls of one agent (as insights.after_failure);
 //   failed_delegation: a failed call that starts a subagent or task (target_kind 'agent', or a name of
 //     tool_targets._AGENT_TOOLS) or collects one (read_agent, TaskOutput, SubagentHandback);
 //   api_error: a turn that ended on an API error (session_turns);
-//   open_todos: a todo list with items left open (session_outcomes: todos_total > 0, todos_completed < todos_total);
-//   hook_failure: a hook that failed (session_outcomes: hook_failures > 0).
+//   open_todos: a todo list with items left open (todos_total > 0, todos_completed < todos_total);
+//   hook_failure: a hook that failed (hook_failures > 0).
 // A tool reports a signal when its stored rows (all history) can show it: compaction rows, tool calls with a
 // failure flag, turns, a todo count, a hook count. A tool that cannot is left out of that signal's share.
-// The sessions of a tool: sessions with a request or a tool call in the period; cost is the list price of their
+// The sessions of a tool: sessions with a request or a tool call in the period; cost is the cost of their
 // requests in the period. A project is the last folder of the session's project path.
 // The bars are split by the repository of the session (rows repo_split): each tool's sessions, flagged, multi and
 // cost (split_key ''), each tool's sessions per signal (signal:<signal>) and each pair row (pair:<signal>+<other>).
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let context_events_secs = context_events | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let requests_secs = requests_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_outcomes_secs = session_outcomes | extend ts = (ts - datetime(1970-01-01)) / 1s, task_complete = tolong(task_complete);
-let session_turns_secs = session_turns | extend ts = (ts - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, ended_with_api_error = tolong(ended_with_api_error);
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
+let session_projects = sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, project_path;
+let requests_secs = requests
+    | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | join kind=leftouter session_projects on node_id, session_id
+    | project-away node_id1, session_id1
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
+// Failure flag coverage uses all history, unlike the period's failure streaks.
+let failure_coverage = materialize(tool_invocations
+    | where (all_nodes or node_id == requested_node) and isnotnull(is_error) and not(tool_name startswith_cs 'permission:')
+    | distinct tool);
+let calls = materialize(tool_invocations
+    | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | where not(tool_name startswith_cs 'permission:')
+    | join kind=leftouter session_projects on node_id, session_id
+    | project node_id, session_id, agent_id, ts=(ts - datetime(1970-01-01)) / 1s, fact_key=tool_call_id,
+              tool, tool_name, target_kind, failed=coalesce(is_error, false), project_path
+    | where ts < until);
 let failure_runs = (calls:(node_id:string, session_id:string, agent_id:string, ts:real, fact_key:string, failed:bool)) {
     // A run: consecutive calls of one session and agent, in time order, that all failed. Each call gets its run's id.
     calls
@@ -41,88 +52,31 @@ let failure_streaks = (ordered:(run:long, failed:bool, tool:string, node_id:stri
 };
 let AgentTools = dynamic(['Agent', 'Task', 'task', 'runSubagent', 'run_subagent']);
 let CollectTools = dynamic(['read_agent', 'TaskOutput', 'SubagentHandback']);
-let all_calls = materialize(tool_invocations_secs
-    | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, tool_name, target_kind, is_error,
-              project_path
-    | where not(coalesce(deleted, false)) and not(tool_name startswith_cs 'permission:'));
-let calls = materialize(all_calls
-    | where ts >= since and ts < until
-    | project node_id, session_id, agent_id, ts, fact_key, tool, tool_name, target_kind, failed=coalesce(is_error, 0) == 1,
-              project_path);
 let reqs = materialize(requests_secs
-    | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, tool, cost_usd, project_path
-    | where not(coalesce(deleted, false)) and ts >= since and ts < until
+    | where ts >= since and ts < until
     | project node_id, session_id, ts, tool, cost_usd, project_path);
 let rank_requests = reqs | project node_id, session_id, cost_usd;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
+let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // <repository map>
-// Where a project folder belongs, per node: the repository root the node's own Index snapshot found on disk for it
-// (the main work tree of a linked worktree, else git's top folder), else the root a commit made in one of its
-// sessions was filed under, else the folder of the session whose agent worked in it as a worktree, else the folder
-// above a .claude/worktrees/<name> or .worktrees/<name> folder. A root that itself belongs elsewhere is followed once.
-// Any of these makes the folder a repository; so does a session there that recorded a git branch. Otherwise it is a
-// folder. Rows: node_id, path, root, repository.
+// Use the session's repository when recorded, otherwise its Git root or project folder.
 let session_rows = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(_deleted, false))
-    | project node_id, session_id, path=['project'], tool, started_at, branch=isnotempty(git_branch));
-let root_evidence = union
-    (maintenance_state
-        | where (all_nodes or node_id == requested_node) and key == 'index_breakdown'
-        | summarize arg_max(_v, *) by ['project'], node_id, key
-        | summarize arg_max(value, text) by node_id
-        | mv-expand item=parse_json(text).projects
-        | extend path=tostring(item.path), git_root=tostring(item.git_root), worktree_of=tostring(item.worktree_of)
-        | where isnotempty(path) and isnotempty(git_root)
-        | project node_id, path, root=iff(isnotempty(worktree_of), worktree_of, git_root), rank=1),
-    (session_commits
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
-        | where isnotempty(['project'])
-        | distinct node_id, session_id, root=['project']
-        | join kind=inner (session_rows | project node_id, session_id, path) on node_id, session_id
-        | summarize sessions=count() by node_id, path, root
-        | summarize arg_max(sessions, root) by node_id, path
-        | project node_id, path, root, rank=2),
-    (agents
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-        | where not(coalesce(_deleted, false)) and isnotempty(worktree_path)
-        | distinct node_id, session_id, worktree_path
-        | join kind=inner (session_rows | project node_id, session_id, root=path) on node_id, session_id
-        | where root != worktree_path
-        | summarize arg_max(root, *) by node_id, path=worktree_path
-        | project node_id, path, root, rank=3),
-    (session_rows
-        | distinct node_id, path
-        | extend root=replace_regex(path, @'[/\\](?:\.claude[/\\]worktrees|\.worktrees)[/\\][^/\\]+[/\\]?$', '')
-        | where isnotempty(root) and root != path
-        | project node_id, path, root, rank=4);
-let first_root = root_evidence | summarize arg_min(rank, root) by node_id, path | project node_id, path, root;
-let repo_map = materialize(first_root
-    | join kind=leftouter (first_root | project node_id, path_up=path, root_up=root) on $left.node_id == $right.node_id, $left.root == $right.path_up
-    | project node_id, path, root=iff(isnotempty(root_up) and root_up != path, root_up, root), repository=true);
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, path=project_path, tool, started_at,
+              repo=coalesce(repository, git_root, project_path),
+              repository=isnotempty(repository) or isnotempty(git_root) or isnotempty(git_branch));
 // </repository map>
 // <repository rank>
-// The repository of a session: the root its folder has in the repository map, else the folder itself; a session
-// with no folder has none. The ranked repositories: the 8 whose requests in the period cost the most at list price
-// (cost_usd of each request; one stored at 0 counts 0), ties by sessions with a request, then by root. Every other
-// repository, and a session with no folder, is "other": repo ''. insights.repo_rank lists the 8 by this same text,
+// The eight repositories whose requests in the period cost the most, ties by sessions with a request, then repo.
+// Every other repository, and sessions with no repository or project folder, use repo ''.
+// insights.repo_rank uses the same ranking,
 // so the colours of the screen and the segments of every card agree. Rows: session_repo (node_id, session_id, repo),
 // repo_costs (repo, cost_usd, requests, sessions) and ranked_repos (the same and rank); repo_of(rows) gives rows that
-// carry node_id and session_id the column repo: their ranked root, or ''. The view defines rank_requests before this
+// carry node_id and session_id the column repo: their ranked repository, or ''. The view defines rank_requests before this
 // block: its requests in the node scope and the period, one row each (node_id, session_id, cost_usd), so that a view
 // that reads them already does not read them twice.
-let session_repo = materialize(session_rows
-    | join kind=leftouter (repo_map | project node_id, path, root) on node_id, path
-    | summarize repo=max(iff(isnotempty(root), root, path)) by node_id, session_id);
+let session_repo = session_rows | project node_id, session_id, repo;
 let repo_costs = materialize(rank_requests
-    | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by node_id, session_id
+    | summarize requests=count(), cost_usd=sum(cost_usd) by node_id, session_id
     | join kind=inner session_repo on node_id, session_id
     | where isnotempty(repo)
     | summarize cost_usd=sum(cost_usd), requests=sum(requests), sessions=count() by repo);
@@ -138,28 +92,22 @@ let repo_of = (rows:(node_id:string, session_id:string)) {
     | project-away ranked
 };
 // </repository rank>
-let compactions = materialize(context_events_secs
+let compactions = materialize(compactions_and_rollovers
+    | where (all_nodes or node_id == requested_node) and ['kind'] == 'compaction'
+    | project node_id, session_id, tool, ts=(ts - datetime(1970-01-01)) / 1s);
+let turns = materialize(session_turns_current
     | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, tool, ['kind']
-    | summarize arg_max(_v, *) by ['project'], node_id, fact_key
-    | where not(coalesce(deleted, false)) and ['kind'] == 'compaction');
-let turns = materialize(session_turns_secs
-    | where all_nodes or node_id == requested_node
-    | extend deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, session_id, prompt_id, _v, deleted, ts, tool, ended_with_api_error
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, prompt_id
-    | where not(coalesce(deleted, false)));
-let outcomes = materialize(session_outcomes_secs
-    | where all_nodes or node_id == requested_node
-    | extend deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, session_id, _v, deleted, ts, tool, todos_total, todos_completed, hook_failures
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(deleted, false)));
+    | summarize arg_max(_v, ts, tool, ended_with_api_error, _deleted) by node_id, session_id, interaction_id
+    | where not(coalesce(_deleted, false))
+    | project node_id, session_id, tool, ts=(ts - datetime(1970-01-01)) / 1s, ended_with_api_error);
+let outcomes = materialize(sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, tool, todos_total, todos_completed, hook_failures,
+              ts=(coalesce(last_activity_at, ended_at, started_at) - datetime(1970-01-01)) / 1s);
 let coverage = union
     (compactions | distinct tool | extend signal='compaction'),
-    (all_calls | where isnotnull(is_error) | distinct tool | extend signal='failure_streak'),
-    (all_calls | where isnotnull(is_error) | distinct tool | extend signal='failed_delegation'),
+    (failure_coverage | extend signal='failure_streak'),
+    (failure_coverage | extend signal='failed_delegation'),
     (turns | distinct tool | extend signal='api_error'),
     (outcomes | where isnotnull(todos_total) | distinct tool | extend signal='open_todos'),
     (outcomes | where isnotnull(hook_failures) | distinct tool | extend signal='hook_failure');
@@ -180,7 +128,7 @@ let signal_rows = materialize(compactions
             | extend signal='failure_streak'),
         (calls | where failed and (target_kind == 'agent' or tool_name in (AgentTools) or tool_name in (CollectTools))
             | distinct node_id, session_id | extend signal='failed_delegation'),
-        (turns | where ts >= since and ts < until and ended_with_api_error == 1 | distinct node_id, session_id
+        (turns | where ts >= since and ts < until and ended_with_api_error | distinct node_id, session_id
             | extend signal='api_error'),
         (outcomes | where ts >= since and ts < until and todos_total > 0 and todos_completed < todos_total
             | distinct node_id, session_id | extend signal='open_todos'),

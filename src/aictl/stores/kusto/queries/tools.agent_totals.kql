@@ -3,25 +3,26 @@ declare query_parameters(
     requested_session:string = '', session_keys:dynamic = dynamic([]), row_limit:long
 );
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// The node and sessions are chosen before the hour reduction: a tombstone carries both.
-let tool_invocations_secs = tool_invocations_current
+let session_paths = sessions_current
+    | where not(coalesce(_deleted, false))
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-tool_invocations_secs
+    | project node_id, session_id, project_path;
+tool_invocations
 | where all_nodes or node_id == requested_node
-| extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-| where not(coalesce(column_ifexists('_deleted', false), false))
-| where ts between (since .. until) and isnotempty(session_id)
-| where isempty(requested_session) or session_id == requested_session
+| where isnotempty(session_id) and (isempty(requested_session) or session_id == requested_session)
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+| invoke rows_around(since, until)
+| extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
+| where ts between (since .. until)
 | extend is_call=not(tool_name startswith_cs 'permission:')
-| summarize arg_max(ts, tool, project_path), calls=countif(is_call), failures=countif(is_call and is_error != 0),
+| summarize arg_max(ts, tool), calls=countif(is_call), failures=countif(is_call and is_error != 0),
             asked=countif(confirm in ('approved','denied','pending')), denied=countif(confirm == 'denied'),
             pending=countif(confirm == 'pending'), first_ts=min(ts), last_ts=max(ts),
             last_error=maxif(ts, is_call and is_error != 0) by node_id, session_id, agent_id
 | project-away ts
+| join kind=leftouter session_paths on node_id, session_id
+| project-away node_id1, session_id1
 | order by node_id asc, session_id asc, agent_id asc
 | take row_limit

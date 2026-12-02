@@ -82,8 +82,6 @@ _VIEWS = {
     "health.nodes": ("requested_project requested_node", "node_id samples last_sample"),
     "projects.catalog": ("all_nodes requested_node", "row_type project_path sessions last_ts nodes node_ids root evidence"),
     "health.totals": ("all_nodes requested_node", "table rows earliest_ts latest_ts files_total_bytes files_total_tokens"),
-    "health.sample_buckets": ("", "start"),
-    "health.sample_count": ("since until null_timestamp", "rows"),
     "health.quality": ("all_nodes requested_node", "component source kind status severity message updated_at last_ok_at count detail"),
     "health.series": (
         f"{_TIME} step",
@@ -98,12 +96,6 @@ _VIEWS = {
         f"{_TIME} step",
         "row_type node_id table t mode rows_per_s bytes_per_s requests_per_s failures rows_dropped queue_depth nodes "
         "rows bytes requests peak_rows_per_s last_at",
-    ),
-    # A node's session totals of the hours that changed since its last run (stores/kusto/session_totals.py).
-    "totals.keep": (
-        "requested_node",
-        "dedup_key ts session_id agent_id model fact cost_known calls errors input_tokens output_tokens cache_read_tokens "
-        "cache_creation_tokens cost_usd first_ts last_ts computed_at project",
     ),
     "nodes.reports": (f"{_TIME} report_mode include_unreported", "node_id captured_at"),
     "runtime.processes": ("all_nodes requested_node restrict_tools requested_tools", "row_type node_id session_id pid tool role joined_at total"),
@@ -120,7 +112,7 @@ _VIEWS = {
     ),
     "nodes.inventory": ("all_nodes requested_node", "node_id captured_at"),
     # Each node's newest publication of its tools' settings (settings_publication.py).
-    "settings.published": ("all_nodes requested_node", "row_type node_id ts tool project_path section key seq detail"),
+    "settings.published": ("all_nodes requested_node", "node_id ts tool project_path scope source entries"),
     "nodes.sessions": (
         f"{_SCOPE} since until node_limit session_limit",
         f"row_type node_id {_SESSION} sessions requests",
@@ -756,8 +748,10 @@ def _restricted(view: str, scope: tuple[bool, ...] = (True, False, False, False)
 # Tables keyed by session, or kept without tombstones: rows of chosen sessions may be taken before versions are
 # reduced (docs/storage-schema.md). ``sessions`` is not one: a session is also found by a part of its id.
 _SESSION_KEYED_TABLES = (
-    "agents", "agents_text", "context_events", "session_commits", "session_context_items", "session_digests",
-    "session_loaded_files", "session_usage",
+    "requests", "tool_invocations", "tool_io_text", "session_messages", "session_thinking",
+    "skill_uses", "file_events", "agents_current", "session_turns_current",
+    "compactions_and_rollovers", "session_config_events", "session_context_items_current",
+    "session_digests_current", "session_loaded_files", "session_commits",
 )
 _SESSION_VIEWS = (
     "board.agent_states", "board.agents", "files.changes", "memory.changes", "prompts.agent_title", "prompts.series",
@@ -767,32 +761,18 @@ _SESSION_VIEWS = (
     "skills.agents", "tools.activity", "tools.activity_rows", "tools.agent_totals", "tools.confirm_counts",
     "tools.detail", "tools.totals", "usage.sessions",
 )
-# A read_many bundle reduces its current views once when at least this many of its views reduce them (read_many).
-_REDUCE_ONCE_FROM = 3
-# Per table, the views whose every read of it, given a session (requested_session or session_keys), is of that
-# session's rows only: ``read_many`` reads it once for them. Any other view reads the table itself.
 _READS_ONLY_ITS_SESSIONS: dict[str, frozenset[str]] = {
-    **{f"{table}_current": frozenset(_SESSION_VIEWS)
-       for table in ("requests", "tool_invocations", "session_prompts", "skill_uses", "file_write_events")},
-    "tool_invocations_text_current": frozenset({"board.agents", "tools.activity_rows", "tools.detail"}),
-    "agents": frozenset({"board.agent_states", "board.agents", "skills.agents"}),
-    "agents_text": frozenset({"board.agents"}),
-    "context_events": frozenset({"checkpoints.session", "sequence.context", "sessions.config"}),
-    "session_context_items": frozenset({"sequence.context"}),
+    **{table: frozenset(_SESSION_VIEWS)
+       for table in ("requests", "tool_invocations", "session_messages", "skill_uses", "file_events")},
+    "tool_io_text": frozenset({"board.agents", "tools.activity_rows", "tools.detail"}),
+    "agents_current": frozenset({"board.agent_states", "board.agents", "skills.agents"}),
+    "compactions_and_rollovers": frozenset({"checkpoints.session", "sequence.context"}),
+    "session_config_events": frozenset({"sessions.config", "sequence.context"}),
+    "session_context_items_current": frozenset({"sequence.context"}),
     "session_loaded_files": frozenset({"sequence.context"}),
-    "session_digests": frozenset({"checkpoints.session"}),
-    "session_usage": frozenset({"usage.sessions"}),
+    "session_digests_current": frozenset({"checkpoints.session"}),
     "session_commits": frozenset({"sessions.commit_counts", "sessions.commits"}),
 }
-
-# The first start of a read_many bundle's sessions (null when a session has no row or no start): its current views
-# are read from that hour on. No end bound: a call can be stamped after its session's recorded end (session_hours).
-_SESSION_LIVES = (
-    "let aictl_lives = sessions | where session_id in (aictl_sessions)"
-    " | summarize arg_max(_v, started_at) by ['project'], node_id, session_id;",
-    "let aictl_first_at = toscalar(aictl_lives | summarize iff(dcount(session_id) < array_length(aictl_sessions)"
-    " or countif(isnull(started_at)) > 0, datetime(null), min(started_at)));",
-)
 _DECLARE = re.compile(r"declare\s+query_parameters\s*\((.*?)\)\s*;", re.S)
 
 

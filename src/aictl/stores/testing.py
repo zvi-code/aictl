@@ -6,7 +6,7 @@ from collections.abc import Iterable
 from copy import deepcopy
 from typing import Any
 
-from .base import InvalidRowError, ReadResult, Row, UnknownViewError
+from .base import ReadResult, Row, UnknownViewError
 
 
 class FixtureReader:

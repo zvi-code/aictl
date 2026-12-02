@@ -1,41 +1,10 @@
-"""KQL functions shared by the views: each is defined once here, and a view calls it by name.
+"""KQL functions shared by the Layout 15 views: each is defined once here and called by name.
 
-The reader puts the definitions a view's text calls (and the ones they call) after the view's parameter
-declaration, in the order of ``FUNCTIONS``, so every view, its restricted variants and a ``read_many`` bundle
-send the same text for them. A view never defines one of these names itself.
-
-``current_rows``: the current row of each key of a table read through its current view (current.py). The
-current view holds a row per key and hour of the key's time; a key whose time crossed an hour has a row in each
-hour, the older one stale. Only the keys with two rows are reduced again to their newest version, then
-tombstones are dropped. Called on the current view after only ``where`` on key columns, ``event_hour`` (with the
-margin) and the columns a tombstone carries (docs/storage-schema.md, "Current views")::
-
-    requests_current | where session_id == requested_session | invoke current_rows()
-
-The parameter's schema names the columns the reduction reads; every other column passes through. A table without
-a tombstone column (session_prompts, skill_uses) has nothing to drop: ``column_ifexists`` reads a missing
-``_deleted`` as false.
-
-``current_rows_around``: ``current_rows`` of the hours around a period given as epoch seconds (the views'
-``since`` and ``until``): ``CURRENT_READ_MARGIN`` either side, a null end open. The caller applies the exact
-range to the rows' times::
-
-    requests_current | invoke current_rows_around(since, until) | where ts between (...)
-
-``prompt_sizes``: on session_prompts rows, each prompt's ``prompt_bytes``, ``prompt_tokens`` (the estimate of
-utils.estimate_tokens_from_size) and ``whole`` (false where only the stored, cut text gave the size)::
-
-    session_prompts_current | invoke current_rows_around(since, until) | invoke prompt_sizes()
-
-``call_detail``: on tool_invocations rows, ``detail_kind`` and ``detail``, the step below the tool name that a view
-groups by beside ``tool_name`` (tool_targets.call_detail is the same rule; test/tool_detail_cases.json the cases)::
-
-    tool_calls | invoke call_detail() | summarize calls=count() by tool_name, detail_kind, detail
-
-``call_category``: on tool_invocations rows, ``category``, the kind of step a call is in a session investigation
-(investigations/): the first that holds of tests, edits, reads, searches, shell, spawns, web, skills, mcp, other::
-
-    tool_calls | invoke call_category() | summarize calls=count() by category
+The reader inserts the definitions a view's text calls (and transitive callees) after its
+``declare query_parameters(...)`` statement. In Layout 15, fact tables (``requests``,
+``tool_invocations``, ``session_messages``, ``skill_uses``, ``file_events``) are append-once
+with ``UniformRange(ts, 1d)`` + ``Hash(session_id, 64)`` partitioning, and mutable tables
+expose native ``*_current`` materialized views.
 """
 
 from __future__ import annotations
@@ -45,48 +14,28 @@ import re
 from ...tool_targets import _SERVER_TOOL, AGENT_TOOLS, SHELL_TOOLS, SKILL_TOOLS, SQL_TOOLS
 from ...utils import BYTES_PER_TOKEN
 
-HOUR = "event_hour"
-CURRENT_READ_MARGIN = "1h"
-
 _MCP_NAME = _SERVER_TOOL.pattern
 
 
 def _names(names: frozenset[str]) -> str:
     return ", ".join(f"'{name}'" for name in sorted(names))
 
-# Epoch seconds clamped to the datetime range before they convert: unixtime_seconds_todatetime(1e20) is not null.
+
 _SINCE = "unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0))"
-_UNTIL = "unixtime_seconds_todatetime(min_of(until, 32503680000.0))"
-# The columns the reduction reads. A tabular parameter's schema is what its body may name; every other column of
-# the argument passes through. A function that hands its rows on to current_rows declares them too.
-_KEY = "['project']:string, node_id:string, dedup_key:string, _v:datetime"
+_UNTIL = "unixtime_seconds_todatetime(min_of(max_of(until, 0.0), 32503680000.0))"
 
 FUNCTIONS: dict[str, str] = {
-    "current_rows": (
-        "// The current row of each key of a current view: a key with a row in two hours reduced to the newest;"
-        " no tombstones.\n"
-        f"let current_rows = (rows:({_KEY})) {{\n"
-        "    let crossed = rows | summarize copies=count() by dedup_key | where copies > 1 | project dedup_key;\n"
-        "    union (rows | where dedup_key !in (crossed)),\n"
-        "        (rows | where dedup_key in (crossed) | summarize arg_max(_v, *) by ['project'], node_id, dedup_key)\n"
-        "    | where not(coalesce(column_ifexists('_deleted', false), false))\n"
-        "};"
-    ),
-    "current_rows_around": (
-        f"// current_rows of the hours from {CURRENT_READ_MARGIN} before since to {CURRENT_READ_MARGIN} after"
-        " until (epoch seconds; null is open).\n"
-        f"let current_rows_around = (rows:({HOUR}:datetime, {_KEY}), since:real, until:real) {{\n"
+    "rows_around": (
+        "// Filter append-once fact rows by epoch-second [since, until] bounds (null is open),\n"
+        "// hitting UniformRange(ts, 1d) extent pruning directly.\n"
+        "let rows_around = (rows:(ts:datetime), since:real, until:real) {\n"
         "    rows\n"
-        f"    | where isnull(since) or {HOUR} >= bin({_SINCE}, 1h) - {CURRENT_READ_MARGIN}\n"
-        f"    | where isnull(until) or {HOUR} <= {_UNTIL} + {CURRENT_READ_MARGIN}\n"
-        "    | invoke current_rows()\n"
+        f"    | where isnull(since) or ts >= {_SINCE}\n"
+        f"    | where isnull(until) or ts <= {_UNTIL}\n"
         "};"
     ),
-
     "key_sessions": (
-        "// The session ids of session keys ('<length of node>:<node><session>'), for a where on session_id that the"
-        " string index\n"
-        "// answers: a test of the whole key (strcat(...) in (keys)) reads every extent.\n"
+        "// Extract session IDs from '<len>:<node><session>' composite keys for indexed filtering.\n"
         "let key_sessions = (keys:dynamic) {\n"
         "    toscalar(print key=keys | mv-expand key to typeof(string)\n"
         "        | extend at=indexof(key, ':')\n"
@@ -94,26 +43,19 @@ FUNCTIONS: dict[str, str] = {
         "};"
     ),
     "session_hours": (
-        "// The rows of the hours of one session's life, from its sessions row: from the hour it started, with"
-        f" {CURRENT_READ_MARGIN} before it.\n"
-        "// Open where the row does not say (no row, no start). No end bound: a call can be stamped after the session's\n"
-        "// recorded end (a node whose clock runs ahead, a late result), and such a call must still be read.\n"
-        f"let session_hours = (rows:({HOUR}:datetime), all_nodes:bool, requested_node:string, requested_session:string) {{\n"
-        "    let lives = sessions\n"
-        "        | where isnotempty(requested_session) and session_id == requested_session and (all_nodes or node_id == requested_node)\n"
-        "        | summarize arg_max(_v, started_at) by ['project'], node_id;\n"
+        "// Bound a single session's fact rows from 1 hour before its recorded started_at.\n"
+        "let session_hours = (rows:(ts:datetime), all_nodes:bool, requested_node:string, requested_session:string) {\n"
+        "    let lives = sessions_current\n"
+        "        | where not(coalesce(_deleted, false))\n"
+        "        | where isnotempty(requested_session) and session_id == requested_session"
+        " and (all_nodes or node_id == requested_node);\n"
         "    let first_at = toscalar(lives | summarize iff(countif(isnull(started_at)) > 0, datetime(null), min(started_at)));\n"
         "    rows\n"
-        f"    | where isnull(first_at) or {HOUR} >= bin(first_at, 1h) - {CURRENT_READ_MARGIN}\n"
+        "    | where isnull(first_at) or ts >= bin(first_at, 1h) - 1h\n"
         "};"
     ),
-
     "prompt_sizes": (
-        "// The size of each prompt row and its estimated tokens (utils.estimate_tokens_from_size: UTF-8 bytes per"
-        f" {BYTES_PER_TOKEN},\n"
-        "// rounded up). prompt_bytes is text_bytes, the whole prompt, set at ingest from layout 10; a row written before"
-        " has only its\n"
-        "// stored text, cut at 8,000 characters and empty while text is not kept: whole is false for it.\n"
+        f"// Prompt byte size and estimated tokens (UTF-8 bytes per {BYTES_PER_TOKEN}, rounded up).\n"
         "let prompt_sizes = (rows:(text:string)) {\n"
         "    rows\n"
         "    | extend whole = isnotnull(column_ifexists('text_bytes', long(null)))\n"
@@ -122,20 +64,12 @@ FUNCTIONS: dict[str, str] = {
         f" (prompt_bytes + {BYTES_PER_TOKEN - 1}) / {BYTES_PER_TOKEN}, long(0))\n"
         "};"
     ),
-
     "call_detail": (
-        "// The detail of each tool call, one step below its tool name (tool_targets.call_detail): detail_kind 'program'"
-        " (the program a\n"
-        "// shell command ran), 'agent' (the subagent type), 'skill', 'host' (the host fetched), 'mcp' (the program,"
-        " host, repository\n"
-        "// or action of an MCP call) or 'statement' (the kind and tables of a statement on a tool's own database);"
-        " '' for a tool\n"
-        "// with none. A kind with an empty detail was not recorded.\n"
+        "// Detail one step below tool_name (matches tool_targets.call_detail).\n"
         "let call_detail = (rows:(tool_name:string, target_kind:string, target:string, command_name:string,"
         " url_host:string,\n"
         "        mcp_server:string, mcp_tool:string, command_sub:string)) {\n"
         "    rows\n"
-        "    // One step further where the program has a subcommand: \"git › commit\".\n"
         "    | extend program=iff(isnotempty(command_name) and isnotempty(command_sub),"
         " strcat(command_name, ' › ', command_sub), command_name)\n"
         f"    | extend detail_kind = case(isnotempty(mcp_server) or tool_name matches regex @'{_MCP_NAME}', 'mcp',\n"
@@ -154,11 +88,8 @@ FUNCTIONS: dict[str, str] = {
         "    | project-away program\n"
         "};"
     ),
-
     "call_category": (
-        "// The kind of step each tool call is, the first that holds: a test run, an edit, a read of a file, a search,"
-        " another shell\n"
-        "// command, the start of a subagent, a fetch, a skill, an MCP call, or other.\n"
+        "// Category of each tool call: tests, edits, reads, searches, shell, spawns, web, skills, mcp, other.\n"
         "let call_category = (rows:(is_test_run:bool, is_edit:bool, target_kind:string, mcp_server:string)) {\n"
         "    rows\n"
         "    | extend category = case(coalesce(is_test_run, false), 'tests', coalesce(is_edit, false), 'edits',\n"
@@ -167,79 +98,17 @@ FUNCTIONS: dict[str, str] = {
         "        isnotempty(mcp_server), 'mcp', 'other')\n"
         "};"
     ),
-
-    "session_totals_of": (
-        "// The totals of the given session hours (session_totals.py): per agent, model and fact the current rows'"
-        " count, errors, tokens,\n"
-        "// stored cost and first and last time, and an `hour` row for each hour. A key is read in the hour either side.\n"
-        "let session_totals_of = (hours:(node_id:string, session_id:string, event_hour:datetime)) {\n"
-        "    let nodes = toscalar(hours | summarize make_set(node_id));\n"
-        "    let sessions = toscalar(hours | summarize make_set(session_id));\n"
-        "    let first_hour = toscalar(hours | summarize min(event_hour));\n"
-        "    let last_hour = toscalar(hours | summarize max(event_hour));\n"
-        "    let requests_rows = requests_current\n"
-        "        | where node_id in (nodes) and session_id in (sessions)\n"
-        f"            and {HOUR} >= first_hour - {CURRENT_READ_MARGIN} and {HOUR} <= last_hour + {CURRENT_READ_MARGIN}\n"
-        "        | invoke current_rows();\n"
-        "    let tool_invocations_rows = tool_invocations_current\n"
-        "        | where node_id in (nodes) and session_id in (sessions)\n"
-        f"            and {HOUR} >= first_hour - {CURRENT_READ_MARGIN} and {HOUR} <= last_hour + {CURRENT_READ_MARGIN}\n"
-        "        | invoke current_rows();\n"
-        "    let session_prompts_rows = session_prompts_current\n"
-        "        | where node_id in (nodes) and session_id in (sessions)\n"
-        f"            and {HOUR} >= first_hour - {CURRENT_READ_MARGIN} and {HOUR} <= last_hour + {CURRENT_READ_MARGIN}\n"
-        "        | invoke current_rows();\n"
-        "    union\n"
-        "        (requests_rows\n"
-        "            | summarize calls=count(), errors=countif(is_error), input_tokens=sum(coalesce(input_tokens, long(0))),\n"
-        "                output_tokens=sum(coalesce(output_tokens, long(0))), cache_read_tokens=sum(coalesce(cache_read_tokens, long(0))),\n"
-        "                cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))), cost_usd=sum(cost_usd),\n"
-        "                first_ts=min(ts), last_ts=max(ts)\n"
-        "                by node_id, session_id, agent_id, model, cost_known=isnotnull(cost_usd), event_hour=bin(ts, 1h)\n"
-        "            // A sum of no stored cost is 0 in Kusto: the calls without one have none.\n"
-        "            | extend fact='requests', cost_usd=iff(cost_known, cost_usd, real(null))),\n"
-        "        (tool_invocations_rows\n"
-        "            | summarize calls=count(), errors=countif(is_error), first_ts=min(ts), last_ts=max(ts)\n"
-        "                by node_id, session_id, agent_id, event_hour=bin(ts, 1h)\n"
-        "            | extend fact='tools', model='', cost_known=false),\n"
-        "        (session_prompts_rows\n"
-        "            | summarize calls=count(), first_ts=min(ts), last_ts=max(ts) by node_id, session_id, agent_id, event_hour=bin(ts, 1h)\n"
-        "            | extend fact='prompts', model='', cost_known=false, errors=long(0))\n"
-        "    | join kind=leftsemi hours on node_id, session_id, event_hour\n"
-        "    // An hour whose rows were all deleted is still recomputed: to nothing but its `hour` row.\n"
-        "    | union (hours | extend fact='hour', agent_id='', model='', cost_known=false, calls=long(0), errors=long(0))\n"
+    "blob_texts": (
+        "// Reassemble chunked content_blobs rows for a set of SHA-256 blob hashes.\n"
+        "let blob_texts = (hashes:dynamic) {\n"
+        "    content_blobs\n"
+        "    | where blob_hash in (hashes)\n"
+        "    | summarize content = take_any(content), size_bytes = max(size_bytes) by blob_hash, chunk_no\n"
+        "    | order by blob_hash asc, chunk_no asc\n"
+        "    | summarize content = strcat_array(make_list(content), ''), size_bytes = max(size_bytes) by blob_hash\n"
         "};"
     ),
 }
-
-
-# A ``read_many`` bundle reduces each current view of its sessions once, with ``REDUCE_ONCE`` (reader.py): its views
-# then read rows that are current already, and these stand for the shared reads. Reduced in each view, the same rows
-# were reduced once per view that reads them: a fifth of the cluster time of a long session's detail.
-REDUCE_ONCE = "aictl_current_rows"
-REDUCED: dict[str, str] = {
-    "current_rows": (
-        "// The rows are current already: the bundle reduced its sessions' current views once (read_many).\n"
-        f"let current_rows = (rows:({_KEY})) {{\n"
-        "    rows\n"
-        "};"
-    ),
-    "current_rows_around": (
-        f"// The hours from {CURRENT_READ_MARGIN} before since to {CURRENT_READ_MARGIN} after until of rows that are"
-        " current already (read_many).\n"
-        f"let current_rows_around = (rows:({HOUR}:datetime, {_KEY}), since:real, until:real) {{\n"
-        "    rows\n"
-        f"    | where isnull(since) or {HOUR} >= bin({_SINCE}, 1h) - {CURRENT_READ_MARGIN}\n"
-        f"    | where isnull(until) or {HOUR} <= {_UNTIL} + {CURRENT_READ_MARGIN}\n"
-        "};"
-    ),
-}
-
-
-def reduce_once() -> str:
-    """The definition of ``REDUCE_ONCE``: ``current_rows`` under the name a bundle's shared reads call."""
-    return FUNCTIONS["current_rows"].replace("let current_rows = ", f"let {REDUCE_ONCE} = ", 1)
-
 
 _COMMENT_OR_STRING = re.compile(r"""//[^\n]*|@?"(?:\\.|[^"\\\n])*"|@?'(?:\\.|[^'\\\n])*'""")
 _DECLARE = re.compile(r"declare\s+query_parameters\s*\(.*?\)\s*;", re.S)
@@ -251,7 +120,6 @@ def _calls(text: str) -> set[str]:
 
 
 def used(text: str) -> list[str]:
-    """The functions *text* calls, with the ones they call, in the order of ``FUNCTIONS``."""
     names, pending = set(), _calls(text)
     while pending:
         name = pending.pop()
@@ -260,15 +128,11 @@ def used(text: str) -> list[str]:
     return [name for name in FUNCTIONS if name in names]
 
 
-def definitions(text: str, *, reduced: bool = False) -> str:
-    """The definitions of the functions *text* calls, one after the other; "" when it calls none.
-
-    *reduced*: the current views *text* reads hold current rows only (``REDUCED``)."""
-    return "\n".join((REDUCED if reduced else FUNCTIONS).get(name, FUNCTIONS[name]) for name in used(text))
+def definitions(text: str) -> str:
+    return "\n".join(FUNCTIONS[name] for name in used(text))
 
 
 def with_functions(text: str) -> str:
-    """*text*, a view, with the definitions of the functions it calls after its parameter declaration."""
     shared = definitions(text)
     if not shared:
         return text

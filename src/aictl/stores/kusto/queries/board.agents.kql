@@ -1,101 +1,67 @@
 declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', session_keys:dynamic, row_limit:long
 );
-// Two kinds of rows, told apart by row_kind:
-// 'agent': one subagent, with its newest tool call (to say what it does now and whether a result is still out);
-// 'spawn': one Agent/Task call that started a subagent, with the caller's description, agent type and model.
-// An agent id is unique only within its session: every key, join and dedup of agents includes session_id.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
+// 'agent' rows describe subagents and their latest calls; 'spawn' rows describe the calls that started them.
 let session_ids = key_sessions(session_keys);
-let agents_secs = agents
+let current_agents = materialize(agents_current
     | where all_nodes or node_id == requested_node
-    | where session_id in (session_ids)
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-let agents_text_secs = agents_text
-    | where all_nodes or node_id == requested_node
-    | where strcat(strlen(node_id), ':', node_id, tostring(column_ifexists('session_id', ''))) in (session_keys)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// The hours of the sessions' lives, from the first start to the last end (epoch seconds, as current_rows_around takes
-// them), open where a session has no row, no start or has not ended: the calls and their text are read for those
-// hours only, not every hour the store keeps.
-let lives = sessions
-    | where all_nodes or node_id == requested_node
-    | where session_id in (session_ids)
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | summarize arg_max(_v, started_at) by ['project'], node_id, session_id;
-let missing_lives = toscalar(lives | summarize dcount(strcat(strlen(node_id), ':', node_id, session_id)))
-    < array_length(set_difference(session_keys, dynamic([])));
-let lives_first = iff(missing_lives, real(null),
-    toscalar(lives | summarize iff(countif(isnull(started_at)) > 0, real(null), (min(started_at) - datetime(1970-01-01)) / 1s)));
-// No end bound: a call can be stamped after its session's recorded end (a node whose clock runs ahead, a late result).
-let lives_last = real(null);
-// The sessions are chosen before any reduction: a tombstone of an agent or a call carries its session.
-let tool_invocations_secs = tool_invocations_current
-    | where all_nodes or node_id == requested_node
-    | where session_id in (session_ids)
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | invoke current_rows_around(lives_first, lives_last)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let tasks = union isfuzzy=true
-    (datatable(['project']:string, node_id:string, session_id:string, agent_id:string, _v:datetime, task:string,
-        _deleted:bool)[]),
-    (agents_text_secs | project ['project'], node_id, session_id=tostring(column_ifexists('session_id', '')), agent_id, _v,
-        task, _deleted=column_ifexists('_deleted', false))
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
     | where not(coalesce(_deleted, false))
-    | project ['project'], node_id, session_id, agent_id, retained_task=task;
-let calls = materialize(tool_invocations_secs
-    | where not(tool_name startswith_cs 'permission:')
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | where not(coalesce(column_ifexists('_deleted', false), false)));
-// The retained text of the calls this reads only (each agent's newest call, the spawning calls): reduced whole, the
-// text table took 1.5 GB and 7 CPU-seconds per read.
-let wanted = materialize(calls
-    | where isnotempty(agent_id)
-    | summarize arg_max(ts, fact_key) by node_id, session_id, agent_id
-    | project fact_key
-    | union (calls | where tool_name in ('Agent', 'Task', 'task') | project fact_key));
-let texts = tool_invocations_text_current
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | project node_id, session_id, agent_id, model, started_at, ended_at, description, task_blob_hash,
+              spawn_depth, parent_agent_id, parent_tool_call_id, status, agent_type);
+let task_hashes = toscalar(current_agents | where isnotempty(task_blob_hash) | summarize make_set(task_blob_hash));
+let tasks = blob_texts(task_hashes) | project task_blob_hash=blob_hash, task_text=content;
+// Bound the calls by session start, with one hour of margin. Leave the start open if any session
+// has no known start, and the end open because calls can be stamped after the recorded end.
+let lives = sessions_current
+    | where all_nodes or node_id == requested_node
+    | where not(coalesce(_deleted, false))
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys);
+let lives_first = toscalar(lives
+    | summarize iff(countif(isnotnull(started_at)) < array_length(set_difference(session_keys, dynamic([]))),
+        real(null), (bin(min(started_at), 1h) - 1h - datetime(1970-01-01)) / 1s));
+let calls = materialize(tool_invocations
     | where all_nodes or node_id == requested_node
     | where session_id in (session_ids)
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | where dedup_key in (wanted)
-    | invoke current_rows_around(lives_first, lives_last)
-    | project ['project'], node_id, dedup_key, input, target;
+    | where not(tool_name startswith_cs 'permission:')
+    | invoke rows_around(lives_first, real(null))
+    | project node_id, session_id, agent_id, tool_call_id, tool_name, ts, target, completed_at, output_bytes, duration_ms, is_error);
 let last_calls = calls
     | where isnotempty(agent_id)
-    | summarize arg_max(ts, tool_name, fact_key, output_bytes, duration_ms, is_error, ['project']) by node_id, session_id, agent_id
-    | join kind=leftouter texts on ['project'], node_id, $left.fact_key == $right.dedup_key
-    | project node_id, session_id, agent_id, last_call_ts=ts, last_call_name=tool_name, last_call_target=substring(target, 0, 300),
-        last_call_open=isnull(output_bytes) and coalesce(duration_ms, 0.0) <= 0 and is_error == 0;
-// Claude Code's Agent/Task and Copilot CLI's task call: each subagent row records the call's id
-// (meta.json toolUseId, Copilot's toolCallId) as parent_tool_use_id, the only link the board uses.
-let spawns = calls
-    | where tool_name in ('Agent', 'Task', 'task')
-    | join kind=inner texts on ['project'], node_id, $left.fact_key == $right.dedup_key
-    | extend args=parse_json(input)
+    | summarize arg_max(ts, tool_name, target, completed_at, output_bytes, duration_ms, is_error) by node_id, session_id, agent_id
+    | project node_id, session_id, agent_id, last_call_ts=(ts - datetime(1970-01-01)) / 1s, last_call_name=tool_name,
+        last_call_target=substring(target, 0, 300),
+        last_call_open=isnull(completed_at) and isnull(output_bytes) and coalesce(duration_ms, 0.0) <= 0
+                       and not(coalesce(is_error, false));
+// A subagent links to its spawning call by parent_tool_call_id. Only those call types need input text.
+let spawn_calls = materialize(calls | where tool_name in ('Agent', 'Task', 'task') and isnotempty(tool_call_id));
+let texts = tool_io_text
+    | where all_nodes or node_id == requested_node
+    | where session_id in (session_ids)
+    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | where tool_call_id in ((spawn_calls | project tool_call_id))
+    | invoke rows_around(lives_first, real(null))
+    | project node_id, session_id, tool_call_id, input;
+let spawns = spawn_calls
+    | join kind=inner texts on node_id, session_id, tool_call_id
+    | extend args=parse_json(tostring(input))
     | extend description=coalesce(tostring(args.description), tostring(args.name))
-    | where isnotempty(description) and isnotempty(source_event_id)
-    | project node_id, session_id, agent_id=strcat('spawn:', source_event_id), row_kind='spawn', started_at=ts,
+    | where isnotempty(description)
+    | project node_id, session_id, agent_id=strcat('spawn:', tool_call_id), row_kind='spawn',
+        started_at=(ts - datetime(1970-01-01)) / 1s,
         description, agent_type=coalesce(tostring(args.subagent_type), tostring(args.agent_type)),
         spawn_model=tostring(args.model), spawn_prompt=substring(tostring(args.prompt), 0, 500),
-        spawned_by=agent_id, spawn_tool_use_id=source_event_id;
-let subagents = agents_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-    | extend legacy_task=column_ifexists('task', '')
-    | join kind=leftouter tasks on ['project'], node_id, session_id, agent_id
-    | summarize arg_max(_v, *) by node_id, session_id, agent_id
+        spawned_by=agent_id, spawn_tool_use_id=tool_call_id;
+let subagents = current_agents
+    | join kind=leftouter tasks on task_blob_hash
     | join kind=leftouter last_calls on node_id, session_id, agent_id
-    | project node_id, agent_id, session_id, row_kind='agent', task=coalesce(retained_task, legacy_task), model,
-        started_at, ended_at, completed,
-        description=tostring(column_ifexists('description', '')), spawn_depth=toint(column_ifexists('spawn_depth', int(null))),
-        parent_agent_id=tostring(column_ifexists('parent_agent_id', '')),
-        parent_tool_use_id=tostring(column_ifexists('parent_tool_use_id', '')),
-        resolved_model=tostring(column_ifexists('resolved_model', '')), agent_status=tostring(column_ifexists('status', '')),
+    | project node_id, agent_id, session_id, row_kind='agent', task=coalesce(task_text, description), model,
+        started_at=(started_at - datetime(1970-01-01)) / 1s, ended_at=(ended_at - datetime(1970-01-01)) / 1s,
+        completed=tolong(status == 'completed' or isnotnull(ended_at)), description, spawn_depth=toint(spawn_depth),
+        parent_agent_id, parent_tool_use_id=parent_tool_call_id, resolved_model=model, agent_status=status, agent_type,
         last_call_ts, last_call_name, last_call_target, last_call_open;
 union subagents, spawns
 | order by node_id asc, session_id asc, row_kind asc, agent_id asc

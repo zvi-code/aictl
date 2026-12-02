@@ -1,14 +1,14 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', requested_tab:string = '',
                          requested_key:string = '', requested_source_type:string = '', row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let datapoint_catalog_secs = datapoint_catalog | extend dynamic_source = tolong(dynamic_source), updated_at = (updated_at - datetime(1970-01-01)) / 1s;
-datapoint_catalog_secs
-| where (all_nodes or node_id == requested_node) and (isempty(requested_key) or key == requested_key)
-| summarize arg_max(_v, *) by node_id, ['project'], key
-| where not(coalesce(_deleted, false))
+let node_entries = datapoint_catalog | where all_nodes or node_id == requested_node;
+let latest_hashes = node_entries | summarize arg_max(updated_at, catalog_hash) by node_id | project node_id, catalog_hash;
+node_entries
+| join kind=leftsemi latest_hashes on node_id, catalog_hash
+| where isempty(requested_key) or key == requested_key
 | where (isempty(requested_tab) or tab == requested_tab)
     and (isempty(requested_source_type) or source_type == requested_source_type)
-| order by tab asc, section asc, key asc, node_id asc, ['project'] asc
+| order by tab asc, section asc, key asc, node_id asc
 | take row_limit
 | project key, label, tab, section, explanation, source_static, source_type, unit, update_freq, otel_metric,
-          dynamic_source, source_dynamic, query, calc, updated_at
+          dynamic_source=tolong(dynamic_source), source_dynamic='{}', query, calc,
+          updated_at=(updated_at - datetime(1970-01-01)) / 1s

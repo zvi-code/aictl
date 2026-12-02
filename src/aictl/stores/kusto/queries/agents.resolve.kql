@@ -5,35 +5,24 @@ declare query_parameters(
 // An agent id is unique only within its session (a resumed session copies its subagents):
 // every session that holds the id is returned, and the caller reports more than one as ambiguous.
 // The main agent of a session is named by the session id and matches no row here.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let agents_secs = agents | extend is_sidechain = tolong(is_sidechain), started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, completed = tolong(completed), observed_at = (observed_at - datetime(1970-01-01)) / 1s;
-// Only the requests of this agent id are read: a request tombstone carries agent_id and session_id.
-let requests_secs = requests_current
-    | where agent_id == requested_agent and session_id != requested_agent
-    | where all_nodes or node_id == requested_node
+let session_projects = sessions_current
+    | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
     | where isempty(requested_session) or session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
+    | project node_id, session_id, project_path;
 union
-    (agents_secs
+    (agents_current
+    | where not(coalesce(_deleted, false))
     | where agent_id == requested_agent and (all_nodes or node_id == requested_node)
-    | where isempty(requested_project) or ['project'] == requested_project
     | where isempty(requested_session) or session_id == requested_session
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-    | where not(coalesce(column_ifexists('_deleted', false), false))
     | project node_id, agent_id, session_id, priority=0, ts=started_at),
-    // requests_secs holds only the requests of this agent id (chosen before the shared read).
-    (requests_secs
-    | where agent_id == requested_agent and session_id != requested_agent
-    | where all_nodes or node_id == requested_node
-    | where isempty(requested_project) or ['project'] == requested_project
+    (requests
+    | where agent_id == requested_agent and (all_nodes or node_id == requested_node)
     | where isempty(requested_session) or session_id == requested_session
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where agent_id == requested_agent
     | project node_id, agent_id, session_id, priority=1, ts)
 | where isnotempty(session_id) and session_id != requested_agent
 | summarize ts=min(ts) by priority, node_id, agent_id, session_id
+| lookup kind=leftouter session_projects on node_id, session_id
+| where isempty(requested_project) or project_path == requested_project
 | order by priority asc, ts asc, node_id asc, session_id asc
 | take row_limit
 | project node_id, agent_id, session_id, priority

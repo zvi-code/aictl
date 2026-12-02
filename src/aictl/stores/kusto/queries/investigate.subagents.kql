@@ -19,17 +19,15 @@ declare query_parameters(
 // - what it returned: returned_bytes (the size of the result of the call that started it) and
 //   structured_bytes (the size of what it passed to a StructuredOutput call).
 let cursor_row = after_row;
-let agent_rows = agents
+let agent_rows = agents_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-    | where not(coalesce(_deleted, false))
-    | summarize arg_max(_v, *) by agent_id
-    | project agent_id, label=description, model, resolved_model, started_at, ended_at, completed=coalesce(completed, false),
-              status, parent_agent_id, parent_tool_use_id, depth=spawn_depth, cwd, git_branch, worktree_path;
-let request_rows = requests_current
+    | where not(coalesce(_deleted, false)) and isnotempty(agent_id) and agent_id != session_id
+    | project node_id, agent_id, label=description, stored_type=agent_type, model, started_at, ended_at, completed=(status == 'completed'),
+              status, parent_agent_id, parent_tool_call_id, recorded_ms=duration_ms, depth=spawn_depth, cwd, git_branch, worktree_path;
+let request_rows = requests
     | where session_id == requested_session
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
+    | extend cost_usd=coalesce(billed_cost_usd, estimated_list_usd)
     // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a request.
     | summarize requests=countif(model != '<synthetic>'), request_errors=countif(coalesce(is_error, false)),
                 input_tokens=sum(coalesce(input_tokens, long(0))), output_tokens=sum(coalesce(output_tokens, long(0))),
@@ -37,17 +35,16 @@ let request_rows = requests_current
                 cache_creation_tokens=sum(coalesce(cache_creation_tokens, long(0))),
                 priced=countif(cost_usd > 0), cost_usd=sumif(cost_usd, cost_usd > 0),
                 model_ms=sumif(duration_ms, duration_ms > 0), models=make_set_if(model, isnotempty(model) and model != '<synthetic>', 8),
-                first_request=min(ts), last_request=max(ts) by agent_id;
-let tool_invocations_rows = materialize(tool_invocations_current
+                first_request=min(ts), last_request=max(ts) by node_id, agent_id;
+let tool_invocations_rows = materialize(tool_invocations
     | where session_id == requested_session
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
     | invoke call_category()
-    | project ts, agent_id, tool_name, category, target, agent_label, source_event_id, failed, is_error, duration_ms,
-              input_bytes, output_bytes);
+    | project node_id, ts, agent_id, tool_name, category, target, tool_call_id, is_error, duration_ms,
+              tool_title, intention_summary, input_bytes, output_bytes);
 let call_rows = tool_invocations_rows
     | where isnotempty(agent_id)
-    | extend failed=coalesce(failed, false) or coalesce(is_error, false)
+    | extend failed=coalesce(is_error, false)
     | summarize calls=count(), failed=countif(failed), tests=countif(category == 'tests'),
                 tests_failed=countif(category == 'tests' and failed), edits=countif(category == 'edits'),
                 reads=countif(category == 'reads'), searches=countif(category == 'searches'), shell=countif(category == 'shell'),
@@ -56,52 +53,44 @@ let call_rows = tool_invocations_rows
                 files_read=count_distinctif(target, category == 'reads' and isnotempty(target)),
                 tool_ms=sumif(duration_ms, duration_ms > 0),
                 structured_bytes=sumif(coalesce(input_bytes, long(0)), tool_name == 'StructuredOutput'),
-                first_call=min(ts), last_call=max(ts) by agent_id;
+                first_call=min(ts), last_call=max(ts) by node_id, agent_id;
 let spawn_rows = tool_invocations_rows
-    | where category == 'spawns' and isnotempty(source_event_id)
-    | summarize arg_max(ts, *) by source_event_id
-    | project source_event_id, spawn_tool=tool_name, agent_type=target, spawn_label=agent_label, spawn_ts=ts, spawned_by=agent_id,
+    | where category == 'spawns' and isnotempty(tool_call_id)
+    | project node_id, tool_call_id, spawn_tool=tool_name, spawn_type=target, spawn_label=coalesce(intention_summary, tool_title),
+              spawn_ts=ts, spawned_by=agent_id,
               returned_bytes=coalesce(output_bytes, long(0)), spawn_ms=duration_ms;
-let write_rows = file_write_events_current
+let write_rows = file_events
     | where session_id == requested_session
-    | invoke current_rows()
-    | where (all_nodes or node_id == requested_node) and isnotempty(agent_id) and actor != 'outside_session'
+    | where (all_nodes or node_id == requested_node) and isnotempty(agent_id) and actor != 'outside_session' and action != 'read'
     | summarize writes=count(), files_written=count_distinct(path), lines_added=sum(coalesce(lines_added, long(0))),
-                lines_removed=sum(coalesce(lines_removed, long(0))), last_write=max(ts) by agent_id;
-let end_rows = context_events
-    | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, kind, agent_id, duration_ms) by ['project'], node_id, dedup_key
-    | where kind == 'subagent_end' and isnotempty(agent_id) and duration_ms > 0
-    | summarize recorded_ms=max(duration_ms) by agent_id;
-let prompt_rows = session_prompts_current
-    | where session_id == requested_session
-    | invoke current_rows()
+                lines_removed=sum(coalesce(lines_removed, long(0))), last_write=max(ts) by node_id, agent_id;
+let prompt_rows = session_messages
+    | where session_id == requested_session and role == 'user'
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
     | invoke prompt_sizes()
     | summarize prompts=count(), prompt_bytes=sum(prompt_bytes),
-                (first_prompt, first_prompt_bytes, first_text)=arg_min(ts, prompt_bytes, text) by agent_id
-    | project agent_id, prompts, prompt_bytes, first_prompt, first_prompt_bytes,
+                (first_prompt, first_prompt_bytes, first_text)=arg_min(ts, prompt_bytes, text) by node_id, agent_id
+    | project node_id, agent_id, prompts, prompt_bytes, first_prompt, first_prompt_bytes,
               preview=iff(keep_text, substring(first_text, 0, 300), '');
-union (agent_rows | project agent_id), (request_rows | project agent_id), (call_rows | project agent_id)
-| distinct agent_id
-| lookup kind=leftouter agent_rows on agent_id
-| lookup kind=leftouter request_rows on agent_id
-| lookup kind=leftouter call_rows on agent_id
-| lookup kind=leftouter write_rows on agent_id
-| lookup kind=leftouter prompt_rows on agent_id
-| lookup kind=leftouter end_rows on agent_id
-| lookup kind=leftouter spawn_rows on $left.parent_tool_use_id == $right.source_event_id
+union (agent_rows | project node_id, agent_id), (request_rows | project node_id, agent_id), (call_rows | project node_id, agent_id)
+| distinct node_id, agent_id
+| lookup kind=leftouter agent_rows on node_id, agent_id
+| lookup kind=leftouter request_rows on node_id, agent_id
+| lookup kind=leftouter call_rows on node_id, agent_id
+| lookup kind=leftouter write_rows on node_id, agent_id
+| lookup kind=leftouter prompt_rows on node_id, agent_id
+| lookup kind=leftouter spawn_rows on node_id, $left.parent_tool_call_id == $right.tool_call_id
 | extend first_ts=min_of(coalesce(first_request, first_call), coalesce(first_call, first_request)),
          last_ts=max_of(coalesce(last_request, last_call), coalesce(last_call, last_request))
 | extend row_type='agent',
-         row_key=strcat('agent:', tostring(9000000000000 - tolong(coalesce(cost_usd, 0.0) * 1000)), ':', agent_id)
+         row_key=strcat('agent:', tostring(9000000000000 - tolong(coalesce(cost_usd, 0.0) * 1000)), ':', agent_id, ':', node_id)
 | where isempty(cursor_row) or strcmp(row_key, cursor_row) > 0
 | order by row_key asc
 | take row_limit
 | project row_type, _page_cursor=row_key, d=bag_pack(
-    'agent_id', agent_id, 'label', label, 'agent_type', agent_type, 'spawn_label', spawn_label, 'spawn_tool', spawn_tool,
+    'agent_id', agent_id, 'label', label, 'agent_type', coalesce(stored_type, spawn_type), 'spawn_label', spawn_label, 'spawn_tool', spawn_tool,
     'spawned_by', spawned_by, 'parent_agent_id', parent_agent_id, 'depth', depth, 'status', status, 'completed', completed,
-    'model', iff(isnotempty(resolved_model), resolved_model, model), 'cwd', cwd, 'git_branch', git_branch,
+    'model', model, 'cwd', cwd, 'git_branch', git_branch,
     'worktree_path', worktree_path,
     'started_ts', (started_at - datetime(1970-01-01)) / 1s, 'ended_ts', (ended_at - datetime(1970-01-01)) / 1s,
     'first_ts', (first_ts - datetime(1970-01-01)) / 1s, 'last_ts', (last_ts - datetime(1970-01-01)) / 1s,

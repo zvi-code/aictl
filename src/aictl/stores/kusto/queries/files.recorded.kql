@@ -1,17 +1,14 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real=0.0, until:real=1.0e20,
     requested_paths:dynamic, row_limit:long);
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let session_artifacts_secs = session_artifacts | extend mtime = (mtime - datetime(1970-01-01)) / 1s;
 union
-    (session_artifacts_secs | where (all_nodes or node_id==requested_node) and path in (requested_paths)
-        | summarize arg_max(_v, *) by ['project'],node_id,session_id,path
-        | where not(column_ifexists('_deleted',false)) and (isnull(mtime) or mtime between (since .. until)) | project path),
-    (file_write_events_secs | where all_nodes or node_id==requested_node
-        | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-        | where not(column_ifexists('_deleted',false)) and path in (requested_paths) and ts between (since .. until) | project path)
+    (session_artifacts_current
+        | where not(coalesce(_deleted, false)) and (all_nodes or node_id==requested_node) and rel_path in (requested_paths)
+        | extend mtime=(mtime - datetime(1970-01-01)) / 1s
+        | where isnull(mtime) or mtime between (since .. until) | project path=rel_path),
+    (file_events | invoke rows_around(since, until)
+        | where (all_nodes or node_id==requested_node) and path in (requested_paths)
+            and action !in~ ('read','rewind_snapshot','editing_snapshot')
+        | project path)
 | take 1
 | project found=true
 | take row_limit

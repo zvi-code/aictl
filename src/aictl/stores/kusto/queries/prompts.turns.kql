@@ -3,52 +3,35 @@ declare query_parameters(
     before_ts:real = real(null), row_limit:long
 );
 // The turns of one agent, newest first; before_ts (a turn's start) gives the page of the turns before it.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let requests_secs = requests_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_prompts_secs = session_prompts_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let tool_invocations_secs = tool_invocations_current
-    | where session_id == requested_session
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let facts = materialize(
-    union (session_prompts_secs | extend fact_table='session_prompts'),
-          (requests_secs | extend fact_table='requests'),
-          (tool_invocations_secs | extend fact_table='tool_invocations')
-    | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-    | summarize arg_max(_v, *) by fact_table, ['project'], node_id, fact_key
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | extend prompt=fact_table == 'session_prompts', call=fact_table == 'requests'
-    | where (prompt and agent_id == requested_agent)
-        or (not(prompt) and (isempty(requested_agent) or agent_id == requested_agent))
-    | where fact_table != 'tool_invocations' or not(tool_name startswith_cs 'permission:')
-    | project ts, id, fact_key, prompt, call, agent_id, text, model, input_tokens, output_tokens, cache_read_tokens,
-              cache_creation_tokens, cost_usd, duration_ms
-);
+let facts = materialize(union
+    (session_messages
+        | where session_id == requested_session and role == 'user' and (all_nodes or node_id == requested_node)
+        | where iff(isempty(requested_agent), isempty(agent_id) or agent_id == session_id, agent_id == requested_agent)
+        | project node_id, ts, fact_key=message_key, prompt=true, call=false, agent_id, text),
+    (requests
+        | where session_id == requested_session and (all_nodes or node_id == requested_node)
+        | where isempty(requested_agent) or agent_id == requested_agent
+        | project node_id, ts, fact_key=request_key, prompt=false, call=true, agent_id, model, input_tokens, output_tokens,
+            cache_read_tokens, cache_creation_tokens, cost_usd=coalesce(billed_cost_usd, estimated_list_usd), duration_ms),
+    (tool_invocations
+        | where session_id == requested_session and (all_nodes or node_id == requested_node)
+        | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
+        | project node_id, ts, fact_key=tool_call_id, prompt=false, call=false, agent_id));
 let turn_facts = materialize(
     facts
-    // Whether the agent has prompts, as a column: a toscalar() would run the facts again.
-    | extend _one=1
-    | lookup kind=leftouter (facts | summarize has_prompts=countif(prompt) > 0 | extend _one=1) on _one
-    | project-away _one
-    | extend anchor=prompt or (not(has_prompts) and call)
-    | order by ts asc, anchor desc, id asc, fact_key asc
-    | extend turn=row_cumsum(toint(anchor))
+    | lookup kind=inner (facts | summarize has_prompts=countif(prompt) > 0 by node_id) on node_id
+    | extend anchor=prompt or (not(has_prompts) and call and model != '<synthetic>')
+    | order by node_id asc, ts asc, anchor desc, call desc, fact_key asc
+    | extend turn=row_cumsum(toint(anchor), node_id != prev(node_id))
     | where turn > 0
 );
 let models = turn_facts
     | where call
-    | summarize calls=count(), first_ts=min(ts) by turn, model
-    | order by turn asc, calls desc, first_ts asc, model asc
+    | summarize calls=count(), first_ts=min(ts) by node_id, turn, model
+    | order by node_id asc, turn asc, calls desc, first_ts asc, model asc
     | serialize
-    | where turn != prev(turn, 1, long(0))
-    | project turn, model;
+    | where node_id != prev(node_id) or turn != prev(turn, 1, long(0))
+    | project node_id, turn, model;
 turn_facts
 | summarize ts=minif(ts, anchor), text=take_anyif(text, anchor), anchor_model=take_anyif(model, anchor),
             anchor_i=take_anyif(input_tokens, anchor), anchor_o=take_anyif(output_tokens, anchor),
@@ -57,15 +40,15 @@ turn_facts
             tools=countif(not(prompt) and not(call)), calls=countif(call),
             input_tokens=sumif(input_tokens, call), output_tokens=sumif(output_tokens, call),
             cache_read_tokens=sumif(cache_read_tokens, call), cache_creation_tokens=sumif(cache_creation_tokens, call),
-            priced=countif(call and cost_usd != 0), cost_usd=sumif(cost_usd, call),
+            priced=countif(call and isnotnull(cost_usd)), cost_usd=sumif(cost_usd, call),
             timed=countif(call and duration_ms != 0), reply_ms=sumif(duration_ms, call),
-            subagent_calls=countif(call and isnotempty(agent_id) and isempty(requested_agent)),
-            has_prompts=take_any(has_prompts) by turn
-| where isnull(before_ts) or ts < before_ts
-| join kind=leftouter models on turn
-| order by turn desc
+            subagent_calls=countif(call and isnotempty(agent_id) and agent_id != requested_session and isempty(requested_agent)),
+            has_prompts=take_any(has_prompts) by node_id, turn
+| where isnull(before_ts) or ts < unixtime_seconds_todatetime(before_ts)
+| lookup kind=leftouter models on node_id, turn
+| order by ts desc, node_id asc, turn desc
 | take row_limit
-| project ts, tools, text=coalesce(text, ''), model=iff(has_prompts, model, anchor_model), calls,
+| project ts=(ts - datetime(1970-01-01)) / 1s, tools, text, model=iff(has_prompts, model, anchor_model), calls,
           input_tokens=iff(has_prompts, iff(calls == 0, long(null), input_tokens), anchor_i),
           output_tokens=iff(has_prompts, iff(calls == 0, long(null), output_tokens), anchor_o),
           cache_read_tokens=iff(has_prompts, iff(calls == 0, long(null), cache_read_tokens), anchor_cr),

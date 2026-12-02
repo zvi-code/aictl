@@ -2,8 +2,8 @@
 // A node reads this about once a minute: at most one row, none when nothing is new. update_requests takes no delete rows.
 declare query_parameters(requested_node:string, after_at:real = 0.0, row_limit:long);
 update_requests
-| where kind == 'request'
-| summarize arg_max(_v, *) by ['project'], node_id, request_id, kind
+| where ['kind'] == 'request'
+| summarize arg_max(_v, *) by node_id, request_id, ['kind']
 | where requested_at > unixtime_seconds_todatetime(after_at)
 | where array_length(targets) == 0 or set_has_element(targets, requested_node)
 | order by requested_at asc, request_id asc

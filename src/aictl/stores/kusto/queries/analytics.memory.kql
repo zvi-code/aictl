@@ -2,46 +2,42 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real,
     restrict_tools:bool = false, requested_tools:dynamic = dynamic([]), row_limit:long
 );
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let events_secs = events | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let file_history_secs = file_history | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let files_secs = files | extend mtime = (mtime - datetime(1970-01-01)) / 1s, first_seen = (first_seen - datetime(1970-01-01)) / 1s, last_read = (last_read - datetime(1970-01-01)) / 1s, last_changed = (last_changed - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-let memory = materialize(files_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by node_id, ['project'], path
-    | where not(coalesce(column_ifexists('_deleted', false), false)) and category == 'memory'
-    | project node_id, ['project'], path, tool, last_changed);
-let changes = materialize(file_history_secs
-    | where (all_nodes or node_id == requested_node) and ts between (since .. until)
-    | summarize arg_max(_v, *) by node_id, ['project'], path, ts
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | join kind=inner memory on node_id, ['project'], path);
-let selected = memory | where not(restrict_tools) or tool in (requested_tools) | top 20 by last_changed desc;
-let has_inventory = toscalar(memory | take 1 | count) > 0;
-let owners = sessions_secs
-    | where not(has_inventory) and (all_nodes or node_id == requested_node)
-    | summarize arg_max(_v, *) by node_id, ['project'], session_id
-    | where not(coalesce(column_ifexists('_deleted', false), false)) and isnotempty(session_id)
-    | summarize arg_max(_v, tool) by node_id, session_id
+let memory = materialize(workspace_files_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false)) and category == 'memory'
+    | project node_id, path, inventory_tool=tool, last_changed_at, inventory=true);
+let owners = sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
     | project node_id, session_id, session_tool=tool;
-let writes = materialize(events_secs
+let changes = materialize(workspace_file_versions
+    | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | join kind=leftouter memory on node_id, path
+    | where coalesce(inventory, false) or origin == 'memory_snapshot'
+    | join kind=leftouter owners on node_id, session_id
+    | project node_id, path, ts, size_bytes, tokens, tool=coalesce(inventory_tool, session_tool));
+let known_paths = materialize(union
+    (memory | project node_id, path, tool=inventory_tool, changed_at=last_changed_at),
+    (changes | project node_id, path, tool, changed_at=ts)
+    | summarize arg_max(changed_at, tool) by node_id, path);
+let selected = known_paths | where not(restrict_tools) or tool in (requested_tools) | top 20 by changed_at desc;
+let has_inventory = toscalar(known_paths | take 1 | count) > 0;
+let writes = materialize(runtime_events
+    | invoke rows_around(since, until)
     | where not(has_inventory) and (all_nodes or node_id == requested_node)
-        and kind == 'file_modified' and ts between (since .. until)
-    | project node_id, session_id, tool, ts, seq, detail
+        and ['kind'] == 'file_modified'
+    | project node_id, session_id, tool, ts=(ts - datetime(1970-01-01)) / 1s, seq, detail
     | join kind=leftouter owners on node_id, session_id
     | extend tool=iff(tool in ('', 'any', 'unknown'), session_tool, tool));
 union
     (changes | where restrict_tools and tool in ('', 'any', 'unknown') | summarize by path
              | summarize hidden=count() | where has_inventory | extend row_type='hidden'),
-    (changes | join kind=leftsemi selected on node_id, ['project'], path
-             | project row_type='revision', path, ts, size_bytes, tokens),
-    (memory | summarize count=count() | extend row_type='inventory'),
+    (changes | join kind=leftsemi selected on node_id, path
+             | project row_type='revision', path, ts=(ts - datetime(1970-01-01)) / 1s, size_bytes, tokens),
+    (known_paths | summarize count=count() | extend row_type='inventory'),
     (writes | summarize hidden=countif(restrict_tools and tool in ('', 'any', 'unknown'))
             | where not(has_inventory) | extend row_type='hidden'),
     (writes | where not(restrict_tools) or tool in (requested_tools)
             | order by ts asc, seq asc | take 5000
-            | extend fact=parse_json(detail)
-            | project row_type='event', ts, seq, path=tostring(fact.path), growth_bytes=tolong(fact.growth_bytes))
+            | project row_type='event', ts, seq, path=tostring(detail.path), growth_bytes=tolong(detail.growth_bytes))
 | order by row_type asc, ts asc, seq asc, path asc
 | take row_limit

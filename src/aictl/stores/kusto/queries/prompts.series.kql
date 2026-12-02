@@ -2,21 +2,23 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real, until:real, grid:long,
     requested_session:string = '', session_keys:dynamic = dynamic([]), row_limit:long
 );
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let session_prompts_secs = session_prompts_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-session_prompts_secs
-| where all_nodes or node_id == requested_node
-| extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key)
-| where not(coalesce(column_ifexists('_deleted', false), false))
-| where ts between (since .. until) and isnotempty(session_id)
+let session_projects = sessions_current
+    | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
+    | where isempty(requested_session) or session_id == requested_session
+    | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
+    | project node_id, session_id, project_path;
+session_messages
+| where role == 'user' and (all_nodes or node_id == requested_node) and isnotempty(session_id)
 | where isempty(requested_session) or session_id == requested_session
+| where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
-| extend g=iff(isempty(agent_id), min_of(grid - 1, tolong((ts - since) / ((until - since) / grid))), -1)
-// Each prompt's estimated tokens (prompt_sizes); cut_prompts were sized by their stored text, cut at 8,000 characters.
+| invoke rows_around(since, until)
+| extend elapsed=(ts - datetime(1970-01-01)) / 1s - since
+| extend g=iff(isempty(agent_id) or agent_id == session_id, min_of(grid - 1, tolong(elapsed / ((until - since) / grid))), -1)
+// Prompts without a recorded whole size are estimated from their stored text.
 | invoke prompt_sizes()
-| summarize prompts=count(), prompt_tokens=sum(prompt_tokens), cut_prompts=countif(not(whole)), tool=max(tool),
-    project_path=max(project_path) by node_id, session_id, agent_id, g
+| summarize prompts=count(), prompt_tokens=sum(prompt_tokens), cut_prompts=countif(not(whole)), tool=max(tool)
+    by node_id, session_id, agent_id, g
+| lookup kind=leftouter session_projects on node_id, session_id
 | order by node_id asc, session_id asc, agent_id asc, g asc
 | take row_limit

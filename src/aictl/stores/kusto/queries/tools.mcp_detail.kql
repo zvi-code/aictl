@@ -8,31 +8,25 @@ declare query_parameters(
 // 'bucket' rows per time step, the 200 'session' rows with the most calls,
 // and the 500 newest 'failure' rows with their retained result text.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let wanted = (t:real, n:string, s:string, client:string) {
     t between (since .. until) and isnotempty(s)
     and (not(restrict_sessions) or strcat(strlen(n), ':', n, s) in (session_keys))
     and (not(restrict_tools) or client in (requested_tools))
 };
-let versions = tool_invocations_secs
+let calls = materialize(tool_invocations
     | where all_nodes or node_id == requested_node
     | where tool_name in (requested_tool_names)
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key);
-let calls = materialize(versions
-    | where not(coalesce(column_ifexists('_deleted', false), false))
-    | where wanted(ts, node_id, session_id, tool) and tool_name in (requested_tool_names)
-    | project ['project'], node_id, fact_key, session_id, agent_id, tool_name, ts, duration_ms, is_error, output_bytes,
-              inline_summary=column_ifexists('result_summary', ''));
+    | invoke rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
+    | where wanted(ts, node_id, session_id, tool)
+    | project node_id, session_id, tool_call_id, agent_id, tool_name, ts, duration_ms, is_error, output_bytes, error_summary);
 let failed = materialize(calls | where is_error != 0 | top 500 by ts desc);
 // The retained text of the failures, read for their sessions and the hours of the window.
-let retained = tool_invocations_text_current
+let retained = tool_io_text
     | where all_nodes or node_id == requested_node
-    | where session_id in ((failed | distinct session_id)) and dedup_key in ((failed | project fact_key))
-    | invoke current_rows_around(since, until)
-    | project ['project'], node_id, fact_key=dedup_key, kept_summary=result_summary;
+    | where session_id in ((failed | distinct session_id)) and tool_call_id in ((failed | project tool_call_id))
+    | invoke rows_around(since, until)
+    | project node_id, session_id, tool_call_id, result_preview;
 union
     (calls
     | extend g=min_of(grid - 1, tolong((ts - since) / ((until - since) / grid)))
@@ -45,7 +39,7 @@ union
     | top 200 by calls desc
     | extend row_type='session'),
     (failed
-    | join kind=leftouter retained on ['project'], node_id, fact_key
+    | join kind=leftouter retained on node_id, session_id, tool_call_id
     | project row_type='failure', node_id, session_id, agent_id, tool_name, ts,
-              result_summary=coalesce(kept_summary, inline_summary))
+              result_summary=coalesce(result_preview, error_summary))
 | take row_limit

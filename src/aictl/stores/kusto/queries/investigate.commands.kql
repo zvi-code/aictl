@@ -22,18 +22,15 @@ let range_start = todatetime(from_at);
 let range_end = todatetime(to_at);
 let wanted_agent = requested_agent;
 let cursor_row = after_row;
-let scoped = materialize(tool_invocations_current
+let scoped = materialize(tool_invocations
     | where session_id == requested_session
-    | where isnull(range_start) or event_hour >= bin(range_start, 1h) - 1h
-    | where isnull(range_end) or event_hour <= bin(range_end, 1h) + 1h
-    | invoke current_rows()
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
     | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
     | invoke call_detail()
-    | project ts, key=dedup_key, agent_id, tool_name, detail_kind, detail, target_kind, program=command_name, sub=command_sub,
-              chain=command_chain, target, cut=coalesce(target_truncated, false), exit_code, duration_ms,
-              failed=coalesce(failed, false) or coalesce(is_error, false), test=coalesce(is_test_run, false),
+    | project ts, key=tostring(pack_array(node_id, tool_call_id)), agent_id, tool_name, detail_kind, detail, target_kind, program=command_name, sub=command_sub,
+              chain=command_chain, target, cut=tobool(ext.target_truncated), exit_code, duration_ms,
+              failed=coalesce(is_error, false), test=coalesce(is_test_run, false),
               interrupted=coalesce(interrupted, false), confirm, input_bytes=coalesce(input_bytes, long(0)),
               output_bytes=coalesce(output_bytes, long(0)));
 let ranked = scoped

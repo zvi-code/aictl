@@ -15,33 +15,36 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // failures (a project also its duration and result bytes); per listed server (listed:<server>): the sessions that
 // listed it, those that called it and the listing tokens of those that did not. Medians and percentiles are not split.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let session_context_items_secs = session_context_items | extend ts = (ts - datetime(1970-01-01)) / 1s, estimated = tolong(estimated), removed = tolong(removed);
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows_around(since, until)
+let session_projects = sessions_current
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, project_path;
+let context_items = session_context_items_current
+    | where (all_nodes or node_id == requested_node) and (isempty(agent_id) or agent_id == session_id) and ['kind'] == 'tools_listed'
+    | project node_id, session_id, name, tokens, removed=tolong(removed), ts=(ts - datetime(1970-01-01)) / 1s, tool;
+let tool_invocations_secs = tool_invocations
+    | invoke rows_around(since, until)
+    | extend failed=coalesce(is_error, false) or coalesce(exit_code, 0) != 0
+    | where all_nodes or node_id == requested_node
+    | join kind=leftouter session_projects on node_id, session_id
+    | project-away node_id1, session_id1
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let context_items_expanded = (items:(['project']:string,node_id:string,session_id:string,agent_id:string,['kind']:string,
-        name:string,path:string,chars:long,tokens:long,estimated:long,removed:long,_v:datetime)) {
+let context_items_expanded = (items:(node_id:string, name:string, tokens:long, removed:long)) {
     let pointers = items | where name matches regex @'^list:[0-9a-f]{32}$'
-        | summarize arg_max(_v, *) by ['project'],node_id,session_id,agent_id,kind,name
         | extend list_key=substring(name,5);
     union
         (items | where not(name matches regex @'^list:[0-9a-f]{32}$')),
         (pointers
             | join kind=inner (context_lists | where list_id in ((pointers | distinct list_key))
-                | summarize arg_max(_v, *) by ['project'],node_id,list_id,name
-                | project list_node=node_id,list_ref=list_id,item_name=name,item_path=path,item_chars=chars,
-                    item_tokens=tokens,item_estimated=tolong(estimated),item_removed=tolong(removed))
+                | project list_node=node_id,list_ref=list_id,item_name=name,item_tokens=tokens,item_removed=tolong(removed))
                 on $left.node_id == $right.list_node, $left.list_key == $right.list_ref
-            | extend name=item_name,path=item_path,chars=item_chars,tokens=item_tokens,estimated=item_estimated,
-                removed=item_removed
+            | extend name=item_name,tokens=item_tokens,removed=item_removed
             | project-away list_node,list_key,list_ref,item_*)
 };
 let all_calls = materialize(tool_invocations_secs
     | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, tool, tool_name, mcp_server, mcp_tool,
+    | project node_id, ts, session_id, agent_id, tool, tool_name, mcp_server, mcp_tool,
               failed, duration_ms, output_bytes, project_path
-    | where not(coalesce(deleted, false)) and ts >= since and ts < until and not(tool_name startswith_cs 'permission:')
+    | where ts >= since and ts < until and not(tool_name startswith_cs 'permission:')
     | extend is_mcp=isnotempty(mcp_server) or tool_name startswith_cs 'mcp__'
     | extend server=iff(not(is_mcp), '', iff(isnotempty(mcp_server), mcp_server, extract(@'^mcp__(.+?)__', 1, tool_name))),
              server_tool=iff(not(is_mcp), '', iff(isnotempty(mcp_tool), mcp_tool, extract(@'^mcp__.+?__(.+)$', 1, tool_name))),
@@ -49,20 +52,19 @@ let all_calls = materialize(tool_invocations_secs
     | project node_id, session_id, agent_id, ts, tool, is_mcp, server, server_tool, failed=coalesce(failed, false), duration_ms,
               output_bytes, project_name);
 let calls = all_calls | where is_mcp;
-let requests_secs = requests_current
-    | invoke current_rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
+let requests_secs = requests
+    | invoke rows_around(since, until)
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 // Bytes carried, as insights.context_carry counts them.
 let reqs = requests_secs
     | where all_nodes or node_id == requested_node
-    | extend fact_key=iff(isempty(dedup_key), tostring(id), dedup_key), deleted=column_ifexists('_deleted', false)
-    | project ['project'], node_id, fact_key, _v, deleted, ts, session_id, agent_id, cost_usd
-    | where not(coalesce(deleted, false)) and ts >= since and ts < until
+    | project node_id, ts, session_id, agent_id, cost_usd
+    | where ts >= since and ts < until
     | project node_id, session_id, agent_id, ts, cost_usd;
 // Per call, its later requests: those of its session and agent in the period after its time (a request at the same
 // time comes before the call it made). The times of each agent's requests are compared with the call's in one array.
 let request_times = materialize(reqs
-    | summarize times=make_list(ts), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by node_id, session_id, agent_id);
+    | summarize times=make_list(ts), cost_usd=sum(cost_usd) by node_id, session_id, agent_id);
 // Per session, server tool and project: the calls with their figures and bytes carried, for the bars and their split.
 let call_rows = materialize(calls
     | lookup kind=leftouter (request_times | project-away cost_usd) on node_id, session_id, agent_id
@@ -72,71 +74,27 @@ let call_rows = materialize(calls
 let carried = call_rows | summarize carried_bytes=sum(carried_bytes) by server, server_tool;
 // The rank reads the requests of the period from the request times (their cost summed per agent: the same sum per session).
 let rank_requests = request_times | project node_id, session_id, cost_usd;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
+let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // <repository map>
-// Where a project folder belongs, per node: the repository root the node's own Index snapshot found on disk for it
-// (the main work tree of a linked worktree, else git's top folder), else the root a commit made in one of its
-// sessions was filed under, else the folder of the session whose agent worked in it as a worktree, else the folder
-// above a .claude/worktrees/<name> or .worktrees/<name> folder. A root that itself belongs elsewhere is followed once.
-// Any of these makes the folder a repository; so does a session there that recorded a git branch. Otherwise it is a
-// folder. Rows: node_id, path, root, repository.
+// Use the session's repository when recorded, otherwise its Git root or project folder.
 let session_rows = materialize(sessions_secs
-    | where all_nodes or node_id == requested_node
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id
-    | where not(coalesce(_deleted, false))
-    | project node_id, session_id, path=['project'], tool, started_at, branch=isnotempty(git_branch));
-let root_evidence = union
-    (maintenance_state
-        | where (all_nodes or node_id == requested_node) and key == 'index_breakdown'
-        | summarize arg_max(_v, *) by ['project'], node_id, key
-        | summarize arg_max(value, text) by node_id
-        | mv-expand item=parse_json(text).projects
-        | extend path=tostring(item.path), git_root=tostring(item.git_root), worktree_of=tostring(item.worktree_of)
-        | where isnotempty(path) and isnotempty(git_root)
-        | project node_id, path, root=iff(isnotempty(worktree_of), worktree_of, git_root), rank=1),
-    (session_commits
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, sha
-        | where isnotempty(['project'])
-        | distinct node_id, session_id, root=['project']
-        | join kind=inner (session_rows | project node_id, session_id, path) on node_id, session_id
-        | summarize sessions=count() by node_id, path, root
-        | summarize arg_max(sessions, root) by node_id, path
-        | project node_id, path, root, rank=2),
-    (agents
-        | where all_nodes or node_id == requested_node
-        | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id
-        | where not(coalesce(_deleted, false)) and isnotempty(worktree_path)
-        | distinct node_id, session_id, worktree_path
-        | join kind=inner (session_rows | project node_id, session_id, root=path) on node_id, session_id
-        | where root != worktree_path
-        | summarize arg_max(root, *) by node_id, path=worktree_path
-        | project node_id, path, root, rank=3),
-    (session_rows
-        | distinct node_id, path
-        | extend root=replace_regex(path, @'[/\\](?:\.claude[/\\]worktrees|\.worktrees)[/\\][^/\\]+[/\\]?$', '')
-        | where isnotempty(root) and root != path
-        | project node_id, path, root, rank=4);
-let first_root = root_evidence | summarize arg_min(rank, root) by node_id, path | project node_id, path, root;
-let repo_map = materialize(first_root
-    | join kind=leftouter (first_root | project node_id, path_up=path, root_up=root) on $left.node_id == $right.node_id, $left.root == $right.path_up
-    | project node_id, path, root=iff(isnotempty(root_up) and root_up != path, root_up, root), repository=true);
+    | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
+    | project node_id, session_id, path=project_path, tool, started_at,
+              repo=coalesce(repository, git_root, project_path),
+              repository=isnotempty(repository) or isnotempty(git_root) or isnotempty(git_branch));
 // </repository map>
 // <repository rank>
-// The repository of a session: the root its folder has in the repository map, else the folder itself; a session
-// with no folder has none. The ranked repositories: the 8 whose requests in the period cost the most at list price
-// (cost_usd of each request; one stored at 0 counts 0), ties by sessions with a request, then by root. Every other
-// repository, and a session with no folder, is "other": repo ''. insights.repo_rank lists the 8 by this same text,
+// The eight repositories whose requests in the period cost the most, ties by sessions with a request, then repo.
+// Every other repository, and sessions with no repository or project folder, use repo ''.
+// insights.repo_rank uses the same ranking,
 // so the colours of the screen and the segments of every card agree. Rows: session_repo (node_id, session_id, repo),
 // repo_costs (repo, cost_usd, requests, sessions) and ranked_repos (the same and rank); repo_of(rows) gives rows that
-// carry node_id and session_id the column repo: their ranked root, or ''. The view defines rank_requests before this
+// carry node_id and session_id the column repo: their ranked repository, or ''. The view defines rank_requests before this
 // block: its requests in the node scope and the period, one row each (node_id, session_id, cost_usd), so that a view
 // that reads them already does not read them twice.
-let session_repo = materialize(session_rows
-    | join kind=leftouter (repo_map | project node_id, path, root) on node_id, path
-    | summarize repo=max(iff(isnotempty(root), root, path)) by node_id, session_id);
+let session_repo = session_rows | project node_id, session_id, repo;
 let repo_costs = materialize(rank_requests
-    | summarize requests=count(), cost_usd=sum(iff(cost_usd > 0, cost_usd, 0.0)) by node_id, session_id
+    | summarize requests=count(), cost_usd=sum(cost_usd) by node_id, session_id
     | join kind=inner session_repo on node_id, session_id
     | where isnotempty(repo)
     | summarize cost_usd=sum(cost_usd), requests=sum(requests), sessions=count() by repo);
@@ -152,11 +110,9 @@ let repo_of = (rows:(node_id:string, session_id:string)) {
     | project-away ranked
 };
 // </repository rank>
-let listed_sessions = materialize(session_context_items_secs | where (isempty(agent_id) or agent_id == session_id) and ['kind'] == 'tools_listed' | extend entry=name
+let listed_sessions = materialize(context_items
     | invoke context_items_expanded()
-    | where (all_nodes or node_id == requested_node) and name startswith_cs 'mcp__'
-    | project ['project'], node_id, session_id, agent_id, ['kind'], name, tokens, removed, _v, ts, tool, entry
-    | summarize arg_max(_v, *) by ['project'], node_id, session_id, agent_id, ['kind'], entry, name
+    | where name startswith_cs 'mcp__'
     | summarize arg_max(ts, *) by node_id, session_id, name
     | where removed == 0 and ts >= since and ts < until
     | extend server=extract(@'^mcp__(.+?)__', 1, name)

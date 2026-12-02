@@ -7,28 +7,8 @@ declare query_parameters(all_nodes:bool=true, requested_node:string='', since:re
     row_limit:long);
 // One page of the session finder, its total and its facet counts, in one query.
 // A session is one logical id per node: the tool's UUID when the id carries one.
-// Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-// Every hour of file_write_events_current is read: not every use here keeps only the rows of the range.
-let file_write_events_secs = file_write_events_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// Every hour of requests_current is read: not every use here keeps only the rows of the range.
-let requests_secs = requests_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
-let session_artifacts_secs = session_artifacts | extend mtime = (mtime - datetime(1970-01-01)) / 1s;
+// Fact totals cover the lifetime of each candidate session. The time filters apply to session activity, not each fact.
 let session_commits_secs = session_commits | extend ts = (ts - datetime(1970-01-01)) / 1s;
-// Every hour of session_prompts_current is read: not every use here keeps only the rows of the range.
-let session_prompts_secs = session_prompts_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
-let session_sources_secs = session_sources | extend mtime = (mtime - datetime(1970-01-01)) / 1s, indexed_at = (indexed_at - datetime(1970-01-01)) / 1s;
-let session_usage_secs = session_usage | extend started_at = (started_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s, updated_at = (updated_at - datetime(1970-01-01)) / 1s;
-let sessions_secs = sessions | extend started_at = (started_at - datetime(1970-01-01)) / 1s, ended_at = (ended_at - datetime(1970-01-01)) / 1s, last_activity_at = (last_activity_at - datetime(1970-01-01)) / 1s;
-// Every hour of tool_invocations_current is read: not every use here keeps only the rows of the range.
-let tool_invocations_secs = tool_invocations_current
-    | invoke current_rows()
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let uuid_of = (s:string) { coalesce(extract(@"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", 0, s), s) };
 // aictl.data.model_pricing.normalize_model_id; model_prices holds USD per 1M tokens by that id.
 let model_key = (m:string) {
@@ -44,24 +24,24 @@ let canon = (m:string) {
     iff(a startswith "claude-", replace_string(a, ".", "-"), m)
 };
 let wanted_model = canon(requested_model);
-let stored = materialize(sessions_secs
+let stored = materialize(sessions_current
     | where (all_nodes or node_id == requested_node) and isnotempty(session_id)
-    | summarize arg_max(_v, *) by ['project'],node_id,session_id
-    | where not(column_ifexists('_deleted',false))
-    | summarize arg_max(_v, *) by node_id,session_id
-    | project node_id,session_id,tool,project_path,model,started_at,ended_at,
-        last_activity_at=column_ifexists('last_activity_at',real(null)),end_reason=column_ifexists('end_reason',''),
-        stored_name=column_ifexists('title',''),stored_source=column_ifexists('title_source',''),logical_id=uuid_of(session_id));
-// Keys first: the sessions the cheap filters keep. Only their facts are deduplicated below.
+    | where not(coalesce(_deleted, false))
+    | project node_id,session_id,tool,project_path,model=coalesce(final_model,initial_model),
+        started_at=(started_at - datetime(1970-01-01)) / 1s,ended_at=(ended_at - datetime(1970-01-01)) / 1s,
+        last_activity_at=(last_activity_at - datetime(1970-01-01)) / 1s,end_reason,
+        stored_name=['title'],stored_source=title_source,logical_id=uuid_of(session_id),
+        input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,request_count,tool_call_count,
+        cost_usd=coalesce(billed_cost_usd,estimated_list_usd));
+// Select cheap candidates first, then read the facts for their node and session keys.
 let candidates = materialize(stored
     | where isnull(until) or coalesce(started_at,0.0) <= until
     | where not(restrict_tools) or tool in (requested_tools)
     | where isempty(requested_project) or project_path contains requested_project);
 // The import state of each session: one row per session file the transcript reader found.
-let sources = materialize(session_sources_secs
+let sources = materialize(session_sources_current
     | where (all_nodes or node_id == requested_node) and isnotempty(session_id)
-    | summarize arg_max(_v, *) by ['project'],node_id,source_file
-    | extend logical_id=uuid_of(session_id)
+    | extend logical_id=uuid_of(session_id), mtime=(mtime - datetime(1970-01-01)) / 1s
     | summarize arg_max(mtime, source_file, tool, session_id), src_files=count(), waiting=countif(status == 'waiting'),
         reading=countif(status == 'reading'), outside=countif(status == 'outside_window'),
         complete=countif(status == 'complete'), size_bytes=sum(size_bytes), bytes_read=sum(bytes_read)
@@ -75,19 +55,17 @@ let unread = materialize(sources
 let fact_keys = union (candidates | project node_id,session_id), (unread | project node_id,session_id=src_session),
     (unread | project node_id,session_id=logical_id)
     | distinct node_id,session_id;
-let req = materialize(requests_secs
+let req = materialize(requests
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
-    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | where not(column_ifexists('_deleted',false))
+    | extend cost_usd=coalesce(billed_cost_usd,estimated_list_usd)
     // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a call.
     | summarize calls=countif(model != '<synthetic>'), i=sum(coalesce(input_tokens,long(0))), o=sum(coalesce(output_tokens,long(0))),
         cr=sum(coalesce(cache_read_tokens,long(0))), cw=sum(coalesce(cache_creation_tokens,long(0))),
-        stored_cost=sum(cost_usd), errors=countif(is_error != 0), last_ts=max(ts)
+        stored_cost=sum(cost_usd), errors=countif(is_error), last_ts=max(ts)
         by node_id,session_id,agent_id,model,cost_known=isnotnull(cost_usd)
-    // As on the board: the cost stored with the calls of an agent and model, or else their list price.
-    // Calls stored with no cost have none that can be known: neither stored nor listed.
-    | extend listed=cost_known and stored_cost == 0, rate=model_prices[model_key(model)]
+    // Prefer billed or stored estimated costs, including a reported zero. Price other calls when their model has a rate.
+    | extend listed=not(cost_known) and model != '<synthetic>', rate=model_prices[model_key(model)]
     | extend list_cost=iff(listed and isnotnull(rate), (i * todouble(rate[0]) + o * todouble(rate[1]) + cr * todouble(rate[2])
         + cw * todouble(rate[3])) / 1e6, real(null))
     | summarize calls=sum(calls), tokens=sum(i + o + cr + cw), stored=sumif(stored_cost, cost_known and not(listed)),
@@ -96,32 +74,28 @@ let req = materialize(requests_secs
         errors=sum(errors), last_ts=max(last_ts)
         by node_id,session_id,model
     | summarize r_calls=sum(calls), r_tokens=sum(tokens), r_stored=sum(stored), r_stored_n=sum(stored_n),
-        r_cost=sum(list_cost) + sum(stored), r_priced=sum(stored_n) + sum(list_n), r_errors=sum(errors), r_last=max(last_ts),
+        r_cost=sum(list_cost) + sum(stored), r_priced=sum(stored_n) + sum(list_n), r_errors=sum(errors),
+        r_last=(max(last_ts) - datetime(1970-01-01)) / 1s,
         r_models=make_set_if(model, isnotempty(model), 32), r_canon=make_set_if(canon(model), isnotempty(model), 32),
         r_list=make_bag_if(bag_pack(model, pack_array(li, lo, lcr, lcw)), isnotempty(model) and li + lo + lcr + lcw > 0)
         by node_id,session_id);
-let calls = materialize(tool_invocations_secs
+let calls = materialize(tool_invocations
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
-    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | where not(column_ifexists('_deleted',false))
-    | summarize t_calls=count(), t_errors=countif(is_error != 0), t_last=max(ts) by node_id,session_id);
-let usage = materialize(session_usage_secs
-    | where all_nodes or node_id == requested_node
+    | summarize t_calls=count(), t_errors=countif(is_error), t_last=max(ts) by node_id,session_id
+    | extend t_last=(t_last - datetime(1970-01-01)) / 1s);
+let usage = materialize(candidates
+    | extend u_tokens=coalesce(input_tokens,long(0)) + coalesce(output_tokens,long(0)) + coalesce(cache_read_tokens,long(0))
+        + coalesce(cache_creation_tokens,long(0))
+    | where u_tokens > 0 or request_count > 0 or tool_call_count > 0 or isnotnull(cost_usd)
+    | project node_id,session_id,u_tokens,u_priced=tolong(isnotnull(cost_usd)),u_cost=cost_usd,u_tools=tool_call_count,
+        u_last=last_activity_at,u_model=model);
+let prompt_rows = materialize(session_messages
+    | where role == 'user' and (all_nodes or node_id == requested_node)
     | join kind=leftsemi fact_keys on node_id,session_id
-    | summarize arg_max(_v, *) by ['project'],node_id,session_id
-    | where not(column_ifexists('_deleted',false))
-    | summarize u_tokens=sum(coalesce(input_tokens,long(0)) + coalesce(output_tokens,long(0)) + coalesce(cache_read_tokens,long(0))
-            + coalesce(cache_creation_tokens,long(0))),
-        u_priced=countif(isnotnull(cost_usd)), u_cost=sum(cost_usd), u_tools=sum(tool_call_count),
-        u_last=max(last_activity_at), u_model=take_anyif(model, isnotempty(model))
-        by node_id,session_id);
-let prompt_rows = materialize(session_prompts_secs
-    | where all_nodes or node_id == requested_node
-    | join kind=leftsemi fact_keys on node_id,session_id
-    | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-    | where not(column_ifexists('_deleted',false)));
-let prompt_stats = prompt_rows | summarize p_count=countif(isempty(agent_id)), p_last=max(ts) by node_id,session_id;
+    | project node_id,session_id,agent_id,text,key=message_key,ts=(ts - datetime(1970-01-01)) / 1s);
+let prompt_stats = prompt_rows
+    | summarize p_count=countif(isempty(agent_id) or agent_id == session_id), p_last=max(ts) by node_id,session_id;
 // A session the agent detail can open has records of its own: model calls, tool calls, usage or prompts.
 let eligible = materialize(union (req | project node_id,session_id), (calls | project node_id,session_id),
     (usage | project node_id,session_id), (prompt_stats | project node_id,session_id),
@@ -136,20 +110,16 @@ let hits = union
         | project node_id,session_id,rank=1,match_text=project_path,stamp=0.0),
     (prompt_rows | where isnotempty(search_text) and text contains search_text
         | project node_id,session_id,rank=2,match_text=text,stamp=ts),
-    (session_artifacts_secs | where isnotempty(search_text) and (all_nodes or node_id == requested_node)
+    (session_artifacts_current | where isnotempty(search_text) and (all_nodes or node_id == requested_node)
+        | where not(coalesce(_deleted,false)) and rel_path contains search_text
         | join kind=leftsemi fact_keys on node_id,session_id
-        | summarize arg_max(_v, *) by ['project'],node_id,session_id,path
-        | where not(column_ifexists('_deleted',false)) and path contains search_text
-        | project node_id,session_id,rank=3,match_text=path,stamp=-mtime),
-    (file_write_events_secs | where isnotempty(search_text) and (all_nodes or node_id == requested_node)
+        | project node_id,session_id,rank=3,match_text=rel_path,stamp=-((mtime - datetime(1970-01-01)) / 1s)),
+    (file_events | where isnotempty(search_text) and (all_nodes or node_id == requested_node)
+        | where action in ('edit', 'create', 'write', 'delete') and path contains search_text
         | join kind=leftsemi fact_keys on node_id,session_id
-        | extend key=iff(isempty(dedup_key),tostring(id),dedup_key)
-        | where not(column_ifexists('_deleted',false)) and path contains search_text
-        | project node_id,session_id,rank=4,match_text=path,stamp=-ts),
-    (session_commits_secs | where isnotempty(search_text) and (all_nodes or node_id == requested_node)
+        | project node_id,session_id,rank=4,match_text=path,stamp=-((ts - datetime(1970-01-01)) / 1s)),
+    (session_commits_secs | where isnotempty(search_text) and (all_nodes or node_id == requested_node) and subject contains search_text
         | join kind=leftsemi fact_keys on node_id,session_id
-        | summarize arg_max(_v, *) by ['project'],node_id,session_id,sha
-        | where not(column_ifexists('_deleted',false)) and subject contains search_text
         | project node_id,session_id,rank=5,match_text=subject,stamp=-ts)
     | order by rank asc,stamp asc,match_text asc
     | serialize priority=row_number()
@@ -255,17 +225,15 @@ let page_groups = materialize(matched
     | take page_size);
 let page_ids = materialize(found | join kind=inner (page_groups | where imported | project node_id,logical_id) on node_id,logical_id
     | project node_id,session_id,logical_id);
-let titles = prompt_rows | where isempty(agent_id) and isnotempty(text)
+let titles = prompt_rows | where (isempty(agent_id) or agent_id == session_id) and isnotempty(text)
     | join kind=leftsemi page_ids on node_id,session_id
     | order by ts asc,key asc
     | serialize position=row_number()
     | summarize arg_min(position, ts,text) by node_id,session_id;
-let commit_counts = session_commits_secs
+let commit_counts = session_commits
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi page_ids on node_id,session_id
-    | summarize arg_max(_v, *) by ['project'],node_id,session_id,sha
-    | where not(column_ifexists('_deleted',false))
-    | summarize commits=dcount(sha) by node_id,session_id;
+    | summarize commits=count() by node_id,session_id;
 let members = found
     | join kind=leftsemi page_ids on node_id,session_id
     | lookup kind=leftouter titles on node_id,session_id
