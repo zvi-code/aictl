@@ -638,7 +638,7 @@ class SessionFacts:
                     staged[key] = (data, project)
                     staged.move_to_end(key)
                 ts = row.started_at or row.ended_at or time.time()
-                if task and self.allows_text(ts, TABLE_RETENTION_CLASS["agents_text"]):
+                if task and self.allows_text(ts, TABLE_RETENTION_CLASS["agents"]):
                     task = self.spill("agents_text", f"{row.session_id}/{row.agent_id}", "task", task, ts=ts,
                                       session_id=row.session_id, project=project)
                     text_row = dict(session_id=row.session_id, agent_id=row.agent_id, task=task, ts=ts)
@@ -700,7 +700,7 @@ class SessionFacts:
     def events(self, rows, *, source: str, source_key: str = "") -> None:
         output = []
         keep = self.keeps_text()
-        floor = self.text_floor(TABLE_RETENTION_CLASS["events"])
+        floor = self.text_floor(TABLE_RETENTION_CLASS["runtime_events"])
         for row in rows:
             if row.kind in ("otel:health", "otel:proc_stats"):
                 with self._lock:
@@ -740,7 +740,7 @@ class SessionFacts:
         data = asdict(row)
         command, output, payload = (data.pop(k) for k in ("command", "output", "payload"))
         project = row.project_path
-        keep = self.allows_text(row.ts or row.received_at, TABLE_RETENTION_CLASS["hook_calls"])
+        keep = self.allows_text(row.ts or row.received_at, TABLE_RETENTION_CLASS["hook_executions"])
         # One hook call, one row: its command, output and whole payload while text is kept.
         self.writer.upsert("hook_calls", [dict(data, project=project,
                                               payload="{}" if keep else _json(strip_event_text(payload)),
@@ -866,7 +866,7 @@ class SessionFacts:
         if only is None and facts.steps:
             # One step, one row: its text is a column, null while text is not kept.
             metadata = []
-            floor = self.text_floor(TABLE_RETENTION_CLASS["session_steps"])
+            floor = self.text_floor(TABLE_RETENTION_CLASS["session_messages"])
             for step in facts.steps:
                 data = asdict(step)
                 content = data.pop("text")

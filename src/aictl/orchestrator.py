@@ -1484,7 +1484,7 @@ class SnapshotStore:
         # Tool content older than its retention class keeps is not imported (the class of tool_invocations).
         from .stores.kusto.tables import TABLE_RETENTION_CLASS
 
-        tool_text = TABLE_RETENTION_CLASS["tool_invocations_text"]
+        tool_text = TABLE_RETENTION_CLASS["tool_io_text"]
         self.tool_calls = ToolCalls(self.history_store.writer, keeps_text=keeps_text,
                                     text_floor=lambda: self.session_facts.text_floor(tool_text))
         self.restart_dir = restart_dir
