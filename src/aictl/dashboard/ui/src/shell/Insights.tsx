@@ -27,6 +27,7 @@ const views: Record<CardId, Component<CardProps>> = {
   skills: lazy(() => import('../panels/insights/Skills')),
   mcp: lazy(() => import('../panels/insights/Mcp')),
   kql: lazy(() => import('../panels/insights/Kql')),
+  v2: lazy(() => import('../panels/insights/V2Insights')),
 }
 
 /** One analysis at a time, each a view of its own computed in the store for the chosen period. The list of the

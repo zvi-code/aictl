@@ -25,6 +25,7 @@ export const INSIGHT_VIEWS: readonly InsightView[] = [
   { id: 'orientation', title: 'Orientation cost by repository', group: 'Sessions and changes' },
   { id: 'repos', title: 'Work by repository', group: 'Repositories and models' },
   { id: 'models', title: 'Model report on your own work', group: 'Repositories and models' },
+  { id: 'v2', title: 'Credits, reasoning & fusion (v2)', group: 'Repositories and models' },
 ]
 
 /** The view an address names; the first one when it names none or one that does not exist. */

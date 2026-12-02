@@ -78,6 +78,12 @@ export const overviewA: readonly PanelDef[] = [
     load: () => import('./Kpis'),
   },
   {
+    id: 'v2Telemetry', title: 'Credits, reasoning & fusion (v2)', kind: 'custom',
+    sources: [{ route: '/api/v2/overview' }],
+    columns: [], actions: [], defaultSize: 'small', requiredCapabilities: [],
+    load: () => import('./V2OverviewStrip'),
+  },
+  {
     id: 'attention', title: 'Needs you now', kind: 'table', sources: [{ field: 'attention' }],
     columns: [
       { path: 'title', label: 'Agent' }, { path: 'detail', label: 'What needs attention' },

@@ -25,6 +25,7 @@ export type CardId = 'pause' | 'carry' | 'subagents' | 'failures' | 'rereads' | 
   | 'skills'
   | 'mcp'
   | 'kql'
+  | 'v2'
 export type Bucket = 'under_1m' | '1_5m' | '5_60m' | 'over_60m'
 export type Outcome = 'identical_failed' | 'identical_succeeded' | 'changed_failed' | 'changed_succeeded' | 'other_tool'
 type Num = number | null

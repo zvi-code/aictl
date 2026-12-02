@@ -46,4 +46,8 @@ export const healthPanels: readonly PanelDef[] = [
   // HLT-11: Saved node snapshots over a chosen range need range, bucket and chart or table controls.
   { ...common, id: 'healthTrends', title: 'Trends over time', kind: 'custom', sources: [{ route: '/api/board/nodes' }],
     columns: [], defaultSize: 'large', load: () => import('./Trends') },
+  // HLT-14: Layout 15 native materialized views, upstream schema drift, and hygiene invariants.
+  { ...common, id: 'schemaDrift', title: 'Materialized views & schema drift', kind: 'custom',
+    sources: [{ route: '/api/v2/mv-health' }, { route: '/api/v2/schema-drift' }],
+    columns: [], defaultSize: 'large', load: () => import('./SchemaDrift') },
 ]

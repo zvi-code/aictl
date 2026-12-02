@@ -45,6 +45,7 @@ const items = [
   ['procs', 'Processes', lazy(() => import('./tabs/Processes'))],
   ['integrations', 'Integrations', lazy(() => import('./tabs/Integrations'))],
   ['evidence', 'Source steps', lazy(() => import('./tabs/Evidence'))],
+  ['v2', 'v2 Forensics', lazy(() => import('./tabs/V2Forensics'))],
   ['otel', 'OTel', lazy(() => import('./tabs/Otel'))],
   ['native', 'Native output', lazy(() => import('./tabs/NativeOutput'))],
   ['kql', 'KQL', lazy(() => import('./tabs/Kql'))],
@@ -54,7 +55,7 @@ type TabId = typeof items[number][0]
 const glyphs: Record<TabId, Glyph> = {
   flow: 'flow', context: 'context', overview: 'detail', instructions: 'book', transcript: 'prompts', timeline: 'clock',
   turns: 'table', tools: 'tools', errors: 'warn', convergence: 'refresh', investigation: 'search', changes: 'changes', artifacts: 'file', commits: 'commit',
-  events: 'events', team: 'agents', procs: 'resources', integrations: 'sources', evidence: 'check', otel: 'effect',
+  events: 'events', team: 'agents', procs: 'resources', integrations: 'sources', evidence: 'check', v2: 'search', otel: 'effect',
   native: 'terminal', kql: 'command',
 }
 

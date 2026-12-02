@@ -3251,3 +3251,140 @@ board.usage_by.error_share:
   tab: Usage and cost
   section: Usage by model
   dynamic_source: false
+
+
+# ===============================================================
+# LAYOUT 15 ENRICHED TELEMETRY
+# ===============================================================
+
+v2.credits.aiu:
+  explanation: >
+    Exact AI credits consumed in AIU (nano_aiu / 1e9) across model requests, workflows, and fused replies.
+  source: >
+    Layout 15 session_hourly_rollup_mv.nano_aiu served by /api/v2/overview and /api/v2/models.
+  source_type: aggregated
+  unit: count
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.cost.billed_usd:
+  explanation: >
+    Direct billed USD reported by the provider, kept separate from list-price estimates.
+  source: >
+    Layout 15 session_hourly_rollup_mv.billed_cost_usd served by /api/v2/overview and /api/v2/models.
+  source_type: aggregated
+  unit: usd
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.cost.estimated_list_usd:
+  explanation: >
+    List-price USD equivalent computed from token counts and model pricing.
+  source: >
+    Layout 15 session_hourly_rollup_mv.estimated_list_usd served by /api/v2/overview and /api/v2/models.
+  source_type: deduced
+  unit: usd
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.reasoning.provider:
+  explanation: >
+    Provider-aware reasoning blocks grouped by provider and block_kind (visible, redacted, encrypted_only).
+  source: >
+    Layout 15 session_thinking served by /api/v2/session/reasoning.
+  source_type: aggregated
+  unit: count
+  update_freq: on-collect
+  tab: Agent drawer
+  section: v2 Forensics
+  dynamic_source: false
+
+v2.fusion.runs:
+  explanation: >
+    Fused-reply executions and degradation counts across multi-model routing patterns.
+  source: >
+    Layout 15 daily_fusion_mv and fusion_runs served by /api/v2/fusion and /api/v2/session/fusion.
+  source_type: aggregated
+  unit: count
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.workflows.runs:
+  explanation: >
+    Dynamic workflow runs, subagent DAG nodes, cancellations, and per-agent credit charges.
+  source: >
+    Layout 15 workflow_runs_current, agents_current, and workflow_credit_charges served by /api/v2/session/workflows.
+  source_type: aggregated
+  unit: count
+  update_freq: on-collect
+  tab: Agent drawer
+  section: v2 Forensics
+  dynamic_source: false
+
+v2.cache.hit_pct:
+  explanation: >
+    Prompt-cache hit percentage from native hourly rollups and per-request cache diagnostics.
+  source: >
+    Layout 15 session_hourly_rollup_mv and cache_diagnostics served by /api/v2/overview and /api/v2/session/cache.
+  source_type: deduced
+  unit: percent
+  update_freq: on-collect
+  tab: Usage and cost
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.permissions.denials:
+  explanation: >
+    Tool permission denials, assisted approval outcomes, and sandbox bypasses.
+  source: >
+    Layout 15 session_tools_hourly_mv and permission_events served by /api/v2/overview and /api/v2/session/permissions.
+  source_type: aggregated
+  unit: count
+  update_freq: on-collect
+  tab: Tools, failures and speed
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.hooks.failures:
+  explanation: >
+    Failed hook executions, duration, and overhead across configured tool hooks.
+  source: >
+    Layout 15 daily_hook_health_mv and hook_executions served by /api/v2/hooks and /api/v2/session/hooks.
+  source_type: aggregated
+  unit: count
+  update_freq: on-collect
+  tab: Tools, failures and speed
+  section: Layout 15 telemetry
+  dynamic_source: false
+
+v2.ops.schema_drift:
+  explanation: >
+    Unmapped upstream tool keys and event shapes captured in schema_observations_current.
+  source: >
+    Layout 15 schema_observations_current served by /api/v2/schema-drift.
+  source_type: raw
+  unit: count
+  update_freq: on-collect
+  tab: Where the data comes from
+  section: Materialized Views & Schema Drift
+  dynamic_source: false
+
+v2.ops.mv_health:
+  explanation: >
+    Live enablement, health, and materialization freshness of all 20 Layout 15 native materialized views.
+  source: >
+    Kusto .show materialized-views served by /api/v2/mv-health.
+  source_type: raw
+  unit: count
+  update_freq: realtime
+  tab: Where the data comes from
+  section: Materialized Views & Schema Drift
+  dynamic_source: false

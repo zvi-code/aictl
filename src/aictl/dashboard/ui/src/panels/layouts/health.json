@@ -11,6 +11,7 @@
         [{"id":"healthTrends"}],
         [{"id":"healthDiagnostics"}],
         [{"id":"storeHealth"}],
+        [{"id":"schemaDrift"}],
         [{"id":"ingestionTraffic"}],
         [{"id":"hostResources"}]
       ]

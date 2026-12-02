@@ -10,7 +10,7 @@ import type { JSX } from '@solidjs/web'
 export type NodeScope = ReturnType<typeof boardNodeScope>
 export type BoardSource = { field: keyof BoardFields; path?: string; wholeRange?: boolean }
 export type Source = BoardSource | { topic: keyof LiveTopicData; entity?: string; path?: string } |
-  { route: '/api/board/context' | '/api/board/sessions' | '/api/board/nodes' | '/api/board/mcp' | '/api/board/convergence'; path?: string }
+  { route: '/api/board/context' | '/api/board/sessions' | '/api/board/nodes' | '/api/board/mcp' | '/api/board/convergence' | '/api/v2/overview' | '/api/v2/mv-health' | '/api/v2/schema-drift'; path?: string }
 /** `hint` names a row field whose text is the cell's tooltip, such as why a status holds. */
 /** `format: 'path'` shows a file path by its last parts, with the full path on hover. */
 export type FieldRef = { path: string; label?: string; datapoint?: string; format?: 'timestamp' | 'path'; scale?: number; hint?: string }
