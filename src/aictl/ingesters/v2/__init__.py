@@ -8,6 +8,7 @@ content-blob deduplication, ``ext:dynamic`` forward-compatible field sweeping, a
 ``schema_observations`` drift tracking.
 """
 
+from .backfill import ALL_TOOLS, BackfillOptions, BackfillSummary, V2BackfillRunner
 from .claude import ClaudeSessionReader
 from .codex import CodexSessionReader, read_codex_session_index
 from .copilot import (
@@ -56,11 +57,14 @@ from .vscode import (
 )
 
 __all__ = [
+    "ALL_TOOLS",
     "HANDLED_COPILOT_EVENTS",
     "INLINE_RESULT_PREVIEW_MAX",
     "INLINE_TEXT_PREVIEW_MAX",
     "INLINE_THINKING_PREVIEW_MAX",
     "AgentHostReader",
+    "BackfillOptions",
+    "BackfillSummary",
     "ClaudeSessionReader",
     "CodexSessionReader",
     "CopilotEventsReader",
@@ -71,6 +75,7 @@ __all__ = [
     "ReasoningSummary",
     "SchemaObserver",
     "ThinkingBlock",
+    "V2BackfillRunner",
     "V2Sink",
     "VSCodeSessionReader",
     "bound_ext_value",
