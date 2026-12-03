@@ -92,16 +92,33 @@ it('shows only reported project health, uses the full path for actions, and expo
   } finally { dispose() }
 })
 
+it('switches to measured node usage with cost and cache visible, without applying a model filter', () => {
+  const model = { key: 'gpt-example', tokens: 80, input: 20, cache_read: 60, cached_share: .75, cost_usd: 2 }
+  const { ctx, navigate } = context({ usage_by: { model: [model], node: [
+    { ...model, key: 'example-a' }, { ...model, key: 'example-b', tokens: 0, cost_usd: 0, cached_share: null },
+  ] } })
+  const { host, dispose } = mount(() => <ModelEfficiency ctx={ctx} def={def('cacheRate')} params={{}} />)
+  expect(host.querySelector('svg[data-vendor="openai"]')).not.toBeNull()
+  ;[...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent === 'Nodes')!.click(); flush()
+  const first = host.querySelector<HTMLElement>('[aria-label^="example-a ·"]')!
+  expect(first.textContent).toMatch(/75(?:\.0)?%.*\$2\.00/)
+  expect(first.textContent).not.toContain('ms')
+  expect(host.querySelector('[aria-label^="example-b ·"]')?.textContent).toContain('$0.00')
+  expect(first.querySelector('[data-vendor]')).toBeNull()
+  first.click(); expect(navigate).not.toHaveBeenCalled()
+  dispose()
+})
+
 it('waits for projects and qualifies only colliding card names, through shared parent names', () => {
   const [ready, setReady] = createSignal(false)
-  const paths = ['D:\\one\\work\\app', '/two/work/app', '/two/other']
+  const paths = ['D:\\one\\work\\app', '/two/work/app', '/two/other', 'C:\\']
   const { ctx } = context()
   const { host, dispose } = mount(() => <ProjectsPortfolio ctx={{ ...ctx, read: () => ready() ?
     { state: 'ready', value: paths.map(project => ({ project, tokens: 10, agents: 1 })) } : { state: 'loading' } }} def={def('projects')} params={{}} />)
   expect(host.textContent).toContain('Loading projects…')
   expect(host.textContent).not.toContain('0 projects')
   setReady(true); flush()
-  expect([...host.querySelectorAll('[data-project-card] strong')].map(el => el.textContent).sort()).toEqual(['one/work/app', 'other', 'two/work/app'])
+  expect([...host.querySelectorAll('[data-project-card] strong')].map(el => el.textContent).sort()).toEqual(['C:\\', 'one/work/app', 'other', 'two/work/app'])
   dispose()
 })
 

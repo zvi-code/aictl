@@ -78,13 +78,13 @@ export const overviewA: readonly PanelDef[] = [
     load: () => import('./Kpis'),
   },
   {
-    id: 'v2Telemetry', title: 'Fleet pulse', kind: 'custom',
+    id: 'v2Telemetry', title: 'Fleet summary', kind: 'custom',
     sources: [{ route: '/api/v2/overview' }, { field: 'range' }],
     columns: [], actions: [], defaultSize: 'small', requiredCapabilities: [],
     load: () => import('./V2OverviewStrip'),
   },
   ...([
-    ['thinkingMix', 'Thinking mix'], ['latencyPulse', 'TTFT / ITL pulse'], ['activeSignals', 'Active signals & live repo churn'],
+    ['thinkingMix', 'Thinking mix'], ['latencyPulse', 'Response latency (TTFT / ITL)'], ['activeSignals', 'Active patterns & repository changes'],
   ] as const).map(([id, title]): PanelDef => ({
     id, title, kind: 'custom', sources: [{ field: 'range' }],
     columns: [], actions: [], defaultSize: 'small', requiredCapabilities: [], load: () => import('./V2OverviewStrip'),
@@ -103,7 +103,7 @@ export const overviewA: readonly PanelDef[] = [
     load: () => loadRows(import('./RowSummaries').then(m => m.attentionOptions)),
   },
   {
-    id: 'tokens', title: 'Usage rhythm', kind: 'chart',
+    id: 'tokens', title: 'Usage over time', kind: 'chart',
     // The token kinds are the last choice of the split (usageSplit.tsx); the groups come from series.split.
     sources: [{ field: 'series', path: 'tokens', wholeRange: true }, { field: 'series', path: 'split', wholeRange: true },
       { field: 'series', path: 'messages', wholeRange: true }, { field: 'series', path: 'cost', wholeRange: true }, { field: 'tool_labels' }],
@@ -220,7 +220,7 @@ export const overviewA: readonly PanelDef[] = [
   },
   {
     // Memory combines an independent trend with a folded file inventory and file preview.
-    id: 'memory', title: 'Agent memory', kind: 'custom', defaultSize: 'large', requiredCapabilities: [],
+    id: 'memory', title: 'Memory, rules & effective directives', kind: 'custom', defaultSize: 'large', requiredCapabilities: [],
     sources: [context('memory.entries'), context('memory.growth'), context('memory.tokens')],
     columns: [field('name', 'File or group'), field('tokens', 'Memory tokens', 'memory.entry.tokens'),
       count('lines', 'Lines', 'board.project.lines'), stamp('mtime', 'Changed')],

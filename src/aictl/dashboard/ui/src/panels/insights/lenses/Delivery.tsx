@@ -1,6 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import type { DeliveryRow, V2RepoActivityRow } from '../../../data/v2'
 import { projectName, stampSec, tailPath } from '../../../design/format'
+import { VendorIcon } from '../../../ui/VendorIcon'
 import { aiu, Choices, color, insightRead, iso, known, Mark, num, openSession, Panel, pct, Results, Rows, createScopedRead, share, Track, usd,
   type Detail, type LensProps } from './studio'
 import s from './Studio.module.css'
@@ -67,14 +68,14 @@ export default function Delivery(p: LensProps) {
     const field = fields[order()]
     return [...data.rows()].sort((a, b) => (b[field] ?? -1) - (a[field] ?? -1))
   })
-  return <><Panel title="Project delivery velocity" note="Compare activity and measured spend across returned repositories. Select a project to filter the studio.">
+  return <><Panel title="Activity & spend by repository" note="Compare activity and measured spend across returned repositories. Select a project to filter this view.">
     <Results name="Project delivery" read={data}><Choices label="Rank projects by spend" options={['AI credits', 'List USD']} value={measure()} pick={setMeasure} />
       <div class={`${s.cards} ${s.projectCards}`}><Rows rows={sorted()}>{r => <Mark class={s.project} label={`Filter project ${r.repository}`} run={() => project(p, r)} detail={() => detail(p, r)}>
         <small>{num(r.active_sessions)} active / {num(r.sessions)} sessions</small><strong>{short(r.repository)}</strong>
         <b>{measure() === 'AI credits' ? aiu(value(r)) : usd(value(r))}</b>
         <Track value={value(r)} max={total()} ink={color(2)} /><small>{pct(share(value(r), total()))} of reported {measure().toLowerCase()}</small>
         <div class={s.key}><DiffStat row={r} /><span class={s.pill}>{num(r.edits)} edits</span><span class={s.pill}>{num(r.commits)} commits</span></div>
-        <div class={s.key}><For each={r.top_models}>{m => <span class={s.pill}>{m}</span>}</For></div>
+        <div class={s.key}><For each={r.top_models}>{m => <span class={s.pill}><VendorIcon model={m} />{m}</span>}</For></div>
       </Mark>}</Rows></div></Results></Panel>
     <Panel title="Delivery matrix" note="Distinct commit SHAs and observed HEAD moves are separate measures. Credits per commit is unavailable when no commits are recorded.">
       <Results name="Delivery matrix" read={data}><Choices label="Sort delivery matrix" options={Object.keys(fields) as (keyof typeof fields)[]} value={order()} pick={setOrder} />

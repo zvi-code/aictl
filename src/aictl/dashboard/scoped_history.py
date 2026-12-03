@@ -22,7 +22,7 @@ _aux_locks = {name: threading.Lock() for name in ("machine", "context")}
 _aux_cache: dict[str, dict[tuple, tuple[float, bytes]]] = {name: {} for name in _aux_locks}
 
 
-def _reported_context(history, tools, now):
+def _reported_context(history, tools, now, projects: tuple[str, ...] = ()):
     from . import context_projection
     from .queryable_context import inventory_rows, inventory_snapshot, telemetry_rows
 
@@ -31,7 +31,11 @@ def _reported_context(history, tools, now):
     daily = context_projection._read_context_daily(history, tools, now)
     growth = history.read("context.growth", since=now - context_projection.CONTEXT_GROWTH_S, until=now,
                           growth_points=context_projection.CONTEXT_GROWTH_POINTS, calendar_bins=True)
-    nodes = {r["node_id"] for rows in (inventory, telemetry, daily, growth) for r in rows}
+    try:
+        published_rows = history.read("settings.published")
+    except (StoreError, KeyError, ValueError):
+        published_rows = []
+    nodes = {r["node_id"] for rows in (inventory, telemetry, daily, growth, published_rows) for r in rows}
     # Each node's sample is the latest in its calendar bin; at the bin's start, the nodes share one
     # time axis, so a chart draws one line per node, not dots scattered between the others' times.
     width = context_projection.CONTEXT_GROWTH_S / context_projection.CONTEXT_GROWTH_POINTS
@@ -42,12 +46,13 @@ def _reported_context(history, tools, now):
             report["as_of"] = datetime.fromtimestamp(report["ts"], timezone.utc).isoformat(timespec="seconds")
         snapshot = inventory_snapshot(inventory_rows([r for r in inventory if r["node_id"] == node]), reports, reported=True)
         snapshot.agent_memory = [r for r in snapshot.agent_memory if is_selected(r["tool"], tools)]
+        node_pub = [r for r in published_rows if r.get("node_id") == node]
         data = context_projection._context_from_snapshot(snapshot, tools, now, True, {
             "daily": context_projection._daily_from_rows([r for r in daily if r["node_id"] == node], now),
             "observed": context_projection.observed_models([r for r in daily if r["node_id"] == node]),
             "growth": [{"ts": math.floor(r["ts"] / width) * width, "mem_tokens": r["mem_tokens"],
                         "memory_entries": r["memory_entries"]} for r in growth if r["node_id"] == node],
-        }, global_budget=True)
+        }, global_budget=True, projects=projects, node_id=label(node), published=node_pub)
         parts.append({**data, "node_id": label(node)})
     return {"generated_at": now, "nodes": parts}
 
@@ -219,14 +224,15 @@ def route(db, scope, path, query, params, now, *, reader=None):
             raise ScopeError("since must be earlier than until")
         if endpoint in _aux_locks:
             tools = selected()
-            key = (reader, scope, tools)
+            req_projects = tuple(p for p in params.get("project", ()) if p) if endpoint == "context" else ()
+            key = (reader, scope, tools, req_projects)
             cache = _aux_cache[endpoint]
             with _aux_locks[endpoint]:
                 hit = cache.get(key)
                 if hit and time.monotonic() - hit[0] < (300 if endpoint == "context" else 45):
                     return 200, hit[1]
-                project = _reported_context if endpoint == "context" else _reported_machine
-                status, body = result(200, project(history, tools, now))
+                payload = _reported_context(history, tools, now, projects=req_projects) if endpoint == "context" else _reported_machine(history, tools, now)
+                status, body = result(200, payload)
                 cache[key] = (time.monotonic(), body)
                 if len(cache) > 6:
                     cache.pop(next(iter(cache)))

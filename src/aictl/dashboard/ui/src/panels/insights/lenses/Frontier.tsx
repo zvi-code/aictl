@@ -1,6 +1,7 @@
 import { createMemo, createSignal } from 'solid-js'
 import type { FrontierRow, V2LatencyRow, V2ReasoningRow } from '../../../data/v2'
 import { V2LatencyTrack, V2Sparkline } from '../../v2/V2Visuals'
+import { VendorIcon } from '../../../ui/VendorIcon'
 import BubblePlot, { median, ScaleChoice, type PlotScale } from './BubblePlot'
 import { aiu, Choices, color, insightRead, iso, known, Mark, ms, num, openSession, Panel, pct, Results, Rows, createScopedRead, share, Track, usd,
   type Detail, type LensProps } from './studio'
@@ -36,7 +37,7 @@ function Matrix(p: LensProps & { rows: V2LatencyRow[] }) {
   return <><Choices label="Latency metric" options={Object.keys(percentiles) as (keyof typeof percentiles)[]} value={metric()} pick={setMetric} />
     <div class={s.matrix}><Rows rows={summary()}>{r => {
       const values = () => percentiles[metric()](r), t = () => trend().get(key(r))
-      return <div class={s.latency}><div><b>{r.model || 'Unreported model'}</b><small>{r.effort || 'Unspecified effort'} · {r.tool} · {r.node_id}</small></div>
+      return <div class={s.latency}><div><b><VendorIcon model={r.model} />{r.model || 'Unreported model'}</b><small>{r.effort || 'Unspecified effort'} · <VendorIcon tool={r.tool} />{r.tool} · {r.node_id}</small></div>
         <V2LatencyTrack label={metric()} sublabel={`${num(values()[4])}/${num(r.calls)} calls`} p50={values()[0]} p90={values()[1]}
           p95={values()[2]} p99={values()[3]} sampleCount={values()[4]} coverage={share(values()[4], r.calls)} maxScale={scale()}
           onClick={r.model ? () => p.ctx.navigate({ model: r.model }) : undefined} />
@@ -82,6 +83,6 @@ export default function Frontier(p: LensProps) {
               ['Model / tool blocks', num(total())], ['Visible characters', num(r.visible_chars)], ['Encrypted bytes', num(r.encrypted_bytes)],
               ['Signed blocks', num(r.signed_blocks)], ['Sessions', num(r.sessions)]], facts: [['Model', r.model || '—'], ['Tool', r.tool || '—']] })}>
             <b>{r.block_kind || 'Unknown kind'} · {pct(ratio())}</b><Track value={ratio()} ink={color(4)} />
-            <small>{r.model || 'Unknown model'} · {r.tool} · {num(r.blocks)} / {num(total())} blocks</small></Mark>
+            <small><VendorIcon model={r.model} />{r.model || 'Unknown model'} · <VendorIcon tool={r.tool} />{r.tool} · {num(r.blocks)} / {num(total())} blocks</small></Mark>
         }}</Rows></div></Results></Panel></div></>
 }

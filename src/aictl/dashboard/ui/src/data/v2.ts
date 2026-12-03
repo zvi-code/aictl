@@ -128,6 +128,75 @@ export type V2MvHealthRow = {
 
 export type V2QueryParams = Record<string, string | number | boolean | readonly string[] | undefined | null>
 
+export type ConfigValue = null | boolean | number | string | ConfigValue[] | { [key: string]: ConfigValue }
+export interface ToolPosture {
+  otel_enabled: boolean | null; otel_endpoint: string; otel_protocol: string; thinking_mode: string
+  subagents: string; autonomy_permissions: string; pinned_model: string; auto_update: boolean | null
+  launch_at_startup: boolean | null; hooks_count: number; mcp_count: number; env_vars_set: number
+  config_files_present: number; config_files_total: number; configured_knobs: number
+}
+export interface ConfigTool {
+  node_id: string; tool: string; project_path: string; ts: number | null; source: 'snapshot' | 'local'; observed_in_window: boolean | null
+  inventory_reported: { mcp_count: boolean; hooks_count: boolean }; posture: ToolPosture
+  sections: { id: string; title: string; total_rows: number; rows: {
+    key: string; label: string; value: ConfigValue; scope: string; source: string; risky: boolean
+  }[] }[]
+  scopes: { layer: string; path: string; present: boolean | null; format: string; catalog: boolean; platform: string }[]
+  mcp_inventory: { name: string; transport: string; scope: string; source: string; status: string }[]
+  hook_inventory: { event: string; matcher: string; command: string; layer: string; source: string; is_aictl: boolean }[]
+  env_vars: { name: string; value: string; set: boolean; masked: boolean; source: string }[]; hints: string[]
+}
+export interface ConfigFileItem {
+  node_id: string; tool: string; category: string; scope: string; project_path: string; path: string; name: string
+  tokens: number | null; lines: number | null; size_bytes: number | null; mtime: number | null
+  meta: Record<string, ConfigValue>; load_policy: string; open_url: string | null; modified_in_window: boolean | null
+}
+export interface ConfigProject {
+  project: string; short_name: string; nodes: string[]; tools: string[]; repositories: string[]
+  total_files: number; total_tokens: number
+  counts: Record<'instructions' | 'rules' | 'skills' | 'agents' | 'memory' | 'commands' | 'hooks' | 'config' | 'hidden', number>
+  active_sessions_30d: number; sessions_in_window: number; recent_changes_7d: number; files: ConfigFileItem[]
+}
+export interface ConfigInventory {
+  view: 'governance.atlas'; nodes: string[]
+  summary: { node_count: number; tool_count: number; project_count: number; global_item_count: number; drift_count: number }
+  tools: ConfigTool[]; projects: ConfigProject[]; global_items: ConfigFileItem[]
+  drift: { tool: string; field: keyof ToolPosture; same_project: boolean; values: { node_id: string; project_path: string; value: ConfigValue }[] }[]
+}
+export interface LayerItem {
+  node_id: string; tool: string; scope: string; path: string; name: string; key: string; value: ConfigValue
+  tokens: number | null; lines: number | null; mtime: number | null; overrides: { layer: string; path: string; key: string }[]
+  inherited: boolean; open_url: string | null; line?: number | null; risky?: boolean; locked?: boolean
+  effective?: boolean | null; category?: string; load_policy?: string
+}
+export type LayerGroup = 'prompts' | 'rules' | 'skills' | 'custom_agents' | 'memory' | 'commands' | 'hooks' | 'mcp_servers' | 'config_files' | 'model_pins' | 'restrictions' | 'settings'
+export type ConfigLayer = { layer: string } & Record<LayerGroup, LayerItem[]>
+type TokenBudget = { always_loaded_tokens: number; on_demand_tokens: number }
+export interface ProjectConfig {
+  view: 'governance.project'; project: string; nodes: string[]; layers: ConfigLayer[]; other_layers: ConfigLayer[]
+  effective_summary: TokenBudget & {
+    posture: (Pick<ToolPosture, 'pinned_model' | 'otel_enabled' | 'otel_endpoint' | 'otel_protocol' | 'thinking_mode' | 'subagents' | 'autonomy_permissions'> &
+      { node_id: string; tool: string; project_path: string; coverage: 'project_snapshot' | 'inherited_only' })[]
+    model_pins: Pick<LayerItem, 'node_id' | 'tool' | 'key' | 'value' | 'scope' | 'path'>[]
+    token_totals_by_node: (TokenBudget & { node_id: string })[]; recently_modified: ConfigFileItem[]; recently_modified_count: number
+  }
+}
+export interface ConfigLoad { path: string; name: string; how: string; ts: number | null; agent_id: string; open_url: string | null }
+export interface ConfigAgent {
+  node_id: string; session_id: string; title: string; tool: string; surface: string; project_path: string; repository: string
+  model: string; is_live: boolean; started_at: number | null; last_activity_at: number | null
+  loaded_prompts: ConfigLoad[]; loaded_skills: ConfigLoad[]; loaded_agents: ConfigLoad[]; loaded_other: ConfigLoad[]; loaded_count: number
+  config_events: { event_id: string; ts: number | null; kind: string; trigger: string; agent_id: string; interaction_id: string;
+    turn_index: number | null; detail: Record<string, ConfigValue> }[]; config_change_count: number
+  drawer: { id: string; tabs: { flow: 'flow'; thinking: 'thinking'; loaded: 'instructions' } }
+}
+export interface GovernanceEndpoints {
+  atlas: ConfigInventory; project: ProjectConfig; agents: { view: 'governance.agent_runtime'; count: number; rows: ConfigAgent[] }
+}
+export const governanceUrl = (part: keyof GovernanceEndpoints, params?: V2QueryParams) => v2Url(`/api/v2/governance/${part}`, params)
+export const fetchGovernance = <K extends keyof GovernanceEndpoints>(part: K, params?: V2QueryParams, signal?: AbortSignal) =>
+  fetchV2Json<GovernanceEndpoints[K]>(governanceUrl(part, params), signal)
+
 type Measurement = number | null
 export type InsightIdentity = { node_id: string; session_id: string }
 type Hit = InsightIdentity & { calls: number }
@@ -441,7 +510,11 @@ export async function fetchV2<T = Record<string, unknown>>(
   params?: V2QueryParams,
   signal?: AbortSignal,
 ): Promise<V2Response<T>> {
-  const res = await fetch(v2Url(route, params), { signal })
+  return fetchV2Json<V2Response<T>>(v2Url(route, params), signal)
+}
+
+async function fetchV2Json<T>(url: string, signal?: AbortSignal): Promise<T> {
+  const res = await fetch(url, { signal })
   if (!res.ok) {
     let detail = `HTTP ${res.status}`
     let offline = false
@@ -452,7 +525,7 @@ export async function fetchV2<T = Record<string, unknown>>(
     } catch { /* ignore */ }
     throw new V2ReadError(detail, res.status, offline)
   }
-  return await res.json() as V2Response<T>
+  return await res.json() as T
 }
 
 export function parseJsonMaybe(value: unknown): unknown {

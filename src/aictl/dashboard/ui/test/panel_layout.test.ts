@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { SerializedDockview } from 'dockview-core'
 import { defaultSection, panelOrder, pruneDock, reorderPanel, restoreLayout, sections } from '../src/panels/layout'
 import { healthPanels } from '../src/panels/health'
+import { overviewA } from '../src/panels/overview/a'
+import { overviewB } from '../src/panels/overview/b'
 import { keyedRows, nodeColumn } from '../src/panels/kinds/model'
 
 describe('saved dock layout', () => {
@@ -9,6 +11,13 @@ describe('saved dock layout', () => {
     const bands = (id: string) => sections.board.find(s => s.id === id)!.bands.map(b => b.map(p => [p.id, p.span]))
     expect(bands('top')).toEqual([[['v2Telemetry', 12]], [['kpis', 12]]])
     expect(bands('usage')).toEqual([[['tokens', 8], ['cacheRate', 4]], [['thinkingMix', 4], ['latencyPulse', 4], ['activeSignals', 4]], [['projects', 12]]])
+    expect(bands('context')).toEqual([[['memory', 12]], [['ctxMap', 12]], [['inventory', 6], ['lifetime', 6]]])
+    expect(bands('changes')).toEqual([[['changesT', 6], ['tests', 6]]])
+    const ids = (section: string) => bands(section).map(band => band.map(([id]) => id))
+    expect(ids('agents')).toEqual([['attention'], ['agentActivity'], ['agentsT'], ['byRole']])
+    expect(ids('tools')).toEqual([['toolCalls'], ['confirms'], ['errors', 'latency'], ['mcpServers'], ['convergence'], ['loops']])
+    const catalog = [...overviewA, ...overviewB].map(def => def.id)
+    for (const id of ['byModel', 'budget', 'tokenSplit', 'dailyModels', 'memfiles']) expect(catalog).toContain(id)
   })
   const tree = {
     grid: { width: 1200, height: 320, orientation: 'HORIZONTAL',

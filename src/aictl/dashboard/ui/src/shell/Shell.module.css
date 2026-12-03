@@ -13,11 +13,11 @@
 .input { composes: field from "../ui/control.module.css"; }
 .srOnly { composes: visuallyHidden from "../ui/control.module.css"; }
 
-.screens { display: flex; align-items: center; gap: var(--space-2); }
+.screens { display: flex; flex-wrap: wrap; min-inline-size: 0; max-inline-size: 100%; align-items: center; gap: var(--space-2); }
 .screen { composes: button focus from "../ui/control.module.css"; color: var(--color-muted); }
 .screen:hover:not(:disabled) { color: var(--color-text); }
 .screen[aria-current="page"], .screen[aria-current="page"]:hover { background: var(--color-selected); color: var(--color-selected-text); }
-/* The parts of a place (Health: nodes and store, index, settings), above its content. */
+/* Health contains the node report and the index. */
 .parts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-end: var(--space-5); }
 .part { composes: button small focus from "../ui/control.module.css"; color: var(--color-muted); }
 .part:hover:not(:disabled) { color: var(--color-text); }
@@ -311,3 +311,14 @@
 .projectFacts { color: var(--color-muted); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .projectEntry:has(input:checked) .projectPath, .projectEntry:has(input:checked) .projectFacts { color: inherit; }
 .projectChips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block-end: var(--space-3); }
+
+@media (max-width: 48rem) {
+  .screens { flex: 1 1 17rem; }
+  .filters { flex: 1 1 100%; flex-wrap: wrap; min-inline-size: 0; }
+  .filter { min-inline-size: 0; max-inline-size: 100%; box-sizing: border-box; }
+}
+@media (max-width: 30rem) {
+  .screens { flex: 1 1 14rem; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .screens .screen { font-size: var(--text-sm); min-inline-size: 0; padding-inline: var(--space-1); min-block-size: var(--control-size-sm); }
+  .screens .screen svg { display: none; }
+}

@@ -426,6 +426,7 @@ class _Cell:
     reported: str = ""
     # False: the calls were stored with no cost because none can be known (CACHE_NOT_REPORTED).
     cost_known: bool = True
+    node: str = "legacy"
 
 
 @dataclass(slots=True)
@@ -744,7 +745,8 @@ class _Board:
         ).split()
         rows = self._history_window("requests.cells", grid=True)
         b_of, s_of = self.b_of, self.s_of
-        cells = [_Cell(*(row[k] for k in fields), cost_known=row.get("cost_known") is not False) for row in rows]
+        cells = [_Cell(*(row[k] for k in fields), cost_known=row.get("cost_known") is not False,
+                       node=node_label(row.get("node_id", self.history.node))) for row in rows]
         for c in cells:
             c.b, c.s = b_of[c.g], s_of[c.g]
             c.reported, c.model = c.model, canonical_model_id(c.model)
@@ -784,6 +786,7 @@ class _Board:
                             b=self.b_of[g],
                             s=self.s_of[g],
                             reported=model,
+                            node=node_label(row.get("node_id", self.history.node)),
                         )
                     )
                     first = False
@@ -3908,6 +3911,8 @@ def _range_field(board: _Board, now: float) -> dict:
 
 def _usage_series(board: _Board) -> dict:
     scope_tools = _scope_tools(board)
+    split = _split_series(board)
+    cross, split["cross"] = _cross_series(board)
     return {
         "tokens": {
             "cache_read": [u.cache_read for u in board.bucket],
@@ -3929,20 +3934,20 @@ def _usage_series(board: _Board) -> dict:
             },
         },
         "cached_share": [u.cached_share for u in board.bucket],
-        "split": _split_series(board),
-        "cross": _cross_series(board),
+        "split": split,
+        "cross": cross,
     }
 
 
-# ── Usage split by model, vendor, project and tool ──
+# ── Usage split by model, vendor, project, tool and reporting node ──
 #
 # The request cells are already summed by the store per session, agent, model and step of the time grid
 # (``requests.cells``); each cell knows its model, tool and project. A split sums those cells per group:
 # it changes what the usage panels draw, never what the board reads.
 
-SPLIT_DIMENSIONS = ("model", "vendor", "project", "tool")
+SPLIT_DIMENSIONS = ("model", "vendor", "project", "tool", "node")
 # The usage table splits by these; a tool's usage is the Tools panel's.
-TABLE_DIMENSIONS = ("model", "vendor", "project")
+TABLE_DIMENSIONS = ("model", "vendor", "project", "node")
 # Groups drawn per chart; the rest are summed into one "Other (n)" series.
 SPLIT_TOP = 5
 # A group's cache hit rate in a bucket needs this much input of all kinds (input, cache read and cache
@@ -3953,11 +3958,13 @@ MAX_NAMED = 20
 
 
 def split_key(dimension: str, cell: _Cell) -> str:
-    """The group of *cell* in one split: its model id, the model's vendor, its project or its tool."""
+    """The group of *cell* in one usage split."""
     if dimension == "model":
         return cell.model
     if dimension == "vendor":
         return model_vendor(cell.model)
+    if dimension == "node":
+        return cell.node
     return cell.project if dimension == "project" else cell.tool
 
 
@@ -4053,41 +4060,52 @@ def _split_series(board: _Board) -> dict:
 MAX_CROSS_ROWS = 4000
 
 
-def _cross_series(board: _Board) -> dict:
-    """The request cells summed per bucket, model, project and tool, so one split segment can be split again.
+def _cross_series(board: _Board) -> tuple[dict, dict]:
+    """The original seven-field ``series.cross`` and the node-aware ``series.split.cross``.
 
-    Rows are ``[bucket, model_i, project_i, tool_i, tokens, requests, cost]`` into the index lists, which
-    are sorted by tokens, the most first. Past ``MAX_CROSS_ROWS`` rows the projects with the fewest tokens
-    are summed into one project ``None``; ``folded_projects`` says how many.
+    The latter appends an index into ``nodes`` at row[7]. Keep the old table aggregated across
+    nodes: two nodes reporting identical coordinates were one row, and still are.
     """
-    sums: dict[tuple[int, str, str, str], list] = {}
-    totals: dict[str, dict[str, int]] = {dim: defaultdict(int) for dim in ("model", "project", "tool")}
+    sums: dict[tuple, list] = {}
+    by_node: dict[tuple, list] = {}
+    totals: dict[str, dict[str, int]] = {dim: defaultdict(int) for dim in ("model", "project", "tool", "node")}
     for c in board.cells:
         tokens = c.i + c.o + c.cr + c.cw
-        row = sums.get((c.b, c.model, c.project, c.tool))
-        if row is None:
-            row = sums[(c.b, c.model, c.project, c.tool)] = [0, 0, None]
-        row[0] += tokens
-        row[1] += c.n
-        if c.cost is not None:
-            row[2] = (row[2] or 0.0) + c.cost
+        key = (c.b, c.model, c.project, c.tool)
+        if tokens or c.n or c.cost is not None:
+            for table, coordinate in ((sums, key), (by_node, (*key, c.node))):
+                row = table.get(coordinate)
+                if row is None:
+                    table[coordinate] = [tokens, c.n, c.cost]
+                else:
+                    row[0] += tokens
+                    row[1] += c.n
+                    if c.cost is not None:
+                        row[2] = (row[2] or 0.0) + c.cost
         totals["model"][c.model] += tokens
         totals["project"][c.project] += tokens
         totals["tool"][c.tool] += tokens
-    sums = {k: v for k, v in sums.items() if v[0] > 0 or v[1] > 0 or v[2] is not None}
+        totals["node"][c.node] += tokens
+    return _cross_table(sums, totals, False), _cross_table(by_node, totals, True)
+
+
+def _cross_table(sums: dict[tuple, list], totals: dict[str, dict[str, int]], with_node: bool) -> dict:
+    """Rank the index lists and fold the smallest projects independently for each table's row budget."""
 
     def ranked(dim: str, used: set[str]) -> list[str]:
         return sorted(used, key=lambda k: (-totals[dim][k], k))
 
-    models = ranked("model", {m for _, m, _, _ in sums})
-    projects = ranked("project", {p for _, _, p, _ in sums})
-    tools = ranked("tool", {t for _, _, _, t in sums})
+    models = ranked("model", {k[1] for k in sums})
+    projects = ranked("project", {k[2] for k in sums})
+    tools = ranked("tool", {k[3] for k in sums})
+    nodes = ranked("node", {k[4] for k in sums}) if with_node else []
+    node_i = {v: i for i, v in enumerate(nodes)}
     kept = len(projects)
     if len(sums) > MAX_CROSS_ROWS:
         # Rows if the first k projects are kept: their own rows, plus the folded rest's (bucket, model, tool).
         keys: dict[str, set] = defaultdict(set)
-        for b, m, p, t in sums:
-            keys[p].add((b, m, t))
+        for b, m, p, *tail in sums:
+            keys[p].add((b, m, *tail))
         own = [len(keys[p]) for p in projects]
         folded_rows = [0] * len(projects)
         union: set = set()
@@ -4103,9 +4121,9 @@ def _cross_series(board: _Board) -> dict:
     project_i = {p: i for i, p in enumerate(projects[:kept])}
     tool_i = {t: i for i, t in enumerate(tools)}
     folded = len(projects) - kept
-    rows: dict[tuple[int, int, int, int], list] = {}
-    for (b, m, p, t), (tokens, requests, cost) in sums.items():
-        key = (b, model_i[m], project_i.get(p, kept), tool_i[t])
+    rows: dict[tuple, list] = {}
+    for (b, m, p, t, *node), (tokens, requests, cost) in sums.items():
+        key = (b, model_i[m], project_i.get(p, kept), tool_i[t], *(node_i[n] for n in node))
         row = rows.get(key)
         if row is None:
             rows[key] = [tokens, requests, cost]
@@ -4119,13 +4137,15 @@ def _cross_series(board: _Board) -> dict:
         "vendors": [model_vendor(m) for m in models],
         "projects": [*projects[:kept], *([None] if folded else [])],
         "tools": tools,
-        "rows": [[*key, tokens, requests, _usd(cost)] for key, (tokens, requests, cost) in sorted(rows.items())],
+        **({"nodes": nodes} if with_node else {}),
+        "rows": [[*key[:4], tokens, requests, _usd(cost), *key[4:]]
+                 for key, (tokens, requests, cost) in sorted(rows.items())],
         "folded_projects": folded,
     }
 
 
 def _usage_by(board: _Board) -> dict:
-    """The usage table, one row per model, vendor or project, the costliest first.
+    """The usage table, one row per model, vendor, project or node, the costliest first.
 
     Rows past ``MAX_LIST_ROWS`` are summed into one ``Other (n)`` row (``key`` None), so the rows add up
     to the board's totals. ``cost_share`` is the row's part of the priced cost of the board.

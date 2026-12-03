@@ -1,4 +1,4 @@
-import { boardUrl, captureFrame, checkAxe, checkConsole, dist, expect, goToBoard, provideCatalog, recordedUrl, test } from './fixtures.mjs';
+import { localBoardUrl as boardUrl, captureFrame, checkAxe, checkConsole, dist, expect, goToLocalBoard as goToBoard, provideCatalog, recordedUrl, test } from './fixtures.mjs';
 import { agentsFrame } from '../replay/agents-frame.mjs';
 import { startReplay } from '../replay/server.mjs';
 
@@ -7,14 +7,12 @@ const unavailable = 'Not available from this source';
 const inventory = [
   ['BRD-03', 'agents', 'agentActivity', 'Recorded agent activity'],
   ['BRD-02', 'agents', 'attention', 'Needs you now'], ['BRD-03', 'agents', 'agentsT', 'Agents and subagents'],
-  ['BRD-04', 'agents', 'byModel', 'Usage by model'],
   ['BRD-05', 'agents', 'byRole', 'Main agents and subagents'], ['BRD-06', 'sessions', 'sessionsT', 'Find a session'],
-  ['BRD-08', 'usage', 'cacheRate', 'Model & cache efficiency'], ['BRD-09/10', 'usage', 'tokens', 'Usage rhythm'],
+  ['BRD-08', 'usage', 'cacheRate', 'Model & cache efficiency'], ['BRD-09/10', 'usage', 'tokens', 'Usage over time'],
   ['BRD-11', 'usage', 'projects', 'Project portfolio'], ['BRD-12', 'prompts', 'promptsL', 'Prompts'],
   ['BRD-14', 'prompts', 'skills', 'Skills used'],
-  ['BRD-15', 'prompts', 'workflows', 'Workflows and prompt files'], ['BRD-16', 'context', 'budget', 'Context window budget'],
-  ['BRD-17', 'context', 'tokenSplit', 'Tokens by category'], ['BRD-18', 'context', 'ctxMap', 'Context window map'],
-  ['BRD-19', 'context', 'memory', 'Agent memory'], ['BRD-20', 'context', 'dailyModels', 'Daily usage by model'],
+  ['BRD-15', 'prompts', 'workflows', 'Workflows and prompt files'], ['BRD-18', 'context', 'ctxMap', 'Context window map'],
+  ['BRD-19', 'context', 'memory', 'Memory, rules & effective directives'],
 ];
 
 test.beforeEach(async ({ page }) => {
@@ -23,6 +21,17 @@ test.beforeEach(async ({ page }) => {
 
 async function showPanel(page, id) {
   const panel = page.locator(`#p-${id}`);
+  const optional = { byModel: 'Usage by model', budget: 'Context window budget', tokenSplit: 'Tokens by category', dailyModels: 'Daily usage by model' };
+  if (!await panel.count() && optional[id]) {
+    const tab = page.locator(`[data-dock-tab="${id}"]`);
+    if (await tab.count()) await tab.click();
+    else {
+      await page.getByRole('button', { name: 'Edit layout', exact: true }).click();
+      await page.getByRole('button', { name: 'Add panel', exact: true }).click();
+      await page.getByRole('menuitem', { name: optional[id], exact: true }).click();
+      await page.getByRole('button', { name: 'Done editing', exact: true }).click();
+    }
+  }
   await panel.scrollIntoViewIfNeeded();
   return panel;
 }
@@ -168,6 +177,26 @@ test('Overview A panels are in their default sections', async ({ page, snapshotR
   }
 });
 
+test('Prompts keeps a drive root visible and reserves space for the metadata beside the prompt', async ({ page }) => {
+  const replay = await startReplay({ dist, speed: 10, boardWindow: true, bootstrapOnly: true,
+    mapBootstrap: recorded => ({ ...recorded, entities: recorded.entities.map(entity =>
+      entity.data.field === 'prompts' && entity.data.key ? { ...entity, data: { ...entity.data,
+        value: { ...entity.data.value, project: 'C:', tokens: 10 } } } : entity) }) });
+  try {
+    await page.setViewportSize({ width: 1920, height: 900 });
+    await goToBoard(page, replay);
+    const prompts = await showPanel(page, 'promptsL'), table = prompts.locator('table');
+    await expect(table.locator('tbody td[data-col="project"]').first()).toHaveText('C:\\', { useInnerText: true });
+    const widths = await table.evaluate(t => Object.fromEntries([...t.querySelectorAll('th[data-col]')]
+      .map(h => [h.dataset.col, h.getBoundingClientRect().width / t.getBoundingClientRect().width])));
+    expect(widths.text).toBeLessThan(.45);
+    expect(widths.ts).toBeGreaterThan(.1);
+    expect(widths.tokens).toBeGreaterThan(.09);
+    await expect(prompts.locator('canvas')).toBeVisible();
+    await expect(prompts.getByRole('list', { name: 'Chart series' })).toHaveCount(0);
+  } finally { await replay.close(); }
+});
+
 for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [768, 'light']]) {
   test(`BRD-02–04: Agents first screen at ${width} in ${theme}`, async ({ page, snapshotReplay }) => {
     await page.setViewportSize({ width, height: 900 });
@@ -180,10 +209,7 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [768, 'light']]) 
     await expect(activity.getByText('Final bucket partial', { exact: false })).toBeVisible();
     await expect(activity).toContainText('78 agents · 52 sessions with activity in the selected time');
     await expect(activity).toContainText(/Nov 13.*Nov 20/s);
-    const ranking = activity.getByRole('region', { name: 'Tokens by model' });
-    const meters = ranking.getByRole('meter');
-    await expect(meters).toHaveCount(4);
-    await expect(meters.first()).toHaveAttribute('aria-valuetext', '701,991,452 tokens');
+    await expect(activity.getByRole('region', { name: 'Tokens by model' })).toHaveCount(0);
     await expect(activity.getByRole('meter', { name: 'Failure rate' })).toHaveAttribute('aria-valuetext', '4.1%');
     const positions = await activity.evaluate(node => {
       const top = document.querySelector('header').getBoundingClientRect().bottom;
@@ -200,7 +226,7 @@ for (const [width, theme] of [[1440, 'light'], [1440, 'dark'], [768, 'light']]) 
   });
 }
 
-test('BRD-03/04: inspect bucket values and filter a ranked model by keyboard, then return', async ({ page, snapshotReplay }) => {
+test('BRD-03/04: inspect bucket values and filter a ranked model from Efficiency by keyboard', async ({ page, snapshotReplay }) => {
   await replayFacet(page, snapshotReplay, 'model', 'by_model');
   await provideCatalog(page);
   const url = snapshotReplay.url + boardUrl + '#sec-agents';
@@ -217,20 +243,15 @@ test('BRD-03/04: inspect bucket values and filter a ranked model by keyboard, th
   await panel.getByRole('button', { name: 'Show message chart' }).press('Space');
   await expect(values).toBeFocused();
   const model = 'anon_eb574eb0c91a8699ae7f3fe7';
-  const filter = panel.getByRole('button', { name: `Filter by model ${model}`, exact: true });
-  await filter.focus();
-  await expect(panel.getByText('701,991,452 tokens', { exact: true })).toBeVisible();
+  const efficiency = await showPanel(page, 'cacheRate');
+  const filter = efficiency.getByRole('button', { name: new RegExp(`^${model} ·`) });
   await filter.press('Enter');
-  await expect(panel.getByRole('button', { name: `Clear filter for model ${model}` })).toHaveAttribute('aria-pressed', 'true');
-  await expect(panel.getByText('Top 1 of 1 reported totals', { exact: false })).toBeVisible();
-  const selected = new URL(page.url());
-  expect([selected.searchParams.get('range'), selected.searchParams.get('model'), selected.hash]).toEqual(['7d', model, '#sec-agents']);
+  await expect(page).toHaveURL(url => url.searchParams.get('range') === '7d' && url.searchParams.get('model') === model);
   await page.goBack();
   await expect(page).toHaveURL(url);
-  await expect(panel.getByText('Top 4 of 8 reported totals', { exact: false })).toBeInViewport();
 });
 
-test('BRD-03: partial history keeps a reported zero model without inventing time, counts or freshness', async ({ page }) => {
+test('BRD-03: partial activity history does not invent time, counts or freshness', async ({ page }) => {
   const replay = await startReplay({ dist, speed: 10, boardWindow: true, bootstrapOnly: true, supplemental: true,
     mapBootstrap: recorded => ({ ...recorded, entities: recorded.entities.filter(({ data }) =>
       !['range', 'scope', 'kpis', 'generated_at'].includes(data.field) &&
@@ -245,8 +266,7 @@ test('BRD-03: partial history keeps a reported zero model without inventing time
     await expect(activity.locator('canvas, time')).toHaveCount(0);
     await expect(activity.getByText('Last updated: unknown')).toBeVisible();
     await expect(activity).toContainText('N/A agents · N/A sessions with activity in the selected time');
-    const rank = activity.getByRole('region', { name: 'Tokens by model' });
-    await expect(rank.getByText('0', { exact: true })).toBeVisible();
+    await expect(activity.getByRole('region', { name: 'Tokens by model' })).toHaveCount(0);
     await expect(activity.getByRole('region', { name: 'Tool call outcomes' })).toContainText(unavailable);
   } finally { await replay.close(); }
 });
@@ -524,35 +544,27 @@ test('BRD-17/18: inspect files in a category and in a project', async ({ page, s
   const file = row(files, JSON.stringify([null, first.path]));
   await expect(file.getByText(first.name, { exact: true })).toBeVisible();
   await page.route('**/api/file?**', route => route.fulfill({ body: 'Preview content', contentType: 'text/plain' }));
-  await file.getByRole('button', { name: `Preview ${first.name}` }).press('Enter');
-  const preview = split.getByRole('region', { name: `Preview of ${first.path}` });
-  await expect(preview).toContainText('Preview content');
-  await preview.getByRole('button', { name: 'Open file' }).press('Enter');
+  await file.getByRole('button', { name: `Open ${first.name}` }).press('Enter');
   await expect(page).toHaveURL(url => url.searchParams.get('detail') === 'file' && url.searchParams.get('record') === first.path);
   await page.keyboard.press('Escape');
-  await split.getByRole('button', { name: 'Close preview' }).press('Enter');
-  await expect(split.getByRole('region', { name: `Preview of ${first.path}` })).toBeHidden();
   const map = await showPanel(page, 'ctxMap');
-  const project = data.map.items[0].project;
   await map.getByRole('radio', { name: 'Category' }).press('ArrowRight');
   await expect(map.getByRole('radio', { name: 'Scope' })).toHaveAttribute('aria-checked', 'true');
-  await map.getByRole('group', { name: 'Projects' }).getByRole('button', { name: project, exact: true }).press('Space');
-  await expect(map.getByRole('table', { name: `Files for ${project}` })).toContainText(data.map.items[0].name);
+  await map.getByRole('group', { name: 'Projects' }).getByRole('button', { name: 'All projects', exact: true }).press('Space');
+  await expect(map.getByRole('group', { name: /token shares$/ }).getByRole('button', { name: /^Open .* tokens$/ }).first()).toBeVisible();
 });
 
 test('BRD-19/20: memory and daily charts keep independent time ranges', async ({ page, snapshotReplay }) => {
-  const data = await contextRecord(snapshotReplay);
   await goToBoard(page, snapshotReplay);
   const memory = await showPanel(page, 'memory');
+  await memory.getByRole('button', { name: /Growth trend/ }).press('Enter');
   await expect(memory.locator('canvas')).toBeVisible();
   await memory.getByRole('button', { name: 'Show Agent memory growth table' }).press('Enter');
   await expect(memory.getByRole('table', { name: 'Agent memory growth data' })).toContainText('8,588');
   await expect(memory.getByRole('button', { name: 'Select chart bucket' })).toHaveCount(0);
-  const group = data.memory.entries[0].source_label;
-  const fold = memory.getByRole('button', { name: new RegExp(`^(Unfold|Fold) ${group}$`) });
-  const expanded = await fold.getAttribute('aria-expanded');
-  await fold.press('Space');
-  await expect(memory.getByRole('button', { name: `${expanded === 'true' ? 'Unfold' : 'Fold'} ${group}` })).toBeVisible();
+  const filter = memory.getByRole('group', { name: 'Directive kinds' }).getByRole('button', { name: /^Memory / });
+  await filter.press('Space');
+  await expect(filter).toHaveAttribute('aria-pressed', 'true');
   const daily = await showPanel(page, 'dailyModels');
   await expect(daily.locator('canvas')).toBeVisible();
   await daily.getByRole('radio', { name: 'Tokens' }).press('ArrowRight');

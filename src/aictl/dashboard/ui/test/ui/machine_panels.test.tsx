@@ -241,7 +241,7 @@ describe('BOARD-COVERAGE-01 · What each tool reports shows short states and onl
   })
 })
 
-it('keeps state badges short and reveals the full setting source on keyboard focus', () => {
+it('groups published values by node and tool, keeping sources and search in a raw disclosure', () => {
   const path = 'C:\\workspace\\config\\settings.json'
   const rows = [
     { key: 'example_mode', label: 'Mode', state: 'set-no-default', documented: false, value: 'custom', source: path, line: 12, set: true },
@@ -251,16 +251,24 @@ it('keeps state badges short and reveals the full setting source on keyboard foc
   const { ctx } = boardContext('fleet', { '/api/board/settings': { nodes: [{ node_id: 'node-a', published_at: 300, project_path: 'C:\\workspace',
     tool_configs: [{ tool: 'copilot-cli', sections: [{ id: 'other', rows }],
       env_vars: [{ name: 'EXAMPLE_MODE', label: 'Mode override', set: true, masked: true, value: '<hidden>' }] }] }] } })
-  const openDetail = vi.fn()
-  const { host, dispose } = mount(() => <Settings ctx={{ ...ctx, openDetail }} def={def('settings')} params={{}} />)
+  const openDetail = vi.fn(), navigate = vi.fn()
+  const { host, dispose } = mount(() => <Settings ctx={{ ...ctx, openDetail, navigate }} def={def('settings')} params={{}} />)
+  const grid = host.querySelector('[aria-label="Effective tool settings"]')!
+  expect(grid.textContent).toContain('2 configured settings')
+  expect(grid.textContent).toContain('Risky: 1')
+  expect(grid.querySelector('[data-vendor=github]')).not.toBeNull()
+  expect(host.querySelector('table')).toBeNull()
+  ;[...host.querySelectorAll('button')].find(el => el.textContent === 'Open full Configuration view →')!.click()
+  expect(navigate).toHaveBeenCalledWith({ screen: 'settings' })
+  const raw = host.querySelector('details')!
+  expect(raw.querySelector('summary')?.textContent).toBe('Inspect all 4 raw settings')
+  raw.open = true; raw.dispatchEvent(new Event('toggle')); flush()
   expect(Array.from(host.querySelectorAll('td[data-col="state"] span[data-tone]'), el => el.textContent)).toEqual(['Set', 'Risky', 'Default', 'Set'])
-  const tip = () => host.querySelector('[role="tooltip"][data-open]')?.textContent
-  host.querySelector<HTMLElement>('[aria-label="Mode: Set"]')!.focus(); flush()
-  expect(tip()).toContain('Set (no documented default)')
-  expect(tip()).toContain(path)
-  host.querySelector<HTMLElement>('[aria-label="Mode override: Set"]')!.focus(); flush()
-  expect(tip()).toContain('EXAMPLE_MODE')
-  host.querySelector<HTMLElement>('[data-col="where"] [role="button"]')!.click()
+  host.querySelector<HTMLElement>('td[data-col="where"] button')!.click()
   expect(openDetail).toHaveBeenCalledWith({ type: 'file', path, line: 12, record: JSON.stringify(['node-a', path]) })
+  const search = raw.querySelector('input[type=search]') as HTMLInputElement
+  search.value = 'EXAMPLE_MODE'; search.dispatchEvent(new Event('input', { bubbles: true })); flush()
+  expect(host.querySelector('tbody')?.textContent).toContain('Mode override')
+  expect(host.querySelector('tbody')?.textContent).not.toContain('confirm')
   dispose()
 })

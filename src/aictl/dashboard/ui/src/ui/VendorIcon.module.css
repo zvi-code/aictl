@@ -1,0 +1,17 @@
+.icon {
+  display: inline-block;
+  inline-size: var(--text-md);
+  block-size: var(--text-md);
+  flex: none;
+  margin-inline-end: var(--space-2);
+  vertical-align: -.15em;
+  color: var(--color-muted);
+}
+.icon[data-vendor="anthropic"] { color: var(--color-chart-2); }
+.icon[data-vendor="github"] { color: var(--color-chart-5); }
+.icon[data-vendor="microsoft"] { color: var(--color-accent); }
+.icon[data-vendor="openai"] { color: var(--color-chart-3); }
+.icon[data-vendor="google"] { color: var(--color-chart-1); }
+.icon[data-vendor="cursor-inc"] { color: var(--color-text); }
+.icon[data-vendor="codeium"] { color: var(--color-chart-6); }
+.icon[data-vendor="community"] { color: var(--color-chart-7); }

@@ -1,0 +1,1 @@
+function e(e){let t=(e??``).trim();if(/^file:/i.test(t)){t=t.replace(/^file:(?:\/\/[^/]*)?([^?#]*)(?:[?#].*)?$/i,`$1`);try{t=decodeURIComponent(t)}catch{}t.startsWith(`/`)&&t[2]===`:`&&(t=t.slice(1))}return(/^[A-Za-z]:[\\/]/.test(t)||t.startsWith(`\\\\`))&&(t=t.replace(/\\/g,`/`).toLowerCase()),t.replace(/\/+$/,``)||t}export{e as t};

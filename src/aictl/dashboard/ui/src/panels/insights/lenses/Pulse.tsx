@@ -89,10 +89,10 @@ export default function Pulse(p: LensProps) {
   const patterns = createScopedRead<V2PatternRow>(p, '/api/v2/patterns'), nodes = createScopedRead<V2NodeOverviewRow>(p, '/api/v2/nodes')
   const stale = createMemo(() => nodes.rows().filter(n => n.calls === 0 && n.stale))
   const max = createMemo(() => Math.max(0, ...nodes.rows().map(n => n.calls)))
-  return <><Panel title="Activity rhythm" note="Weekday × hour. Choose a measure to see when demand, cost or latency concentrates.">
-    <Results name="Activity rhythm" read={rhythm}><Rhythm {...p} rows={rhythm.rows()} offset={offset} /></Results></Panel>
-    <div class={s.split}><Panel title="Anomaly & repeating pattern radar" note="Ranked by affected occurrences. Open a signal to inspect its highest-ranked session.">
-      <Results name="Pattern radar" read={patterns}><Radar {...p} rows={patterns.rows()} /></Results></Panel>
+  return <><Panel title="Activity by day and hour" note="Weekday × hour. Choose a measure to see when demand, cost or latency concentrates.">
+    <Results name="Activity by day and hour" read={rhythm}><Rhythm {...p} rows={rhythm.rows()} offset={offset} /></Results></Panel>
+    <div class={s.split}><Panel title="Repeating patterns & anomalies" note="Ranked by affected occurrences. Open a signal to inspect its highest-ranked session.">
+      <Results name="Repeating patterns" read={patterns}><Radar {...p} rows={patterns.rows()} /></Results></Panel>
       <Panel title="Fleet activity" note="Calls in the selected window; heartbeat state is the latest report.">
         <Results name="Fleet activity" read={nodes}><div class={s.stack}><For each={nodes.rows().filter(n => n.calls !== 0 || !n.stale)}>{r =>
           <Node {...p} r={r} max={max()} />}</For></div><Show when={stale().length}><details class={s.disclosure}>

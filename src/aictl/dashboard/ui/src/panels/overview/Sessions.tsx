@@ -6,6 +6,7 @@ import { detailPath, detailRead, scopeConfirmed } from '../data'
 import { nodeName } from '../../data/nodeNames'
 import { InfoBadge, InfoFacts } from '../../ui/InfoCard'
 import { Table } from '../../ui/Table'
+import { VendorIcon } from '../../ui/VendorIcon'
 import type { Field } from '../../ui/tableModel'
 import { V2HoverCard } from '../v2/V2Visuals'
 import { exact } from '../kinds/Stats'
@@ -137,7 +138,8 @@ export default function Sessions(props: PanelProps) {
     { id: 'project', label: 'Project', read: row => row.project || undefined, format: projectName,
       render: row => <V2HoverCard title="Project" detail={<InfoFacts rows={[{ label: 'Full path', value: row.project }]} />}>{projectName(row.project)}</V2HoverCard> },
     { id: 'model', label: 'Model & tool', read: row => row.model || row.tool || undefined,
-      render: row => <><span>{row.model || '—'}</span><Show when={row.tool}><small class={rail.subline}><InfoBadge>{toolLabel(row.tool)}</InfoBadge></small></Show></> },
+      render: row => <><span><Show when={row.model}><VendorIcon model={row.model} /></Show>{row.model || '—'}</span>
+        <Show when={row.tool}><small class={rail.subline}><InfoBadge><VendorIcon tool={row.tool} />{toolLabel(row.tool)}</InfoBadge></small></Show></> },
     { id: 'tokens', label: 'Tokens', read: row => row.tokens, format: v => fmtN(Number(v)),
       render: row => <V2HoverCard title="Tokens" detail={<InfoFacts rows={[{ label: 'Exact count', value: exact(row.tokens!) }]} />}>{fmtN(row.tokens)}</V2HoverCard> },
     { id: 'cost_usd', label: 'Cost', read: row => row.cost_usd, format: v => fmtUsd(Number(v)) },

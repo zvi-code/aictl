@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
 import { Chart } from '../../src/ui/Chart'
+import { BarPlot } from '../../src/panels/kinds/BarPlot'
 import { installDom, mount } from './dom'
 
 beforeEach(() => { installDom() })
@@ -8,6 +9,16 @@ beforeEach(() => { installDom() })
 // The Health trend legends read one bucket's values with nothing to say so ("Rows dropped 38,970" beside a window
 // total of 39,466), and a node series was a bare "[0]" that led nowhere.
 describe('a chart legend', () => {
+  it('omits a single passive histogram key, but keeps a single series with an interactive readout', () => {
+    const points = [{ x: 1, values: [3] }]
+    const hist = mount(() => <BarPlot label="Prompts" description="Count per day" seriesLabel="Count" points={points} />)
+    const trend = mount(() => <Chart label="Requests" description="Requests per bucket" series={[{ label: 'Requests' }]}
+      bars points={points} readout={['3']} onToggleSeries={() => {}} />)
+    expect(hist.host.querySelector('figure')).not.toBeNull()
+    expect(hist.host.querySelector('[aria-label="Chart series"]')).toBeNull()
+    expect(trend.host.querySelector('[aria-label="Chart series"] button')?.textContent).toBe('Requests')
+    hist.dispose(); trend.dispose()
+  })
   it('says which bucket its values are of, and opens what a series names', () => {
     const opened: string[] = []
     const { host, dispose } = mount(() => <Chart label="Rows" description="Rows per second" xAxis="time"

@@ -7,6 +7,7 @@ import { startReplay } from '../replay/server.mjs';
 
 export const dist = resolve(process.env.UI_DIST ?? 'node_modules/.cache/aictl-ui-baseline');
 export const boardUrl = '/?screen=board&range=7d';
+export const localBoardUrl = boardUrl + '&scope=local';
 const catalogUrl = new URL('../../../../../../docs/datapoint-catalog.csv', import.meta.url);
 
 export const test = base.extend({
@@ -139,11 +140,12 @@ export async function provideHealthSeries(page, { fleet = manyNodes, local = 're
   return requests;
 }
 
-export async function goToBoard(page, replay) {
+export async function goToBoard(page, replay, url = boardUrl) {
   await provideCatalog(page);
-  await page.goto(replay.url + boardUrl);
+  await page.goto(replay.url + url);
   await expect(page.locator('#p-kpis').getByText('Activity', { exact: true })).toBeVisible();
 }
+export const goToLocalBoard = (page, replay) => goToBoard(page, replay, localBoardUrl);
 
 export async function captureFrame(page) {
   return page.evaluate(async () => {

@@ -121,11 +121,12 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
     const build = (item: ChartSeries, index: number): uPlot.Series => bars ? {
       label: item.label,
       show: untrack(shown)[index] ?? true,
-      paths: UPlot.paths.bars!({ size: [BAR_SHARE, BAR_MAX_PX], align: 1 }),
+      paths: UPlot.paths.bars!({ size: stack ? [BAR_SHARE, BAR_MAX_PX] : [.72, 36],
+        align: categorical ? 0 : 1, radius: stack ? 0 : [.08, 0] }),
       fill: () => tone(index),
       // A line of the surface colour keeps the segments of a bar apart.
       stroke: () => color('--color-surface'),
-      width: 1,
+      width: stack ? 1 : 0,
       points: { show: false },
     } : {
       label: item.label,
@@ -260,8 +261,8 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
             setCursor: [chart => untrack(() => {
               const { left, top } = chart.cursor
               const index = left == null || top == null || left < 0 || top < 0 ? null
-                : bars ? bucketAt(chart.data[0] as number[], chart.posToVal(left, 'x')) : chart.cursor.idx ?? null
-              mark(chart, index)
+                : bars && !categorical ? bucketAt(chart.data[0] as number[], chart.posToVal(left, 'x')) : chart.cursor.idx ?? null
+              if (!categorical) mark(chart, index)
               if (index == null || left == null || top == null) { props.onPoint?.(null); return }
               props.onHover?.(index)
               // The axis shows a shortened name; the full one is the title under the pointer.
@@ -384,6 +385,7 @@ export function Chart(props: {
           <Show when={under()}>{at => <InfoCardShell>{props.tooltip!(at)}</InfoCardShell>}</Show>
         </div>
       </Show>
+      <Show when={!props.bars || props.series.length > 1 || props.readout || props.onToggleSeries || props.series[0]?.open}>
       <ul class={styles.legend} aria-label="Chart series">
         <Show when={props.readout && props.readoutAt}><li class={styles.readoutAt}>{props.readoutAt}</li></Show>
         <For each={props.series}>{(item, index) =>
@@ -398,7 +400,7 @@ export function Chart(props: {
               onClick={() => open().run()}><Icon glyph="chev" small /></button>}</Show>
           </li>
         }</For>
-      </ul>
+      </ul></Show>
     </figure>
   </Show>
 }

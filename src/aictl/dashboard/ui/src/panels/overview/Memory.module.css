@@ -1,0 +1,35 @@
+.explorer { container-type: inline-size; display: grid; align-content: start; gap: var(--space-4); min-width: 0; color: var(--color-text); }
+.trend { min-width: 0; border-block-end: 1px solid var(--color-border-subtle); padding-block-end: var(--space-3); }
+.trend > button { display: flex; align-items: baseline; gap: var(--space-4); width: 100%; padding: var(--space-2) 0; border: 0; background: none; text-align: start; cursor: pointer; color: var(--color-text); font: var(--weight-strong) var(--text-sm)/var(--leading-normal) var(--font-ui); }
+.trend small, .note, .empty, .scope small, .node { color: var(--color-muted); font: var(--text-sm)/var(--leading-normal) var(--font-ui); }
+.trend small { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--text-xs); }
+.trend figure { height: 150px; min-block-size: 0; max-height: 150px; }
+.note, .empty { margin: 0; }
+.empty { padding: var(--space-6); text-align: center; background: var(--color-raised); border-radius: var(--radius-md); }
+.filters, .tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+.pill, .more, .open { display: inline-flex; align-items: center; gap: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-pill); padding: var(--space-2) var(--space-4); background: var(--color-surface); color: var(--color-muted); cursor: pointer; font: var(--weight-medium) var(--text-sm)/var(--leading-normal) var(--font-ui); }
+.pill b { font: var(--weight-strong) var(--text-xs)/1 var(--font-mono); }
+.pill:hover, .more:hover { background: var(--color-hover); color: var(--color-text); }
+.pill[aria-pressed="true"] { color: var(--color-selected-text); border-color: var(--color-accent); background: var(--color-selected); }
+.tools input { flex: 1 1 12rem; min-width: 0; border: 1px solid var(--color-border); border-radius: var(--radius-control); min-height: var(--control-size-sm); padding: var(--space-2) var(--space-4); background: var(--color-surface); color: var(--color-text); font: inherit; }
+.grid { display: grid; grid-template-columns: minmax(min-content, 1fr); min-width: 0; overflow-x: auto; }
+.header, .row { display: grid; grid-template-columns: 5.5rem minmax(6rem, 1fr) 5.5rem 3.5rem minmax(3.75rem, .35fr) 6.2rem; align-items: center; gap: var(--space-4); padding: var(--space-4); }
+.header { color: var(--color-muted); background: var(--color-raised); border-radius: var(--radius-sm); font: var(--weight-medium) var(--text-xs)/var(--leading-tight) var(--font-ui); }
+.item { min-width: 0; border-block-end: 1px solid var(--color-border-subtle); }
+.row { text-align: start; border-radius: var(--radius-sm); }
+.row:hover, .row:focus-visible { background: var(--color-hover); }
+.identity, .scope, .changed, .weight { display: grid; gap: var(--space-1); min-width: 0; }
+.identity strong, .identity small, .node { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.identity strong { font: var(--weight-strong) var(--text-sm)/var(--leading-normal) var(--font-ui); }
+.identity small, .scope small, .changed, .node { color: var(--color-muted); font-size: var(--text-xs); }
+.weight, .changed { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.changed { white-space: nowrap; }
+.weight { font-size: var(--text-sm); }
+.weight > i { height: var(--space-2); background: var(--color-raised); border-radius: var(--radius-pill); overflow: hidden; }
+.weight > i > i { display: block; height: 100%; background: var(--color-accent); }
+.changed small { display: inline-flex; gap: var(--space-2); align-items: center; color: var(--color-warning); font: var(--text-xs)/var(--leading-normal) var(--font-ui); }
+.dot { width: var(--space-3); height: var(--space-3); border-radius: 50%; background: var(--color-warning); flex: none; }
+.inline { margin: var(--space-3) var(--space-4); max-width: var(--overlay-md); }
+.item > [popover] { border: none; padding: 0; }
+.open, .more { justify-self: start; color: var(--color-accent); border-radius: var(--radius-control); }
+.open:hover { text-decoration: underline; }

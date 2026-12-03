@@ -47,7 +47,10 @@ export default function ProjectsPortfolio(props: PanelProps) {
         <div class={s.portfolio}><For each={projects()} keyed={r => r.id}>{(record, i) => {
           const p = () => record().p
           const path = () => p().project.replaceAll('\\', '/')
-          const name = () => names().get(p().project) || 'No project'
+          const name = () => {
+            const project = p().project
+            return /^[a-z]:[\\/]*$/i.test(project) ? `${project.slice(0, 2)}\\` : names().get(project) || 'No project'
+          }
           const active = () => activity().get(p().project)
           const share = () => total() ? p().tokens / total() : 0
           const selected = () => props.ctx.filters().projects.includes(p().project)

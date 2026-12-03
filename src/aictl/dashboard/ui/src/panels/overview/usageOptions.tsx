@@ -91,7 +91,7 @@ const setups = { tokens: tokenOptions, cost: costOptions, messages: messagesOpti
 export function Rhythm(props: PanelProps) {
   const [measure, setMeasure] = createSignal<typeof measures[number][0]>('tokens')
   return <div class={s.rhythm}>
-    <Choice label="Rhythm measure" items={measures} value={measure} change={setMeasure} />
+    <Choice label="Usage measure" items={measures} value={measure} change={setMeasure} />
     <Show keyed when={measure()}>{id =>
       <Series ctx={props.ctx} def={overviewA.find(d => d.id === id)!} params={{ compact: true }} setup={setups[id]} />
     }</Show>
@@ -102,7 +102,9 @@ export function promptOptions(props: PanelProps) {
   const result = createMemo(() => props.ctx.read(props.def.sources[0]))
   const captured = () => props.ctx.board('capture_mode') === 'metadata'
   const rows = createMemo(() => keyedRows(result(), ['id', 'session_id', 'agent_id']).map(entry => ({
-    ...entry, row: { ...entry.row, text: entry.row.text || (captured() ? 'Text not stored in metadata mode' : undefined) },
+    ...entry, row: { ...entry.row, text: entry.row.text || (captured() ? 'Text not stored in metadata mode' : undefined),
+      project: typeof entry.row.project === 'string' && /^[a-z]:[\\/]*$/i.test(entry.row.project)
+        ? `${entry.row.project.slice(0, 2)}\\` : entry.row.project },
   })))
   return { result, rows, summary: promptSummary(props) } satisfies VisualRowOptions
 }

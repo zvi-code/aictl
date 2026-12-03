@@ -44,7 +44,7 @@ function recordedScope(url, boardWindow) {
   if (!boardWindow || params.size !== 3 || params.get('buckets') !== '14') return null;
   const [since, until] = ['since', 'until'].map(name => Number(params.get(name)));
   if (!Number.isSafeInteger(since) || !Number.isSafeInteger(until) || since <= 0 ||
-      until % 43_200 !== 0 || until - since !== 604_800) return null;
+      until % 3600 !== 0 || until - since !== 604_800) return null;
   params.sort();
   return params.toString();
 }

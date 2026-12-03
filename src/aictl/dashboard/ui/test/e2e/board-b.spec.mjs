@@ -1,4 +1,4 @@
-import { boardUrl, checkAxe, expect, goToBoard, recordedUrl, test } from './fixtures.mjs';
+import { localBoardUrl as boardUrl, checkAxe, expect, goToLocalBoard as goToBoard, recordedUrl, test } from './fixtures.mjs';
 
 const inventory = [
   ['BRD-21', 'inventory', 'Files each tool reads', 'context', 'Context'],
@@ -10,7 +10,6 @@ const inventory = [
   ['BRD-27', 'loops', 'Loops', 'tools', 'Tools, failures and speed'],
   ['BRD-28', 'changesT', 'Changes', 'changes', 'Changes and testing'],
   ['BRD-29', 'tests', 'Testing', 'changes', 'Changes and testing'],
-  ['BRD-30', 'memfiles', 'Memory and instruction files', 'changes', 'Changes and testing'],
   ['BRD-31', 'cpu', 'CPU', 'resources', 'Machine'],
   ['BRD-32', 'ram', 'RAM', 'resources', 'Machine'],
   ['BRD-33', 'alerts', 'Needs a look', 'resources', 'Machine'],
@@ -206,6 +205,12 @@ for (const [row, id, tableName] of [
 ]) {
   test(`${row}: file metadata and keyboard file route`, async ({ page, snapshotReplay }) => {
     await goToBoard(page, snapshotReplay);
+    if (id === 'memfiles') {
+      await page.getByRole('button', { name: 'Edit layout', exact: true }).click();
+      await page.getByRole('button', { name: 'Add panel', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Memory and instruction files', exact: true }).click();
+      await page.getByRole('button', { name: 'Done editing', exact: true }).click();
+    }
     const panel = await openPanel(page, id);
     if (id === 'memfiles') {
       await expect(stat(panel, 'Listed file records')).toHaveText('9');
@@ -333,14 +338,15 @@ test('BRD-37: reserve the wrapped stale notice when sources become current', asy
 test('BRD-38: sort reported setting values and open Settings', async ({ page, snapshotReplay }) => {
   await goToBoard(page, snapshotReplay);
   const panel = await openPanel(page, 'settings');
-  await expect(stat(panel, 'Settings with values')).toHaveText('3');
-  await expect(stat(panel, 'Tools with values')).toHaveText('5');
+  await expect(panel.getByLabel('Effective tool settings')).toBeVisible();
   const table = panel.getByRole('table', { name: 'Values in force' });
+  await expect(table).toBeHidden();
+  await panel.getByText('Inspect all 3 raw settings', { exact: true }).click();
   await expect(table).toContainText('Telemetry receiver');
   await expect(table).toContainText('Not available from this source');
   await press(sortButton(table, 'Setting'));
   await expect(table.getByRole('columnheader', { name: 'Setting' })).toHaveAttribute('aria-sort', 'ascending');
-  await press(panel.getByRole('button', { name: 'Open the Settings screen' }));
+  await press(panel.getByRole('button', { name: 'Open full Configuration view →' }));
   await expect(page).toHaveURL(url => url.searchParams.get('screen') === 'settings');
 });
 

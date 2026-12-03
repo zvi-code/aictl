@@ -51,6 +51,17 @@
   font-size: var(--text-md);
   font-weight: var(--weight-strong);
 }
+.actions { display: flex; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
+.hide {
+  composes: iconButton small focus from "./control.module.css";
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-muted);
+}
+@media (hover: hover) {
+  .hide { opacity: .35; }
+  .panel:hover .hide, .panel:focus-within .hide { opacity: 1; }
+}
 .content {
   overflow: auto;
   padding: var(--space-5);
@@ -60,3 +71,17 @@
   outline: var(--focus-size) solid var(--color-focus);
   outline-offset: calc(-1 * var(--focus-size));
 }
+/* Prompt metadata stays in the same columns across pages; a saved user width still wins. */
+.content table[data-table-id="promptsL"]:not([data-sized]) {
+  table-layout: fixed;
+  min-inline-size: 34rem;
+  max-inline-size: 84rem;
+}
+.content table[data-table-id="promptsL"]:not([data-sized]) th { inline-size: auto; min-inline-size: 0; }
+.content table[data-table-id="promptsL"]:not([data-sized]) col[data-col="text"] { width: 40%; }
+.content table[data-table-id="promptsL"]:not([data-sized]) col[data-col="ts"] { width: 15%; }
+.content table[data-table-id="promptsL"]:not([data-sized]) col[data-col="tokens"] { width: 12%; }
+.content table[data-table-id="promptsL"] td:is([data-col="project"], [data-col="node_id"]) { overflow: hidden; text-overflow: ellipsis; }
+/* A drive root has no last folder. Show the table's full text instead of its shortened label. */
+.content table[data-table-id="promptsL"] [data-col="project"] span[title$=":\\"] { display: none; }
+.content table[data-table-id="promptsL"] [data-col="project"] span[title$=":\\"] + span { all: unset; }

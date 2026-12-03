@@ -12,6 +12,6 @@ it('CHART-BAND · landing and lower Overview charts flow with their tables; Mach
   const charts = bands.filter(({ id }) => defs.get(id)?.kind === 'chart' || customCharts.has(id))
   expect(charts.map(({ id }) => id)).toEqual(expect.arrayContaining(['tokens', 'cacheRate', 'cpu', 'ram']))
   expect(charts.filter(({ height }) => !Number.isInteger(height)).map(({ id }) => id)).toEqual([
-    'tokens', 'cacheRate', 'dailyModels', 'errors', 'latency', 'tests',
+    'tokens', 'cacheRate', 'errors', 'latency', 'tests',
   ])
 })

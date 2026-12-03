@@ -1,18 +1,20 @@
-import { fleetRows, nodeSummaries, type FleetRow } from '../../../settings/FleetSettings'
-import { isFileSource, matches, plainValue, scopeLabel } from '../../../settings/model'
-import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js'
-import type { BoardCoverage, DetailBoardSettings, DetailContextAudit, DetailEffectiveModels, DetailHooksStatus, DetailOtelStatus } from '../../../data/contract.gen'
+import { fleetRows, type FleetRow } from '../../../settings/FleetSettings'
+import { isFileSource, labelOf, matches, plainValue, scopeLabel } from '../../../settings/model'
+import { createMemo, createSignal, For, onCleanup, Show, untrack, type ParentProps } from 'solid-js'
+import type { BoardCoverage, DetailBoardSettings, DetailContextAudit, DetailEffectiveModels, DetailHooksStatus, DetailOtelStatus, SettingsToolConfig, TopicConfigurationFile } from '../../../data/contract.gen'
 import { nodeNameCell } from '../../../data/nodeNames'
 import { fmtNum, stamp } from '../../../design/format'
 import { nodePatch, toolPatch } from '../../../shell/links'
-import { InfoCardHead, InfoCardShell, InfoFacts } from '../../../ui/InfoCard'
+import { InfoBadge, InfoCardHead, InfoCardShell, InfoFacts } from '../../../ui/InfoCard'
+import { VendorIcon } from '../../../ui/VendorIcon'
+import { Evidence, ModelPin } from '../../../settings/config/Visuals'
+import configStyle from '../../../settings/ConfigScreen.module.css'
 import { Table } from '../../../ui/Table'
 import type { Field } from '../../../ui/tableModel'
 import { createResourceCache } from '../../../data/resource'
 import { PanelState } from '../../../ui/PanelState'
-import { isToolSelected } from '../../../data/toolScope'
+import { isConfigSelected, isToolSelected } from '../../../data/toolScope'
 import { detailPath, json } from '../../data'
-import { V2HoverCard } from '../../v2/V2Visuals'
 import type { PanelProps, Read, Row } from '../../types'
 import { Bars, bins, severityLabel, severityTone, StatStrip, usable } from '../Summary'
 import { buildFindings, buildSettings } from './findings'
@@ -165,12 +167,51 @@ function SummaryCounts(props: { label: string; counts: readonly [string, number]
     <div><dt>{item()[0]}</dt><dd>{fmtNum(item()[1])}</dd></div>}</For></dl>
 }
 
+function posture(cfg: SettingsToolConfig, node: string, extra?: { model?: string; reported: number }) {
+  const rows = cfg.sections?.flatMap(section => section.rows.filter(r => r.set !== false && r.scope !== 'default' &&
+    !['default', 'not-set', 'app-state', 'detected'].includes(r.state ?? ''))) ?? []
+  const key = (s: string) => s.replace(/[^a-z0-9]/gi, '').toLowerCase()
+  const enabled = cfg.otel?.enabled ?? rows.find(r => ['otelenabled', 'telemetryenabled', 'enabletelemetry'].includes(key(r.key)))?.value
+  const thinking = rows.filter(r => /effort|thinkingmode|thinkingbudget|alwaysthinkingenabled/.test(key(r.key)))
+    .map(r => `${r.label || r.key}: ${plainValue(r.value)}`).join(' · ')
+  const pin = cfg.model || extra?.model || rows.find(r => ['model', 'pinnedmodel', 'defaultmodel'].includes(key(r.key)))?.value
+  return { tool: cfg.tool, node, count: cfg.sections ? rows.length : extra?.reported,
+    countLabel: cfg.sections ? 'configured settings' : 'reported setting groups',
+    otel: enabled == null ? '—' : plainValue(enabled), thinking: thinking || '—', model: typeof pin === 'string' ? pin : undefined,
+    risk: cfg.sections ? rows.filter(r => r.danger === true).length : undefined }
+}
+
+function PostureGrid(p: { items: ReturnType<typeof posture>[] }) {
+  return <div class={configStyle.summaryGrid} aria-label="Effective tool settings"><For each={p.items}>{v =>
+    <Evidence heading={labelOf(v.tool)} tool={v.tool} class={configStyle.summaryCard} facts={[
+      { label: 'Node', value: v.node }, { label: 'OTel', value: v.otel }, { label: 'Thinking', value: v.thinking },
+      { label: 'Model', value: v.model || 'Not reported' }, { label: 'Risky settings', value: v.risk ?? 'Not reported' },
+    ]}><strong><VendorIcon tool={v.tool} />{labelOf(v.tool)}</strong><small>{v.node} · {fmtNum(v.count)} {v.countLabel}</small>
+      <div class={configStyle.chips}><InfoBadge tone={v.otel === 'On' ? 'ok' : 'neutral'}>OTel: {v.otel}</InfoBadge>
+        <InfoBadge><span class={configStyle.preview}>Thinking: {v.thinking}</span></InfoBadge>
+        <InfoBadge>Model: {v.model ? <ModelPin model={v.model} /> : '—'}</InfoBadge>
+        <InfoBadge tone={v.risk ? 'warn' : 'neutral'}>Risky: {v.risk ?? '—'}</InfoBadge></div>
+    </Evidence>}</For></div>
+}
+
+function RawSettings(p: ParentProps<{ count: number }>) {
+  const [open, setOpen] = createSignal(false)
+  return <details class={system.publications} onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>Inspect all {fmtNum(p.count)} raw settings</summary><Show when={open()}>{p.children}</Show>
+  </details>
+}
+
+function OpenConfiguration(p: { ctx: PanelProps['ctx'] }) {
+  return <div class={styles.actions}><button type="button" onClick={() => p.ctx.navigate({ screen: 'settings' })}>Open full Configuration view →</button></div>
+}
+
 function PublishedSettings(props: PanelProps) {
   const ctx = untrack(() => props.ctx)
   const detail = ctx.detail<DetailBoardSettings>(() => detailPath(ctx, '/api/board/settings'))
   const nodes = () => detail()?.data?.nodes
   const rows = createMemo(() => fleetRows(nodes(), props.ctx.tools()))
-  const summaries = createMemo(() => nodeSummaries(nodes(), rows()))
+  const cards = createMemo(() => (nodes() ?? []).flatMap(n => n.tool_configs.filter(cfg => isConfigSelected(cfg, props.ctx.tools()))
+    .map(cfg => posture(cfg, n.node_id))))
   const [query, setQuery] = createSignal('')
   const [selected, setSelected] = createSignal<string>()
   const shown = createMemo(() => rows().filter(row => matches(query(), row.node, row.toolLabel, row.tool, row.label,
@@ -199,26 +240,19 @@ function PublishedSettings(props: PanelProps) {
       action: { label: row => `Inspect ${row.label} of node ${row.node}`, run: row => setSelected(id => id === row.id ? undefined : row.id) } },
     { id: 'value', label: 'Value', read: row => row.value },
     { id: 'state', label: 'State', read: row => settingState(row).label, hint: row => row.state,
-      render: row => <V2HoverCard class={system.cellHover} title={row.label} label={`${row.label}: ${settingState(row).label}`} detail={facts(row)}>
-        <span class={system.pill} data-tone={settingState(row).tone}>{settingState(row).label}</span>
-      </V2HoverCard> },
+      render: row => <span class={system.pill} data-tone={settingState(row).tone}>{settingState(row).label}</span> },
     { id: 'where', label: 'Set in', read: row => row.where, hint: source,
-      render: row => <V2HoverCard class={system.cellHover} title={row.label} label={isFileSource(row.source) ? `Open ${row.source}` : source(row) ?? row.where}
-        detail={facts(row)} onClick={isFileSource(row.source) ? () => openFile(row) : undefined}>
-        <span class={isFileSource(row.source) ? system.fileLink : undefined}>{row.where}</span>
-      </V2HoverCard> },
+      action: { label: row => isFileSource(row.source) ? `Open ${row.source}` : undefined, run: openFile } },
   ]
   return <div class={`${styles.stack} ${system.settingsPanel}`} data-fleet-settings>
-    <div class={styles.actions}><button type="button" onClick={() => props.ctx.navigate({ screen: 'settings' })}>Open the Settings screen</button></div>
+    <OpenConfiguration ctx={ctx} />
     <View result={() => detailRead(detail(), nodes(), props.ctx.paused())} retry={detail.retry} empty="No node has published settings yet.">
-      <SummaryCounts label="Published settings totals" counts={[['Nodes', summaries().length], ['Tools', new Set(rows().map(r => r.tool)).size],
-        ['Settings', rows().filter(r => r.setting).length], ['Variables', rows().filter(r => r.env).length]]} />
-      <details class={system.publications}><summary>Published settings by node</summary>
-        <For each={summaries()} keyed={row => row.node}>{node => <p>
-          <strong>{node().node}</strong> · {stamp(node().published, true)} · {fmtNum(node().tools)} tools · {fmtNum(node().settings)} settings · {fmtNum(node().variables)} variables
-          <span>{node().folder}</span>
+      <PostureGrid items={cards()} />
+      <RawSettings count={rows().length}>
+        <For each={nodes()}>{node => <p>
+          <strong>{node.node_id}</strong> · Published {stamp(node.published_at, true)}
+          <span>{node.project_path}</span>
         </p>}</For>
-      </details>
       <input class={system.search} type="search" aria-label="Find a node, tool, setting, value or file"
         placeholder="Find a setting, tool or source" value={query()} onInput={event => setQuery(event.currentTarget.value)} />
       <Table label="Settings of every node" tableId="overview-published-settings" rows={shown()} rowId={row => row.id} fields={fields} pageSize={6} />
@@ -235,6 +269,7 @@ function PublishedSettings(props: PanelProps) {
             ]} /></Show>
         </InfoCardShell>
       </section>}</Show>
+      </RawSettings>
     </View>
   </div>
 }
@@ -255,29 +290,30 @@ function LocalSettings(props: PanelProps) {
   const byTool = createMemo(() => reported() && tools().map(id => ({
     id, label: toolName(ctx, id), value: reported()!.filter(({ row }) => row.values?.[id] != null).length,
   })).filter(item => item.value > 0).sort((a, b) => b.value - a.value || a.id.localeCompare(b.id)))
+  const cards = createMemo(() => {
+    const configs = (ctx.read({ topic: 'configuration.file', entity: 'current' }).value as TopicConfigurationFile | undefined)?.tool_configs ?? []
+    const ids = new Set([...(byTool() ?? []).map(t => t.id), ...configs.filter(cfg => isConfigSelected(cfg, ctx.tools())).map(cfg => cfg.tool)])
+    return [...ids].map(id => posture(configs.find(c => c.tool === id) ?? { tool: id }, 'This node', {
+      model: scan.results().effective?.[id]?.value ?? undefined, reported: byTool()?.find(t => t.id === id)?.value ?? 0 }))
+  })
+  const [query, search] = createSignal('')
+  const shown = createMemo(() => rows().filter(({ row }) => matches(query(), String(row.label),
+    ...tools().flatMap(id => [id, toolName(ctx, id), row.values[id]?.v, row.values[id]?.path]))))
   const [selected, setSelected] = createSignal<string>()
   const active = createMemo(() => settings().rows.find(row => identity(row.label) === selected()))
   const fields = createMemo(() => tools().map(id => {
     const value = (entry: Entry) => settings().rows.find(item => item.label === entry.row.label)?.values[id]
     return { id, label: toolName(ctx, id), read: (entry: Entry) => value(entry)?.v,
-      render: (entry: Entry) => <V2HoverCard title={`${entry.row.label} · ${toolName(ctx, id)}`} class={system.cellHover}
-        detail={<InfoFacts rows={[
-          { label: 'Value', value: value(entry)?.v }, ...(value(entry)?.sub ? [{ label: 'Detail', value: value(entry)?.sub }] : []),
-          ...(value(entry)?.path ? [{ label: 'Source', value: value(entry)?.path, mono: true }] : []),
-          ...(value(entry)?.line ? [{ label: 'Line', value: value(entry)?.line }] : []),
-          ...(value(entry)?.title ? [{ label: 'Meaning', value: value(entry)?.title }] : []),
-        ]} />}>{value(entry)?.v}</V2HoverCard> }
+      hint: (entry: Entry) => [value(entry)?.v, value(entry)?.sub, value(entry)?.path, value(entry)?.line, value(entry)?.title].filter(Boolean).join(' · ') }
   }))
   return <div class={styles.stack}>
-    <StatStrip label="Effective settings summary" items={[
-      { label: 'Settings with values', value: reported()?.length },
-      { label: 'Tools with values', value: byTool()?.length },
-    ]} />
-    <Bars label="Top tools by reported setting values" items={byTool()} />
-    <div class={styles.actions}><button type="button" onClick={() => ctx.navigate({ screen: 'settings' })}>Open the Settings screen</button></div>
+    <OpenConfiguration ctx={ctx} /><PostureGrid items={cards()} />
     <ScanProgress scan={scan} />
     <View result={result} retry={ctx.refresh} empty={props.def.empty} reserveStaleSpace>
       <Show when={settings().note}><p class={styles.note}>{settings().note}</p></Show>
+      <RawSettings count={rows().length}>
+      <input class={system.search} type="search" aria-label="Search raw settings" placeholder="Find a setting, tool or source" value={query()}
+        onInput={e => search(e.currentTarget.value)} />
       <Show when={active()}>{row => <div class={styles.actions} role="group" aria-label="Setting sources">
         <For each={tools().filter(id => row().values[id]?.path)}>{id =>
           <button type="button" onClick={() => {
@@ -287,12 +323,13 @@ function LocalSettings(props: PanelProps) {
         </For>
       </div>}</Show>
       <Show when={rows().length}>
-        <DataTable ctx={ctx} label={props.def.title} columns={props.def.columns} fields={fields()} rows={rows()} action={{
+        <DataTable ctx={ctx} label={props.def.title} columns={props.def.columns} fields={fields()} rows={shown()} action={{
           label: ({ row }) => tools().some(id => settings().rows.find(item => item.label === row.label)?.values[id]?.path)
             ? `Sources for ${row.label}` : '',
           run: ({ id }) => setSelected(value => value === id ? undefined : id),
         }} />
       </Show>
+      </RawSettings>
     </View>
   </div>
 }

@@ -4,7 +4,8 @@ import { boardLiveRequest, boardRangePatch, clearedFilters, filtersToParams, par
 import type { LiveClient } from '../data/live'
 import { setNodes } from '../data/nodeNames'
 import { isRuntimeSession } from '../data/runtimeAgents'
-import { agentLinkOf, boardNodeScope, CLEAR_SETTINGS_PARAMS, loadToolFilter, mergeSearch, redirectOf, scopeParam, toolsToParams, writeUrl, type UrlPatch } from '../data/urlState'
+import { agentLinkOf, boardNodeScope, CLEAR_SETTINGS_PARAMS, loadToolFilter, mergeSearch, scopeParam, toolsToParams, writeUrl, type UrlPatch } from '../data/urlState'
+import { configDrawerNode, configDrawerPatch, configTab, shellRedirect } from '../settings/config/navigation'
 import { agentView, selectAgentWatch, supportsLiveAgent } from '../drawer/liveAgent'
 import { drawerStack } from '../drawer/navigation'
 import { at, detailPath, json, panelData, statuses, topic } from '../panels/data'
@@ -31,7 +32,7 @@ import { offlineCopy } from '../offline/mode'
 
 /** What an offline copy shows outside its session's window. */
 export const NOT_IN_COPY = 'Not in this copy: it holds one session. Its window is the only thing it shows.'
-import { clearDrawer, drawerPatch, nextAddress, readDrawer, remember, stored } from './viewState'
+import { clearDrawer, nextAddress, readDrawer, remember, stored } from './viewState'
 import '../design/tokens.css'
 import styles from './Shell.module.css'
 
@@ -43,18 +44,17 @@ const Investigations = lazy(() => import('../panels/investigations/Investigation
 const Settings = lazy(() => import('./Settings'))
 const Index = lazy(() => import('./Index'))
 const Drawer = lazy(() => import('../drawer/DrawerView'))
-const screenNames = { board: 'Overview', health: 'Health', insights: 'Insights', investigations: 'Investigations', thinking: 'Search', index: 'Index', settings: 'Settings' }
-// The top row names the places. Health holds the store's index and the settings as its parts; each part keeps its
-// own address (`screen=`), so links to it still open it. Search holds the search of thinking text (`screen=thinking`).
+const screenNames = { board: 'Overview', health: 'Health', insights: 'Insights', investigations: 'Investigations', thinking: 'Search', index: 'Index', settings: 'Config' }
 const places: { id: Screen; holds: Screen[] }[] = [
   { id: 'board', holds: ['board'] },
-  { id: 'health', holds: ['health', 'index', 'settings'] },
+  { id: 'settings', holds: ['settings'] },
   { id: 'insights', holds: ['insights'] },
   { id: 'investigations', holds: ['investigations'] },
   { id: 'thinking', holds: ['thinking'] },
+  { id: 'health', holds: ['health', 'index'] },
 ]
 const partNames: Partial<Record<Screen, string>> = {
-  health: 'Nodes and store', index: 'Index', settings: 'Settings',
+  health: 'Nodes and store', index: 'Index',
 }
 const screenGlyphs: Record<Screen, Glyph> = { board: 'top', health: 'health', insights: 'spark', investigations: 'check', thinking: 'search', index: 'sources', settings: 'settings' }
 const sectionGlyphs: Record<string, Glyph> = {
@@ -62,7 +62,7 @@ const sectionGlyphs: Record<string, Glyph> = {
   changes: 'changes', resources: 'resources', effect: 'effect', sources: 'sources',
 }
 const overviewGroup: Record<string, string> = {
-  top: 'Pulse', usage: 'Pulse',
+  top: 'Summary', usage: 'Summary',
   agents: 'Workload', sessions: 'Workload', prompts: 'Workload', context: 'Workload',
   tools: 'Delivery', changes: 'Delivery',
   resources: 'System', effect: 'System', sources: 'System',
@@ -106,9 +106,10 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   const [notice, noticeOf] = createSignal<{ text: string; undo?: () => void }>()
   const [stopped, setStopped] = createSignal<ReadonlySet<string>>(new Set())
   const [stack, setStack] = createSignal(drawerStack(search(), history.state))
+  const recordNode = createMemo(() => configDrawerNode(search(), stack()))
   createEffect(() => {
     const entry = stack().at(-1)
-    if (scope() !== 'local' || entry?.type !== 'agent' || !supportsLiveAgent(client)) return ''
+    if (scope() !== 'local' || recordNode() || entry?.type !== 'agent' || !supportsLiveAgent(client)) return ''
     return `${agentView(entry.tab)}:${entry.id}`
   }, key => {
     const entry = untrack(stack).at(-1)
@@ -156,7 +157,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     landOnFlow = false
     setStack([])
     setOrder(sections.board.map(section => section.id))
-    const patch = { ...CLEAR_SETTINGS_PARAMS, ...clearDrawer, screen: next === 'board' ? null : next,
+    const patch = { ...CLEAR_SETTINGS_PARAMS, ...clearDrawer, config_tab: null, screen: next === 'board' ? null : next,
       scope: scopeParam(scope()), ...params }
     const search = mergeSearch(location.search, patch)
     // The board's address says the range it shows.
@@ -181,7 +182,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   // The URL is the one record of an open drawer: every change of the drawers writes it.
   const showDrawers = (next: readonly DrawerEntry[], replace: boolean) => {
     setStack(next)
-    go(nextAddress(drawerPatch(next.at(-1))), replace, next)
+    go(nextAddress(configDrawerPatch(search(), next.at(-1))), replace, next)
   }
   const open = (entry: DrawerEntry, resetStack = false) => {
     landOnFlow = false
@@ -239,6 +240,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   } satisfies Omit<PanelContext, 'board' | 'read' | 'need' | 'metadata' | 'detail'>
   // A page opened at a session's drawer reads the drawer first; the drawer releases the board's sections.
   const ctx: PanelContext = { ...context, ...untrack(() => panelData(context, screen, { held: readDrawer(location.search)?.type === 'agent' })) }
+  const drawerCtx: PanelContext = { ...ctx, scope: () => recordNode() ? 'node' : scope(), nodeId: () => recordNode() ?? nodeId() }
   const cancel = () => { if (!pending()) setDecision(undefined) }
   const apply = async () => {
     const action = decision()
@@ -253,7 +255,8 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     landOnFlow = false
     setDecision(undefined)
     setStack([])
-    navigate({ ...clearDrawer, scope: scopeParam(next), node_id: next === 'node' ? id : null,
+    navigate({ ...clearDrawer, config_tab: null, tab: screen() === 'settings' ? configTab(search()) : null,
+      scope: scopeParam(next), node_id: next === 'node' ? id : null,
       row: null, cell: null, session: null, session_id: null })
   }
   const clear = () => {
@@ -348,7 +351,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   const onPop = () => {
     landOnFlow = false
     clearTimeout(findTimer)
-    const next = redirectOf(location.search)
+    const next = shellRedirect(location.search)
     go(location.pathname + (next ?? location.search) + location.hash, true)
     setStack(drawerStack(location.search, history.state))
     setDecision(undefined)
@@ -401,10 +404,9 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     const hash = location.hash
     if (hash.startsWith('#sec-')) requestAnimationFrame(() => { if (hash === location.hash) scroll(hash.slice(5)) })
   }
-  // The screens whose data is per project. Health (this daemon and the store) and Settings (tool
-  // configuration on disk) are not: the chosen projects stay in the address but do not apply there.
   const place = () => places.find(item => item.holds.includes(screen())) ?? places[0]
-  const projectScreen = () => screen() === 'board' || screen() === 'insights' || screen() === 'thinking'
+  const projectScreen = () => screen() === 'board' || screen() === 'insights' || screen() === 'thinking' ||
+    (screen() === 'settings' && configTab(search()) !== 'editor')
   const sourceRows = createMemo(() => scope() === 'local' ? statuses(client) : [])
   const stream = () => {
     const health = topic(client, 'runtime.health', 'local')
@@ -466,8 +468,8 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
       <Icon glyph="menu" /></button>
   </Show>
   return <AppShell title="aictl" actions={actions} center={center} lead={lead}
-    home={{ open: () => { if (screen() !== 'board') changeScreen('board') }, current: screen() === 'board', label: 'Overview' }}
-    navigation={<nav class={styles.screens} aria-label="Screens"><For each={places.filter(place => place.id !== 'board')}>{place =>
+    home={{ open: () => { if (screen() !== 'board') changeScreen('board') }, current: screen() === 'board', label: 'aictl home' }}
+    navigation={<nav class={styles.screens} aria-label="Screens"><For each={places}>{place =>
       <button class={styles.screen} type="button" aria-current={place.holds.includes(screen()) ? 'page' : undefined}
         onClick={() => { if (!place.holds.includes(screen())) changeScreen(place.id) }}>
         <Icon glyph={screenGlyphs[place.id]} />{screenNames[place.id]}</button>}</For></nav>}>
@@ -519,14 +521,14 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
             <Match when={screen() === 'investigations'}><Investigations ctx={ctx} search={search()} /></Match>
             <Match when={screen() === 'thinking'}><Thinking ctx={ctx} search={search()} /></Match>
             <Match when={screen() === 'index'}><Index ctx={ctx} /></Match>
-            <Match when={screen() === 'settings'}><Settings ctx={ctx} /></Match>
+            <Match when={screen() === 'settings'}><Settings ctx={ctx} search={search()} /></Match>
           </Switch>
         </Loading>
         </div>
     </div>
     <Show when={stack().length}>
       <Loading fallback={<div class={styles.drawerLoading}><PanelState state="loading" message="Loading detail…" /></div>}>
-        <Drawer ctx={ctx} stack={stack()} open={open} back={back} close={close}
+        <Drawer ctx={drawerCtx} stack={stack()} open={open} back={back} close={close}
           replace={entry => showDrawers([...stack().slice(0, -1), entry], true)}
           changeTab={tab => {
             const last = stack().at(-1)
@@ -556,7 +558,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
 }
 
 export function mount(app: HTMLElement, client: LiveClient, startedAt: number, notice?: string) {
-  const redirect = redirectOf(location.search)
+  const redirect = shellRedirect(location.search)
   if (redirect !== null) history.replaceState(history.state, '', location.pathname + redirect + location.hash)
   const dispose = render(() => <Shell client={client} startedAt={startedAt} notice={notice} />, app)
   window.addEventListener('pagehide', event => { if (!event.persisted) { client.stop(); dispose() } })

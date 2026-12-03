@@ -12,8 +12,9 @@ test.beforeAll(async () => { replay = await startReplay({ dist, speed: 10, board
 test.afterAll(async () => { await replay.close(); });
 
 async function open(page) {
+  await page.clock.setFixedTime(new Date('2026-11-20T00:21:24Z'));
   await prepareBoard(page);
-  await page.goto(`${replay.url}/?screen=board&range=7d`);
+  await page.goto(`${replay.url}/?screen=board&range=7d&scope=local`);
   await boardReady(page);
   await expect(mode(page)).toHaveAttribute('data-dock-mode', 'static');
 }
@@ -22,6 +23,34 @@ async function edit(page) {
   await page.getByRole('button', { name: 'Edit layout', exact: true }).press('Enter');
   await expect(mode(page)).toHaveAttribute('data-dock-mode', 'editor');
 }
+async function jump(page, section) {
+  const sections = page.getByRole('button', { name: 'Sections', exact: true });
+  if (await sections.getAttribute('aria-expanded') === 'false') await sections.click();
+  await page.locator(`#overview-sections a[href="#sec-${section}"]`).press('Enter');
+}
+
+test('quick hide releases the band and section; the header restores both original widths after reload', async ({ page }) => {
+  await open(page);
+  const section = page.locator('#sec-changes');
+  const left = section.locator('#p-changesT'), right = section.locator('#p-tests');
+  await left.scrollIntoViewIfNeeded();
+  const before = (await right.boundingBox()).width;
+  await left.getByRole('button', { name: 'Hide Changes', exact: true }).click();
+  await expect(left).toHaveCount(0);
+  expect((await right.boundingBox()).width).toBeGreaterThan(before * 1.8);
+  await right.getByRole('button', { name: 'Hide Testing', exact: true }).click();
+  await expect(section).toHaveCount(0);
+  await page.reload(); await boardReady(page);
+  await expect(section).toHaveCount(0);
+  const menu = page.getByRole('button', { name: 'Hidden (2)' });
+  const editButton = page.getByRole('button', { name: 'Edit layout', exact: true });
+  const boxes = await Promise.all([menu.boundingBox(), editButton.boundingBox()]);
+  expect(Math.abs(boxes[0].y + boxes[0].height / 2 - boxes[1].y - boxes[1].height / 2)).toBeLessThan(2);
+  await menu.click(); await page.getByRole('menuitem', { name: 'Restore all' }).click();
+  await expect(section).toBeAttached();
+  expect((await right.boundingBox()).width).toBeCloseTo(before, 0);
+  await expect(menu).toHaveCount(0);
+});
 
 test('SHL-05: edit mode is lazy and keeps visible panel roots mounted', async ({ page }) => {
   const requests = [];
@@ -40,14 +69,35 @@ test('SHL-05: edit mode is lazy and keeps visible panel roots mounted', async ({
   expect(await pin.evaluate(node => node.isConnected)).toBe(true);
 });
 
+test('Restore uses the edited location, while Add panel can return a hidden card to its default section', async ({ page }) => {
+  await open(page); await edit(page);
+  const prompts = page.locator('#p-promptsL');
+  await prompts.scrollIntoViewIfNeeded();
+  await prompts.getByLabel('Move Prompts to section').selectOption('changes');
+  const moved = page.locator('#sec-changes #p-promptsL');
+  await moved.scrollIntoViewIfNeeded();
+  await moved.getByRole('button', { name: 'Hide Prompts', exact: true }).click();
+  await page.getByRole('button', { name: 'Hidden (1)' }).click();
+  await page.getByRole('menuitem', { name: '+ Restore Prompts', exact: true }).click();
+  await expect(moved).toBeAttached();
+  await moved.scrollIntoViewIfNeeded();
+  await moved.getByRole('button', { name: 'Hide Prompts', exact: true }).click();
+  await page.getByRole('button', { name: 'Add panel', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'Prompts', exact: true }).click();
+  await expect(page.locator('#sec-prompts #p-promptsL')).toBeAttached();
+  await expect(page.getByRole('button', { name: 'Hidden (1)' })).toHaveCount(0);
+});
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
   test(`SHL-01: Overview uses page scrolling at ${viewport.width}px`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await open(page);
     const agents = page.locator('#sec-agents');
-    await page.keyboard.press('2');
+    await jump(page, 'agents');
     await expect(agents).toBeFocused();
     await expect(agents.getByRole('heading', { name: 'Needs you now' })).toBeVisible();
+    await page.getByRole('button', { name: 'Sections', exact: true }).click();
+    await agents.focus();
     const layout = await agents.evaluate(section => ({
       width: section.getBoundingClientRect().width, x: section.getBoundingClientRect().x,
       overflow: [...section.querySelectorAll('[data-flow], [id^="dock-"]')].map(node =>
@@ -89,7 +139,7 @@ test('SHL-05: direct moves persist and retain keyboard focus', async ({ page }) 
   await boardReady(page);
   await expect(mode(page)).toHaveAttribute('data-dock-mode', 'static');
   await expect.poll(ordering).toEqual(moved);
-  await page.keyboard.press('1');
+  await jump(page, 'agents');
   await expect(page).toHaveURL(/#sec-agents$/);
 });
 
@@ -119,7 +169,7 @@ test('SHL-05: resize and stack by pointer, restore tabs and keyboard navigation'
   await page.mouse.move(onto.x + onto.width / 2, onto.y + onto.height / 2, { steps: 10 });
   await page.mouse.move(onto.x + onto.width / 2 + 1, onto.y + onto.height / 2);
   await page.mouse.up();
-  await expect(usage.getByRole('tab', { name: 'Usage rhythm' })).toBeVisible();
+  await expect(usage.getByRole('tab', { name: 'Usage over time' })).toBeVisible();
   await page.reload();
   await boardReady(page);
   const group = usage.getByRole('tablist').filter({ has: page.locator('[data-dock-tab="tokens"]') });

@@ -78,21 +78,29 @@ const settings = test.extend({
   }, { scope: 'worker' }],
 });
 
+async function provideSummary(page) {
+  await page.route('**/api/board/nodes?view=status&**', route => route.fulfill({ json: { view: 'status', rows: [] } }));
+  await page.route('**/api/v2/governance/atlas?**', route => route.fulfill({ json: {
+    view: 'governance.atlas', summary: { node_count: 0, tool_count: 0, project_count: 0, global_item_count: 0, drift_count: 0 },
+    nodes: [], projects: [], global_items: [], tools: [], drift: [],
+  } }));
+}
 async function open(page, replay, query = '?screen=settings') {
   await page.clock.setFixedTime(now);
+  await provideSummary(page);
   await page.route('**/api/settings/tools', route => route.fulfill({ json: localTools }));
-  await page.goto(replay.url + '/' + query);
-  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  const url = new URL(query, replay.url);
+  if (!url.searchParams.has('tab')) url.searchParams.set('tab', 'editor');
+  if (!url.searchParams.has('scope')) url.searchParams.set('scope', 'local');
+  await page.goto(url.href);
+  await expect(page.getByRole('heading', { name: 'Settings Editor', exact: true })).toBeVisible();
 }
 const inspector = page => page.getByRole('complementary', { name: 'Inspector', exact: true });
 
-test('SET-01: recorded Settings layout', async ({ page, snapshotReplay, capture }) => {
-  await page.clock.setFixedTime(now);
-  await page.route('**/api/settings/tools', route => route.fulfill({ json: {
-    generated_at: now.getTime() / 1000, tools: [], tool_configs: [],
-    monitor: { diagnostics: {}, workspace_paths: [], state_paths: [] },
-  } }));
-  await page.goto(`${snapshotReplay.url}/?screen=settings&range=7d`);
+settings('SET-01: Settings Editor layout', async ({ page, settingsReplay, capture }) => {
+  await page.route('**/api/context-audit?**', route => route.fulfill({ json: audit }));
+  await page.route('**/api/settings/files', route => route.fulfill({ json: { files: [reported(path)] } }));
+  await open(page, settingsReplay);
   await expect(page.getByRole('radio', { name: 'By tool' })).toBeChecked();
   await expect(page.getByRole('table').first()).toBeVisible();
   await captureFrame(page);
@@ -171,10 +179,11 @@ settings('SET-04/05/08/11/13/14: definitions, masked variables, collectors and r
   await page.getByRole('combobox', { name: 'Tool', exact: true }).selectOption('aictl');
   await expect(page.getByRole('table', { name: 'Collectors' }).getByText('running')).toBeVisible();
   await expect(page.getByRole('table', { name: 'Watched folders' }).getByText('/example/project')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Tool', exact: true }).selectOption('claude-code');
   await page.getByText('Effective runtime configuration', { exact: true }).click();
   await page.getByRole('button', { name: 'Show evidence for setting-session' }).click();
   await expect(page.getByRole('table', { name: 'Observed settings' }).getByText('Native report')).toBeVisible();
-  await expect(page.getByText('Unknown: effort')).toBeVisible();
+  await expect(page.getByText('No evidence observed for: effort')).toBeVisible();
 });
 
 settings('SHL-01, SET-06/07/12/15: hook status, source line and permission saves with conflict recovery', async ({ page, settingsReplay }) => {
@@ -198,7 +207,7 @@ settings('SHL-01, SET-06/07/12/15: hook status, source line and permission saves
   await open(page, settingsReplay, '?tab=config&tool=claude-code&sec=hooks');
   await expect(page).toHaveURL(/[?&]screen=settings/);
   await expect(page.getByText('Registered', { exact: true })).toBeVisible();
-  await page.getByText('Hook events and sources', { exact: true }).click();
+  await page.getByText('aictl hook events and sources', { exact: true }).click();
   await expect(page.getByText('Missing: Start')).toBeVisible();
   await expect(page.getByText('Configure Startup hook')).toBeVisible();
   await page.getByRole('tab', { name: 'Autonomy and safety' }).click();
@@ -299,7 +308,7 @@ settings('SET-10/14: finding counts, rule filters, progress, rescan, and diagnos
 
 settings('SET-01: remote scope is unavailable; local Settings passes contrast in both themes', async ({ page, settingsReplay }) => {
   await open(page, settingsReplay, '?screen=settings&scope=fleet');
-  await expect(page.getByText('Tool configuration files and policy findings are not reported for this scope.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Switch to This node' })).toBeVisible();
   await open(page, settingsReplay);
   await expect(page.getByRole('button', { name: 'Inspect Model', exact: true })).toBeVisible();
   await checkAxe(page, '[aria-label="Settings workspace"]', 'Settings in light theme');

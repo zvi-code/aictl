@@ -755,7 +755,123 @@ PerSession | order by credits desc,session_commits desc,node_id asc,session_id a
 """, limit=40, logical_edits=True)
 
 
+_GOV_SCOPE = """
+let selected_node=(n:string){isempty(node_filter) or n==node_filter};
+let selected_tool=(t:string){isempty(tool_filter) or t in (split(tool_filter,','))};
+let selected_paths=toscalar(print p=iff(gettype(parse_json(project_filter))=='array',
+    parse_json(project_filter),split(project_filter,',')) | mv-expand p to typeof(string)
+    | where isnotempty(p) | summarize make_set(project_key(p)));
+let chosen=(p:string){set_has_element(selected_paths,project_key(p))};
+let below=(p:string,root:string){isnotempty(root) and (p==root or p startswith_cs strcat(trim_end('/+',root),'/'))};
+"""
+
+_GOV_CONFIG = """
+let configs=tool_config_snapshots
+    | where scope=='effective' and ts<until and selected_node(node_id) and selected_tool(tool)
+    | summarize arg_max(ts,entries,project_path) by node_id,tool,root=project_key(project_path);
+"""
+
+# Keep ownership evidence even when a tool filter is set: a repository recorded by one
+# client also identifies untagged project files discovered by another client on that node.
+_GOV_INVENTORY = r"""
+let roots=sessions_current | where selected_node(node_id) and not(coalesce(_deleted,false))
+    | extend activity=coalesce(last_activity_at,ended_at,started_at),root=coalesce(git_root,project_path)
+    | where isnotempty(root) and coalesce(started_at,activity)<until
+    | where isempty(project_filter) or chosen(root) or chosen(project_path)
+        or below(project_key(root),tostring(selected_paths[0])) or array_length(selected_paths)>1
+    | summarize active_sessions=countif(selected_tool(tool) and activity>=until-30d and activity<until),
+        window_sessions=countif(selected_tool(tool) and activity>=since and activity<until),
+        repositories=make_set_if(repository,isnotempty(repository) and selected_tool(tool)),
+        git=countif(isnotempty(git_root))>0 by node_id,project_path=root,tool
+    | project node_id,project_path,tool,active_sessions,window_sessions,repositories,git,row_type='root';
+let later=workspace_files_current | where selected_node(node_id) and _v>=until | project node_id,path;
+let files=union (workspace_files_current | where selected_node(node_id) and _v<until),
+    (workspace_files | where selected_node(node_id) and _v<until and path in (later | project path)
+        | join kind=leftsemi later on node_id,path | summarize arg_max(_v,*) by node_id,path)
+    | where selected_tool(tool) and not(coalesce(_deleted,false))
+    | where category in~ ('prompt','prompts','instruction','instructions','rule','rules','skill','skills','agent',
+        'agents','custom_agent','memory','memories','command','commands','hook','hooks','config','config_files','ignore','hidden')
+        or category startswith 'hidden ('
+    | where scope !in~ ('session','runtime')
+    | extend p=project_key(path), folder=coalesce(project_key(extract(@'^(.*)[/\\][^/\\]+$',1,path)),iff(path startswith_cs '/','/','')),
+        inherited=scope in~ ('global','system','managed','policy','user','profile')
+    | project node_id,tool,project_path,path,category,scope,size_bytes,tokens,lines,mtime,meta,p,folder,inherited;
+let inventory=union (files | where isempty(project_filter)),
+    (files | where isnotempty(project_filter) | mv-expand target=selected_paths to typeof(string)
+        | where inherited or chosen(project_path) or below(p,target) or below(target,folder)
+            or scope in~ ('parent-dir','parent') or (tool=='claude-code' and below(target,
+                extract(@'(?i)^(.+)/\.claude/(?:rules/|CLAUDE\.md$)',1,p)))
+        | summarize take_any(*) by node_id,path)
+    | project node_id,tool,project_path,path,category,scope,size_bytes,tokens,lines,mtime,meta,row_type='file';
+"""
+
+
+def _governance(name: str, description: str, body: str, limit: int) -> QuerySpecV2:
+    params = (("since", "datetime"), ("until", "datetime"), ("node_filter", "string"),
+              ("project_filter", "string"), ("tool_filter", "string"), ("limit_rows", "long"))
+    declaration = f"declare query_parameters(since:datetime, until:datetime, node_filter:string='', " \
+                  f"project_filter:string='', tool_filter:string='', limit_rows:long={limit});"
+    return QuerySpecV2("governance." + name, description, params, declaration + _GOV_SCOPE + body,
+                       native_dynamic=True, default_limit=limit)
+
+
+_GOV_TOOLS = _governance("tools", "Latest reported effective settings per node, tool and workspace",
+                         _GOV_CONFIG + """
+configs | where isempty(project_filter) or chosen(root)
+| summarize arg_max(ts,project_path,entries),workspace_paths=make_set(project_path) by node_id,tool
+| project node_id,tool,project_path,workspace_paths,ts,observed_in_window=ts>=since,config_json=tostring(entries)
+""", 2000)
+_GOV_FILES = _governance("files", "Current governance files with node-local repository and activity evidence",
+                         _GOV_INVENTORY + "union inventory,roots", 2000)
+_GOV_STACK = _governance("project_stack", "Project inputs and inherited configuration, including setting chains",
+                         _GOV_CONFIG + _GOV_INVENTORY + """
+let matches=configs | where chosen(root);
+let fallback=configs | summarize arg_max(ts,*) by node_id,tool | join kind=leftanti matches on node_id,tool;
+union inventory,roots, (union matches,fallback
+    | project row_type='config',node_id,tool,project_path,ts,config_json=tostring(entries))
+""", 2000)
+_GOV_AGENTS = _governance("agent_runtime", "Session runtime configuration and observed file loads", """
+let live=live_inflight | where selected_node(node_id) and _v<until
+    | summarize arg_max(_v,_deleted,updated_at,started_at,tool) by node_id,session_id,entity_kind,entity_id
+    | where not(coalesce(_deleted,false)) and updated_at>=max_of(since,until-2h)
+    | summarize live_at=max(updated_at),live_start=min(started_at),live_tool=take_any(tool) by node_id,session_id;
+let cohort=materialize(sessions_current | where selected_node(node_id) and not(coalesce(_deleted,false))
+    | project node_id,session_id,['title'],tool,surface,project_path,repository,git_root,
+        model=coalesce(final_model,initial_model),started_at,last_activity_at=coalesce(last_activity_at,ended_at,started_at)
+    | join kind=fullouter live on node_id,session_id
+    | extend node_id=coalesce(node_id,node_id1),session_id=coalesce(session_id,session_id1),tool=coalesce(tool,live_tool),
+        is_live=isnotnull(live_at),started_at=coalesce(started_at,live_start),
+        last_activity_at=max_of(last_activity_at,live_at)
+    | where isnotempty(session_id) and selected_tool(tool) and last_activity_at>=since and last_activity_at<until
+        and (isempty(project_filter) or chosen(project_path) or chosen(git_root) or chosen(repository))
+    | order by is_live desc,last_activity_at desc,node_id asc,session_id asc | take limit_rows
+    | project node_id,session_id,['title'],tool,surface,project_path,repository,model,started_at,last_activity_at,is_live);
+let loads=session_loaded_files | where selected_node(node_id) and ts<until and session_id in (cohort | project session_id)
+    | join kind=leftsemi cohort on node_id,session_id | invoke dedup_loaded_files()
+    | summarize loaded=make_list(bag_pack('path',path,'how',how,'ts',(ts-datetime(1970-01-01))/1s,'agent_id',agent_id,
+        'name',coalesce(tostring(detail.name),tostring(detail.agent_name)))) by node_id,session_id;
+let switches=session_config_events | where selected_node(node_id) and ts<until and session_id in (cohort | project session_id)
+    | where kind startswith 'config.' or kind in ('subagent.selected','subagent.deselected','policy_snapshot','session.tool_baseline',
+        'session.permission_grants_recorded','remote_steerable_changed','model_change','mode_change','effort_change',
+        'setting_change','instruction.update','session.mode_notice_delivered','mcp_servers_starting','vscode.debug.session_start')
+    | join kind=leftsemi cohort on node_id,session_id | invoke dedup_config_events()
+    | extend d=bag_remove_keys(detail,set_difference(bag_keys(detail),GOV_EVENT_KEYS))
+    | summarize events=make_list(bag_pack('event_id',event_id,'ts',(ts-datetime(1970-01-01))/1s,'kind',kind,
+        'trigger',trigger,'agent_id',agent_id,'interaction_id',interaction_id,'turn_index',turn_index,'detail',d))
+        by node_id,session_id;
+cohort | lookup kind=leftouter loads on node_id,session_id | lookup kind=leftouter switches on node_id,session_id
+| order by is_live desc,last_activity_at desc,node_id asc,session_id asc
+""".replace("GOV_EVENT_KEYS", """dynamic(["model","newModel","previousModel","selectedModel","chosenModel","reasoningEffort",
+    "previousReasoningEffort","reasoningSummary","previousReasoningSummary","effort","contextTier","providerId",
+    "previousProviderId","mode","newMode","previousMode","autoTier","previousAutoTier","allowAllPermissions",
+    "previousAllowAllPermissions","allowAllPermissionMode","previousAllowAllPermissionMode","enabledFeatureFlags",
+    "agentName","agentDisplayName","remoteSteerable","cwd","gitRoot","repository","branch","source","tools","key",
+    "setting","value","previousValue","network","filesystem","ui","processContainer","urlsRevoked","urlsGranted",
+    "permissionMode","authority","lifetime","instructionUpdatePersisted","servers","surface","copilotVersion"])"""), 40)
+
+
 _SPECS: tuple[QuerySpecV2, ...] = (
+    _GOV_TOOLS, _GOV_FILES, _GOV_STACK, _GOV_AGENTS,
     _NODES, _GRAPH, _PATTERNS, _LATENCY, _REPO, _TRACE,
     _RHYTHM, _FRONTIER, _CACHE_EXPIRY, _COMPACTION, _TOOL_QUADRANT, _ORCHESTRATION, _DELIVERY,
     _KPIS, _MODELS, _TOOLS,

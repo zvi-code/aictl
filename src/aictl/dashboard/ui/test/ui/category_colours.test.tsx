@@ -75,18 +75,14 @@ describe('Tokens by category', () => {
 })
 
 describe('Context window map', () => {
-  it('draws a scope in the same colour in every row and lists each scope once with its total', () => {
+  it('keeps aggregated legacy rows honest when individual file paths were not saved', () => {
     const { host, dispose } = mount(() => <ContextMap {...props('ctxMap')} />)
-    flush()
-    const project = Array.from(host.querySelectorAll('[data-part="project"]'))
-    const global = Array.from(host.querySelectorAll('[data-part="global"]'))
-    expect(project).toHaveLength(2)
-    expect(global).toHaveLength(2)
-    expect(new Set(project.map(background)).size).toBe(1)
-    expect(new Set(global.map(background)).size).toBe(1)
-    expect(background(project[0])).not.toBe(background(global[0]))
-    expect(Array.from(host.querySelectorAll('[data-legend]')).map(item => item.getAttribute('data-legend'))).toEqual(['project', 'global'])
-    expect(host.querySelector('[data-legend="global"]')!.textContent).toContain('900 tokens')
+    const buttons = Array.from(host.querySelectorAll('button'))
+    buttons.find(b => b.textContent === 'All projects')!.click(); flush()
+    buttons.find(b => b.textContent === 'Scope')!.click(); flush()
+    expect(host.querySelector('[aria-label="Global files"]')?.textContent).toContain('4 files without individual paths in this report · 900 tokens')
+    expect(host.querySelector('[aria-label="Project files"]')?.textContent).toContain('3 files without individual paths in this report · 920 tokens')
+    expect(host.querySelector('[aria-label^="Open "]')).toBeNull()
     dispose()
   })
 })

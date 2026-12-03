@@ -1,6 +1,8 @@
 import { createEffect, createSignal, createUniqueId, Errored, Loading, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { PanelState } from './PanelState'
+import { Minus } from 'lucide'
+import { Icon } from './Icon'
 import styles from './Panel.module.css'
 
 export function Panel(props: {
@@ -15,6 +17,7 @@ export function Panel(props: {
   /** The most room a flowing panel takes; its content scrolls inside beyond that. */
   maxHeight?: number
   actions?: JSX.Element
+  onHide?: () => void
   children: JSX.Element
 }) {
   const title = createUniqueId()
@@ -37,7 +40,11 @@ export function Panel(props: {
     aria-labelledby={title}>
     <header class={styles.header}>
       <h3 id={title} class={props.heading === 'sr-only' ? styles.visuallyHidden : styles.title}>{props.title}</h3>
-      {props.actions}
+      <div class={styles.actions}>
+        {props.actions}
+        <Show when={props.onHide}><button type="button" class={styles.hide} aria-label={`Hide ${props.title}`}
+          title={`Hide ${props.title}`} onClick={() => props.onHide?.()}><Icon data={Minus} small /></button></Show>
+      </div>
     </header>
     <div class={styles.content} role={props.flow ? undefined : 'region'} aria-label={props.flow ? undefined : `${props.title} content`}
       tabindex={!props.flow && showContent() ? 0 : undefined}>

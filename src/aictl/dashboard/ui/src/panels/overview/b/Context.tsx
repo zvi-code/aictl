@@ -4,6 +4,7 @@ import { fmtNum, fmtUsd, stamp as fmtStamp } from '../../../design/format'
 import { isToolSelected } from '../../../data/toolScope'
 import { PanelState } from '../../../ui/PanelState'
 import { InfoFacts } from '../../../ui/InfoCard'
+import tableStyles from '../../../ui/Table.module.css'
 import { V2HoverCard } from '../../v2/V2Visuals'
 import { compactCount, exact } from '../../kinds/Stats'
 import type { FieldRef, PanelProps, Row } from '../../types'
@@ -64,7 +65,7 @@ export function Inventory(props: PanelProps) {
   const total = (key: 'tokens' | 'always') => usable(result()) && bundles()?.every(({ node }) => Array.isArray(node.categories)) &&
     categories().every(tool => Number.isFinite(tool[key]))
     ? categories().reduce((sum, tool) => sum + tool[key], 0) : undefined
-  return <div class={styles.stack}>
+  return <div class={`${styles.stack} ${tableStyles.inventory}`}>
     <Show when={result().state !== 'loading'}><StatStrip label="Context file summary" items={[
       { label: 'Files tools can load into the model', value: usable(result()) && bundles()?.every(({ node }) => Array.isArray(node.files))
         && inventories().every(tool => Number.isFinite(tool.count))

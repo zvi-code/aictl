@@ -7,6 +7,36 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-11-20T00:21:24Z'));
 });
 
+test('Config is a top-level screen with shareable views and fits a 390px viewport', async ({ page, snapshotReplay }, testInfo) => {
+  const tools = ['codex-cli', 'copilot-cli', 'gemini-cli', 'claude-code'].map((tool, i) => ({
+    tool, node_id: 'node-a', source: 'snapshot', ts: 500, project_path: '/work/example', observed_in_window: true,
+    inventory_reported: { hooks_count: true, mcp_count: false }, posture: { otel_enabled: i === 0, otel_protocol: 'grpc',
+      otel_endpoint: 'unknown', pinned_model: i ? 'unknown' : 'gpt-test', thinking_mode: i ? 'unknown' : 'xhigh', subagents: 'inherit',
+      autonomy_permissions: 'ask', hooks_count: i, mcp_count: 0, configured_knobs: 5, config_files_present: 1, config_files_total: 2 },
+    sections: [], scopes: [], hook_inventory: [], mcp_inventory: [], env_vars: [], hints: [],
+  }));
+  await page.route('**/api/v2/governance/atlas?**', r => r.fulfill({ json: { view: 'governance.atlas', tools, nodes: ['node-a'],
+    summary: { node_count: 1, tool_count: tools.length, project_count: 0, global_item_count: 0, drift_count: 0 }, drift: [], projects: [], global_items: [] } }));
+  await page.goto(`${snapshotReplay.url}/?screen=settings&scope=fleet&tab=global`);
+  const nav = page.getByRole('navigation', { name: 'Screens', exact: true });
+  await expect(nav.getByRole('button')).toHaveText(['Overview', 'Config', 'Insights', 'Investigations', 'Search', 'Health']);
+  await expect(nav.getByRole('button', { name: 'Config' })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('heading', { name: 'Global & User', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'AI Tools', exact: true }).click();
+  const cards = page.locator('[data-tool-config]');
+  await expect(cards).toHaveCount(4);
+  for (const [width, columns] of [[390, 1], [1280, 3], [2560, 4]]) {
+    await page.setViewportSize({ width, height: 900 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), `${width}px overflow`).toBe(0);
+    expect(await cards.evaluateAll(els => new Set(els.map(e => e.getBoundingClientRect().left)).size)).toBe(columns);
+    if (width <= 1280) await page.screenshot({ path: testInfo.outputPath(`config-${width}.png`) });
+  }
+  await page.goBack();
+  await expect(page.getByRole('heading', { name: 'Global & User', exact: true })).toBeVisible();
+  await nav.getByRole('button', { name: 'Health' }).click();
+  await expect(page.getByRole('navigation', { name: 'Parts of Health' }).getByRole('button')).toHaveText(['Nodes and store', 'Index']);
+});
+
 test('Overview landing bands resize, preserve chart range readings, and collapse offline telemetry', async ({ page, snapshotReplay }, testInfo) => {
   const f = boardFixture();
   f.projects = Array.from({ length: 5 }, (_, i) => ({ ...f.projects[i % 2], project: `D:\\work\\sample-${i + 1}` }));
@@ -140,7 +170,7 @@ test('SHL-01 and BRD-01/02/07: sections and recorded Overview panels', async ({ 
   await page.getByRole('button', { name: 'Cache read', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Cache read', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Show data table' }).click();
-  await expect(page.getByRole('table', { name: 'Usage rhythm data' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Usage over time data' })).toBeVisible();
   const sections = page.getByRole('button', { name: 'Sections', exact: true });
   await sections.click();
   await page.getByRole('navigation', { name: 'Overview sections' }).getByRole('link', { name: 'Agents', exact: true }).press('Enter');
@@ -271,7 +301,7 @@ test('SHL-03: collector staleness has a source clock and age, or an explicit unk
 test('SHL-01/02: legacy session URL, manual node scope and Back', async ({ page, snapshotReplay }) => {
   const id = (await recordedUrl(snapshotReplay, '/api/board/agent')).searchParams.get('id');
   await provideCatalog(page);
-  await page.goto(`${snapshotReplay.url}/?range=7d&tab=explorer&session=${id}`);
+  await page.goto(`${snapshotReplay.url}/?scope=local&range=7d&tab=explorer&session=${id}`);
   await expect(page).toHaveURL(new RegExp(`agent=${id}`));
   await expect(page.locator('#drawer').getByRole('tab', { name: 'Flow' })).toHaveAttribute('aria-selected', 'true');
   await page.keyboard.press('Escape');
@@ -282,12 +312,13 @@ test('SHL-01/02: legacy session URL, manual node scope and Back', async ({ page,
   await page.getByRole('textbox', { name: 'Node ID' }).fill(' Laboratory ');
   await page.keyboard.press('Escape');
   await expect(picker).toBeFocused();
-  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Config', exact: true }).click();
+  await page.getByRole('link', { name: 'Settings Editor', exact: true }).click();
   await picker.click();
   await page.getByRole('textbox', { name: 'Node ID' }).fill(' Laboratory ');
   await page.getByRole('textbox', { name: 'Node ID' }).press('Enter');
-  await expect(page).toHaveURL(/scope=node&node_id=laboratory/);
-  await expect(page.getByText('Tool configuration files and policy findings are not reported for this scope.')).toBeVisible();
+  await expect(page).toHaveURL(url => url.searchParams.get('scope') === 'node' && url.searchParams.get('node_id') === 'laboratory');
+  await expect(page.getByRole('button', { name: 'Switch to This node' })).toBeVisible();
   await page.goBack();
   await expect(picker).toBeVisible();
   await page.evaluate(id => document.dispatchEvent(new CustomEvent('aictl:select-session', {
@@ -308,7 +339,7 @@ test('SHL-03/04: provenance, pause, refresh, time and filter URLs', async ({ pag
   await page.getByRole('button', { name: 'Refresh' }).click();
   await request;
   await page.goto(page.url().replace(/#.*$/, '') + '#sec-usage');
-  const bucket = page.locator('#p-tokens').getByRole('button', { name: 'Inspect Usage rhythm buckets' });
+  const bucket = page.locator('#p-tokens').getByRole('button', { name: 'Inspect Usage over time buckets' });
   await bucket.press('ArrowRight');
   await bucket.press('Enter');
   await expect(page).toHaveURL(/[?&]sel=\d+-\d+/);

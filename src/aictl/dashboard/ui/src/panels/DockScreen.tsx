@@ -6,8 +6,8 @@ import { Icon } from '../ui/Icon'
 import { Menu } from '../ui/Menu'
 import { Panel } from '../ui/Panel'
 import { eligible } from './registry'
-import { defaultSection, fitGrid, layoutKey, layoutVersion, panelOrder, panelSizes, pruneDock, reorderPanel, resizeSplit, restoreLayout, sections, selectTab, showOnly,
-  type LayoutScreen, type Placement, type SectionState } from './layout'
+import { defaultSection, fitGrid, isBranch, isLeaf, layoutKey, layoutVersion, panelOrder, panelSizes, pruneDock, reorderPanel, resizeSplit, restoreLayout, sections, selectTab, showOnly,
+  type DockNode, type LayoutScreen, type Placement, type SectionState } from './layout'
 import { StaticDock, type Drop } from './StaticDock'
 import type { PanelContext, PanelDef, PanelProps } from './types'
 import { scopeReason } from './scopeRules'
@@ -19,6 +19,7 @@ const Chart = lazy(() => import('./kinds/Series'))
 const Stats = lazy(() => import('./kinds/Stats'))
 const custom = new WeakMap<NonNullable<PanelDef['load']>, Component<PanelProps>>()
 const intrinsicHeight = new Set(['kpis', 'attention', 'agentsT', 'byModel', 'byRole', 'healthHighlights'])
+const optionalSections: Readonly<Record<string, string>> = { byModel: 'agents', budget: 'context', tokenSplit: 'context', dailyModels: 'context', memfiles: 'changes' }
 
 function panelView(def: PanelDef) {
   if (!def.load) return def.kind === 'chart' ? Chart : def.kind === 'stat' ? Stats : Rows
@@ -32,7 +33,7 @@ function panelView(def: PanelDef) {
 
 /** A panel in view: it asks for its board fields while it is mounted, near the viewport, in an open section. */
 function Mounted(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   ctx.need(def.kind === 'chart' ? [...def.sources, def.chart.x] : def.sources)
   const View = panelView(def)
   return <View def={def} ctx={ctx} params={props.params} />
@@ -50,6 +51,50 @@ function ScopeNote(props: { def: PanelDef; ctx: PanelContext }) {
 
 type Module = typeof import('./DockEditor')
 type Position = Parameters<DockviewApi['addPanel']>[0]['position']
+type Tree = SectionState['tree']
+type DockSection = SectionState & { shelf?: { ids: string[]; template: Tree } }
+const viewsOf = (node: DockNode): string[] => isBranch(node) ? node.data.flatMap(viewsOf) : isLeaf(node) ? node.data.views : []
+const groupsOf = (node: DockNode): string[] => isBranch(node) ? node.data.flatMap(groupsOf) : isLeaf(node) ? [node.data.id] : []
+
+/** Reinsert just this panel, not the old layout: moves and widths edited since hiding it stay in place. */
+function insertAtSlot(tree: Tree, template: Tree, id: string): Tree {
+  const alone = pruneDock(template, new Set([id]), new Set())
+  if (!alone.panels[id] || tree.panels[id]) return tree
+  const taken = new Set(groupsOf(tree.grid.root))
+  const freeSlot = (node: DockNode): DockNode => {
+    if (isBranch(node)) return { ...node, data: node.data.map(freeSlot) }
+    if (!isLeaf(node) || !taken.has(node.data.id)) return node
+    // Dockview can reuse an empty group's ID while this slot is on the shelf.
+    let group = `restored-${id}`
+    while (taken.has(group)) group += '-1'
+    return { ...node, data: { ...node.data, id: group } }
+  }
+  const insert = (live: DockNode, original: DockNode, single: DockNode): DockNode => {
+    if (isLeaf(live) && isLeaf(original)) {
+      const later = original.data.views.slice(original.data.views.indexOf(id) + 1)
+      const tabs = [...live.data.views], next = tabs.findIndex(tab => later.includes(tab))
+      tabs.splice(next < 0 ? tabs.length : next, 0, id)
+      return { ...live, data: { ...live.data, views: tabs, activeView: id } }
+    }
+    if (!isBranch(live) || !isBranch(original) || !isBranch(single)) return live
+    const index = original.data.findIndex(child => viewsOf(child).includes(id))
+    const slot = original.data[index], only = single.data[0], children = [...live.data]
+    const locate = (child: DockNode) => {
+      const ids = new Set(viewsOf(child))
+      return children.findIndex(current => viewsOf(current).some(view => ids.has(view)))
+    }
+    const same = locate(slot)
+    if (same >= 0 && children[same].type === slot.type) children[same] = insert(children[same], slot, only)
+    else {
+      const next = original.data.slice(index + 1).map(locate).find(i => i >= 0)
+      const previous = original.data.slice(0, index).reverse().map(locate).find(i => i >= 0)
+      children.splice(next ?? (previous == null ? Math.min(index, children.length) : previous + 1), 0, freeSlot(only))
+    }
+    return { ...live, data: children }
+  }
+  return { ...tree, panels: { ...tree.panels, [id]: alone.panels[id] },
+    grid: { ...tree.grid, root: insert(tree.grid.root, template.grid.root, alone.grid.root) } }
+}
 
 export default function DockScreen(props: {
   screen: LayoutScreen; definitions: readonly PanelDef[]; ctx: PanelContext; order: (order: string[]) => void; heading?: JSX.Element
@@ -65,7 +110,7 @@ export default function DockScreen(props: {
     eligible(def, props.ctx.client.store.meta.capabilities)).map(def => [def.id, def])))
   const [width, setWidth] = createSignal(1200)
   const defaultLayout = () => defaults.map(section => defaultSection(section, defs(), width()))
-  const [layout, setLayout] = createSignal(untrack(defaultLayout))
+  const [layout, setLayout] = createSignal<DockSection[]>(untrack(defaultLayout))
   const [editing, setEditing] = createSignal(false)
   const [pending, setPending] = createSignal(false)
   const [error, setError] = createSignal(false)
@@ -75,23 +120,37 @@ export default function DockScreen(props: {
   const title = (id: string) => defs().get(id)?.title ?? id
   const now = (id: string) => untrack(layout).find(section => section.id === id)!
   const names = new Map(defaults.map(section => [section.id, section.title]))
-  const store = (next: SectionState[]) => {
+  const store = (next: DockSection[]) => {
     setLayout(next)
     try { localStorage.setItem(layoutKey(props.screen), JSON.stringify({ version: layoutVersion[props.screen], screen: props.screen, tree: next })) }
     catch { /* The active layout still works when storage is disabled. */ }
   }
-  const update = (id: string, change: (section: SectionState) => SectionState) =>
+  const update = (id: string, change: (section: DockSection) => DockSection) =>
     store(untrack(layout).map(section => section.id === id ? change(section) : section))
 
   const signature = createMemo(() => [...defs().keys()].join('\0'))
   createEffect(signature, () => {
-    let restored: SectionState[] | undefined
+    let restored: DockSection[] | undefined
     try {
       const claimed = new Set<string>(), known = new Set(defs().keys())
-      restored = restoreLayout(localStorage.getItem(layoutKey(props.screen)), props.screen, defaultLayout)?.map(section => {
+      restored = restoreLayout(localStorage.getItem(layoutKey(props.screen)), props.screen, defaultLayout)?.map((section: DockSection) => {
         const tree = pruneDock(section.tree, known, claimed)
-        return { ...section, tree, height: Object.keys(tree.panels).length ? section.height || panelSizes.medium : 0 }
+        const template = section.shelf && pruneDock(section.shelf.template, known, new Set())
+        const ids = template && section.shelf?.ids.filter(id => template.panels[id] && !tree.panels[id])
+        return { ...section, tree, shelf: ids?.length && template ? { ids, template } : undefined,
+          height: Object.keys(tree.panels).length ? section.height || panelSizes.medium : 0 }
       })
+      // Older editors only stored the active tree. Recover absent default cards, not the optional catalog.
+      if (restored) {
+        const accounted = new Set(restored.flatMap(s => [...Object.keys(s.tree.panels), ...(s.shelf?.ids ?? [])]))
+        for (const base of defaultLayout()) {
+          const absent = Object.keys(base.tree.panels).filter(id => !accounted.has(id))
+          if (!absent.length) continue
+          const section = restored.find(s => s.id === base.id)!
+          const template = absent.reduce((tree, id) => insertAtSlot(tree, base.tree, id), section.shelf?.template ?? section.tree)
+          section.shelf = { ids: [...(section.shelf?.ids ?? []), ...absent], template }
+        }
+      }
     } catch { /* Ignore an unreadable or invalid saved layout. */ }
     setLayout(restored ?? defaultLayout())
   })
@@ -103,6 +162,7 @@ export default function DockScreen(props: {
   createEffect(order, ids => props.order(ids))
   const present = createMemo(() => new Set(layout().flatMap(section => Object.keys(section.tree.panels))))
   const missing = () => [...defs().values()].filter(def => !present().has(def.id))
+  const hidden = createMemo(() => layout().flatMap(section => section.shelf?.ids ?? []))
   const focusEdit = (id: string, action?: string) => queueMicrotask(() => {
     if (disposed || !untrack(editing)) return
     const box = document.getElementById(`p-${id}`)
@@ -136,15 +196,46 @@ export default function DockScreen(props: {
   const add = (api: DockviewApi, id: string, position?: Position, params?: Placement['params']) =>
     api.addPanel({ id, title: untrack(() => title(id)), component: 'panel', params, position, initialHeight: heightFor(id) })
 
+  function hidePanel(sectionId: string, id: string) {
+    update(sectionId, section => {
+      const ids = Object.keys(section.tree.panels).filter(panel => panel !== id)
+      const shelf = section.shelf
+      const template = shelf ? shelf.ids.reduce((tree, panel) => insertAtSlot(tree, shelf.template, panel), section.tree) : section.tree
+      return { ...section, tree: pruneDock(section.tree, new Set(ids), new Set()), height: ids.length ? section.height : 0,
+        shelf: { template, ids: [...(shelf?.ids ?? []), id] } }
+    })
+    announce(`Hid ${title(id)}.`)
+    queueMicrotask(() => (document.getElementById(`sec-${sectionId}`) ?? toggle)?.focus({ preventScroll: true }))
+  }
+  function restorePanels(only?: string) {
+    store(untrack(layout).map(section => {
+      const shelf = section.shelf
+      if (!shelf || (only && !shelf.ids.includes(only))) return section
+      const ids = only ? [only] : shelf.ids
+      const tree = ids.reduce((tree, panel) => insertAtSlot(tree, shelf.template, panel), section.tree)
+      const remaining = shelf.ids.filter(id => !ids.includes(id))
+      return { ...section, tree, open: true, height: section.height || shelf.template.grid.height || panelSizes.medium,
+        shelf: remaining.length ? { ...shelf, ids: remaining } : undefined }
+    }))
+    announce(only ? `Restored ${title(only)}.` : 'Restored all hidden panels.')
+    if (!hidden().length) queueMicrotask(() => toggle.focus({ preventScroll: true }))
+  }
   function addPanel(id: string) {
     change(() => untrack(() => {
-      const preferred = defaults.find(section => section.bands.some(band => band.some(panel => panel.id === id))) ?? defaults[0]
+      const preferred = defaults.find(section => section.bands.some(band => band.some(panel => panel.id === id)))
+        ?? defaults.find(section => section.id === optionalSections[id]) ?? defaults[0]
       const section = now(preferred.id)
+      if (section.shelf?.ids.includes(id)) { restorePanels(id); focusEdit(id); return }
       const height = Math.max(section.height, heightFor(id))
       const tree = editTree(section, api => add(api, id, api.activePanel ?
         { referencePanel: api.activePanel.id, direction: 'within' } : undefined,
       preferred.bands.flat().find(panel => panel.id === id)?.params), height)
-      update(section.id, old => ({ ...old, tree, open: true, height }))
+      store(layout().map(old => {
+        if (old.id === section.id) return { ...old, tree, open: true, height }
+        if (!old.shelf?.ids.includes(id)) return old
+        const ids = old.shelf.ids.filter(panel => panel !== id)
+        return { ...old, shelf: ids.length ? { ...old.shelf, ids } : undefined }
+      }))
       announce(`Added ${untrack(() => title(id))} to ${preferred.title}.`)
       focusEdit(id)
     }))
@@ -199,11 +290,7 @@ export default function DockScreen(props: {
         focusEdit(id)
       }))
     return [
-      { id: 'hide', label: 'Hide panel', onSelect: () => {
-        modify((p, api) => api.removePanel(p))()
-        announce(`Hid ${def.title}.`)
-        queueMicrotask(() => { if (!document.getElementById(`p-${id}`)) document.getElementById(`sec-${section}`)?.focus() })
-      } },
+      { id: 'hide', label: 'Hide panel', onSelect: () => hidePanel(section, id) },
       { id: 'stack', label: stacked ? 'Unstack panel' : 'Stack with next panel',
         disabled: !stacked && panelOrder(layout().find(entry => entry.id === section)!.tree).length < 2,
         onSelect: modify((p, api) => {
@@ -274,6 +361,7 @@ export default function DockScreen(props: {
           return <Panel title={def.title} size={def.defaultSize} fill={!flow} flow={flow}
             height={flow ? undefined : height()} maxHeight={flow ? height() : undefined}
             heading={hideTitle() ? 'sr-only' : 'visible'} observeViewport={false}
+            onHide={def.id === 'kpis' && hideTitle() ? undefined : () => hidePanel(where()!.section, id)}
             actions={<Show when={editing() && section()?.tree.panels[id]}><div class={styles.panelActions}>
               <span class={styles.grip} title="Drag to arrange panels" draggable="true" aria-hidden="true"
                 onDragStart={event => startDrag(id, section().id, event)} onDragEnd={() => { drag = undefined }}>
@@ -392,6 +480,10 @@ export default function DockScreen(props: {
       {props.heading}
       <button ref={toggle} class={editing() ? styles.button : styles.quiet} data-edit-layout type="button" aria-pressed={editing() ? 'true' : 'false'}
         aria-busy={pending() ? 'true' : 'false'} onClick={() => void toggleEdit()}>{editing() ? 'Done editing' : 'Edit layout'}</button>
+      <Show when={hidden().length}><span class={styles.hiddenMenu}><Menu label={`Hidden (${hidden().length})`} items={[
+        ...hidden().map(id => ({ id, label: `+ Restore ${title(id)}`, onSelect: () => restorePanels(id) })),
+        { id: 'restore-all', label: 'Restore all', onSelect: () => restorePanels() },
+      ]} /></span></Show>
       <Show when={editing()}>
         <Menu label="Add panel" disabled={!missing().length}
           items={missing().map(def => ({ id: def.id, label: def.title, onSelect: () => addPanel(def.id) }))} />

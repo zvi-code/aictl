@@ -9,15 +9,14 @@ export const lenses = ['pulse', 'frontier', 'cache', 'friction', 'orchestration'
 export type LensId = typeof lenses[number]
 export type InsightView = { id: CardId | LensId; title: string; group: string; subtitle?: string }
 export const isLens = (id: InsightView['id']): id is LensId => lenses.some(lens => id === lens)
-const studio = 'Correlation lenses'
-
+const studio = 'Analyses'
 export const INSIGHT_VIEWS: readonly InsightView[] = [
-  { id: 'pulse', title: 'Pulse & Patterns', group: studio },
-  { id: 'frontier', title: 'Models & Effort Frontier', group: studio },
+  { id: 'pulse', title: 'Activity & Patterns', group: studio },
+  { id: 'frontier', title: 'Models & Reasoning Effort', group: studio },
   { id: 'cache', title: 'Cache, Context & Compaction', group: studio },
   { id: 'friction', title: 'Tools, Hooks & Permissions', group: studio },
   { id: 'orchestration', title: 'Agents, Workflows & Lineage', group: studio },
-  { id: 'delivery', title: 'Projects & Delivery Rhythm', group: studio },
+  { id: 'delivery', title: 'Projects & Delivery', group: studio },
   { id: 'pause', title: 'Cost after idle gaps', group: 'Cost and context' },
   { id: 'carry', title: 'Context carry', group: 'Cost and context' },
   { id: 'context', title: 'Context weight', group: 'Cost and context' },

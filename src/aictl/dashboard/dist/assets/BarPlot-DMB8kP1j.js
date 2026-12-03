@@ -1,0 +1,1 @@
+import{K as e}from"./format-DUBPh1qR.js";import{y as t}from"./Icon-CU9CQq7W.js";import{t as n}from"./Chart-CdE1ezZ2.js";function r(r){return e(n,t(r,{bars:!0,get series(){return[{label:r.seriesLabel??r.label}]}}))}export{r as t};

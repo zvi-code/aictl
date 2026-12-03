@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { flush } from 'solid-js'
+import { createSignal, flush, untrack } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { overviewA } from '../../src/panels/overview/a'
 import { cacheOptions } from '../../src/panels/overview/cacheOptions'
 import { costOptions, messagesOptions, tokenOptions } from '../../src/panels/overview/usageOptions'
-import { splitLabel, usageSplits } from '../../src/panels/overview/usageSplit'
+import { splitLabel } from '../../src/panels/overview/usageSplit'
 import type { FieldRef, PanelProps, Read } from '../../src/panels/types'
 import { installDom, mount } from './dom'
 
@@ -24,13 +24,14 @@ const split = {
 }
 const kinds = { cache_read: [1, 2], input: [3, 4], cache_write: [0, 0], output: [5, 6] }
 
-function panel(id: string) {
+function panel(id: string, grouped: () => unknown = () => split) {
   const def = overviewA.find(entry => entry.id === id)!
   const own = id === 'tokens' ? kinds : id === 'cacheRate' ? [0.8, 0.7] : { user: [1, 1] }
   const reads = new Map<unknown, Read>(def.sources.map(source => [source,
     { state: 'ready', value: 'path' in source && source.path === 'split' ? split : own }]))
   const ctx = {
-    read: (source: unknown) => reads.get(source) ?? { state: 'ready', value: undefined },
+    read: (source: unknown) => (source as { path?: string }).path === 'split' ? { state: 'ready', value: grouped() }
+      : reads.get(source) ?? { state: 'ready', value: undefined },
     board: (name: string) => name === 'tool_labels' ? { 'copilot-cli': 'Copilot CLI' } : undefined,
     metadata: () => undefined,
   } as unknown as PanelProps['ctx']
@@ -38,9 +39,9 @@ function panel(id: string) {
 }
 
 type Setup = { read: () => Read; columns: () => readonly FieldRef[]; controls: unknown }
-function open(options: (props: PanelProps) => Setup, id: string) {
+function open(options: (props: PanelProps) => Setup, id: string, grouped?: () => unknown) {
   let setup!: Setup
-  const view = mount(() => { setup = options(panel(id)); return setup.controls as never })
+  const view = mount(() => { setup = options(panel(id, grouped)); return setup.controls as never })
   const choices = () => Array.from(view.host.querySelectorAll('[role="radio"]'))
   const pick = (label: string) => { (choices().find(button => button.textContent === label) as HTMLElement).click(); flush() }
   return { setup, choices, pick, labels: () => setup.columns().map(column => column.label), dispose: view.dispose }
@@ -50,7 +51,6 @@ describe('The split of the usage panels', () => {
   beforeEach(installDom)
 
   it('lists Model, Vendor, Project, Tool in that order, Model chosen, on all four panels', () => {
-    expect(usageSplits.map(([, label]) => label)).toEqual(['Model', 'Vendor', 'Project', 'Tool'])
     const panels = [[tokenOptions, 'tokens', ['Kind']], [cacheOptions, 'cacheRate', []], [costOptions, 'cost', []],
       [messagesOptions, 'messages', ['Messages by role']]] as const
     for (const [options, id, extra] of panels) {
@@ -59,6 +59,20 @@ describe('The split of the usage panels', () => {
       expect(view.choices().find(button => button.getAttribute('aria-checked') === 'true')?.textContent, id).toBe('Model')
       view.dispose()
     }
+  })
+
+  it('shows Node only for reported buckets, names nodes, and falls back when changing to an older board', () => {
+    const nodes = [{ key: 'example-a', values: [3, 5] }, { key: 'example-b', values: [2, 0] }]
+    const [grouped, setGrouped] = createSignal<typeof split & { node?: { tokens: typeof nodes } }>({ ...split, node: { tokens: nodes } })
+    const view = untrack(() => open(tokenOptions, 'tokens', grouped))
+    view.pick('Node')
+    expect(view.labels()).toEqual(['example-a', 'example-b'])
+    expect(view.setup.read().value).toEqual({ 0: [3, 5], 1: [2, 0] })
+    setGrouped(split); flush()
+    expect(view.choices().map(b => b.textContent)).not.toContain('Node')
+    expect(view.choices().find(b => b.getAttribute('aria-checked') === 'true')?.textContent).toBe('Model')
+    expect(view.labels()).toEqual(split.model.tokens.map(entry => entry.key))
+    view.dispose()
   })
 
   it('draws the server groups of the chosen split and names the folded ones', () => {

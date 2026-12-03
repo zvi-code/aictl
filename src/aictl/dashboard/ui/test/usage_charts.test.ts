@@ -112,6 +112,12 @@ describe('USAGE-CHARTS-4 · One bar segment, split by the other dimension', () =
     expect(crossBreakdown(cross, 'model', 'tokens', 0, 'fable', ['opus', 'fable']))
       .toEqual([{ label: '/r/alpha', value: 10 }, { label: 'Other projects (7)', value: 4 }])
   })
+  it('filters node project details by the node index, never attributing a legacy tool row to a node', () => {
+    const current = { ...cross, nodes: ['example-a', 'example-b'], rows: cross.rows.map((row, i) => [...row, i % 2]) }
+    expect(crossBreakdown(current, 'node', 'tokens', 0, 'example-b', current.nodes))
+      .toEqual([{ label: '/r/beta', value: 30 }, { label: 'Other projects (7)', value: 4 }])
+    expect(crossBreakdown(cross, 'node', 'tokens', 0, 'example-b', current.nodes)).toEqual([])
+  })
 
   it('splits a project by model, and the folded group by what it holds', () => {
     expect(crossBreakdown(cross, 'project', 'tokens', 0, '/r/alpha', ['/r/alpha'])).toEqual([{ label: 'opus', value: 60 }, { label: 'fable', value: 10 }])

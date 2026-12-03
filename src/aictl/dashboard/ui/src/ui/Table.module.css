@@ -64,6 +64,19 @@
 .table .action { color: var(--color-accent); }
 .table .action + .action { margin-inline-start: var(--space-3); }
 .table .action:hover { text-decoration: underline; }
+/* The inventory can scroll horizontally inside a half-width card. Keep its file actions in view. */
+.inventory .pickerFrame { column-gap: var(--space-3); }
+.inventory .table:not([data-sized]) col[data-col="@actions"] { inline-size: 8rem; }
+.inventory .table :is(th, td)[data-col="@actions"] {
+  position: sticky;
+  inset-inline-end: 0;
+  padding-inline-end: var(--space-5);
+  white-space: nowrap;
+  background: var(--color-surface);
+  border-inline-start: var(--border-size) solid var(--color-border-subtle);
+}
+.inventory .table thead { z-index: 1; }
+.inventory .table th[data-col="@actions"] { background: var(--color-raised); }
 /* The line runs right to left so the ellipsis replaces the start; the path inside stays left to right. */
 .clipStart {
   display: block;

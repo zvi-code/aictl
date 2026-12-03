@@ -1,8 +1,9 @@
 import { createMemo } from 'solid-js'
-import type { DetailContext } from '../../data/contract.gen'
+import type { ContextLocal, DetailContext } from '../../data/contract.gen'
 import { at, detailPath, detailRead, scopeConfirmed } from '../data'
 import { fmtNum } from '../../design/format'
 import { nodeNoun } from '../../data/nodeNames'
+import { pathLabels } from '../../ui/Table'
 import type { PanelContext, Read, Row } from '../types'
 
 type Split = { always: number; on_demand: number; conditional: number }
@@ -57,6 +58,35 @@ export function openFile(ctx: Pick<PanelContext, 'openDetail'>, row: Row, path =
   return { label: `Open ${name}`, run: () => ctx.openDetail({ type: 'file', path: file, line: 1 }) }
 }
 
+export function instructionLabels(paths: readonly string[]) {
+  return pathLabels(paths, path => /(?:^|[\\/])skill\.md$/i.test(path) ? 2 : 1)
+}
+
+export type ContextNode = ContextLocal & { node_id?: string }
+export const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
+export const shortName = (path: string) => path.split(/[\\/]+/).filter(Boolean).at(-1) ?? path
+export const amount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+export const records = (value: unknown): Row[] | undefined => Array.isArray(value) ? value.filter(row => row && typeof row === 'object') : undefined
+export const inventoryFiles = (node: ContextNode) => node.files?.flatMap(set =>
+  (set.files ?? []).map((file): Row => ({ ...file, tool: file.tool ?? set.tool })))
+
+/** Project filters use full paths; older map rows carry only the repository folder name. */
+export const pathKey = (path: string) => {
+  const normal = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  return /^[a-z]:\/|^\/\//i.test(normal) ? normal.toLowerCase() : normal
+}
+export function sameProject(project: string, choice: string) {
+  const a = pathKey(project), b = pathKey(choice)
+  if (!a || !b || (a.includes('/') && b.includes('/'))) return !!a && a === b
+  const windows = /^[a-z]:\/|^\/\//i.test(a) || /^[a-z]:\/|^\/\//i.test(b)
+  return windows ? shortName(a).toLowerCase() === shortName(b).toLowerCase() : shortName(a) === shortName(b)
+}
+export function scopeLabel(value: string) {
+  const key = value.toLowerCase().replace(/[-_ ]+/g, ' ')
+  return ({ parent: 'Parent dir', 'parent dir': 'Parent dir', 'parent directory': 'Parent dir', environment: 'Env', env: 'Env' } as Record<string, string>)[key]
+    ?? (key ? key.charAt(0).toUpperCase() + key.slice(1) : 'Unreported')
+}
+
 export function useContext(ctx: PanelContext) {
   const resource = ctx.detail<DetailContext>(() => {
     const tools = ctx.tools()
@@ -72,9 +102,9 @@ export function useContext(ctx: PanelContext) {
   const read = (value: unknown): Read => resource()?.data && !nodes()
     ? { state: 'error', message: 'The server did not confirm the requested context scope.' }
     : detailRead(resource(), value, ctx.paused())
-  function rows<T extends object>(path: string): Read & { value?: (T & { node_id?: string })[] } {
+  function projectRows<T extends object>(select: (node: ContextNode) => T[] | undefined): Read & { value?: (T & { node_id?: string })[] } {
     const sources = nodes()
-    const arrays = sources?.map(node => ({ node, rows: at(node, path) }))
+    const arrays = sources?.map(node => ({ node, rows: select(node) }))
     const reported = arrays?.filter(entry => Array.isArray(entry.rows))
     const value = reported?.length || sources?.length === 0 ? reported?.flatMap(({ node, rows }) =>
       (rows as T[]).map(row => 'node_id' in node ? { ...row, node_id: String(node.node_id) } : row)) ?? [] : undefined
@@ -84,5 +114,8 @@ export function useContext(ctx: PanelContext) {
     }
     return { ...state, value }
   }
-  return { nodes, read, rows, retry: resource.retry }
+  function rows<T extends object>(path: string) {
+    return projectRows(node => at(node, path) as T[] | undefined)
+  }
+  return { nodes, read, rows, projectRows, retry: resource.retry }
 }

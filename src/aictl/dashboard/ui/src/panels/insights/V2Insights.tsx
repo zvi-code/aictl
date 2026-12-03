@@ -19,7 +19,7 @@ const related: Record<LensId, InsightView['id'][]> = {
 }
 function LensHeader(p: LensProps & { lens: LensId }) {
   const filters = () => p.ctx.filters()
-  return <header class={s.header}><div class={s.eyebrow}>Insights studio <span>/</span> Lens {String(lenses.indexOf(p.lens) + 1).padStart(2, '0')} of 06</div>
+  return <header class={s.header}><div class={s.eyebrow}>Insights <span>/</span> View {String(lenses.indexOf(p.lens) + 1).padStart(2, '0')} of 06</div>
     <h1 data-insight={p.lens}>{insightView(p.lens).title}</h1>
     <div class={s.scope} aria-label="Applied scope"><code>[{iso(p.since)}, {iso(p.until)})</code>
       <span>Node: {p.node || (p.ctx.scope() === 'fleet' ? 'All' : 'Resolving…')}</span>

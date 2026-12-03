@@ -26,12 +26,12 @@ const def = (id: string, sources: PanelDef['sources']): PanelDef => ({
 // One panel per section of the board, with the sources of the real panel of that id.
 const panels = ['kpis', 'tokens', 'alerts', 'cpu', 'findings', 'settings', 'coverage'].map(id => def(id, byId.get(id)!.sources))
 
-function screen(scope: NodeScope) {
+function screen(scope: NodeScope, definitions = panels) {
   const navigated: unknown[] = []
   const ctx = { client: { store: { meta: { capabilities: {} } } }, scope: () => scope, need() {},
     navigate: (patch: unknown) => navigated.push(patch) } as unknown as PanelContext
   let order: string[] = []
-  const { host, dispose } = mount(() => <DockScreen screen="board" definitions={panels} ctx={ctx}
+  const { host, dispose } = mount(() => <DockScreen screen="board" definitions={definitions} ctx={ctx}
     order={ids => { order = ids }} shown={panel => shownInScope(panel, scope)} />)
   flush()
   return { host, dispose, order: () => order, navigated: () => navigated }
@@ -104,6 +104,40 @@ describe('BRD-SCOPE-02 · Every board panel has a decided scope (guard)', () => 
 })
 
 describe('BRD-SIZE-01 · A panel takes the room its content needs', () => {
+  it('hides from the header, removes empty tracks and sections, then restores original slots after reload', () => {
+    const definitions = ['tokens', 'cacheRate', 'projects', 'cost'].map(id => def(id, []))
+    let view = screen('local', definitions)
+    const button = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>('button')].find(b =>
+      b.getAttribute('aria-label') === label || b.textContent === label)!
+    const press = (label: string) => { button(label).click(); flush() }
+    expect(button('Hidden (1)')).toBeUndefined()
+    const bands = () => view.host.querySelector('#dock-usage > div')?.children
+    const template = () => view.host.querySelector<HTMLElement>('#dock-usage [data-axis="HORIZONTAL"]')?.style.getPropertyValue('--dock-columns')
+    const original = template()
+    press('Hide Title tokens')
+    expect(template()?.match(/minmax/g)).toHaveLength(1)
+    expect(bands()).toHaveLength(2)
+    press('Hide Title cacheRate')
+    expect(bands()).toHaveLength(1)
+    press('Hide Title projects')
+    expect(view.host.querySelector('#sec-usage')).toBeNull()
+    expect(view.order()).not.toContain('usage')
+    const saved = JSON.parse(localStorage.getItem('aictl-dock-board-v1')!).tree.find((s: { id: string }) => s.id === 'usage')
+    expect(saved.tree.panels).toEqual({})
+    expect(saved.height).toBe(0)
+    view.dispose(); view = screen('local', definitions)
+    const edit = button('Edit layout')
+    press('Hidden (3)')
+    expect(edit.parentElement?.contains(button('+ Restore Title cacheRate'))).toBe(true)
+    expect(button('+ Restore Title cost')).toBeUndefined()
+    press('+ Restore Title cacheRate')
+    expect(view.host.querySelector('#p-cacheRate')).not.toBeNull()
+    press('Hidden (2)'); press('Restore all')
+    expect(template()).toBe(original)
+    expect(bands()).toHaveLength(2)
+    expect([...view.host.querySelectorAll('[id^="p-"]')].map(e => e.id)).toEqual(['p-tokens', 'p-cacheRate', 'p-projects'])
+    view.dispose()
+  })
   it('uses the layout height as the most a panel takes, never the least', () => {
     const local = screen('local')
     const cap = sections.board.flatMap(section => section.bands.flat()).find(panel => panel.id === 'coverage')!.height

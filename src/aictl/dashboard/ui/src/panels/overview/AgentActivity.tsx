@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, lazy, Show, untrack } from 'solid-js'
+import { createMemo, createSignal, lazy, Show } from 'solid-js'
 import type { BoardRange, BoardSeries } from '../../data/contract.gen'
 import { fmtDur, fmtN, fmtNum, fmtRate, stamp } from '../../design/format'
 import { Chart } from '../../ui/Chart'
@@ -6,21 +6,21 @@ import { Meter } from '../../ui/Meter'
 import { PanelState } from '../../ui/PanelState'
 import { Spark, sparkPoints } from '../../ui/Spark'
 import { InfoFacts } from '../../ui/InfoCard'
+import { VendorIcon } from '../../ui/VendorIcon'
 import { V2HoverCard } from '../v2/V2Visuals'
 import { exact } from '../kinds/Stats'
 import rail from '../kinds/kinds.module.css'
 import { at } from '../data'
-import { keyedRows, presentation, rowAction } from '../kinds/model'
+import { presentation } from '../kinds/model'
 import type { PanelProps, Read } from '../types'
 import { messageBuckets } from './overviewMath'
-import { measured, topRows, usable } from './Summary'
+import { measured, usable } from './Summary'
 import styles from './AgentActivity.module.css'
 
 type Bucket = ReturnType<typeof messageBuckets>[number]
 const BucketTable = lazy(() => import('../../ui/Table').then(m => ({ default: m.Table<Bucket> })))
 // The board's one time format: "Nov 4 14:20".
 const date = (ts: number) => stamp(ts, true)
-const modelLimit = 4
 
 function Messages(props: { range?: BoardRange; messages?: BoardSeries['messages']; panel: PanelProps }) {
   const [values, setValues] = createSignal(false)
@@ -61,19 +61,18 @@ function Messages(props: { range?: BoardRange; messages?: BoardSeries['messages'
 }
 
 export default function AgentActivity(props: PanelProps) {
-  const [messages, range, models, population, kpis] = untrack(() => props.def.sources.map(source => createMemo(() => props.ctx.read(source))))
+  const messages = createMemo(() => props.ctx.read({ field: 'series', path: 'messages' }))
+  const range = createMemo(() => props.ctx.read({ field: 'range' }))
+  const population = createMemo(() => props.ctx.read({ field: 'scope' }))
+  const kpis = createMemo(() => props.ctx.read({ field: 'kpis' }))
   // These are all fields of the same selected board result. A missing field must not hide its siblings.
   const history = createMemo(() => {
-    const reads = [messages(), range(), models(), population(), kpis()]
+    const reads = [messages(), range(), population(), kpis()]
     return reads.find(read => read.state === 'stale') ?? reads.find(usable) ?? reads.find(read => read.state === 'error') ?? reads[0]
   })
-  const ranked = createMemo(() => {
-    const read = models()
-    if (!Array.isArray(read.value)) return
-    return topRows(keyedRows(read, ['model']), 'tokens', ({ row }) => typeof row.model === 'string' ? row.model : '')
-  })
   const metric = (read: Read, key: string) => measured(at(read.value, key))
-  const modelTotal = createMemo(() => ranked()?.reduce((n, item) => n + item.value, 0) ?? 0)
+  const selectedModel = () => props.ctx.filters().model !== 'all' && props.ctx.filters().model
+  const selectedTool = () => props.ctx.tools()?.length === 1 ? props.ctx.tools()![0] : undefined
   const window = () => range().value as BoardRange | undefined
   const period = () => {
     const v = window()
@@ -94,38 +93,17 @@ export default function AgentActivity(props: PanelProps) {
     <div class={styles.activity}>
       <div class={styles.context}>
         <span><strong>{fmtNum(metric(population(), 'shown_agents'))}</strong> agents
-          {' · '}<strong>{fmtNum(metric(population(), 'shown_sessions'))}</strong> sessions with activity in the selected time</span>
+          {' · '}<strong>{fmtNum(metric(population(), 'shown_sessions'))}</strong> sessions with activity in the selected time
+          <Show when={selectedModel()}>{model => <> · <VendorIcon model={model()} />{model()}</>}</Show>
+          <Show when={selectedTool()}>{tool => <> · <VendorIcon tool={tool()} />{props.ctx.board('tool_labels')?.[tool()] ?? tool()}</>}</Show></span>
           <span>
           <Show when={period()}>{label => <span class={styles.period}>{label()}</span>}</Show></span>
         <Show when={history().state === 'stale'}>
           <PanelState state="stale" inline message="Recorded history is stale." updatedAt={history().updatedAt} />
         </Show>
       </div>
-      <div class={rail.activityGrid}>
+      <div class={rail.activityGrid} style={{ 'grid-template-columns': 'repeat(auto-fit, minmax(min(100%, 20rem), 1fr))' }}>
         <Messages range={window()} messages={messages().value as BoardSeries['messages'] | undefined} panel={props} />
-        <section class={styles.ranking} aria-label="Tokens by model">
-          <h4>Tokens by model</h4>
-          <Show when={ranked()?.length} fallback={<p class={styles.note}>{ranked()?.length === 0
-            ? 'No model usage reported.' : 'Model token counts are not available from this source.'}</p>}>
-            <p class={styles.note}>Top {Math.min(modelLimit, ranked()!.length)} of {ranked()!.length} · Share of reported model tokens</p>
-            <ol class={rail.modelBars}><For each={ranked()?.slice(0, modelLimit)} keyed={item => item.id}>{item => {
-              const model = () => item().label
-              const selected = () => props.ctx.filters().model === model()
-              const action = () => rowAction(props.def, props.ctx, { model: model() })
-              const name = () => `${selected() ? 'Clear filter for' : 'Filter by'} model ${model()}`
-              const portion = () => modelTotal() ? ` · ${fmtRate(item().value / modelTotal())}` : ''
-              return <li><V2HoverCard tone="model" title={model() || 'Unreported model'} tabIndex={action() ? -1 : 0}
-                detail={<InfoFacts rows={[{ label: 'Tokens', value: exact(item().value) },
-                  { label: 'All reported model tokens', value: exact(modelTotal()) }]} />}>
-                <Meter label={model() || 'Unreported model'} value={item().value} max={modelTotal()}
-                display={`${fmtN(item().value)}${portion()}`}
-                labelContent={<Show when={action()} fallback="Unreported model">{command =>
-                  <button type="button" class={styles.filter} aria-pressed={selected() ? 'true' : 'false'} aria-label={name()} title={name()}
-                    onClick={() => command().run()}>{model()}</button>
-                }</Show>} /></V2HoverCard></li>
-            }}</For></ol>
-          </Show>
-        </section>
         <section class={rail.outcomes} aria-label="Tool call outcomes">
           <h4>Failed tool calls</h4>
           <V2HoverCard title="Failed tool calls" tone={failed() ? 'warning' : 'tool'}

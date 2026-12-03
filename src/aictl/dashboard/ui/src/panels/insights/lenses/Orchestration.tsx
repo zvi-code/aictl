@@ -54,7 +54,7 @@ export default function Orchestration(p: LensProps) {
             facts: [['Objective ID', r.objective_id], ['Last update', iso(r.updated_at)]], sessions: [r], tab: 'v2' })}>
           <span class={s.pill}>{r.status || 'Unknown status'}</span><b>{r.title || r.objective_id}</b><small>{iso(r.updated_at)}</small></Mark>}</Rows></div></Results>
       </Panel></div>
-    <Panel title="Fleet lineage constellation" note="Explore connected sessions and agents. Select a vertex to inspect its relationships.">
+    <Panel title="Session & agent lineage" note="Explore connected sessions and agents. Select a vertex to inspect its relationships.">
       <Results name="Fleet lineage" read={graph}><V2LineageGraph mode="fleet" rows={graph.rows()} scopeLabel={`${p.node || 'All nodes'} · [${iso(p.since)}, ${iso(p.until)})`}
         onOpenSession={(id, node, tab) => openSession(p, { session_id: id, node_id: node }, tab ?? 'v2')}
         onFilterNode={id => p.ctx.navigate(nodePatch(id))} /></Results></Panel></>

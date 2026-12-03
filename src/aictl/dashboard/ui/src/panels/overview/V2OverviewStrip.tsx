@@ -43,7 +43,7 @@ function Notice(props: { banner: Banner }) {
 }
 function Unavailable(props: { hero: boolean; message?: string }) {
   return <Show when={props.hero} fallback={<span data-offline-intelligence hidden />}>
-    <div class={s.hero}><strong>Fleet pulse</strong><span class={s.note}>{props.message ?? 'Live telemetry is offline.'}</span></div>
+    <div class={s.hero}><strong>Fleet summary</strong><span class={s.note}>{props.message ?? 'Live telemetry is offline.'}</span></div>
   </Show>
 }
 
@@ -55,7 +55,7 @@ function ScopedStrip(props: PanelProps) {
   const scope = createTelemetryScope(() => props.ctx)
   const query = createMemo(() => scope.ready() && overviewQuery(props.ctx, scope.node()))
   return <Show keyed when={query()} fallback={<Show when={hero()} fallback={<span data-offline-intelligence hidden />}>
-    <div class={s.hero}><strong>Fleet pulse</strong><Notice banner={scope.banner()} /></div>
+    <div class={s.hero}><strong>Fleet summary</strong><Notice banner={scope.banner()} /></div>
   </Show>}>{query =>
     <Switch>
       <Match when={hero()}><Hero ctx={props.ctx} query={query} /></Match>
@@ -74,8 +74,8 @@ function Hero(props: Scoped) {
   const reporting = createMemo(() => nodes.rows().filter(n => !inactive().includes(n)))
   const inFlight = () => nodes.rows().reduce((n, r) => n + (r.inflight ?? 0), 0)
   return <Show when={!offline(overview.banner('')) || !offline(nodes.banner(''))} fallback={<Unavailable hero />}>
-    <div class={s.hero} aria-label="Fleet pulse">
-      <div class={s.heroHead}><span class={s.eyebrow}>Operations overview</span><strong>Fleet pulse</strong></div>
+    <div class={s.hero} aria-label="Fleet summary">
+      <div class={s.heroHead}><span class={s.eyebrow}>Fleet overview</span><strong>Fleet summary</strong></div>
       <div class={s.heroStats}>
         <Show when={row()} fallback={<Notice banner={overview.banner('No activity in this window.')} />}>{r => <>
           <Show when={r().active_sessions != null}><span><b>{fmtN(r().active_sessions)}</b> active sessions</span></Show>

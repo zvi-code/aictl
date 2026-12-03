@@ -20,6 +20,9 @@ from ..tool_scope import stored_ids_for
 from .projection_utils import mask_secrets
 
 V2_ROUTE_MAP: dict[str, str] = {
+    "/api/v2/governance/atlas": "governance.tools",
+    "/api/v2/governance/project": "governance.project_stack",
+    "/api/v2/governance/agents": "governance.agent_runtime",
     "/api/v2/overview": "overview.kpis",
     "/api/v2/models": "overview.model_efficiency",
     "/api/v2/tools": "overview.tool_health",
@@ -128,7 +131,7 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
     def _one(key: str) -> str:
         return (qs.get(key) or [""])[0].strip()
 
-    days = _int_param(qs, "days", 30, low=1, high=3650)
+    days = _int_param(qs, "days", 14 if view_name == "governance.agent_runtime" else 30, low=1, high=3650)
     default_limit = 600 if view_name == "session.waterfall" else spec.default_limit
     limit_rows = _int_param(qs, "limit", default_limit, low=1, high=2000)
     until = _parse_dt(_one("until")) if "until" in qs else datetime.now(timezone.utc)
@@ -170,6 +173,8 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
     if "project_filter" in param_names:
         paths = [*qs.get("project", []), *(p for v in qs.get("projects", []) for p in v.split(","))]
         paths = sorted({p.strip().replace("\\", "/") for p in paths if p.strip() and p.strip() != "all"})
+        if view_name == "governance.project_stack" and len(paths) != 1:
+            return 400, _json_bytes({"error": "Select exactly one project"})
         params["project_filter"] = json.dumps(paths) if any("," in p or p.startswith("[") for p in paths) else ",".join(paths)
     if "model_filter" in param_names:
         params["model_filter"] = canonical_model_id(_one("model")) if _one("model") not in ("", "all") else ""
@@ -217,6 +222,16 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
         params["sid"] = sid
 
     try:
+        if view_name.startswith("governance."):
+            from . import governance
+
+            if view_name == "governance.tools":
+                result = governance.atlas(reader, params, live=_one("scope") == "local" and "until" not in qs)
+            elif view_name == "governance.project_stack":
+                result = governance.project_stack(reader.query_view(view_name, params), params, paths[0])
+            else:
+                result = governance.agent_runtime(reader.query_view(view_name, params))
+            return 200, _json_bytes(result)
         rows = reader.query_view(view_name, params)
     except (UnknownViewError, StoreError) as exc:
         return 500, _json_bytes({"error": str(exc)})

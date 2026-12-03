@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { drawerStack } from '../src/drawer/navigation'
 import { drawerPatch } from '../src/shell/viewState'
 import { mergeSearch } from '../src/data/urlState'
+import { configDrawerNode, configDrawerPatch, configTab, shellRedirect } from '../src/settings/config/navigation'
 
 // A fresh load of "/" opened the running session's Flow without writing ?agent= to the URL, so the
 // address did not say what was on screen and a reload or a shared link showed something else.
@@ -17,8 +18,20 @@ describe('SHL-URL-10 · the URL is the one record of an open drawer', () => {
     expect(calls.sort()).toEqual([
       '[]', '[]', 'drawerStack(location.search, history.state)', 'entry ? [entry] : []', 'next',
     ])
-    const writer = shell.match(/const showDrawers = [^\n]*\n {4}setStack\(next\)\n {4}go\(nextAddress\(drawerPatch\(next\.at\(-1\)\)\), replace, next\)/)
+    const writer = shell.match(/const showDrawers = [^\n]*\n {4}setStack\(next\)\n {4}go\(nextAddress\(configDrawerPatch\(search\(\), next\.at\(-1\)\)\), replace, next\)/)
     expect(writer).not.toBeNull()
+  })
+
+  it('preserves the configuration tab across drawer navigation and scopes published records to their node', () => {
+    const from = '?screen=settings&scope=local&tab=agents'
+    const agent = { type: 'agent' as const, id: '["node-b","run"]', tab: 'thinking' }
+    const url = mergeSearch(from, configDrawerPatch(from, agent))
+    expect(configTab(url)).toBe('agents')
+    expect(configDrawerNode(url, [agent])).toBe('node-b')
+    expect(drawerStack(url, null)[0]).toMatchObject(agent)
+    expect(mergeSearch(url, configDrawerPatch(url))).toBe(from)
+    expect(shellRedirect(from)).toBeNull()
+    expect(configTab('?screen=settings&pivot=findings')).toBe('editor')
   })
 
   it('reads back the landing drawer from the address it writes', () => {
