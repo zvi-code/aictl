@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, Match, Show, Switch, untrack } from 'solid-js'
 import { qualifySessionId } from '../data/v2'
 import type { UrlPatch } from '../data/urlState'
 import { fmtBytes, fmtMs, fmtNum, NO_MODEL, stamp, utcDayLabel } from '../design/format'
@@ -46,13 +46,14 @@ function Marked(props: { text: string; search?: Needles }) {
 export default function Thinking(props: { ctx: PanelContext; search: string }) {
   const ctx = untrack(() => props.ctx)
   const period = createMemo(() => insightWindow(props.search, ctx.startedAt))
-  const [draft, setDraft] = createSignal('')
-  const [order, setState] = createSignal<SearchState>({ q: '', sort: 'ts', ascending: false, offset: 0 })
   const filters = createMemo(() => searchFilters(props.search))
+  const [draft, setDraft] = createSignal(untrack(filters).q)
+  const [order, setState] = createSignal<Omit<SearchState, 'q'>>({ sort: 'ts', ascending: false, offset: 0 })
   const selection = createMemo(() => JSON.stringify([filters(), period(), ctx.scope(), ctx.nodeId(), ctx.tools(), ctx.filters()]))
   const [pageSelection, setPageSelection] = createSignal('')
   const state = () => ({ ...order(), ...filters(), offset: pageSelection() === selection() ? order().offset : 0 })
   const [openKey, setOpen] = createSignal<string>()
+  createEffect(() => filters().q, q => { setDraft(q); setOpen(undefined); setState(old => ({ ...old, offset: 0 })) })
   const searchPath = (s: SearchState, summary = false) => {
     const query = searchQuery(s, period(), ctx.tools(), ctx.filters().model)
     if (summary) { query.set('offset', '0'); query.set('limit', '1') }
@@ -93,7 +94,8 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
   const submit = (event: SubmitEvent) => {
     event.preventDefault()
     setOpen(undefined)
-    setState(old => ({ ...old, q: draft(), offset: 0 }))
+    setState(old => ({ ...old, offset: 0 }))
+    ctx.navigate({ tq: draft().trim() || null })
   }
   const page = (step: number) => {
     const offset = Math.max(0, state().offset + step * PAGE_SIZE)
@@ -103,7 +105,8 @@ export default function Thinking(props: { ctx: PanelContext; search: string }) {
     ...old, sort, ascending: old.sort === sort ? !old.ascending : false, offset: 0,
   }))
   const openFlow = (block: SearchBlock) => {
-    const target = flowTarget(block)
+    // The linked call time identifies the API call even when the store used a synthetic request key.
+    const target = flowTarget(block, block.call_ts == null ? block.request_key : undefined)
     ctx.openAgent(qualifySessionId(target.id, block.node_id), 'flow', target.extra)
   }
   // A split row keeps the search to that tool or model; the row of the filter in force lifts it again.

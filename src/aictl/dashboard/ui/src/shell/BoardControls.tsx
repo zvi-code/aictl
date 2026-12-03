@@ -5,10 +5,13 @@ import type { PanelContext } from '../panels/types'
 import { Icon } from '../ui/Icon'
 import { Popover } from '../ui/Popover'
 import styles from './Shell.module.css'
+import extras from '../panels/v2/v2Panels.module.css'
+
+export const thinkingAction = (text: string) => `Search visible thinking for "${text.trim()}" →`
 
 export function BoardControls(props: {
   ctx: PanelContext; clear: () => void
-  text: string; search: (text: string) => void
+  text: string; search: (text: string) => void; searchThinking?: (text: string) => void
 }) {
   const ctx = untrack(() => props.ctx)
   const options = () => ctx.board('options')
@@ -29,9 +32,12 @@ export function BoardControls(props: {
   }
   return <>
     <div class={styles.filters} role="group" aria-label="Overview filters">
-      <label class={styles.search}><Icon glyph="search" /><span class={styles.srOnly}>Find</span>
+      <div class={extras.findAnchor}><label class={styles.search}><Icon glyph="search" /><span class={styles.srOnly}>Find</span>
         <input type="search" value={props.text} placeholder="Find agents, prompts, files, tools"
           onInput={event => props.search(event.currentTarget.value)} /></label>
+        <Show when={props.text.trim()}><button type="button" class={`${styles.secondary} ${extras.findAction}`}
+          onClick={() => props.searchThinking ? props.searchThinking(props.text) : ctx.navigate({ screen: 'thinking', tq: props.text.trim() })}>{thinkingAction(props.text)}</button></Show>
+      </div>
       <span class={styles.toolTrigger} data-active={ctx.tools() != null ? '' : undefined}>
         <Popover label={`Tool: ${ctx.tools() == null ? 'All' : ctx.tools()!.length || 'None'}`} title="Filter tools" glyph="tools">
           <div class={styles.controls}>

@@ -18,7 +18,7 @@ import { Dialog } from '../ui/Dialog'
 import { Icon, type Glyph } from '../ui/Icon'
 import { PanelState } from '../ui/PanelState'
 import { Tooltip } from '../ui/Tooltip'
-import { BoardControls } from './BoardControls'
+import { BoardControls, thinkingAction } from './BoardControls'
 import type { DrawerEntry } from './drawerTypes'
 import { NodePicker } from './NodePicker'
 import { Palette, type PaletteCommand, type SessionLookup } from './Palette'
@@ -88,6 +88,8 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   const [viewList, setViewList] = createSignal(stored('aictl-insights-list', ['open', 'closed'], 'open') === 'open')
   const [order, setOrder] = createSignal(sections.board.map(section => section.id))
   const [palette, setPalette] = createSignal(false)
+  const [paletteText, setPaletteText] = createSignal('')
+  createEffect(palette, open => { if (!open) setPaletteText('') })
   const [custom, setCustom] = createSignal(false)
   const [decision, setDecision] = createSignal<Decision>()
   const [pending, setPending] = createSignal(false)
@@ -139,13 +141,13 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     // Not when the page went on to another address, such as a section of the board.
     if (y) requestAnimationFrame(() => { if (location.href === at) window.scrollTo(0, y) })
   }
-  const changeScreen = (next: Screen) => {
+  const changeScreen = (next: Screen, params?: UrlPatch) => {
     leave()
     landOnFlow = false
     setStack([])
     setOrder(sections.board.map(section => section.id))
     const patch = { ...CLEAR_SETTINGS_PARAMS, ...clearDrawer, screen: next === 'board' ? null : next,
-      scope: scopeParam(scope()) }
+      scope: scopeParam(scope()), ...params }
     const search = mergeSearch(location.search, patch)
     // The board's address says the range it shows.
     go(location.pathname + (next === 'board' ? mergeSearch(search, boardRangePatch(search) ?? {}) : search))
@@ -255,6 +257,14 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     clearTimeout(findTimer)
     findTimer = setTimeout(() => go(nextAddress({ q: text || null }), true), 250)
   }
+  const searchThinking = (text: string) => {
+    if (!text.trim()) return
+    clearTimeout(findTimer)
+    if (screen() === 'board' && findText() !== filters().q) go(nextAddress({ q: findText() || null }), true)
+    const selected = screen() === 'board' ? filters().sel : null
+    changeScreen('thinking', { tq: text.trim(), visibility: null, provider: null,
+      ...(selected ? { range: 'custom', since: selected.since, until: selected.until, sel: null } : {}) })
+  }
   createEffect(() => filters().q, value => { setFindText(value) })
   createEffect(screen, () => { clearTimeout(findTimer) })
   // A pasted or restored board address with a range the board cannot show is corrected in place.
@@ -280,7 +290,10 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
     showDrawers([{ type: 'agent', id: agent.id, tab: 'flow' }], true)
   })
   const sectionList = () => order().flatMap(id => sections.board.find(section => section.id === id) ?? [])
+  const thinkingCommand = (text: string): PaletteCommand[] => text ?
+    [{ id: 'search-thinking', label: thinkingAction(text), run: () => searchThinking(text) }] : []
   const commands = (): PaletteCommand[] => [
+    ...thinkingCommand(paletteText()),
     ...(Object.entries(screenNames) as [Screen, string][]).map(([id, name]) =>
       ({ id: `screen-${id}`, label: `Open ${name}`, run: () => changeScreen(id) })),
     ...sectionList().filter(section => section.id !== 'top').map(section => ({ id: `section-${section.id}`, label: `Go to ${section.title}`, run: () => jump(section.id) })),
@@ -418,7 +431,7 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   </div>
   // The board's search and filters sit in the middle of the top row, so the page below starts with its content.
   const center = <Show when={screen() === 'board'}>
-    <BoardControls ctx={ctx} clear={clear} text={findText()} search={searchFor} />
+    <BoardControls ctx={ctx} clear={clear} text={findText()} search={searchFor} searchThinking={searchThinking} />
   </Show>
   // The list of the page opens from the top-left corner, where it stays while the page scrolls: the sections of
   // Overview, the analyses of Insights.
@@ -496,7 +509,9 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
           }} />
       </Loading>
     </Show>
-    <Palette open={palette()} close={() => setPalette(false)} commands={commands} sessions={sessionLookup} />
+    <div onInput={e => { if (e.target instanceof HTMLInputElement) setPaletteText(e.target.value.trim()) }}>
+      <Palette open={palette()} close={() => setPalette(false)} commands={commands} sessions={sessionLookup} />
+    </div>
     <Dialog title={decision()?.title ?? 'Confirm action'} open={Boolean(decision())} onClose={cancel}
       blockClose={pending()} actions={<>
         <button class={styles.secondary} type="button" disabled={pending()} onClick={cancel}>Cancel</button>

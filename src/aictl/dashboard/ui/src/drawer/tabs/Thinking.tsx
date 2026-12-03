@@ -2,7 +2,8 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import { fetchV2, parseDrawerSessionIdentity, parseJsonMaybe, qualifySessionId, V2ReadError, type V2ThinkingTraceRow } from '../../data/v2'
 import { fmtNum, stampSec } from '../../design/format'
 import { offlineCopy } from '../../offline/mode'
-import { formatMs, hasThinkingText, V2SegmentedBar, V2StateBanner, V2ThinkingBlockCard } from '../../panels/v2/V2Visuals'
+import { flowTarget } from '../../panels/thinking/thinkingSearchModel'
+import { formatBytes, formatMs, hasThinkingText, V2SegmentedBar, V2StateBanner, V2ThinkingBlockCard } from '../../panels/v2/V2Visuals'
 import s from '../../panels/v2/v2Panels.module.css'
 import { NoSession, openAgent, type TabProps } from '../shared'
 
@@ -35,7 +36,7 @@ function TraceCard(props: { row: Block; expanded: boolean; toggle: (expanded: bo
       <Show when={row().ttft_ms != null}><span class={s.pill}>TTFT {formatMs(row().ttft_ms)}</span></Show>
       <Show when={row().request_duration_ms != null}><span class={s.pill}>Call {formatMs(row().request_duration_ms)}</span></Show>
       <Show when={row().visibility_class === 'encrypted' && row().encrypted_bytes != null}>
-        <span class={s.pill}>{fmtNum(row().encrypted_bytes)} ciphertext bytes</span>
+        <span class={s.pill}>{formatBytes(row().encrypted_bytes)} ciphertext</span>
       </Show>
       <Show when={row().visibility_class === 'visible' && row().text_state === 'reassembled'}>
         <span class={`${s.pill} ${s.ok}`}>Full blob reassembled</span>
@@ -105,7 +106,7 @@ function Trace(props: { tab: TabProps; id: string }) {
     }
     return { counts, chars, bytes, signed, dropped: [...drops.values()].reduce((a, b) => a + b, 0) }
   })
-  const telemetry = () => `${fmtNum(summary().chars)} visible chars · ${summary().bytes / 1e6} MB ciphertext · ${fmtNum(summary().signed)} signed blocks · ${fmtNum(summary().dropped)} reported dropped blocks`
+  const telemetry = () => `${fmtNum(summary().chars)} visible chars · ${formatBytes(summary().bytes)} ciphertext · ${fmtNum(summary().signed)} signed blocks · ${fmtNum(summary().dropped)} reported dropped blocks`
   const segments = createMemo(() => classes.map(([id, label, color]) => ({
     id, label: id === 'dropped_request' ? 'Dropped requests' : label, color, value: summary().counts.get(id) ?? 0,
     detail: telemetry(), onClick: () => setFilter(id),
@@ -116,7 +117,11 @@ function Trace(props: { tab: TabProps; id: string }) {
       [category(r) === 'visible' && r.text_state !== 'withheld' ? r.text : '', r.text_state !== 'withheld' ? r.block_title : '', r.model, r.provider,
         r.block_kind, r.effort, r.request_key, ...reasonChips(r.thinking_dropped_reasons)].some(v => v?.toLowerCase().includes(find))))
   })
-  const open = (r: Block) => r.ts == null ? props.tab.shell.changeTab('flow') : openAgent(props.tab, props.tab.session() ?? props.id, 'flow', { callAt: r.ts })
+  const open = (r: Block) => {
+    const target = flowTarget({ session_id: props.tab.session() ?? props.id, call_ts: r.ts }, r.request_key)
+    if (target.extra) openAgent(props.tab, target.id, 'flow', target.extra)
+    else props.tab.shell.changeTab('flow')
+  }
   const expandable = createMemo(() => filtered().filter(hasThinkingText))
   const allExpanded = () => expandable().length > 0 && expandable().every(expanded)
   return <section class={s.wrap} aria-label="Session thinking trace">

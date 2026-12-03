@@ -62,6 +62,45 @@
     "turn_id": {"type": ["string", "null"]},
     "round_id": {"type": ["string", "null"]},
     "request_id": {"type": ["string", "null"]},
+    "request_key": {"type": ["string", "null"]},
+    "api_call_id": {"type": ["string", "null"]},
+    "thinking_block_count": {"type": "integer"},
+    "thinking_dropped_blocks": {"type": ["integer", "null"]},
+    "thinking_dropped_reasons": {"type": ["array", "null"], "items": {"type": "string"}},
+    "thinking_tokens": {"type": ["integer", "null"]},
+    "thinking_preview": {"type": "array", "items": {
+      "type": "object",
+      "properties": {
+        "thinking_key": {"type": "string"},
+        "request_key": {"type": ["string", "null"]},
+        "api_call_id": {"type": ["string", "null"]},
+        "agent_id": {"type": ["string", "null"]},
+        "ts": {"type": "number"},
+        "block_index": {"type": ["integer", "null"]},
+        "provider": {"type": ["string", "null"]},
+        "block_kind": {"type": ["string", "null"]},
+        "visibility_class": {"type": ["string", "null"]},
+        "chars": {"type": ["integer", "null"]},
+        "encrypted_bytes": {"type": ["integer", "null"]},
+        "has_signature": {"type": ["boolean", "null"]},
+        "duration_ms": {"type": ["number", "null"]},
+        "block_title": {"type": "string"},
+        "has_blob": {"type": "boolean"},
+        "excerpt": {"type": "string"},
+        "has_more": {"type": "boolean"}
+      },
+      "required": ["thinking_key", "visibility_class", "excerpt"]
+    }},
+    "observed_changes": {"type": "array", "items": {
+      "type": "object",
+      "properties": {
+        "action": {"type": "string"},
+        "path": {"type": "string"},
+        "lines_added": {"type": ["integer", "null"]},
+        "lines_removed": {"type": ["integer", "null"]}
+      },
+      "required": ["action", "path"]
+    }},
     "message_id": {"type": ["string", "null"]},
     "tool_call_id": {"type": ["string", "null"]},
     "span_id": {"type": ["string", "null"]},

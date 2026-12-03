@@ -1,6 +1,6 @@
 import { createMemo, createSignal, For, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import { canonicalModelId } from '../../data/filters'
+import { canonicalModelId, periodLabel } from '../../data/filters'
 import { fmtCredits, qualifySessionId, type V2FusionDailyRow, type V2HooksDailyRow, type V2LatencyRow,
   type V2LineageRow, type V2ModelEfficiencyRow, type V2NodeOverviewRow, type V2PatternRow, type V2RepoActivityRow } from '../../data/v2'
 import { fmtLines, fmtMoney, fmtMs, fmtNum, fmtPct, stampSec, tailPath } from '../../design/format'
@@ -329,7 +329,8 @@ function FleetInsights(props: CardProps & { node?: string }) {
     </Section>
     <Section index="04" title="Cross-surface & subagent lineage" note="Native Kusto graph · weak components · directed relations">
       <Results read={graph} name="Lineage"><V2LineageGraph mode="fleet" rows={graph.rows()}
-        onOpenSession={(sid, id) => props.ctx.openAgent(qualifySessionId(sid, id), 'v2')} onFilterNode={id => props.ctx.navigate(nodePatch(id))} /></Results>
+        scopeLabel={`${props.ctx.filters().range.id === 'custom' ? `${stampSec(props.since)} → ${stampSec(props.until)}` : periodLabel(props.ctx.filters().range)} · ${node() || 'All nodes'}`}
+        onOpenSession={(sid, id, tab = 'v2') => props.ctx.openAgent(qualifySessionId(sid, id), tab)} onFilterNode={id => props.ctx.navigate(nodePatch(id))} /></Results>
     </Section>
     <Section index="05" title="Credits, routing & repository activity" note="Credit units, route outcomes and attributed changes">
       <div class={s.v2CacheSplit} style={{ 'grid-template-columns': 'repeat(auto-fit, minmax(min(100%, 25rem), 1fr))' }}>

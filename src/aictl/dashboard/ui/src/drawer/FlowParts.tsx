@@ -15,6 +15,8 @@ import { changeTitle, linesText, memoryFiles, type MemoryMark } from './memoryMa
 import { promptPreview } from './promptText'
 import { clip } from './shared'
 import { VirtualList } from './VirtualList'
+import { ChangeChips, Highlight, Outcomes, ThinkingStripe, useFlowReading } from './FlowEvidence'
+import { failureText } from './flowEvidenceModel'
 import styles from './flow.module.css'
 
 type HoverState = { source: HTMLElement; content: () => JSX.Element }
@@ -248,6 +250,9 @@ export function StepList(props: {
   /** The day every step falls on: rows show the clock alone; undefined when they span days, and rows show their day. */
   day?: string
 }) {
+  const reading = useFlowReading()
+  const searchPrompt = (step: Step) => reading?.match && step.kind === 'prompt' && !step.lead.redacted
+    ? step.lead.message || step.lead.preview || stepTitle(step) : stepTitle(step)
   return <Show when={props.rows.length} fallback={<div class={styles.list}><p class={styles.empty}>{props.empty}</p></div>}>
     <VirtualList label="Flow steps" class={styles.list} rows={props.rows} identity={row => row.id} estimate={props.compact ? 40 : 76} end
       reveal={props.reveal} onStart={props.onStart} onRange={props.onRange} initial={props.initial}>
@@ -256,7 +261,7 @@ export function StepList(props: {
         const step = () => item().step
         const tools = () => props.compact ? [] : step().tools.slice(0, TOOL_LINES)
         const memory = () => props.memory?.get(step().id)
-        return <button type="button" class={styles.step} data-kind={stepColor(step())} data-density={props.compact ? 'compact' : 'comfortable'}
+        return <><ThinkingStripe step={step()} /><button type="button" class={styles.step} data-kind={stepColor(step())} data-density={props.compact ? 'compact' : 'comfortable'}
           data-span={item().span?.place} data-step-row aria-pressed={props.selected === step().id ? 'true' : 'false'} onKeyDown={stepKeys}
           aria-label={`Step ${step().n ?? ''} at ${fullTime(step().ts)}: ${stepKindLabels[step().kind]}${item().span ? `, subagent ${item().span!.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
           {...props.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.select(step().id)}>
@@ -267,12 +272,12 @@ export function StepList(props: {
               <Show when={item().span}>{span => <AgentTag agent={span().agent} />}</Show>
               <Show when={step().modelShown}><ModelLabel step={step()} /></Show>
               <Show when={step().modelShown && step().tools.length}><span class={styles.edge} aria-hidden="true">→</span></Show>
-              <strong title={stepTitle(step())}>{clip(stepTitle(step()), 200)}</strong>
+              <strong title={stepTitle(step())}><Highlight text={searchPrompt(step())} limit={200} /></strong>
               <Show when={memory()}>{marks => <MemoryChip marks={marks()} />}</Show></span>
             <Metrics items={stepMetrics(step())} />
             <For each={tools()}>{tool =>
               <span class={styles.toolLine} data-failed={failedEvent(tool) ? 'true' : 'false'}>
-                <strong title={toolName(tool)}>{callTitle(tool)}</strong><span class={styles.target} title={toolTarget(tool)}>{toolTarget(tool)}</span>
+                <strong title={toolName(tool)}>{callTitle(tool)}</strong><span class={styles.target} title={toolTarget(tool)}><Highlight text={toolTarget(tool)} /></span>
                 <Metrics items={toolMetrics(tool)} />
               </span>
             }</For>
@@ -281,7 +286,7 @@ export function StepList(props: {
             </Show>
           </span>
           <span class={styles.side} title="Step time: from the start of the step to its last result.">{stepSpan(step())}</span>
-        </button>
+        </button><Outcomes step={step()} /></>
       }}</Show>}
     </VirtualList>
   </Show>
@@ -349,6 +354,7 @@ export function StepInspector(props: {
 }) {
   const step = () => props.step
   const sourced = (event: PlacedEvent) => !!props.evidence && !!(event.step_key || event.turn_id)
+  const [allTools, setAllTools] = createSignal<string>()
   return <section class={styles.inspector} aria-label="Step inspector" data-kind={stepColor(step())}>
     <div class={styles.inspectorHead}>
       <h3>Step {stepLabel(step())}</h3>
@@ -356,7 +362,10 @@ export function StepInspector(props: {
       <button type="button" class={styles.iconButton} aria-label="Close step inspector" onClick={() => props.close()}>
         <Icon glyph="close" small /></button>
     </div>
-    <p class={styles.summary}>{stepTitle(step())}</p>
+    <p class={styles.summary}><Highlight text={stepTitle(step())} /></p>
+    <Show when={failedEvent(step().lead) && step().lead.type !== 'tool_use'}>
+      <span class={styles.statusChip} data-tone="failure">Failed · <Highlight text={failureText(step().lead) || 'No error summary recorded'} /></span>
+    </Show>
     <Show when={step().kind === 'skill' && step().lead.name && props.open}>
       <button class={styles.button} type="button" data-open-skill onClick={() => props.open?.({ type: 'skill', name: step().lead.name! })}>
         <Icon glyph="spark" small />Open skill {step().lead.name}</button>
@@ -381,9 +390,12 @@ export function StepInspector(props: {
     </>}</Show>
     <Show when={step().tools.length}>
       <h4 class={styles.inspectorSection}>Tool calls · {step().tools.length}</h4>
-      <For each={step().tools.slice(0, TOOLS_SHOWN)}>{tool =>
+      <For each={allTools() === step().id ? step().tools : step().tools.slice(0, TOOLS_SHOWN)}>{tool =>
         <details class={styles.toolDetail} open={step().tools.length === 1}>
-          <summary><strong>{callTitle(tool)}</strong>{callTitle(tool) !== toolName(tool) ? ` · ${toolName(tool)}` : ''} <span class={styles.target}>{toolTarget(tool)}</span></summary>
+          <summary><strong>{callTitle(tool)}</strong>{callTitle(tool) !== toolName(tool) ? ` · ${toolName(tool)}` : ''} <span class={styles.target}><Highlight text={toolTarget(tool)} /></span>
+            {' '}<ChangeChips tool={tool} />
+            <Show when={failedEvent(tool)}> <span class={styles.statusChip} data-tone="failure">Failed · <Highlight text={failureText(tool) || 'No error summary recorded'} limit={160} /></span></Show>
+          </summary>
           <Facts items={toolFacts(tool)} />
           <Show when={tool.spawned_agent_id && props.openAgent}>
             <button class={styles.button} type="button" onClick={() => props.openAgent?.(tool.spawned_agent_id!)}>
@@ -410,7 +422,11 @@ export function StepInspector(props: {
           </Show>
         </details>
       }</For>
-      <Show when={step().tools.length > TOOLS_SHOWN}><p class={styles.moreNote}>{TOOLS_SHOWN} of {step().tools.length} tool calls shown</p></Show>
+      <Show when={step().tools.length > TOOLS_SHOWN}>
+        <button type="button" class={styles.button} aria-expanded={allTools() === step().id ? 'true' : 'false'}
+          onClick={() => setAllTools(allTools() === step().id ? undefined : step().id)}>
+          {allTools() === step().id ? `Show first ${TOOLS_SHOWN}` : `Show all ${step().tools.length} tool calls`}</button>
+      </Show>
     </Show>
     <Show when={!step().call && !step().tools.length}>
       <Facts items={[

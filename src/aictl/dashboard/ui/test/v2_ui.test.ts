@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createSignal, flush, untrack } from 'solid-js'
 import { mergeSearch, type UrlPatch } from '../src/data/urlState'
-import { fetchV2, fmtCredits, parseDrawerSessionIdentity, parseJsonMaybe, V2ReadError, v2SessionReads, v2Url } from '../src/data/v2'
+import { fetchV2, fmtCredits, parseDrawerSessionIdentity, parseJsonMaybe, V2ReadError, v2SessionReads, v2Url, type V2LineageRow } from '../src/data/v2'
 import { healthPanels } from '../src/panels/health'
 import { INSIGHT_VIEWS } from '../src/panels/insights/views'
 import { overviewA } from '../src/panels/overview/a'
@@ -12,11 +12,97 @@ import { createRecorder } from '../src/offline/recorder'
 import { offlineFetch } from '../src/offline/shim'
 import { answerKey } from '../src/offline/urlKey'
 import { harness } from './ui/drawer_harness'
-import { bodyRows, installDom, layoutHeaders, mount } from './ui/dom'
+import { bodyRows, installDom, key, layoutHeaders, mount, pointer } from './ui/dom'
 import Thinking from '../src/shell/Thinking'
 import ThinkingTrace from '../src/drawer/tabs/Thinking'
 import V2Forensics from '../src/drawer/tabs/V2Forensics'
-import { formatElapsedAxis, V2Sparkline } from '../src/panels/v2/V2Visuals'
+import { formatElapsedAxis, lineageSpine, V2LineageGraph, V2Sparkline } from '../src/panels/v2/V2Visuals'
+import { SessionTabs, sessionTabMenu } from '../src/drawer/SessionTabs'
+
+const vertex = (id: string, node_kind = 'agent', credits: number | null = 0, tokens = 0, session_id = 's'): V2LineageRow => ({
+  cc: 'one', row_type: 'vertex', vertices: null, edges: null, id, depth: null, node_kind, node_id: 'node', session_id, tool: '',
+  surface: '', model: '', title: id, credits, tokens, spawn_depth: null, alias_type: '', alias_id: '', src: '', dst: '', rel: '',
+})
+const edge = (src: string, dst: string, rel: string): V2LineageRow => ({ ...vertex(''), row_type: 'edge', src, dst, rel })
+const input = (field: HTMLInputElement, text: string) => {
+  field.value = text; field.dispatchEvent(new Event('input', { bubbles: true })); flush()
+}
+
+describe('Session view navigation', () => {
+  it('filters grouped overflow choices, promotes the selection and returns focus on Escape', async () => {
+    installDom()
+    const items = ['flow', 'thinking', 'tools', 'transcript', 'kql'].map(id => ({ id, label: id, content: () => `${id} body` }))
+    expect(sessionTabMenu(items, 'tools, files').flatMap(g => g.items.map(i => i.id))).toEqual(['tools'])
+    const [active, select] = createSignal('flow')
+    const { host, dispose } = mount(() => SessionTabs({ items, get value() { return active() }, onChange: select }))
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
+    const field = () => host.querySelector<HTMLInputElement>('input[type=search]')!
+    try {
+      expect(trigger.textContent).toContain('More (3)')
+      trigger.click(); flush()
+      expect(document.activeElement).toBe(field())
+      input(field(), 'script')
+      expect(host.querySelectorAll('[role=menuitem]')).toHaveLength(1)
+      key(field(), 'ArrowDown')
+      expect(document.activeElement?.textContent).toBe('transcript')
+      ;(document.activeElement as HTMLButtonElement).click(); flush(); await Promise.resolve()
+      const selected = host.querySelector<HTMLElement>('[role=tab][aria-selected=true]')!
+      expect(selected.dataset.tab).toBe('transcript')
+      expect(Number(selected.style.order)).toBeLessThan(Number(host.querySelector<HTMLElement>('[data-tab=tools]')!.style.order))
+      expect(document.activeElement).toBe(selected)
+      expect(host.querySelector('[role=tabpanel]:not([hidden])')?.textContent).toBe('transcript body')
+      trigger.click(); flush(); key(field(), 'Escape')
+      expect(document.activeElement).toBe(trigger)
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      trigger.click(); flush(); pointer(document.body, 'pointerdown', 1)
+      expect(host.querySelector('[role=menu]')).toBeNull()
+    } finally { dispose() }
+  })
+})
+
+describe('Lineage explorer', () => {
+  it('ranks measured execution chains without counting session rollups, alias shortcuts or cycle edges', () => {
+    const rows = [vertex('s', 'session', 100, 1000), vertex('a', 'agent', 4, 10), vertex('b', 'agent', 8, 20),
+      vertex('w', 'workflow', 40, 100), vertex('c', 'agent', 5, 50), vertex('old', 'session', 3, 10, 'old'),
+      vertex('loop', 'session', 1, 1, 'loop')]
+    const edges = [edge('old', 's', 'resumed_from'), edge('s', 'a', 'session_agent'), edge('a', 'b', 'parent_agent'),
+      edge('s', 'w', 'session_workflow'), edge('w', 'c', 'workflow_agent'), edge('b', 'c', 'exact_session_alias'),
+      edge('old', 'loop', 'parent_session'), edge('loop', 'old', 'merged_into')]
+    const aiu = lineageSpine(rows, edges, 'credits'), tokens = lineageSpine(rows, edges, 'tokens')
+    expect([...aiu.path]).toEqual(['old', 's', 'a', 'b'])
+    expect(aiu.score).toBe(15)
+    expect([...tokens.links]).toEqual([edges[0], edges[3], edges[4]])
+    expect(tokens.score).toBe(60)
+    expect(lineageSpine([vertex('missing', 'session', null)], [], 'credits').score).toBeNull()
+  })
+
+  it('reveals folded hits and their parents, filters folded edges, and opens the inspected session on each tab', () => {
+    installDom()
+    const root = vertex('root', 'session', 100)
+    const siblings = Array.from({ length: 14 }, (_, i) => ({ ...vertex(`child-${i}`, 'agent', 14 - i), model: i === 13 ? 'rare-model' : 'm' }))
+    const rows = [root, ...siblings, ...siblings.map(v => edge(root.id, v.id, 'session_agent'))]
+    const open = vi.fn()
+    const { host, dispose } = mount(() => V2LineageGraph({ rows, mode: 'fleet', scopeLabel: '24 h · node', onOpenSession: open }))
+    const button = (text: string) => [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === text)!
+    const field = host.querySelector<HTMLInputElement>('[aria-label="Search vertices"]')!
+    try {
+      expect(host.textContent).toContain('+ 2 more agents')
+      input(field, 'RARE-model')
+      expect(host.textContent).toContain('1 match')
+      expect(host.textContent).toContain('+ 1 more agent')
+      expect(host.querySelector('[data-match=true]')?.getAttribute('aria-label')).toContain('child-13')
+      expect(host.querySelector('[data-kind=session]')?.hasAttribute('data-dim')).toBe(false)
+      expect(host.querySelectorAll('[data-kind=agent][data-dim=true]')).toHaveLength(12)
+      host.querySelector('[data-match=true]')!.dispatchEvent(new MouseEvent('click', { bubbles: true })); flush()
+      for (const tab of ['Flow', 'Thinking', 'Forensics']) button(`Open ${tab}`).click()
+      expect(open.mock.calls).toEqual(['flow', 'thinking', 'v2'].map(tab => ['s', 'node', tab]))
+      button('Spawn').click(); flush()
+      expect(host.querySelectorAll('svg [data-rel]')).toHaveLength(0)
+      input(field, '')
+      expect(host.textContent).toContain('+ 2 more agents')
+    } finally { dispose() }
+  })
+})
 
 describe('Layout 15 v2 UI helpers and panel wiring', () => {
   it('builds clean query URLs omitting null/empty params', () => {
@@ -86,6 +172,22 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
     } finally { dispose(); vi.unstubAllGlobals() }
   })
 
+  it('formats ciphertext size and links both a block and a timestamp-less drop to their requests', async () => {
+    installDom()
+    const rows = [{ row_type: 'block', visibility_class: 'encrypted', encrypted_bytes: 864084, ts: 15, request_key: 'r1' },
+      { row_type: 'dropped_request', ts: null, request_key: 'r2' }]
+    vi.stubGlobal('fetch', async () => Response.json({ rows }))
+    const { tab, opened } = harness({}, { agent: { node_id: 'node' } })
+    const { host, dispose } = mount(() => ThinkingTrace(tab))
+    try {
+      await vi.waitFor(() => { flush(); expect(host.textContent).toContain('864 KB ciphertext') })
+      const buttons = [...host.querySelectorAll('button')].filter(b => b.textContent?.endsWith('Flow →'))
+      for (const b of buttons) b.click()
+      expect(opened).toEqual([{ type: 'agent', id: 'sess-1', tab: 'flow', callAt: 15, flowRef: { field: 'request_id', id: 'r1' } },
+        { type: 'agent', id: 'sess-1', tab: 'flow', flowRef: { field: 'request_id', id: 'r2' } }])
+    } finally { dispose(); vi.unstubAllGlobals() }
+  })
+
   it('parses JSON-encoded dynamic columns safely', () => {
     expect(parseJsonMaybe('["a","b"]')).toEqual(['a', 'b'])
     expect(parseJsonMaybe('{"ok":true}')).toEqual({ ok: true })
@@ -133,7 +235,8 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
 
   it('filters search in place, opens qualified drawer targets, and only requests visible block text', () => {
     installDom(); layoutHeaders()
-    const [url, setUrl] = createSignal('?screen=thinking')
+    const initial = '?screen=thinking&tq=websocket&q=board&range=7d'
+    const [url, setUrl] = createSignal(initial)
     const sample = { session_id: 's', node_id: 'n', model: 'test-model', tool: 'test-tool', title: 'Session title',
       chars: 30_000, ts: 100, call_ts: 99, thinking_key: 'k', visibility_class: 'visible', provider: 'vscode-chat',
       snippet: 'visible prefix', block_title: 'Block title', duration_ms: 750, has_signature: true }
@@ -157,6 +260,13 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
     const { host, dispose } = mount(() => Thinking({ ctx: shell.ctx, get search() { return url() } }))
     const button = (parent: Element, text: string) => [...parent.querySelectorAll('button')].find(b => b.textContent?.includes(text))!
     try {
+      const field = host.querySelector<HTMLInputElement>('input[aria-label="Search thinking text"]')!
+      expect(field.value).toBe('websocket')
+      expect(asked.some(path => new URL(path, 'http://local').searchParams.get('q') === 'websocket')).toBe(true)
+      input(field, 'a & b'); field.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); flush()
+      expect(Object.fromEntries(new URLSearchParams(untrack(url)))).toMatchObject({ tq: 'a & b', q: 'board', range: '7d' })
+      setUrl(initial); flush()
+      expect(field.value).toBe('websocket')
       const [visible, cipher] = bodyRows(host)
       expect(cipher.textContent).toContain('Provider-encrypted · 4.2 KB · unsigned')
       expect(cipher.textContent).not.toMatch(/must not render|no longer kept/)

@@ -1,6 +1,7 @@
 // The thinking search screen: the request it sends, and how a result reads. Every count and page comes from the
 // store (/api/board/thinking/search); nothing here counts rows.
 import type { DetailThinkingSearch } from '../../data/contract.gen'
+import type { AgentEntry } from '../../drawer/shared'
 import { fmtNum, fmtShare } from '../../design/format'
 import { visibilityClasses, type ThinkingMetadata, type Visibility } from '../../drawer/thinkingModel'
 
@@ -14,7 +15,7 @@ export const visibilityFilters = ['all', ...visibilityClasses] as const
 export type VisibilityFilter = typeof visibilityFilters[number]
 export function searchFilters(search: string) {
   const params = new URLSearchParams(search)
-  return { visibility: visibilityFilters.find(v => v === params.get('visibility')) ?? 'all',
+  return { q: params.get('tq')?.trim() ?? '', visibility: visibilityFilters.find(v => v === params.get('visibility')) ?? 'all',
     provider: params.get('provider')?.trim() ?? '' }
 }
 
@@ -129,10 +130,11 @@ export function pageText(offset: number, shown: number, total: number) {
 }
 
 /** Where a result opens: its session's flow, at its model call when the block names one. */
-export function flowTarget(block: SearchBlock): { id: string; extra?: Record<string, unknown> } {
-  return block.call_ts != null
-    ? { id: block.session_id, extra: { callAt: block.call_ts } }
-    : { id: block.session_id }
+export function flowTarget(block: Pick<SearchBlock, 'call_ts' | 'session_id'>, requestId?: string):
+  { id: string; extra?: Pick<AgentEntry, 'callAt' | 'flowRef'> } {
+  const extra = { ...(block.call_ts != null ? { callAt: block.call_ts } : {}),
+    ...(requestId ? { flowRef: { field: 'request_id' as const, id: requestId } } : {}) }
+  return block.call_ts != null || requestId ? { id: block.session_id, extra } : { id: block.session_id }
 }
 
 /** What the search did, in words: whole terms, quoted phrases, or every block. */

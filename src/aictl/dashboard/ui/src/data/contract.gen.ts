@@ -1,5 +1,5 @@
 // Generated from dashboard/contract. Do not edit. Run npm run gen:contract.
-// Schema digest: e4dfcae101c607dd6c4289e6aea0ad53179da0109b2a2a1aa1f997dde0ce4e31
+// Schema digest: 45519f7c87216b43da0bf3853eff025866465a1d09a8a48d98c1dfdfaa48a240
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -2637,6 +2637,37 @@ export type FlowEvent = {
   turn_id?: string | null;
   round_id?: string | null;
   request_id?: string | null;
+  request_key?: string | null;
+  api_call_id?: string | null;
+  thinking_block_count?: number;
+  thinking_dropped_blocks?: number | null;
+  thinking_dropped_reasons?: Array<string> | null;
+  thinking_tokens?: number | null;
+  thinking_preview?: Array<{
+    thinking_key: string;
+    request_key?: string | null;
+    api_call_id?: string | null;
+    agent_id?: string | null;
+    ts?: number;
+    block_index?: number | null;
+    provider?: string | null;
+    block_kind?: string | null;
+    visibility_class: string | null;
+    chars?: number | null;
+    encrypted_bytes?: number | null;
+    has_signature?: boolean | null;
+    duration_ms?: number | null;
+    block_title?: string;
+    has_blob?: boolean;
+    excerpt: string;
+    has_more?: boolean;
+  }>;
+  observed_changes?: Array<{
+    action: string;
+    path: string;
+    lines_added?: number | null;
+    lines_removed?: number | null;
+  }>;
   message_id?: string | null;
   tool_call_id?: string | null;
   span_id?: string | null;

@@ -100,6 +100,12 @@ To undo all of it: `aictl disable --dry-run`, then `aictl disable`.
 
 ## Dashboard views
 
+### Session Flow
+
+Open a session’s **Flow** tab to read each prompt, model round, and tool result. **Thinking** starts inline; use **Compact** for summaries or **Off** to keep reasoning in the inspector. **Expand full** reads only the selected visible block. Encrypted blocks have no plaintext view. **Recorded change** means a file event was linked to a successful tool call, not merely that the model asked to edit a file.
+
+Search the session or choose **Thinking**, **Edits**, or **Failed steps**. **Causal Graph** shows the loaded turns: solid arrows mark recorded links, and dashed arrows show sequence or grouping rather than proof of causation. Select a node to inspect its step, then choose **Reveal in Diagram** to read the surrounding rounds.
+
 ### Settings in effect
 
 *Every knob of every tool, set or unset, with the file and line it comes from

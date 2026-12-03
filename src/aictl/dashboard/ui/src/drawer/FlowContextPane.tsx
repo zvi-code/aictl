@@ -20,6 +20,8 @@ export type FlowContextPaneProps = {
   events: readonly FlowEvent[]
   /** The flow's first answer has arrived. The pane reads nothing before it, so the flow paints first. */
   ready: boolean
+  /** Flow's reading layout starts with the session summary; standalone panes keep their existing default. */
+  summaryFirst?: boolean
   /** The flow's own view. It is placed once and never moved or rebuilt by the pane. */
   children: JSX.Element
 }
@@ -27,8 +29,8 @@ export type FlowContextPaneProps = {
 /** How many rows a list shows before "Show all". */
 export const LIST_ROWS = 12
 
-function readOpen() {
-  try { return localStorage.getItem(FLOW_CONTEXT_PREF) !== 'closed' } catch { return true }
+function readOpen(initial: boolean) {
+  try { const saved = localStorage.getItem(FLOW_CONTEXT_PREF); return saved == null ? initial : saved === 'open' } catch { return initial }
 }
 function keepOpen(open: boolean) {
   try { localStorage.setItem(FLOW_CONTEXT_PREF, open ? 'open' : 'closed') } catch { /* this page still works */ }
@@ -80,11 +82,11 @@ function summaryOf(facts: ContextFacts) {
 export function FlowContextPane(props: FlowContextPaneProps) {
   const ctx = untrack(() => props.shell.ctx)
   const id = createUniqueId()
-  const [open, setOpen] = createSignal(readOpen())
-  // The MCP read starts the first time the pane is open, and then stays, so a toggle reads nothing again.
-  const [wanted, want] = createSignal(untrack(open))
+  const summaryFirst = untrack(() => !!props.summaryFirst)
+  const [open, setOpen] = createSignal(readOpen(!summaryFirst))
+  // The summary needs session and MCP totals even while collapsed. Standalone panes still defer both until opened.
+  const [wanted, want] = createSignal(untrack(open) || summaryFirst)
   const toggle = () => { const next = !open(); setOpen(next); keepOpen(next); if (next) want(true) }
-  // What the session loaded is read the first time the pane is open, as its MCP servers are: a closed pane reads nothing.
   const detail = ctx.detail<DetailAgent>(createMemo(() => props.ready && wanted() ? path(ctx, '/api/board/agent', { id: props.agentId, part: 'loaded' }) : undefined))
   const mcp = ctx.detail<McpRead>(createMemo(() => {
     const session_id = props.session
@@ -101,11 +103,13 @@ export function FlowContextPane(props: FlowContextPaneProps) {
         <button type="button" class={styles.toggle} aria-expanded={open() ? 'true' : 'false'} aria-controls={`${id}-body`}
           title={open() ? 'Hide what the session loaded' : `Show what the session loaded: ${summaryOf(facts())}`} onClick={toggle}>
           <Icon glyph="context" small />
-          <span class={styles.label}>Loaded</span>
-          <span class={styles.summary} data-summary>{summaryOf(facts())}</span>
-          <Icon glyph={open() ? 'close' : 'expand'} small />
+          <span class={styles.label}>Loaded:</span>
+          <span class={styles.summary} data-summary>{props.summaryFirst && !facts().whole
+            ? detail()?.status === 'error' ? 'Session context unavailable' : 'Reading session context…' : summaryOf(facts())}</span>
+          <span>{open() ? 'Hide details' : 'Show details'}</span><Icon glyph={open() ? 'up' : 'down'} small />
         </button>
         <div id={`${id}-body`} class={styles.body} hidden={!open()}>
+          <Show when={!summaryFirst || open()}>
           <Show when={!facts().whole}>
             <p class={styles.note} role="status">{detail()?.status === 'error'
               ? 'The session detail could not be read: the counts are from the loaded steps only.'
@@ -184,6 +188,7 @@ export function FlowContextPane(props: FlowContextPaneProps) {
               <Show when={facts().peak != null}><div title={`The largest context a model call of this session sent: ${fmtNum(facts().peak)} tokens`}><dt>Peak context</dt><dd>{fmtN(facts().peak)} tokens</dd></div></Show>
               <Show when={facts().last != null}><div title={`The context the last model call sent: ${fmtNum(facts().last)} tokens`}><dt>Last call</dt><dd>{fmtN(facts().last)} tokens</dd></div></Show>
             </dl>
+          </Show>
           </Show>
         </div>
       </aside>

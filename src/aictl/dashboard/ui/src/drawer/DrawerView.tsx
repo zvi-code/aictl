@@ -12,6 +12,8 @@ import { agentView, watchedDetail } from './liveAgent'
 import { ModelLink, NodeLink, ProjectLink, ToolLink } from './NameLink'
 import { promptPreview } from './promptText'
 import { SessionTabs } from './SessionTabs'
+import { DrawerLineageNavigation } from '../panels/v2/V2Visuals'
+import { qualifySessionId } from '../data/v2'
 import { sessionSpan, spanLabel } from './sessionSpan'
 import { path, NA, recordNode, sessionEnded, sessionOfEntry, SessionReading, type AgentEntry, type TabProps } from './shared'
 import styles from './drawer.module.css'
@@ -186,7 +188,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
   const name = () => agent()?.parent_id ? `${agent()?.role || titleOf(agent()?.title)} (subagent)`
     : titleOf(agent()?.title) || titleOf(runtime()?.title) || untitled(props.entry.id)
   const options = items.map(([id, label, Tab]) => ({
-    id, label, glyph: glyphs[id], groupStart: id === 'changes' || id === 'events', counted: COUNTED.has(id),
+    id, label, glyph: glyphs[id], counted: COUNTED.has(id),
     unavailable: () => tabUnavailable(id, ctx.scope()),
     count: () => (id === 'tools' ? agent()?.tool_calls : undefined) ?? counts()[id],
     // An offline copy holds the tabs of the layers chosen when it was saved; another tab says which layer it needs. It
@@ -253,8 +255,10 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
         <Show when={evidence().unknown.length}><p>Not observed: {evidence().unknown.join(', ')}</p></Show>
       </details>}
     </Show>
-    <SessionTabs items={options} value={options.some(item => item.id === props.entry.tab && !item.unavailable()) ? props.entry.tab : 'flow'}
-      onChange={props.shell.changeTab} />
+    <DrawerLineageNavigation value={(sid, nodeId, tab) => props.shell.open({ type: 'agent', id: qualifySessionId(sid, nodeId), tab })}>
+      <SessionTabs items={options} value={options.some(item => item.id === props.entry.tab && !item.unavailable()) ? props.entry.tab : 'flow'}
+        onChange={props.shell.changeTab} />
+    </DrawerLineageNavigation>
   </Drawer>
 }
 

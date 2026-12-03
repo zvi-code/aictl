@@ -39,6 +39,8 @@ export interface Step {
   /** The model label shows on this round: the first loaded round of its agent, or a change. */
   modelShown: boolean
   failed: boolean
+  /** Previous loaded round of this agent failed in this turn, with no filtered gap. */
+  postFailure?: boolean
   /** The skills this step used: one entry per skill, with every piece of evidence the store holds for the use. */
   skills: SkillUse[]
   /** Steps of the server's count that are drawn inside this one (the skill records of its own Skill calls). */
@@ -133,7 +135,7 @@ function add(step: Step, event: PlacedEvent) {
 }
 
 /** Group events into steps, in the order given. */
-export function stepsOf(events: readonly PlacedEvent[]): Step[] {
+export function stepsOf(events: readonly PlacedEvent[], continuous = true): Step[] {
   const steps: Step[] = []
   const numbered = new Map<number, Step>()
   const open = new Map<string, Step>()
@@ -160,8 +162,13 @@ export function stepsOf(events: readonly PlacedEvent[]): Step[] {
     add(step, event)
   }
   const lastModel = new Map<string, string>()
+  const previous = new Map<string, Step>()
   for (const step of steps) {
-    if (step.kind !== 'round' || !step.model) continue
+    if (step.kind !== 'round') continue
+    const prior = previous.get(step.agent)
+    if (continuous && prior?.failed && prior.lead._turnIndex === step.lead._turnIndex) step.postFailure = true
+    previous.set(step.agent, step)
+    if (!step.model) continue
     const before = lastModel.get(step.agent)
     step.modelChanged = before != null && before !== step.model
     step.modelShown = before !== step.model
@@ -378,9 +385,7 @@ export const turnName = (mark: { turn: number }) => isPromptTurn(mark) ? `Turn $
  * A failure as the server's summary counts it: a failed model request, a failed tool call, or an error event.
  * The end of a subagent whose task call failed is the same failure, so it does not count again.
  */
-export const countsAsFailure = (event: FlowEvent) => event.type === 'error'
-  || (event.type === 'api_call' && !!event.is_error)
-  || (event.type === 'tool_use' && (!!event.is_error || event.success === false))
+export const countsAsFailure = (event: FlowEvent) => ['error', 'api_call', 'tool_use'].includes(event.type) && failedEvent(event)
 
 /**
  * Whether an event is what a reference from another tab names. `failed_at` is the time of a failure the Failures tab lists:
@@ -403,6 +408,9 @@ export const matchesReference = (event: FlowEvent, reference: { field: string; i
     ? event.type === 'api_call' && Math.abs(event.ts - Number(reference.id)) < 1e-3
     : reference.field === 'prompt_at'
     ? event.type === 'user_message' && Math.abs(event.ts - Number(reference.id)) < 1
+    : reference.field === 'request_id' && event.type === 'api_call'
+    ? !!reference.id && [event.request_id, event.request_key, event.api_call_id].includes(reference.id)
+      && (!reference.traceId || event.trace_id === reference.traceId)
     : (event as unknown as Record<string, unknown>)[reference.field] === reference.id && (!reference.traceId || event.trace_id === reference.traceId)
 
 export function totalsOf(steps: readonly Step[]): Totals {

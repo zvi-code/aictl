@@ -194,6 +194,56 @@ test('DRW-FL-01/02 and DRW-EV-01: filter, page and inspect source evidence witho
   await expect(drawer(page).getByText('full retained text', { exact: true })).toBeVisible();
 });
 
+test('Flow evidence stays in its measured row during expansion and graph inspection', async ({ page, snapshotReplay }) => {
+  const url = await recordedUrl(snapshotReplay, '/api/board/agent/flow');
+  const recorded = await (await fetch(url)).json();
+  const id = url.searchParams.get('id');
+  const event = (type, step, extra) => ({ type, step, step_n: step, ts: 100 + step, turn_index: 1, source: 'store',
+    rt_tokens: null, cum_tokens: null, ...extra });
+  const block = { thinking_key: 'visible', visibility_class: 'visible', block_title: 'Review input', excerpt: 'A retained excerpt',
+    chars: 4200, has_blob: true, request_key: 'request', duration_ms: 20 };
+  const events = [event('user_message', 1, { message: 'Inspect the failed edit' }),
+    event('api_call', 2, { request_key: 'request', model: 'gpt', thinking_preview: [block], thinking_block_count: 1 }),
+    event('tool_use', 2, { tool_call_id: 'tool', to: 'Edit', success: false, error_message: 'Rejected change' }),
+    ...Array.from({ length: 60 }, (_, i) => event('api_call', i + 3, { model: 'gpt' }))];
+  await prepare(page);
+  await page.route('**/api/board/agent/flow?*', route => route.fulfill({ json: { ...recorded, session_id: id, capture_mode: 'full', turns: events,
+    summary: { ...recorded.summary, total_turns: 1, session_turns: 1, offset: 0, matched_events: events.length, older_events: false, turn_marks: [] } } }));
+  const requested = [];
+  const text = 'Line of retained content\n'.repeat(160) + 'Full text ends here.';
+  await page.route('**/api/board/thinking?*', route => {
+    requested.push(new URL(route.request().url()).searchParams.get('key'));
+    return route.fulfill({ json: { blocks: [{ ...block, text, text_state: 'kept', content_state: 'reassembled' }] } });
+  });
+  await page.goto(`${agentUrl(snapshotReplay, id, 'flow')}&scope=local`);
+  const region = drawer(page).getByRole('region', { name: 'Flow chart rows', exact: true });
+  await expect(region.locator('[data-diagram-row]').first()).toBeVisible();
+  await expect(region.locator('[data-turn-row]').first()).toBeInViewport();
+  expect(requested).toEqual([]);
+  for (const mode of ['Diagram', 'List']) {
+    await drawer(page).getByRole('radio', { name: mode, exact: true }).click();
+    const row = drawer(page).locator('[role="listitem"][data-row-id="step:2"]');
+    await row.getByRole('button', { name: 'Expand full' }).click();
+    await expect(row.locator('code')).toHaveText(text);
+    if (mode === 'Diagram') expect(requested).toEqual(['visible']);
+    await expect.poll(() => row.evaluate(el => {
+      const after = el.nextElementSibling;
+      return !!after && el.getBoundingClientRect().bottom <= after.getBoundingClientRect().top + 1;
+    })).toBe(true);
+    await row.getByRole('button', { name: 'Collapse full' }).click();
+  }
+  expect(new Set(requested)).toEqual(new Set(['visible']));
+  await drawer(page).getByRole('radio', { name: 'Causal Graph' }).click();
+  const failed = drawer(page).getByRole('button', { name: 'Tool failed: Rejected change' });
+  await failed.focus();
+  await expect(drawer(page).locator('[role="tooltip"]:popover-open')).toContainText('Rejected change');
+  await test.info().attach('Turn causal graph', { body: await drawer(page).screenshot(), contentType: 'image/png' });
+  await failed.press('Enter');
+  await expect(drawer(page).getByRole('region', { name: 'Step inspector' })).toContainText('Step #2');
+  await drawer(page).getByRole('button', { name: 'Reveal in Diagram' }).click();
+  await expect(region.locator('[data-row-id="step:2"] [data-step-row]')).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('DRW-KQ-01/02: use backend metadata, edit exact query and require all-session consent', async ({ page, snapshotReplay }) => {
   const url = await recordedUrl(snapshotReplay, '/api/board/agent/flow');
   const id = url.searchParams.get('id');

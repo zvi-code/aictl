@@ -42,6 +42,13 @@
 .bad { color: var(--color-danger); }
 .v2Eyebrow { font: var(--weight-strong) var(--text-xs)/1.4 var(--font-mono); color: var(--color-muted); text-transform: uppercase; letter-spacing: .07em; }
 .v2SrOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.findAnchor { position: relative; display: flex; flex: 1 1 var(--panel-sm); min-inline-size: calc(var(--panel-sm) / 2); max-inline-size: var(--panel-lg); }
+.findAction {
+  position: absolute; inset: calc(100% + .25rem) auto auto 0; z-index: 3;
+  min-width: 100%; width: max-content; max-width: min(25rem, 80vw); overflow-wrap: anywhere; white-space: normal;
+  background: var(--color-surface); box-shadow: var(--elevation-2);
+}
+.findAnchor:not(:focus-within) .findAction { display: none; }
 
 .v2Card, .v2Glass, .v2PulseStrip, .v2NodeCard, .v2PatternCard, .v2ThinkingCard, .v2GraphShell {
   --v2-glass: color-mix(in srgb, var(--color-surface) 92%, var(--color-accent) 8%);
@@ -165,6 +172,21 @@
 .v2GraphToolbar strong, .v2VertexHead span { display: inline-flex; align-items: center; gap: var(--space-3); }
 .v2Zoom { display: flex; gap: var(--space-2); margin-inline-start: auto; }
 .v2Zoom button { min-width: 1.8rem; padding: .1rem .42rem; }
+.v2Explorer {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .45rem .8rem; padding: .5rem .8rem;
+  background: var(--color-surface); border-bottom: 1px solid var(--color-border-subtle);
+}
+.v2GraphSearch { display: flex; flex: 1 1 18rem; min-width: 0; align-items: center; gap: .35rem; padding-inline: .5rem;
+  background: var(--color-page); color: var(--color-muted); border: 1px solid var(--color-border); border-radius: var(--radius-control); }
+.v2GraphSearch:focus-within { outline: var(--focus-size) solid var(--color-focus); }
+.v2GraphSearch input { min-width: 0; flex: 1; min-height: var(--control-size-sm); background: transparent; color: var(--color-text); border: 0; outline: 0; font: inherit; font-size: var(--text-sm); }
+.v2GraphSearch output, .v2SpineChoice, .spineBadge { font-size: var(--text-xs); }
+.v2EdgeChoices, .v2SpineChoice { display: inline-flex; gap: .3rem; align-items: center; flex-wrap: wrap; }
+.v2EdgeChoices button { font-size: var(--text-xs); background: var(--color-page); }
+.v2EdgeChoices i { width: .5rem; height: .5rem; border: 1px solid var(--edge); border-radius: 50%; }
+.v2EdgeChoices [aria-pressed="true"] i { background: var(--edge); }
+.v2SpineChoice { color: var(--color-muted); }
+.spineBadge { padding: .18rem .5rem; border-radius: var(--radius-pill); color: var(--color-selected-text); background: var(--color-selected); }
 .v2GraphStage { position: relative; }
 .v2GraphCanvas {
   position: relative; display: flex; flex-direction: column; width: 100%; height: clamp(16rem, 48vh, 30rem); overflow: auto;
@@ -182,6 +204,7 @@
 .v2GraphLegend :is([data-rel="alias"], [data-rel="exact"]) i { border-top-style: dashed; }
 .v2GraphShell [data-rel] { --edge: var(--color-chart-6); }
 .v2GraphShell [data-rel="continuation"] { --edge: var(--color-chart-3); }
+.v2GraphShell [data-rel="workflow"] { --edge: var(--color-chart-2); }
 .v2GraphShell [data-rel="alias"] { --edge: var(--color-chart-5); }
 .v2GraphShell [data-rel="exact"] { --edge: var(--color-chart-4); }
 .v2Edge { fill: none; cursor: pointer; outline: none; }
@@ -213,6 +236,10 @@
 .v2Vertex[data-kind="alias"] .v2VertexCard, .v2Vertex[data-kind="boundary"] .v2VertexCard { border-style: dashed; }
 .v2Vertex[data-current="true"] .v2VertexCard { background: var(--color-selected); border-color: var(--color-accent); }
 .v2Vertex:is(:hover, :focus-visible) .v2VertexCard { border-color: var(--kind); box-shadow: 0 0 0 2px var(--kind); }
+.v2GraphSvg [data-dim="true"]:not(:hover, :focus-visible) { opacity: .3; }
+.v2Vertex[data-match="true"] .v2VertexCard { background: var(--color-selected); border-color: var(--color-accent); }
+.v2Vertex[data-spine="true"] .v2VertexCard { box-shadow: 0 0 0 2px var(--color-accent), inset 0 0 12px color-mix(in srgb, var(--color-accent) 15%, transparent); }
+.v2Edge[data-spine="true"] .v2EdgeLine { stroke: var(--color-accent); stroke-width: 3; filter: drop-shadow(0 0 2px var(--color-accent)); }
 .v2VertexHead { display: flex; justify-content: space-between; align-items: center; min-width: 0; gap: 4px; }
 .v2VertexHead span { color: var(--kind); font-weight: var(--weight-strong); font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .045em; }
 .v2VertexHead small, .v2VertexFacts span { white-space: nowrap; border-radius: var(--radius-pill); background: var(--color-raised); padding: 1px 6px; font-size: var(--text-xs); }

@@ -22,8 +22,42 @@ _TEXT = ("message", "preview", "prompt", "response", "response_preview", "target
          "request_preview", "result_summary", "result_preview", "error_message", "hook_input", "hook_output", "summary")
 
 
+def _category_match(event: dict, category: str) -> bool:
+    kind = event["type"]
+    if category == "prompts":
+        return kind == "user_message"
+    if category == "thinking":
+        return kind == "api_call" and (bool(event.get("thinking_preview")) or any(
+            (event.get(k) or 0) > 0 for k in ("thinking_tokens", "reasoning_tokens", "thinking_chars", "thinking_dropped_blocks")))
+    if category == "edits":
+        if kind != "tool_use":
+            return False
+        if event.get("observed_changes") or event.get("category") == "edit":
+            return True
+        if not event.get("category"):
+            # Old rows and hook-only calls have a tool name but no stored category.
+            from ..ingesters.v2.models import classify_tool_category
+            return classify_tool_category(event.get("to")) == "edit"
+        return False
+    return not category or _CATEGORY.get(kind) == category
+
+
+def _evidence_text(event: dict, allow_text: bool):
+    yield from event.get("thinking_dropped_reasons") or ()
+    if allow_text:
+        for block in event.get("thinking_preview") or ():
+            if block.get("visibility_class") == "visible":
+                yield block.get("excerpt") or ""
+                yield block.get("block_title") or ""
+        for change in event.get("observed_changes") or ():
+            yield change.get("path") or ""
+
+
 def select_events(events, *, q="", category="", tool_name="", flow_agent="", failed=False, allow_text=True, skill_name="", skill_phase=""):
-    if category and category != "prompts" and category not in _CATEGORY.values():
+    if category in ("failures", "failed"):
+        failed, category = True, ""
+    category = {"all": "", "calls": "models", "rounds": "models", "subagents": "agents"}.get(category, category)
+    if category and category not in ("prompts", "thinking", "edits") and category not in _CATEGORY.values():
         raise ValueError("Unknown Flow event category")
     if any(len(s) > maximum or any(ord(c) < 32 for c in s)
            for s, maximum in ((q, 160), (tool_name, 256), (flow_agent, 384), (skill_name, 256))):
@@ -47,8 +81,7 @@ def select_events(events, *, q="", category="", tool_name="", flow_agent="", fai
         if event.get("model"):
             # One entry per model, whichever tool spelled its id; the events keep the stored spelling.
             models.add(canonical_model_id(event["model"]))
-        category_match = kind == "user_message" if category == "prompts" else not category or _CATEGORY.get(kind) == category
-        if (not category_match or (tool_name and tool != tool_name) or (flow_agent and agent != flow_agent)
+        if (not _category_match(event, category) or (tool_name and tool != tool_name) or (flow_agent and agent != flow_agent)
                 or (skill_name and (skill or "").casefold() != skill_name.casefold())
                 or (skill_phase and (not skill or event.get("phase") != skill_phase))):
             continue
@@ -58,6 +91,8 @@ def select_events(events, *, q="", category="", tool_name="", flow_agent="", fai
         if terms:
             keys = ("message",) if category == "prompts" and allow_text else () if category == "prompts" else (*_META, *(_TEXT if allow_text else ()))
             values = " ".join(str(event[k]) for k in keys if event.get(k) is not None)
+            if kind in ("api_call", "tool_use"):
+                values += " " + " ".join(_evidence_text(event, allow_text))
             if "model" in keys and event.get("model"):
                 values += " " + canonical_model_id(event["model"])
             values = values.casefold()

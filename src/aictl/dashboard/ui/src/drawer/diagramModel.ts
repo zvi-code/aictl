@@ -52,6 +52,9 @@ export interface DiagramNode {
   reply?: string
   /** The model named in the box: it changed here and the box has no arrow to carry the name. */
   model?: string
+  /** Source records, including keyed thinking previews and verified per-tool file effects. */
+  call?: FlowEvent
+  tools?: readonly FlowEvent[]
 }
 
 /**
@@ -121,7 +124,7 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
     case 'round': case 'tool': case 'reply': {
       const call = step.call
       const shown = step.modelShown && step.model ? step.model : undefined
-      node(actor, 'actor', '', { ms: call?.duration_ms || undefined, failed: !!call?.is_error, context: contextOfCall(call) })
+      node(actor, 'actor', '', { call, ms: call?.duration_ms || undefined, failed: !!call?.is_error, context: contextOfCall(call) })
       const called = new Set(step.skills.map(use => use.call).filter(Boolean))
       const lanes = new Map<LaneId, Step['tools']>()
       for (const tool of step.tools) {
@@ -134,8 +137,11 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
         const skills = step.skills.filter(use => use.call && tools.includes(use.call)).map(use => use.name)
         const rest = tools.filter(tool => !called.has(tool))
         const text = [skills.join(', '), rest.length ? callsText(rest) : ''].filter(Boolean).join(' · ')
-        if (lane === actor) { nodes[0].text = [nodes[0].text, text].filter(Boolean).join(' · '); nodes[0].calls = tools.length; continue }
-        node(lane, 'target', text, { ms: spanMs(tools), calls: tools.length, failed: tools.some(failedEvent) })
+        if (lane === actor) {
+          nodes[0].text = [nodes[0].text, text].filter(Boolean).join(' · '); nodes[0].tools = tools
+          nodes[0].calls = tools.length; nodes[0].failed ||= tools.some(failedEvent); continue
+        }
+        node(lane, 'target', text, { tools, ms: spanMs(tools), calls: tools.length, failed: tools.some(failedEvent) })
         // A call made under another model than its request's says so on its arrow.
         const other = tools.find(tool => tool.model && tool.model !== step.model)?.model
         edges.push({ from: actor, to: lane, ...other ? { model: other } : {} })

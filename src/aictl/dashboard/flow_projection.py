@@ -9,10 +9,11 @@ import threading
 import time
 import uuid
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
+from functools import cached_property, partial
 from typing import Any
 
 from ..data.model_pricing import canonical_model_id
@@ -44,6 +45,9 @@ FLOW_SESSION_MATCH_S = 60.0
 
 
 FLOW_PREVIEW_CHARS = 200
+
+_THINKING_BLOCKS = 3
+_THINKING_PREVIEW_CHARS = 240
 
 
 ACTION_SUMMARY_CHARS = 200
@@ -171,6 +175,7 @@ def _store_flow_events(conn: Any | None, sid: str, since: float, until: float, *
         ts, aid, model, i, o, cr, cw, cost, duration, ttft, finish, is_error, error_type, status = row[:14]
         # Columns added after the first fourteen: read only when the view returns them.
         request_bytes, thinking_chars, reasoning_tokens = (*row[14:17], None, None, None)[:3]
+        request_key, api_call_id, dropped, reasons, node = (*row[17:22], None, None, None, None, None)[:5]
         call = {
             "ts": ts,
             "type": "api_call",
@@ -182,11 +187,18 @@ def _store_flow_events(conn: Any | None, sid: str, since: float, until: float, *
             "duration_ms": duration,
             "is_error": bool(is_error),
             "source": "store",
+            "request_key": request_key or "",
+            "thinking_dropped_blocks": dropped,
+            "thinking_dropped_reasons": reasons,
+            "_flow_node": node,
         }
         for key, value in (("ttft_ms", ttft), ("cost_usd", _usd(cost) if cost else None), ("finish_reason", finish), ("agent_id", aid),
-                           ("request_bytes", request_bytes), ("thinking_chars", thinking_chars), ("reasoning_tokens", reasoning_tokens)):
+                           ("request_bytes", request_bytes), ("thinking_chars", thinking_chars), ("reasoning_tokens", reasoning_tokens),
+                           ("api_call_id", api_call_id)):
             if value not in _EMPTY and value != 0:
                 call[key] = value
+        if reasoning_tokens is not None:
+            call["thinking_tokens"] = reasoning_tokens
         if is_error:
             call["error_type"] = error_type or ""
             if status:
@@ -196,7 +208,9 @@ def _store_flow_events(conn: Any | None, sid: str, since: float, until: float, *
     for row in rows("use"):
         ts, aid, name, target, raw_input, result, duration, is_error, exit_code, confirm = row[:10]
         input_bytes, output_bytes, confirm_wait, call_id = (*row[10:14], None, None, None, None)[:4]
-        use = {"ts": ts, "type": "tool_use", "from": tool, "to": name or "", "success": not is_error, "duration_ms": duration, "source": "store"}
+        category, node = (*row[14:16], "", "")[:2]
+        use = {"ts": ts, "type": "tool_use", "from": tool, "to": name or "", "success": not is_error, "duration_ms": duration,
+               "source": "store", "_flow_node": node}
         if target:
             use["target"] = _one_line(target, FLOW_TARGET_CHARS)
         try:
@@ -210,7 +224,8 @@ def _store_flow_events(conn: Any | None, sid: str, since: float, until: float, *
         if result:
             use["result_summary"] = mask_secrets(result)
         for key, value in (("exit_code", exit_code), ("confirm", confirm), ("agent_id", aid),
-                           ("input_bytes", input_bytes), ("output_bytes", output_bytes), ("tool_call_id", call_id)):
+                           ("input_bytes", input_bytes), ("output_bytes", output_bytes), ("tool_call_id", call_id),
+                           ("category", category)):
             if value not in _EMPTY:
                 use[key] = value
         if output_bytes is not None:
@@ -295,6 +310,90 @@ def _store_flow_events(conn: Any | None, sid: str, since: float, until: float, *
             }
         )
     return events, native_authorship
+
+
+def _drop_reasons(raw: Any) -> list[str] | None:
+    if raw is None:
+        return None
+    # Stores have reported a list of codes, a list of reason objects, and a bag of counts by code.
+    items = list(raw) if isinstance(raw, dict) else raw if isinstance(raw, list) else [raw]
+    reasons = []
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("reason") or item.get("code")
+        if isinstance(item, str) and item:
+            reasons.append(mask_secrets(item))
+    return reasons
+
+
+def _thinking_preview(row: tuple, keep: bool, floor: float) -> dict:
+    (ts, key, request, api_id, agent, index, provider, kind, visibility, chars, encrypted, signature,
+     title, ms, blob, text) = row[:16]
+    shown = keep and ts >= floor and visibility == "visible"
+    excerpt = mask_secrets(text)[:_THINKING_PREVIEW_CHARS] if shown else ""
+    return {
+        "thinking_key": key, "request_key": request, "api_call_id": api_id, "agent_id": agent, "ts": ts,
+        "block_index": index, "provider": provider, "block_kind": kind, "visibility_class": visibility,
+        "chars": chars, "encrypted_bytes": encrypted, "has_signature": signature, "duration_ms": ms,
+        "block_title": mask_secrets(title)[:_THINKING_PREVIEW_CHARS] if shown else "",
+        "has_blob": bool(blob), "excerpt": excerpt, "has_more": (chars or 0) > len(excerpt) or bool(blob),
+    }
+
+
+def _attach_flow_evidence(events: list[dict], facts: dict, keep: bool, floor: float) -> None:
+    """Attach side records after merging sources, before numbering, filtering or paging."""
+    requests, api_ids, tools = {}, {}, {}
+    agents: dict[tuple, list[dict]] = defaultdict(list)
+    for event in events:  # _merge_flow returns these in timestamp order
+        node = event.pop("_flow_node", "") or ""
+        if event["type"] == "api_call":
+            event.setdefault("thinking_dropped_blocks", None)
+            event["thinking_dropped_reasons"] = _drop_reasons(event.get("thinking_dropped_reasons"))
+            event.update(thinking_preview=[], thinking_block_count=0)
+            if key := event.setdefault("request_key", ""):
+                requests[node, key] = event
+            if key := event.get("api_call_id"):
+                api_ids[node, key] = event
+            agents[node, event.get("agent_id") or ""].append(event)
+        elif event["type"] == "tool_use":
+            event.pop("observed_changes", None)  # Only file_events can establish a change.
+            if event.get("tool_call_id") and not event.get("is_error") and event.get("success") not in (False, "false"):
+                tools[node, event["tool_call_id"]] = event
+
+    def block_order(row: tuple) -> tuple:
+        return (row[5] if row[5] is not None else -1, row[0], row[1])
+
+    # Keep only the first three in block order, but count every matched block.
+    for row in facts.get("thinking_preview", ()):
+        ts, _, request, api_id, agent = row[:5]
+        node = row[16] if len(row) > 16 else ""
+        owner = requests.get((node, request)) or api_ids.get((node, api_id))
+        if owner is None:
+            calls = agents.get((node, agent or ""), [])
+            index = bisect.bisect_left(calls, ts, key=lambda e: e["ts"])
+            owner = min(calls[max(0, index - 1):index + 1], key=lambda e: abs(e["ts"] - ts), default=None)
+            if owner is None or abs(owner["ts"] - ts) > 1:
+                continue
+        owner["thinking_block_count"] += 1
+        blocks = owner["thinking_preview"]
+        bisect.insort(blocks, row, key=block_order)
+        del blocks[_THINKING_BLOCKS:]
+
+    for calls in agents.values():
+        for call in calls:
+            if blocks := call["thinking_preview"]:
+                call["thinking_preview"] = [_thinking_preview(row, keep, floor) for row in blocks]
+
+    for row in facts.get("file_effect", ()):
+        tool_id, action, path, added, removed = row[:5]
+        node = row[6] if len(row) > 6 else ""
+        tool = tools.get((node, tool_id))
+        if tool is not None and action in ("edit", "create", "write", "delete"):
+            ts = row[5] if len(row) > 5 else tool["ts"]
+            tool.setdefault("observed_changes", []).append({
+                "action": action, "path": mask_secrets(path) if keep and ts >= floor else "",
+                "lines_added": added, "lines_removed": removed,
+            })
 
 
 _AGENT_OUTCOMES = frozenset({"completed", "failed"})
@@ -682,6 +781,14 @@ class _Segment:
     floor: float
     read: int
 
+    @cached_property
+    def first_retained_evidence(self) -> float:
+        """A cached page cannot outlive the earliest preview or path it could return."""
+        blocks = (r[0] for r in self.facts.get("thinking_preview", ())
+                  if r[8] == "visible" and (r[12] or r[15]) and r[0] >= self.floor)
+        paths = (r[5] for r in self.facts.get("file_effect", ()) if len(r) > 5 and r[2] and r[5] >= self.floor)
+        return min(min(blocks, default=float("inf")), min(paths, default=float("inf")))
+
 
 @dataclass
 class _FlowCache:
@@ -761,7 +868,7 @@ def _session_flow(db: Any, agent_id: str, since: float, until: float,
         floor = text_floor(db, time.time())
         fresh = bool(cache.segments) and 0 <= time.monotonic() - cache.checked < FLOW_MEMO_S
         legacy_reader = _legacy_reader(db, history)
-        if not (reuse and fresh):
+        if not (reuse and fresh and all(floor <= seg.first_retained_evidence for seg in cache.segments)):
             _refresh_flow(cache, history, sid, since, until, keep, floor, legacy_flow=legacy_reader)
         if whole and cache.older:
             # Everything older at once: one stamp check and the rest of the range read in parts.
@@ -993,6 +1100,7 @@ def _finish_flow(sid: str, store: list[dict], native_authorship: bool, legacy: l
         return None
     source = ("store+" + legacy_source if legacy else "store") if store else (legacy_source if legacy else "store")
     merged = _merge_flow(store, legacy)
+    _attach_flow_evidence(merged, facts, keep, floor)
     for ev in merged:
         if ev.get("model"):
             # One spelling per model across the store and telemetry (Copilot writes claude-opus-5.5).
@@ -1090,8 +1198,8 @@ def agent_flow(
             if found is None:
                 return 404, {"error": "No such agent"}
             sid, records, source = found
-            events, summary, flow_scope = _shaped(meta, ("numbered", whole, agent_id), lambda: _numbered_flow(
-                records, source, agent_id, sid, history, whole=whole, meta=meta, lo=lo))
+            events, summary, flow_scope = _shaped(meta, ("numbered", whole, agent_id), partial(
+                _numbered_flow, records, source, agent_id, sid, history, whole=whole, meta=meta, lo=lo))
             summary = dict(summary)
             if (offset is None and at is None) or not meta.get("older"):
                 break

@@ -29,6 +29,9 @@ import { StepMemory } from '../MemoryViews'
 import { kustoLink, saveFlowFilters } from '../kqlLink'
 import { watchedDetail } from '../liveAgent'
 import { FlowContextPane } from '../FlowContextPane'
+import { FlowReading, ThinkingStripe } from '../FlowEvidence'
+import { searchTerms } from '../flowEvidenceModel'
+import { FlowCausalGraph } from '../FlowCausalGraph'
 import { flowStatus } from '../sessionSpan'
 import { notIncluded, tabIncluded } from '../../offline/layers'
 import { offlineCopy } from '../../offline/mode'
@@ -37,10 +40,10 @@ import styles from '../flow.module.css'
 /** The Time column's width, in characters, when its rows show their day too: "Dec 1 10:00:41" and a margin. */
 const TIME_WITH_DAY = 15
 
-const categories = ['prompts', 'messages', 'models', 'tools', 'skills', 'agents', 'context', 'hooks', 'lifecycle']
+const categories = ['prompts', 'messages', 'models', 'thinking', 'tools', 'edits', 'skills', 'agents', 'context', 'hooks', 'lifecycle']
 const SourceSteps = lazy(() => import('./Evidence'))
 const quick = [['', 'All events'], ['prompts', 'User prompts'], ['models', 'Model rounds'], ['tools', 'Tool uses'],
-  ['agents', 'Subagents'], ['skills', 'Skills'], ['failed', 'Failed steps']]
+  ['thinking', 'Thinking'], ['edits', 'Edits'], ['agents', 'Subagents'], ['skills', 'Skills'], ['failed', 'Failed steps']]
 const empty = { q: '', category: '', tool_name: '', flow_agent: '', skill_name: '', skill_phase: '', failed: false,
   range: 'whole', start: '', end: '' }
 type Filter = typeof empty
@@ -77,7 +80,10 @@ export default function Flow(props: TabProps) {
   // The diagram is the default: lanes and arrows, to read what happened. The table gives each step its numbers in
   // columns, to compare steps; the list reads the steps as text. The key is new, so the diagram shows first.
   const [storedMode, setMode] = pref('aictl-pref-flow-view', 'diagram')
-  const mode = () => storedMode() === 'timeline' ? 'timeline' : storedMode() === 'chart' ? 'chart' : 'diagram'
+  const mode = () => ['timeline', 'chart', 'causal'].includes(storedMode()) ? storedMode() : 'diagram'
+  const [thinkingMode, setThinkingMode] = createSignal('inline')
+  const [allBlocks, inspectBlocks] = createSignal<string>()
+  const match = createMemo(() => searchTerms(String(applied()?.q ?? '')))
   // Compact rows are the default; the key is new so an older stored choice does not override it.
   const [density, setDensity] = pref('aictl-pref-flow-density-v2', 'compact')
   const [runs, setRuns] = pref('aictl-pref-flow-runs', 'each')
@@ -111,7 +117,14 @@ export default function Flow(props: TabProps) {
     return flowModel(pages.events(), totals && { total_turns: totals.total_turns, omitted_events: pages.more() ? Math.max(1, pages.unloaded()) : 0,
       session_turns: pages.summary()?.session_turns ?? totals.session_turns })
   })
-  const steps = createMemo(() => stepsOf(model().events))
+  const steps = createMemo(() => stepsOf(model().events, !Object.entries(applied() ?? {}).some(([k, v]) => v && !['whole', 'since', 'until'].includes(k))))
+  const matchCount = createMemo(() => {
+    if (!match()) return ''
+    const count = steps().length, turns = model().turnGroups.length
+    const where = model().events.some(e => e._turnUnknown) ? ' · turn count unavailable'
+      : ` in ${turns.toLocaleString()} ${turns === 1 ? 'turn' : 'turns'}`
+    return `${count.toLocaleString()} matching ${count === 1 ? 'step' : 'steps'}${where}`
+  })
   // The session's memory and instruction file changes, read once beside the flow after its first answer (reads that run
   // at once slow each other on the store; an ended session's read is settled): each is marked on the step of the tool
   // call that made it, found by the call's id.
@@ -144,7 +157,6 @@ export default function Flow(props: TabProps) {
   // The day every loaded step falls on: a time alone does not say which day, so the Time headers name it, and steps of
   // more than one day show their day on each row (rowTime) in a wider Time column.
   const day = createMemo(() => oneDayOf(steps().map(step => step.ts)))
-  const chartWidths = createMemo(() => day() ? widths() : { ...widths(), time: Math.max(widths().time ?? 0, TIME_WITH_DAY) })
   const chartRows = createMemo<readonly ChartRow[]>(() => collapsing() && mode() === 'chart' ? collapseRuns(rows(), expandedRuns()) : rows())
   const shownRows = (): readonly ChartRow[] => mode() === 'timeline' ? rows() : chartRows()
   const lanes = createMemo(() => lanesOf(steps(), scopeAgent()))
@@ -159,6 +171,7 @@ export default function Flow(props: TabProps) {
   const keepWidths = (next: WidthState) => { setWidthState(next); writeWidths(storage(), widthKey, next) }
   const columnList = createMemo(() => chartColumns(scales(), tracks().count))
   const widths = createMemo(() => resolveWidths(columnList(), widthState()))
+  const chartWidths = createMemo(() => day() ? widths() : { ...widths(), time: Math.max(widths().time ?? 0, TIME_WITH_DAY) })
   const arranged = createMemo(() => arrangeColumns(columnList(), widthState()))
   const placeColumn = (id: string, to: number) => keepWidths(moveColumn(widthState(), arranged().shown.map(column => column.id), id, to))
   const showColumn = (id: string, show = true) => keepWidths(hideColumn(widthState(), id, !show))
@@ -189,7 +202,7 @@ export default function Flow(props: TabProps) {
   const show = (event?: PlacedEvent) => {
     if (!event) return
     const step = steps().find(item => item.events.includes(event))
-    if (step) { uncover(step.id); select(step.id); setReveal({ id: step.id }) }
+    if (step) showStep(step.id)
   }
   // A reference from another tab selects its step, reading older windows until the event is loaded. A model call
   // named by its time (a model call, a failure, a turn's prompt) asks the server for its position first and reads down to it in large windows.
@@ -215,12 +228,23 @@ export default function Flow(props: TabProps) {
     failed: pages.problem() || pages.dropped(), ready: read()?.data != null, locating: locating() }), current => {
     const reference = current.reference
     if (!reference || !current.ready || found === reference || current.locating) return
-    const event = current.events.find(item => matchesReference(item, reference))
-    if (event) { found = reference; setMissing(false); show(event); return }
+    const event = current.events.find(item => (reference.field !== 'request_id' || item.type === 'api_call') && matchesReference(item, reference))
+      ?? current.events.find(item => matchesReference(item, reference))
+      ?? (reference.field === 'request_id' && props.entry.callAt != null
+        ? current.events.find(item => !item.request_key && !item.api_call_id && !item.request_id &&
+          matchesReference(item, { field: 'call_at', id: String(props.entry.callAt) })) : undefined)
+    if (event) {
+      found = reference; setMissing(false)
+      if (event.type === 'api_call' && ['call_at', 'request_id'].includes(reference.field)) {
+        setThinkingMode('inline')
+        if (mode() !== 'timeline' && mode() !== 'diagram') setMode('diagram')
+      }
+      show(event); return
+    }
     // A failed or dropped read says so itself (with Retry); only a flow read to its start lacks the event.
     if (current.failed) return
     if (!current.more) { setMissing(true); return }
-    const at = locateAt(reference)
+    const at = locateAt(reference) ?? (reference.field === 'request_id' ? props.entry.callAt : undefined)
     if (at != null && located !== reference) { located = reference; void locate(reference, at) }
     else void pages.loadOlder()
   })
@@ -261,8 +285,15 @@ export default function Flow(props: TabProps) {
   /** Select a step, opening its subagent span or collapsed run so it has a row. */
   const showStep = (id: string) => {
     const step = steps().find(item => item.id === id)
+    if (boxes.is('hide', 'chart')) boxes.send({ type: 'restore', id: 'chart' })
+    if (boxes.is('fold', 'chart')) boxes.send({ type: 'fold', id: 'chart' })
     if (step?.agent && collapsedSpans().has(step.agent)) toggleSpan(step.agent)
     uncover(id); select(id); setReveal({ id })
+  }
+  const reading = {
+    ctx: untrack(() => props.shell.ctx), get session() { return read()?.data?.session_id }, get mode() { return thinkingMode() },
+    get keepText() { return (read()?.data?.capture_mode ?? 'full') === 'full' },
+    get match() { return match() }, inspect: (id: string) => { inspectBlocks(id); showStep(id) },
   }
   /** Go to the step of a memory update: read older windows down to its turn when it is not loaded, then select it. */
   const goToChange = async (change: MemoryChange) => {
@@ -405,6 +436,7 @@ export default function Flow(props: TabProps) {
               onInput={event => update('q', event.currentTarget.value)} />
           </label>
           <button type="submit" class={styles.primary}>Apply</button>
+          <Show when={matchCount()}>{text => <span class={styles.matchCount} role="status" title="Matching grouped steps and turns in the loaded results">{text()}</span>}</Show>
           <button type="button" class={styles.toggle} aria-expanded={more() ? 'true' : 'false'} aria-controls={`${id}-more`}
             onClick={() => setMore(value => !value)}><Icon glyph="filter" small />More filters</button>
           <Show when={Object.entries(applied() ?? {}).some(([key, value]) => key !== 'whole' && value)}>
@@ -464,8 +496,15 @@ export default function Flow(props: TabProps) {
         <Box boxes={boxes} id="chart" label="Steps" class={styles.chart} head={<div class={styles.toolbar}>
           <Segmented label="How the steps are drawn" value={mode()} onChange={setMode} options={[
             { id: 'diagram', label: 'Diagram', glyph: 'flow' },
-            { id: 'chart', label: 'Table', glyph: 'table' },
-            { id: 'timeline', label: 'List', glyph: 'events' }]} />
+            { id: 'causal', label: 'Causal Graph', glyph: 'flow' },
+            { id: 'timeline', label: 'List', glyph: 'events' },
+            { id: 'chart', label: 'Table', glyph: 'table' }]} />
+          <Show when={mode() !== 'causal'}>
+            <div class={styles.readingMode}>Thinking:
+              <Segmented label="Thinking display" value={thinkingMode()} onChange={setThinkingMode} options={[
+                { id: 'inline', label: 'Inline' }, { id: 'compact', label: 'Compact' }, { id: 'off', label: 'Off' }]} />
+            </div>
+          </Show>
           <Show when={mode() === 'timeline'}>
             <Segmented label="Row density" value={density()} onChange={setDensity} options={[
               { id: 'compact', label: 'Compact rows: one line per call', glyph: 'menu', iconOnly: true },
@@ -520,8 +559,13 @@ export default function Flow(props: TabProps) {
             drawer's own grip. While the box is expanded or full screen it fills that room, and its grip is away. */}
         <Resizable id="flow-steps" label="Steps" target={`.${styles.list}, .${styles.chartList}`}
           disabled={boxes.is('expand', 'chart') || boxes.full('chart')} block={{ min: 160, max: () => Math.max(640, innerHeight * 4) }}>
-        <FlowContextPane shell={props.shell} agentId={props.entry.id} session={props.session()} events={model().events} ready={read()?.data != null}>
+        <FlowContextPane summaryFirst shell={props.shell} agentId={props.entry.id} session={props.session()} events={model().events} ready={read()?.data != null}>
+        <FlowReading value={reading}>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
+          <Show when={mode() !== 'causal'} fallback={
+            <FlowCausalGraph steps={steps()} selected={selected()} reveal={reveal()} pick={select}
+              diagram={id => { setMode('diagram'); showStep(id) }} />
+          }>
           <Show when={mode() !== 'timeline' && rows().length} fallback={
             <StepList rows={rows()} day={day()} selected={selected()} select={select} hover={hover} reveal={reveal()} compact={compact()}
               initial={opening} toggleSpan={toggleSpan} memory={memory().byStep}
@@ -533,13 +577,18 @@ export default function Flow(props: TabProps) {
               moveColumn={placeColumn} hideColumn={id => showColumn(id, false)} resize={resize}
               diagram={mode() === 'diagram' ? { lanes: lanes() } : undefined} />
           </Show>
+          </Show>
           <Show when={picked()}>{step =>
             <StepInspector step={step()} close={() => select(undefined)} evidence={openSource} evidenceMissing={tabIncluded('evidence', offlineCopy()?.layers) ? undefined : notIncluded('evidence')} openAgent={goToAgent} open={detail => props.shell.open(detail)}
               memory={current => <Show when={memory().byStep.get(current.id)}>{marks => <StepMemory tab={props} marks={marks()} />}</Show>}
-              thinking={call => <Show when={read()?.data?.session_id}>{session =>
-                <ThinkingBlocks ctx={props.shell.ctx} session={session()} call={call} />}</Show>} />
+              thinking={call => <Show when={allBlocks() !== step().id && (call.thinking_block_count || call.thinking_preview?.length ||
+                call.thinking_dropped_blocks || call.thinking_dropped_reasons?.length)} fallback={<Show when={read()?.data?.session_id}>{session =>
+                <ThinkingBlocks ctx={props.shell.ctx} session={session()} call={call} />}</Show>}>
+                <ThinkingStripe step={step()} inspector />
+              </Show>} />
           }</Show>
         </div>
+        </FlowReading>
         </FlowContextPane>
         </Resizable>
         </Box>

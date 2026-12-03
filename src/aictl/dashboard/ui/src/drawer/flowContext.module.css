@@ -25,21 +25,17 @@
 }
 .body[hidden] { display: none; }
 
-/* Wide: the pane is a column at the end, as tall as the flow's step list; closed, a narrow rail with its button.
+/* Wide: the open pane is a column at the end; the collapsed summary stays a single line above the steps.
    Only from 90rem: below it the pane's column would leave the diagram too narrow for its lanes (they were cut off). */
 @container flow-context (min-width: 90rem) {
   .layout[data-open="true"] { grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem); }
-  .layout[data-open="false"] { grid-template-columns: minmax(0, 1fr) auto; }
-  .pane { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: 0; }
-  .main { grid-column: 1; grid-row: 1; }
+  .layout[data-open="true"] .pane { grid-column: 2; grid-row: 1; position: sticky; inset-block-start: 0; }
+  .layout[data-open="true"] .main { grid-column: 1; grid-row: 1; }
   .layout[data-open="true"] .summary { display: none; }
   .body { max-block-size: var(--box-fill, var(--size-block, min(70dvh, var(--overlay-lg)))); }
-  .layout[data-open="false"] .toggle {
-    flex-direction: column; block-size: auto; padding-block: var(--space-3); padding-inline: var(--space-2);
-  }
-  .layout[data-open="false"] .label { writing-mode: vertical-rl; }
-  .layout[data-open="false"] .summary { display: none; }
 }
+.layout[data-open="false"] .toggle { border-radius: var(--radius-pill); white-space: nowrap; }
+.layout[data-open="false"] .pane { border-radius: var(--radius-pill); }
 
 .note { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
 .section { display: grid; gap: var(--space-2); min-inline-size: 0; }

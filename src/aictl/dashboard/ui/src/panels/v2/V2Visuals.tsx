@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, createUniqueId, For, Match, onCleanup, Show, Switch } from 'solid-js'
+import { createContext, createEffect, createMemo, createSignal, createUniqueId, For, Match, onCleanup, Show, Switch, useContext } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { ago, fmtBytes, fmtMs, fmtN, fmtNum, fmtPct, stampSec } from '../../design/format'
 import { fmtCredits, parseDrawerSessionIdentity, parseDynamic, type V2LineageRow, type V2ThinkingTraceRow } from '../../data/v2'
@@ -234,7 +234,7 @@ export function V2LatencyTrack(props: {
 
 type Position = { x: number; y: number }
 type Vertex = Position & { row: V2LineageRow; layer: number }
-type Fanout = Position & { count: number; noun: string }
+type Fanout = Position & { count: number; noun: string; singular: string }
 type Component = {
   key: string; summary?: V2LineageRow; vertices: V2LineageRow[]; edges: V2LineageRow[]
   machines: Set<string>; surfaces: Set<string>; credits: number | null
@@ -330,7 +330,7 @@ function layout(sets: readonly Component[], expanded: boolean, focused: (r: V2Li
           counts.set(owner, count)
           if (count <= FANOUT_PREVIEW || focused(v.row)) continue
           const noun = pluralKind[v.row.node_kind] ?? 'vertices'
-          const fold = more.get(owner) ?? { noun, count: 0, x: 0, y: 0 }
+          const fold = more.get(owner) ?? { noun, singular: v.row.node_kind || 'vertex', count: 0, x: 0, y: 0 }
           if (fold.noun !== noun) fold.noun = 'vertices'
           fold.count++; more.set(owner, fold); hidden.set(v, fold)
         }
@@ -357,18 +357,21 @@ function layout(sets: readonly Component[], expanded: boolean, focused: (r: V2Li
     return end > x && end - from.x <= COL ? `M${x} ${y} C${mid} ${y} ${mid} ${bottom} ${end} ${bottom}`
       : `M${x} ${y} C${x + 22} ${y} ${x + 8} ${rail} ${x + 24} ${rail} H${end - 24} C${end - 8} ${rail} ${end - 22} ${bottom} ${end} ${bottom}`
   }
-  const foldPaths = new Set<string>()
+  const foldPaths = new Map<string, { d: string; kind: ReturnType<typeof relation> }>()
   const links = edges.flatMap(({ row, from, to }, i) => {
     if (!hidden.has(from) && !hidden.has(to)) return [{ row, d: path(from, to, i), from: from.row, to: to.row }]
     // Keep descendants connected when their individual parents share a summary pill.
     const a = hidden.get(from) ?? from, b = hidden.get(to) ?? to
-    if (a !== b) foldPaths.add(path(a, b, 0))
+    if (a !== b) {
+      const d = path(a, b, 0), kind = relation(row.rel)
+      foldPaths.set(`${kind}:${d}`, { d, kind })
+    }
     return []
   })
   const bounds = ordered.length
     ? { x: minX - PAD, y: minY - PAD, width: maxX - minX + 2 * PAD, height: maxY - minY + 2 * PAD }
     : { x: 0, y: 0, width: 1, height: 1 }
-  return { vertices: ordered.filter(v => !hidden.has(v)), links, folds, foldPaths: [...foldPaths],
+  return { vertices: ordered.filter(v => !hidden.has(v)), links, folds, foldPaths: [...foldPaths.values()],
     vertexCount: ordered.length, edgeCount: edges.length, ...bounds }
 }
 
@@ -376,14 +379,108 @@ const glyphFor: Record<string, Glyph> = { session: 'terminal', workflow: 'flow',
 function relation(rel: string) {
   if (/exact.*alias/.test(rel)) return 'exact'
   if (/alias|ahp_chat/.test(rel)) return 'alias'
+  if (/workflow|parent_run/.test(rel)) return 'workflow'
+  if (rel === 'parent_agent') return 'spawn'
   if (/resume|parent|merg/.test(rel)) return 'continuation'
-  return 'spawn'
+  return /agent|spawn|owner/.test(rel) ? 'spawn' : 'other'
 }
+type EdgeKind = ReturnType<typeof relation>
+const edgeChoices = { spawn: 'Spawn', continuation: 'Resume/Parent', alias: 'Alias', workflow: 'Workflow' } as const
+const edgeCategory = (kind: EdgeKind) => kind === 'exact' ? 'alias' : kind
+
+export function lineageSearch(vertices: V2LineageRow[], edges: V2LineageRow[], text: string) {
+  const query = text.trim().toLowerCase()
+  const hits = new Set<string>(), path = new Set<string>()
+  if (!query) return { hits, path }
+  for (const r of vertices) {
+    if ([r.title, r.id, r.node_kind, r.model, r.node_id, r.session_id, r.tool, r.surface, r.alias_id]
+      .some(value => value?.toLowerCase().includes(query))) hits.add(r.id)
+  }
+  const parents = new Map<string, string[]>()
+  for (const e of edges) {
+    const list = parents.get(e.dst)
+    if (list) list.push(e.src); else parents.set(e.dst, [e.src])
+  }
+  const visit = [...hits]
+  while (visit.length) {
+    const id = visit.pop()!
+    if (path.has(id)) continue
+    path.add(id)
+    for (const parent of parents.get(id) ?? []) if (!path.has(parent)) visit.push(parent)
+  }
+  return { hits, path }
+}
+
+type SpineMetric = 'credits' | 'tokens'
+type ExecutionNode = { row: V2LineageRow; out: Arc[]; parents: ExecutionNode[]; group: number; score: number | null; next?: Arc; length: number }
+type Arc = { row: V2LineageRow; to: ExecutionNode }
+export function lineageSpine(vertices: V2LineageRow[], edges: V2LineageRow[], metric: SpineMetric) {
+  const nodes = new Map<string, ExecutionNode>()
+  for (const row of vertices) if (row.node_kind !== 'alias') nodes.set(row.id, { row, out: [], parents: [], group: -1, score: null, length: 1 })
+  for (const row of edges) {
+    const from = nodes.get(row.src), to = nodes.get(row.dst), kind = relation(row.rel)
+    if (!from || !to || from === to || !['spawn', 'workflow', 'continuation'].includes(kind)) continue
+    from.out.push({ row, to }); to.parents.push(from)
+  }
+  // Strongly connected components identify exactly the cyclic edges, without losing the branches after a cycle.
+  const finished: ExecutionNode[] = [], seen = new Set<ExecutionNode>()
+  for (const start of nodes.values()) {
+    if (seen.has(start)) continue
+    seen.add(start)
+    const stack = [{ n: start, i: 0 }]
+    while (stack.length) {
+      const top = stack[stack.length - 1], child = top.n.out[top.i++]?.to
+      if (!child) { finished.push(top.n); stack.pop() }
+      else if (!seen.has(child)) { seen.add(child); stack.push({ n: child, i: 0 }) }
+    }
+  }
+  const order: ExecutionNode[] = []
+  for (const root of finished.reverse()) {
+    if (root.group !== -1) continue
+    const group = order.length, stack = [root]
+    root.group = group
+    while (stack.length) {
+      const node = stack.pop()!
+      order.push(node)
+      for (const parent of node.parents) if (parent.group === -1) { parent.group = group; stack.push(parent) }
+    }
+  }
+  let best: ExecutionNode | undefined
+  for (const n of order.reverse()) {
+    const own = n.row[metric], amount = finite(own) ? own : null
+    const children = n.out.filter(e => e.to.group !== n.group)
+    const detailed = (child: ExecutionNode) => (n.row.node_kind === 'session' || n.row.node_kind === 'workflow') &&
+      child.row.node_kind !== 'session' && child.row.node_id === n.row.node_id && child.row.session_id === n.row.session_id
+    const measuredDetail = children.some(e => detailed(e.to) && e.to.score != null)
+    if (!children.length) n.score = amount
+    for (const edge of children) {
+      const child = edge.to
+      // Session/workflow rollups and their included work are alternative levels of detail, not additive measures.
+      const contribution = detailed(child) && measuredDetail ? null : amount
+      const score = contribution == null && child.score == null ? null : (contribution ?? 0) + (child.score ?? 0)
+      if (score == null) continue
+      if (n.score == null || score > n.score || score === n.score && (child.length + 1 > n.length ||
+        child.length + 1 === n.length && child.row.id < n.next!.to.row.id)) {
+        n.score = score; n.next = edge; n.length = child.length + 1
+      }
+    }
+    if (n.score != null && !n.parents.some(parent => parent.group !== n.group) &&
+      (!best || n.score > best.score! || n.score === best.score && (n.length > best.length ||
+        n.length === best.length && n.row.id < best.row.id))) best = n
+  }
+  const path = new Set<string>(), links = new Set<V2LineageRow>()
+  for (let n = best; n; n = n.next?.to) { path.add(n.row.id); if (n.next) links.add(n.next.row) }
+  return { path, links, score: best?.score ?? null }
+}
+
+type SessionNavigation = (sessionId: string, nodeId: string, tab: string) => void
+export const DrawerLineageNavigation = createContext<SessionNavigation | null>(null)
 type Inspection = { row: V2LineageRow; from?: V2LineageRow; to?: V2LineageRow }
 export function V2LineageGraph(props: {
-  rows: readonly V2LineageRow[]; mode: 'fleet' | 'session'; focusSessionId?: string
+  rows: readonly V2LineageRow[]; mode: 'fleet' | 'session'; focusSessionId?: string; scopeLabel?: string
   onOpenSession: (sessionId: string, nodeId: string, tab?: string) => void; onFilterNode?: (nodeId: string) => void
 }) {
+  const drawerNavigation = useContext(DrawerLineageNavigation)
   const groups = createMemo(() => components(props.rows))
   const [picked, pick] = createSignal<string>()
   const active = createMemo(() => groups().find(g => g.key === picked()) ?? groups()[0])
@@ -397,11 +494,26 @@ export function V2LineageGraph(props: {
   })
   const [expanded, setExpanded] = createSignal<readonly Component[]>()
   const showAllNodes = () => expanded() === selection()
-  const graph = createMemo(() => layout(selection(), showAllNodes(), isFocus))
-  const anchor = createMemo(() => graph().vertices.find(v => isFocus(v.row)) ??
+  const [query, setQuery] = createSignal(''), [metric, setMetric] = createSignal<SpineMetric | 'off'>('off')
+  const [hiddenKinds, setHiddenKinds] = createSignal(new Set<EdgeKind>())
+  const enabled = (kind: EdgeKind) => !hiddenKinds().has(edgeCategory(kind))
+  const toggleKind = (kind: EdgeKind) => setHiddenKinds(prev => {
+    const next = new Set(prev); if (!next.delete(kind)) next.add(kind); return next
+  })
+  const vertices = createMemo(() => selection().flatMap(c => c.vertices))
+  const edges = createMemo(() => selection().flatMap(c => c.edges).filter(e => enabled(relation(e.rel))))
+  const search = createMemo(() => lineageSearch(vertices(), edges(), query()))
+  const spine = createMemo(() => {
+    const m = metric()
+    return m === 'off' ? undefined : lineageSpine(vertices(), edges(), m)
+  })
+  const graph = createMemo(() => layout(selection(), showAllNodes(), r =>
+    isFocus(r) || search().path.has(r.id) || !!spine()?.path.has(r.id)))
+  const anchor = createMemo(() => graph().vertices.find(v => search().hits.has(v.row.id)) ??
+    graph().vertices.find(v => isFocus(v.row)) ??
     graph().vertices.filter(v => v.row.node_kind === 'session').sort(significance)[0] ?? graph().vertices[0])
-  const relationLabels = { spawn: 'Ownership / spawn', continuation: 'Continuation / parent', alias: 'Alias', exact: 'Exact alias' }
-  const relations = createMemo(() => [...new Set(graph().links.map(edge => relation(edge.row.rel)))])
+  const relationLabels = { ...edgeChoices, exact: 'Exact alias', other: 'Other relation' }
+  const relations = createMemo(() => [...new Set(edges().map(edge => relation(edge.rel)))])
   const arrow = createUniqueId()
   const [zoom, setZoom] = createSignal<number | null>(null)
   const [frame, setFrame] = createSignal({ w: 800, h: 400 })
@@ -419,15 +531,14 @@ export function V2LineageGraph(props: {
     inspect(item)
   }
   const lock = (item: Inspection) => { inspect(item); pin(true) }
-  const activate = (item: Inspection) => {
-    if (item.row.row_type === 'vertex' && item.row.session_id && item.row.node_id)
-      props.onOpenSession(item.row.session_id, item.row.node_id)
-    else lock(item)
-  }
   const key = (e: KeyboardEvent, item: Inspection) => {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activate(item) }
-    if (e.key === 'Escape') reset()
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); lock(item)
+      queueMicrotask(() => canvas.parentElement?.querySelector<HTMLButtonElement>('aside button')?.focus())
+    }
   }
+  const openSession = (row: V2LineageRow, tab: string) =>
+    (drawerNavigation ?? props.onOpenSession)(row.session_id, row.node_id, tab)
   let canvas!: HTMLDivElement
   let drag: { id: number; x: number; y: number; left: number; top: number } | null = null
   const observe = (el: HTMLDivElement) => {
@@ -444,7 +555,7 @@ export function V2LineageGraph(props: {
   }
   const refit = () => { setZoom(null); centerFit() }
   createEffect(graph, () => { reset(); setZoom(null) })
-  createEffect(() => [graph(), frame(), zoom()], () => { if (zoom() == null) centerFit() })
+  createEffect(() => [graph(), anchor(), frame(), zoom()], () => { if (zoom() == null) centerFit() })
   return <section class={s.v2GraphShell} aria-label="Session lineage">
     <Show when={props.mode === 'fleet' && groups().length}>
       <div class={s.v2Components} role="group" aria-label="Lineage components">
@@ -459,7 +570,9 @@ export function V2LineageGraph(props: {
     </Show>
     <Show when={graph().vertices.length} fallback={<V2StateBanner state="empty" message="No lineage vertices returned." />}>
       <header class={s.v2GraphToolbar}>
-        <strong><Icon glyph="flow" /> Lineage</strong><span class={s.muted}>{graph().vertexCount} vertices · {graph().edgeCount} edges
+        <strong><Icon glyph="flow" /> Lineage</strong>
+        <span class={s.pill}>Scope: {props.scopeLabel ?? (props.mode === 'session' ? `Session neighborhood · ${focus().nodeId || 'All nodes'}` : 'All nodes')}</span>
+        <span class={s.muted}>{graph().vertexCount} vertices · {edges().length} edges
           <Show when={graph().folds.length}> · {graph().vertices.length} shown</Show></span>
         <div class={s.v2Zoom}>
           <Show when={showAllNodes()}><button type="button" onClick={() => setExpanded(undefined)}>Show fewer</button></Show>
@@ -469,11 +582,31 @@ export function V2LineageGraph(props: {
           <button type="button" onClick={refit}>Fit</button>
         </div>
       </header>
+      <div class={s.v2Explorer} role="group" aria-label="Graph explorer">
+        <div class={s.v2GraphSearch}><Icon glyph="search" small />
+          <input type="search" aria-label="Search vertices" placeholder="Search vertices (title, agent, model, machine)..."
+            value={query()} onInput={e => setQuery(e.currentTarget.value)} />
+          <Show when={query().trim()}><output>{search().hits.size} {search().hits.size === 1 ? 'match' : 'matches'}</output></Show>
+        </div>
+        <div class={s.v2EdgeChoices} role="group" aria-label="Edge types">
+          <For each={Object.entries(edgeChoices)}>{([kind, label]) => <button type="button" class={s.v2NodePill}
+            data-rel={kind} aria-pressed={enabled(kind as EdgeKind) ? 'true' : 'false'} onClick={() => toggleKind(kind as EdgeKind)}>
+            <i aria-hidden="true" />{label}</button>}</For>
+        </div>
+        <label class={s.v2SpineChoice}>Execution spine
+          <select class={s.v2Button} value={metric()} onChange={e => setMetric(e.currentTarget.value as SpineMetric | 'off')}>
+            <option value="off">Off</option><option value="credits">Highest AIU</option><option value="tokens">Highest Tokens</option>
+          </select>
+        </label>
+        <Show when={spine()}>{result => <output class={s.spineBadge} title="Highest measured execution chain. Detailed work replaces its containing session or workflow total.">
+          {result().score == null ? 'No measured path' : `Spine · ${metric() === 'credits' ? fmtCredits(result().score) : `${fmtNum(result().score)} tokens`}`}
+        </output>}</Show>
+      </div>
       <div class={s.v2GraphStage} onPointerLeave={e => {
         if (!pinned() && !e.currentTarget.contains(document.activeElement)) inspect(null)
       }} onFocusOut={e => {
         if (!pinned() && !e.currentTarget.contains(e.relatedTarget as Node | null)) inspect(null)
-      }} onKeyDown={e => { if (e.key === 'Escape') reset() }}>
+      }} onKeyDown={e => { if (e.key === 'Escape' && inspection()) { e.stopPropagation(); e.preventDefault(); reset(); canvas.focus() } }}>
         <div ref={observe} class={s.v2GraphCanvas} role="region" aria-label="Lineage graph, scroll or drag to pan" tabindex={0}
           onPointerDown={e => {
             if (e.button || e.pointerType === 'touch' || (e.target as Element).closest('[data-mark]')) return
@@ -487,16 +620,20 @@ export function V2LineageGraph(props: {
             viewBox={`${graph().x} ${graph().y} ${graph().width} ${graph().height}`} width={graph().width * scale()} height={graph().height * scale()}>
             <defs><marker id={arrow} viewBox="0 0 8 8" refX="8" refY="4" markerWidth="6" markerHeight="6" orient="auto">
               <path d="M0 0L8 4L0 8Z" fill="context-stroke" /></marker></defs>
-            <For each={graph().foldPaths}>{d => <path d={d} class={s.v2FoldEdge} aria-hidden="true" />}</For>
-            <For each={graph().links}>{edge => <g data-mark="" data-rel={relation(edge.row.rel)} class={s.v2Edge}
+            <For each={graph().foldPaths.filter(f => enabled(f.kind))}>{f => <path d={f.d} data-rel={f.kind} class={s.v2FoldEdge} aria-hidden="true" />}</For>
+            <For each={graph().links.filter(e => enabled(relation(e.row.rel)))}>{edge => <g data-mark="" data-rel={relation(edge.row.rel)} class={s.v2Edge}
+              data-spine={spine()?.links.has(edge.row) ? 'true' : undefined}
+              data-dim={query().trim() && !(search().path.has(edge.from.id) && search().path.has(edge.to.id)) ? 'true' : undefined}
               role="button" tabindex={0} aria-label={`${edge.row.rel}: ${vertexName(edge.from)} to ${vertexName(edge.to)}`}
               onPointerEnter={e => preview(edge, e.currentTarget)} onFocus={e => preview(edge, e.currentTarget)} onClick={() => lock(edge)} onKeyDown={e => key(e, edge)}>
               <path d={edge.d} class={s.v2EdgeHit} /><path d={edge.d} class={s.v2EdgeLine} marker-end={`url(#${arrow})`} />
             </g>}</For>
             <For each={graph().vertices}>{v => <g data-mark="" class={s.v2Vertex} data-kind={v.row.node_kind || 'boundary'}
-              data-current={isFocus(v.row) ? 'true' : undefined} transform={`translate(${v.x} ${v.y})`}
+              data-current={isFocus(v.row) ? 'true' : undefined} data-match={search().hits.has(v.row.id) ? 'true' : undefined}
+              data-dim={query().trim() && !search().path.has(v.row.id) ? 'true' : undefined} data-spine={spine()?.path.has(v.row.id) ? 'true' : undefined}
+              transform={`translate(${v.x} ${v.y})`}
               role="button" tabindex={0} aria-label={`${v.row.node_kind}, ${vertexName(v.row)}, ${v.row.node_id}`}
-              onPointerEnter={e => preview(v, e.currentTarget)} onFocus={e => preview(v, e.currentTarget)} onClick={() => activate(v)} onKeyDown={e => key(e, v)}>
+              onPointerEnter={e => preview(v, e.currentTarget)} onFocus={e => preview(v, e.currentTarget)} onClick={() => lock(v)} onKeyDown={e => key(e, v)}>
               <foreignObject width={CARD_W} height={CARD_H}>
                 <div class={s.v2VertexCard}>
                   <div class={s.v2VertexHead}><span><Icon glyph={glyphFor[v.row.node_kind] ?? 'external'} small /> {v.row.node_kind || 'boundary'}</span>
@@ -508,12 +645,12 @@ export function V2LineageGraph(props: {
             </g>}</For>
             <For each={graph().folds}>{f => <foreignObject x={f.x} y={f.y + (CARD_H - 56) / 2} width={CARD_W} height={56}>
               <button type="button" data-mark="" class={s.v2FoldButton} onClick={() => setExpanded(selection())}>
-                + {f.count} more {f.noun}<small>Click to expand</small>
+                + {f.count} more {f.count === 1 ? f.singular : f.noun}<small>Click to expand</small>
               </button>
             </foreignObject>}</For>
           </svg>
         </div>
-        <Show when={inspection()}>{item => <aside class={s.v2GraphInspector} data-left={inspectorLeft() || undefined} aria-label="Lineage inspector">
+        <Show when={inspection()}>{item => <aside class={s.v2GraphInspector} data-left={inspectorLeft() ? 'true' : undefined} aria-label="Lineage inspector">
           <header><span class={s.v2Eyebrow}>{item().row.row_type === 'edge' ? 'Relation' : item().row.node_kind} inspector</span>
             <button type="button" class={s.v2TextButton} aria-pressed={pinned() ? 'true' : 'false'} onClick={() => pin(!pinned())}>{pinned() ? 'Unpin' : 'Pin'}</button>
             <button type="button" class={s.v2TextButton} aria-label="Close inspector" onClick={reset}>×</button></header>
@@ -522,8 +659,9 @@ export function V2LineageGraph(props: {
             <p>{[item().row.tool, item().row.surface, item().row.model, item().row.alias_type].filter(Boolean).join(' · ')}</p>
             <Show when={item().row.session_id}><p class={s.mono}>Session: {item().row.session_id}</p></Show>
             <p>{fmtCredits(item().row.credits)} · {fmtN(item().row.tokens)} tokens</p>
-            <div class={s.pills}><Show when={item().row.session_id && item().row.node_id}><button class={s.v2Button} type="button"
-              onClick={() => activate(item())}>Open session</button></Show>
+            <div class={s.pills}><Show when={item().row.session_id}>
+              <For each={[['flow', 'Flow'], ['thinking', 'Thinking'], ['v2', 'Forensics']]}>{([id, label]) =>
+                <button class={s.v2Button} type="button" onClick={() => openSession(item().row, id)}>Open {label}</button>}</For></Show>
               <Show when={item().row.node_id}><button class={s.v2Button} type="button" disabled={!props.onFilterNode}
                 onClick={() => props.onFilterNode?.(item().row.node_id)}>{item().row.node_id}</button></Show></div>
           </>}>

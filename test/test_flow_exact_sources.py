@@ -194,3 +194,42 @@ def test_a_turn_ends_with_its_own_last_event_not_at_the_next_resume():
     assert (body["summary"]["shutdowns"], body["summary"]["resumes"]) == (1, 1)
     turn = transcript(rows)["turns"][0]
     assert turn["wall_ms"] == 40_000
+
+
+def test_edits_distinguish_tool_intent_from_observed_changes():
+    def effect(tool, action, path, added=None, removed=None):
+        return {"row_type": "file_effect", "values": [tool, action, path, added, removed, T + 5, ""]}
+
+    failed = use(T + 3, name="Edit", call="fail")
+    failed["values"][7] = 1
+    category_edit = use(T + 4, name="editor_adapter", call="intent")
+    category_edit["values"].append("edit")
+    rows = [*BASE, use(T + 2, name="shell", call="ok"), failed, category_edit,
+            use(T + 5, name="Read", call="read"), use(T + 6, name="Write", call="legacy")]
+    facts = [effect("ok", "create", "new.py", 0), effect("ok", "delete", "removed.py", removed=2),
+             effect("fail", "edit", "never.py"), effect("read", "read", "readme"), effect("absent", "write", "unmatched")]
+    body = flow([*rows, *facts])
+    assert body["summary"] == flow(rows)["summary"]
+    edits = flow([*rows, *facts], category="edits")["turns"]
+    assert [e["tool_call_id"] for e in edits] == ["ok", "fail", "intent", "legacy"]
+    assert edits[0]["observed_changes"] == [
+        {"action": "create", "path": "new.py", "lines_added": 0, "lines_removed": None},
+        {"action": "delete", "path": "removed.py", "lines_added": None, "lines_removed": 2},
+    ]
+    assert all("observed_changes" not in e for e in edits[1:])
+    assert flow([*rows, *facts], q="removed.py", limit=1)["turns"] == [edits[0]]
+    for path in ("never.py", "unmatched", "readme"):
+        assert not flow([*rows, *facts], q=path)["turns"]
+    assert flow([*rows, *facts], category="failures")["turns"] == [edits[1]]
+
+
+def test_merged_error_cannot_claim_file_effect_and_expired_paths_are_not_searchable(monkeypatch):
+    rows = [*BASE, use(T + 2, name="shell", call="id"),
+            {"row_type": "file_effect", "values": ["id", "write", "sensitive.py", 4, None, T + 3]}]
+    legacy = {"turns": [{"ts": T + 2, "type": "tool_use", "to": "shell", "is_error": True}]}
+    [tool] = flow(rows, legacy, category="tools")["turns"]
+    assert tool["is_error"] and "observed_changes" not in tool
+    monkeypatch.setattr(flow_projection, "text_floor", lambda *_: T + 4)
+    [tool] = flow(rows, category="edits")["turns"]
+    assert tool["observed_changes"] == [{"action": "write", "path": "", "lines_added": 4, "lines_removed": None}]
+    assert not flow(rows, q="sensitive.py")["turns"]

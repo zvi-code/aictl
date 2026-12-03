@@ -9,6 +9,7 @@ import {
   type DiagramNode, type LaneId, type Lanes,
 } from './diagramModel'
 import type { Step } from './flowSteps'
+import { Highlight } from './FlowEvidence'
 import styles from './flow.module.css'
 
 const seconds = (value: number) => fmtMs(value * 1000)
@@ -149,7 +150,7 @@ function Box(props: { node: DiagramNode; side?: 'start' | 'end'; room?: number }
     <Show when={props.node.failed}><Icon glyph="warn" small /></Show>
     <Show when={props.node.lane === 'skill'}><i class={styles.diamond} /></Show>
     <Show when={props.node.model}>{model => <span class={styles.dModel} data-model title={`Model ${model()}`}>{modelShort(model())}</span>}</Show>
-    <Show when={text()}><span class={styles.dText}>{text()}</span></Show>
+    <Show when={text()}><span class={styles.dText}><Highlight text={text()} /></span></Show>
     <Show when={took()}><span class={styles.dTook}>{took()}</span></Show>
     <Show when={context()}>{value => <span class={styles.dContext} data-context title={contextTitle(value())}>{fmtN(value().total)}</span>}</Show>
     <Show when={props.node.reply != null}>

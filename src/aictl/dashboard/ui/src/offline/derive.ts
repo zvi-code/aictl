@@ -2,6 +2,7 @@ import type { FlowEvent } from '../data/contract.gen'
 import { parseDrawerSessionIdentity, type V2ThinkingTraceRow } from '../data/v2'
 import { eventIdentity } from '../drawer/flowModel'
 import { callGroup, skillOfCall, toolKey } from '../drawer/flowSteps'
+import { changesOf } from '../drawer/flowEvidenceModel'
 import type { Answers, SavedAnswer } from './bundle'
 import { CONTENT_READS, missingLayerText } from './layers'
 
@@ -215,6 +216,11 @@ const LIFECYCLE = new Set(['session_start', 'session_end', 'session_resumed', 's
 type Flow = { turns: FlowEvent[]; summary?: Row; scope?: Row } & Row
 type Event = FlowEvent & Row
 
+// Mirrors the edit branch of classify_tool_category for copies made before tools had a category.
+const legacyEdit = (tool: string) => !/^(?:mcp_|read_|view_|get_file|list_dir)|\//.test(tool) &&
+  (/edit|patch|^(?:write_|create_file)/.test(tool) || ['create', 'write', 'str_replace', 'insert', 'replace_string_in_file',
+    'multi_replace_string_in_file', 'delete_file', 'rename_file'].includes(tool))
+
 /** The events of a flow read that `select_events` keeps for the filters of *params*, and the flow's facts. */
 export function selectEvents(events: readonly Event[], params: URLSearchParams, allowText = true) {
   const q = params.get('q') ?? '', category = params.get('category') ?? '', toolName = params.get('tool_name') ?? ''
@@ -232,14 +238,23 @@ export function selectEvents(events: readonly Event[], params: URLSearchParams, 
     if (tool) tools.add(tool)
     if (agent) agents.add(agent)
     if (event.model) models.add(String(event.model))
-    const categoryMatch = category === 'prompts' ? kind === 'user_message' : !category || CATEGORY[kind] === category
+    const categoryMatch = category === 'prompts' ? kind === 'user_message'
+      : category === 'thinking' ? kind === 'api_call' && !!(event.thinking_preview?.length || event.thinking_tokens || event.reasoning_tokens || event.thinking_chars || event.thinking_dropped_blocks)
+      : category === 'edits' ? kind === 'tool_use' && (changesOf(event).length || (event.category ? event.category === 'edit' : legacyEdit((tool ?? '').trim().toLowerCase())))
+      : !category || CATEGORY[kind] === category
     if (!categoryMatch || (toolName && tool !== toolName) || (agentName && agent !== agentName)
       || (skillName && (skill ?? '').toLowerCase() !== skillName) || (skillPhase && (!skill || event.phase !== skillPhase))) continue
     if (failed && !(kind === 'error' || [true, 'true'].includes(event.is_error as never) || [false, 'false'].includes(event.success as never))) continue
     if (terms.length) {
       const keys = category === 'prompts' ? (allowText ? ['message'] : []) : [...META, ...(allowText ? TEXT : [])]
-      const values = keys.filter(key => event[key] != null).map(key => String(event[key])).join(' ').toLowerCase()
-      if (!terms.every(term => values.includes(term))) continue
+      const values = keys.filter(key => event[key] != null).map(key => String(event[key]))
+      if (event.thinking_dropped_reasons) values.push(...event.thinking_dropped_reasons)
+      if (allowText) {
+        for (const b of event.thinking_preview ?? []) if (b.visibility_class === 'visible') values.push(b.excerpt, b.block_title ?? '')
+        for (const change of changesOf(event)) values.push(change.path)
+      }
+      const haystack = values.join(' ').toLowerCase()
+      if (!terms.every(term => haystack.includes(term))) continue
     }
     visible.push(event)
   }

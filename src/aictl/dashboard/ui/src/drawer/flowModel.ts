@@ -14,7 +14,7 @@ export const kindLabels: Record<EventKind, string> = {
   prompt: 'Prompt', model: 'Model call', reply: 'Reply', tool: 'Tool use', agent: 'Subagent', hook: 'Hook',
   skill: 'Skill', context: 'Context', error: 'Failure', other: 'Event',
 }
-export const failedEvent = (event: FlowEvent) => event.type === 'error' || !!event.is_error || event.success === false
+export const failedEvent = (event: FlowEvent) => event.type === 'error' || String(event.is_error) === 'true' || String(event.success) === 'false'
 export const kindOf = (event: FlowEvent): EventKind => failedEvent(event) ? 'error' : kinds[event.type] ?? 'other'
 export const eventTokens = (event: FlowEvent) => event.tokens ? tokens(event) : undefined
 export function durationOf(event: FlowEvent) {
@@ -111,7 +111,8 @@ export function eventIdentity(event: FlowEvent) {
   return JSON.stringify([event.step_key, event.type, event.ts, event.source, event.phase, event.subtype,
     event.agent_id, event.turn_id, event.tool_call_id, event.name ?? event.to, event.span_id,
     // Parallel calls of one tool in the same instant differ by their arguments.
-    event.type === 'tool_use' ? event.target ?? event.params ?? event.input_preview : undefined])
+    event.type === 'tool_use' ? event.target ?? event.params ?? event.input_preview : undefined,
+    ...event.type === 'api_call' && (event.request_key || event.api_call_id) ? [event.request_key || event.api_call_id] : []])
 }
 
 export function describe(event: FlowEvent) {

@@ -314,7 +314,8 @@
 /* A column or lane edge: the one grip look of the dashboard. */
 .resizer { composes: grip inline from "../ui/Resizable.module.css"; position: absolute; inset-block: 0; inset-inline-end: 0; z-index: 2; inline-size: var(--space-3); }
 .chartRows { position: relative; min-inline-size: var(--chart-width); }
-.chartItem { position: absolute; inset-block-start: 0; inset-inline: 0; min-inline-size: var(--chart-width); box-sizing: border-box; }
+.chartItem { position: relative; min-inline-size: var(--chart-width); box-sizing: border-box; }
+.chartItem[data-dynamic] > [data-step-row] { block-size: 24px; }
 .chartItem > .gap, .chartItem > .spanRow {
   position: sticky; inset-inline-start: 0; inline-size: min(100%, 100cqi); block-size: 100%; box-sizing: border-box;
   flex-wrap: nowrap; overflow: hidden; white-space: nowrap; padding-block: 0;
@@ -656,3 +657,61 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .memoryUpdateHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); font-size: var(--text-sm); }
 .memoryActions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .memorySwatch { flex: none; inline-size: var(--space-4); block-size: var(--space-4); border-radius: var(--radius-sm); background: var(--color-memory); }
+
+.flow mark { color: var(--color-text); background: color-mix(in srgb, var(--color-warning) 42%, var(--color-surface)); border-radius: 2px; }
+.readingMode { display: inline-flex; gap: .4rem; align-items: center; font-size: var(--text-sm); }
+.stripe, .outcome { position: sticky; inset-inline-start: 0; box-sizing: border-box; max-inline-size: min(100%, 100cqi); }
+.stripe {
+  display: grid; justify-items: start; gap: .35rem; padding: .45rem .75rem; min-inline-size: 0;
+  border-inline-start: 3px solid var(--color-chart-5); background: color-mix(in srgb, var(--color-chart-5) 6%, var(--color-surface));
+}
+.stripe[data-recovery] { border-color: var(--color-warning); }
+.recovery { color: var(--color-warning); font-size: var(--text-xs); }
+.thinkingBlock { inline-size: 100%; min-inline-size: 0; }
+.stripeHead, .outcome { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .55rem; overflow-wrap: anywhere; font-size: var(--text-xs); }
+.outcome { padding: .2rem .75rem; color: var(--color-muted); }
+.stripeHead, .noPreview { color: var(--color-muted); font-size: var(--text-xs); }
+.stripeHead strong { color: var(--color-text); font-size: .85rem; }
+.thinkingProse {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+  font: 14px/1.5 var(--font-ui); color: var(--color-text); overflow-wrap: anywhere; margin: .2rem 0 0;
+}
+.stripeButton { composes: button small focus from "../ui/control.module.css"; min-block-size: 1.5rem; border-radius: var(--radius-pill); white-space: normal; }
+.statusChip, .matchCount {
+  --chip: var(--color-muted); color: var(--chip); background: color-mix(in srgb, var(--chip) 10%, var(--color-surface));
+  padding: .13rem .5rem; border: 1px solid color-mix(in srgb, var(--chip) 42%, transparent);
+  border-radius: var(--radius-pill); font: var(--text-xs)/1.4 var(--font-ui); overflow-wrap: anywhere;
+}
+.statusChip[data-tone="encrypted"] { --chip: var(--color-chart-5); }
+.statusChip[data-tone="failure"] { --chip: var(--color-danger); }
+.statusChip[data-tone="change"] { --chip: var(--color-success); }
+.statusChip[data-tone="warning"] { --chip: var(--color-warning); }
+.stripeButton[data-tone="warning"] { color: var(--color-warning); }
+.matchCount { --chip: var(--color-accent); }
+.causal { display: grid; min-inline-size: 0; gap: .45rem; }
+.graphTools, .graphTurn header, .graphKey { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; color: var(--color-muted); font-size: var(--text-xs); }
+.graphTools select { inline-size: auto; }
+.graphKey { margin: 0; }
+.graphKey i { inline-size: 1.6rem; border-top: 2px solid var(--color-accent); }
+.graphKey i + i { margin-inline-start: .5rem; border-top: 2px dashed var(--color-muted); }
+.graphScroll { background: var(--color-raised); }
+.graphTurn header { position: sticky; left: 0; padding: .4rem .65rem; border-block-end: 1px solid var(--color-border-subtle); }
+.graphTurn header strong { color: var(--color-text); }
+.graphTurn svg { display: block; }
+.causalEdge { stroke: var(--color-muted); stroke-width: 1.6; stroke-dasharray: 4 3; fill: none; }
+.causalEdge[data-keyed="true"] { stroke: var(--color-accent); stroke-dasharray: none; filter: drop-shadow(0 0 1.5px var(--color-accent)); }
+.causalNode { height: 100%; }
+.causalNode:focus-visible { outline-offset: -3px; }
+.nodeFace {
+  --node: var(--color-muted); display: grid; align-content: center; gap: 2px; padding: 2px 8px; box-sizing: border-box;
+  block-size: 100%; border: 1px solid var(--color-border); border-inline-start: 3px solid var(--node); border-radius: 6px;
+  background: var(--color-surface); font: 13px/1.3 var(--font-ui);
+}
+.nodeFace[data-kind="model"], .nodeFace[data-kind="thinking"] { --node: var(--color-chart-5); }
+.nodeFace[data-kind="prompt"], .nodeFace[data-kind="reply"] { --node: var(--color-accent); }
+.nodeFace[data-kind="change"] { --node: var(--color-success); }
+.nodeFace[data-kind="failure"] { --node: var(--color-danger); }
+.nodeFace[data-selected="true"], .nodeFace:hover { background: var(--color-selected); border-color: var(--node); }
+.nodeFace strong, .nodeFace small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.nodeFace small { color: var(--color-muted); font-size: 12px; }
+.graphDetail { white-space: pre-wrap; overflow-wrap: anywhere; }

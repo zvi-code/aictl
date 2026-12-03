@@ -238,3 +238,89 @@ def test_the_flow_summary_splits_its_failures_as_the_other_figures_count_them():
     summary = flow(SID, rows=[*ROWS, failed])["summary"]
     assert (summary["failed_tool_calls"], summary["failed_requests"]) == (1, 1)
     assert summary["errors"] == summary["failed_tool_calls"] + summary["failed_requests"]
+
+
+def thinking(ts, key, *, request="", api="", agent="", index=0, visibility="visible", text="", title="", blob=False, node=""):
+    return {"row_type": "thinking_preview", "values": [
+        ts, key, request, api, agent, index, "provider", "summary", visibility, len(text), None, True, title, 12.5, blob, text, node,
+    ]}
+
+
+def test_thinking_matches_one_round_by_request_then_api_then_nearest_agent_timestamp():
+    rows = [
+        *ROWS[:3],
+        call(T + 2, extra=(None, None, None, "r1", "api1", 0, None, "node-a")),
+        call(T + 4, extra=(None, None, None, "r2", "api2", 2, [{"code": "capacity"}], "node-a")),
+        call(T + 4.1, aid=SUB, extra=(None, None, None, "r3", "", None, None, "node-a")),
+        call(T + 4.2, extra=(None, None, None, "r4", "", None, None, "node-b")),
+    ]
+    blocks = [
+        thinking(T + 4, "req", request="r1", api="api2", node="node-a"),
+        thinking(T + 2, "api", request="absent", api="api2", node="node-a"),
+        thinking(T + 3.9, "near", request="absent", index=1, node="node-a"),
+        thinking(T + 5.1, "boundary", agent=SUB, node="node-a"),
+        thinking(T + 5.2, "too-far", agent=SUB, node="node-a"),
+        thinking(T + 4, "wrong-agent", agent="absent", node="node-a"),
+        thinking(T + 4, "other-node", request="r1", node="node-b"),
+    ]
+    body = flow(SID, rows=[*rows, *blocks])
+    calls = [e for e in body["turns"] if e["type"] == "api_call"]
+    assert [[b["thinking_key"] for b in e["thinking_preview"]] for e in calls] == [["req"], ["api", "near"], ["boundary"], ["other-node"]]
+    assert (calls[0]["thinking_dropped_blocks"], calls[0]["thinking_dropped_reasons"]) == (0, None)
+    assert (calls[1]["request_key"], calls[1]["api_call_id"], calls[1]["thinking_dropped_reasons"]) == ("r2", "api2", ["capacity"])
+    baseline = flow(SID, rows=rows)
+    assert body["summary"] == baseline["summary"]
+    assert [(e["step"], e["type"]) for e in body["turns"]] == [(e["step"], e["type"]) for e in baseline["turns"]]
+
+
+def test_thinking_preview_is_bounded_and_searchable_before_paging():
+    rows = [
+        *ROWS[:3], call(T + 2, extra=(None, None, None, "r")),
+        call(T + 3, extra=(None, None, 10)), call(T + 4, extra=(None, 42)), call(T + 5),
+        call(T + 6, extra=(None, None, None, "d", None, 2, {"unsupported": 2})),
+        thinking(T + 2, "last", request="r", index=4, text="overflow text"),
+        thinking(T + 2, "middle", request="r", index=2, text="short", blob=True),
+        thinking(T + 2, "first", request="r", index=0, title="Decision", text="Parser token=privatevalue " + "x" * 250),
+        thinking(T + 2, "third", request="r", index=3, text="complete"),
+    ]
+    rounds = flow(SID, rows, category="thinking")
+    assert [e["ts"] for e in rounds["turns"]] == [T + i for i in (2, 3, 4, 6)]
+    first = rounds["turns"][0]
+    assert first["thinking_dropped_blocks"] is None and first["thinking_block_count"] == 4
+    blocks = first["thinking_preview"]
+    assert [b["thinking_key"] for b in blocks] == ["first", "middle", "third"]
+    assert len(blocks[0]["excerpt"]) == 240 and "token=<redacted>" in blocks[0]["excerpt"]
+    assert [b["has_more"] for b in blocks] == [True, True, False]
+    assert flow(SID, rows, q="Decision Parser", limit=1)["turns"] == [first]
+    assert flow(SID, rows, q="unsupported")["turns"] == [rounds["turns"][-1]]
+    for forbidden in ("privatevalue", "overflow text"):
+        assert flow(SID, rows, q=forbidden)["turns"] == []
+
+
+def test_thinking_policy_checks_the_block_timestamp_and_visibility_before_search(monkeypatch):
+    rows = [*ROWS[:3], call(T + 10, extra=(None, None, None, "r"))]
+    for visibility in ("visible", "encrypted", "redacted", "empty", "unknown"):
+        block = thinking(T + 4, "k", request="r", visibility=visibility, title="Headline sk-maskedvalue", text="body")
+        for keep, floor in ((True, T + 4), (True, T + 5), (False, 0)):
+            monkeypatch.setattr(flow_projection, "capture_mode", lambda *_a, mode="full" if keep else "off", **_kw: mode)
+            monkeypatch.setattr(flow_projection, "text_floor", lambda *_, value=floor: value)
+            permitted = visibility == "visible" and keep and floor <= T + 4
+            [event] = flow(SID, [*rows, block], category="thinking")["turns"]
+            [preview] = event["thinking_preview"]
+            assert (preview["block_title"], preview["excerpt"]) == (("Headline <redacted>", "body") if permitted else ("", ""))
+            assert bool(flow(SID, [*rows, block], q="headline body")["turns"]) == permitted
+            assert not flow(SID, [*rows, block], q="maskedvalue")["turns"]
+
+
+def test_cached_page_and_filter_do_not_reuse_expired_preview(monkeypatch):
+    db = Store(reader=FixtureReader({
+        "agents.resolve": [], "sequence.flow": [*ROWS[:3], call(T + 2), thinking(T + 2, "k", text="needle")],
+        "sequence.flow_bounds": [{"stamps": [{"segment": 0, "versions": 5, "newest": ""}], "page_lo": 0, "page_stamp": [5, ""]}],
+        "sequence.event_log": [], "sequence.pid_sessions": [],
+    }))
+    monkeypatch.setattr(flow_projection, "text_floor", lambda *_: T + 2)
+    _, kept = flow_projection.agent_flow(db, SID, now=T + 10_000, q="needle")
+    assert [e["type"] for e in kept["turns"]] == ["api_call"]
+    monkeypatch.setattr(flow_projection, "text_floor", lambda *_: T + 3)
+    _, expired = flow_projection.agent_flow(db, SID, now=T + 10_000, q="needle", offset=0)
+    assert not expired["turns"]

@@ -14,6 +14,8 @@ import { columnGrid, type Column } from './flowWidths'
 import { DiagramHead, DiagramStep, diagramWidth, type LaneControls } from './FlowDiagram'
 import { emptyLanePrefs, hideLane, readLanePrefs, resizeLane, shownLanes, writeLanePrefs, type LanePrefs, type Lanes } from './diagramModel'
 import styles from './flow.module.css'
+import { Highlight, Outcomes, ThinkingStripe, useFlowReading } from './FlowEvidence'
+import { changesOf, showThinking } from './flowEvidenceModel'
 
 /** One column of the chart: what it shows, its default width, and what its header says on hover. */
 export interface ChartColumn extends Column { name: string; label: string; title: string; fixed?: boolean }
@@ -129,8 +131,8 @@ function StepCell(props: { step: Step; repeat?: { count: number; retry: boolean 
     <Show when={props.step.modelChanged}><span class={styles.modelLabel} data-changed="true" title={`Model changed to ${props.step.model}`}>{props.step.model}</span></Show>
     <SkillChips step={props.step} />
     <Show when={props.memory}>{marks => <MemoryChip marks={marks()} />}</Show>
-    <span class={styles.headline}>{headline().text}</span>
-    <Show when={headline().detail}><span class={styles.headDetail}>{headline().detail}</span></Show>
+    <span class={styles.headline}><Highlight text={headline().text} /></span>
+    <Show when={headline().detail}><span class={styles.headDetail}><Highlight text={headline().detail} /></span></Show>
   </span>
 }
 
@@ -244,6 +246,7 @@ function RunLine(props: { run: Run; chart: ChartProps; style: JSX.CSSProperties 
 
 function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProperties; lanes?: Lanes }) {
   const step = () => props.item.step
+  const reading = useFlowReading()
   const turn = () => props.item.span ? undefined : props.chart.turns?.get(step().id)
   const memory = () => props.chart.memory?.get(step().id)
   // A prompt of the main agent starts a turn: its row spans the columns, with the prompt and what the turn did.
@@ -256,7 +259,8 @@ function StepLine(props: { item: StepItem; chart: ChartProps; style: JSX.CSSProp
       <time class={styles.clock} title={fullTime(step().ts)}>{rowTime(step().ts, props.chart.day)}</time>
       <strong class={styles.turnNo} title={facts().turn == null ? 'The turns before the loaded ones could not be counted: Load all numbers them' : undefined}>Turn {facts().turn ?? '–'}</strong>
       {/* Two lines of the prompt; the whole text on hover, and a click opens the step panel with all of it. */}
-      <span class={styles.turnPrompt} data-turn-prompt title={step().lead.redacted ? stepTitle(step()) : step().lead.message || step().lead.preview || stepTitle(step())}>{turnPrompt(step())}</span>
+      <span class={styles.turnPrompt} data-turn-prompt title={step().lead.redacted ? stepTitle(step()) : step().lead.message || step().lead.preview || stepTitle(step())}>
+        <Highlight text={reading?.match && !step().lead.redacted ? step().lead.message || turnPrompt(step()) : turnPrompt(step())} limit={TURN_PROMPT_CHARS} /></span>
       <Show when={memory()}>{marks => <MemoryChip marks={marks()} />}</Show>
       <span class={styles.turnFacts} title={`What this turn did, counted over the loaded steps from this prompt to the next.${facts().context != null
         ? ` The largest context of a request of this agent in the turn: ${facts().context!.toLocaleString('en-US')} tokens.` : ''}`}>{turnText(facts())}</span>
@@ -336,16 +340,25 @@ function Resizer(props: { column: ChartColumn; width: number; resize: (id: strin
 }
 
 /**
- * The Flow chart: one row per step at a fixed height, so 20,000 rows scroll without measuring any of them. The
+ * Only the visible slice is mounted. Plain rows have known heights; evidence rows take their natural height. The
  * columns move, hide and resize; the time bars, context, output and result are drawn to the scales in their headers.
  */
 export function FlowChart(props: ChartProps) {
   let scroller!: HTMLDivElement
   const [top, setTop] = createSignal(0)
   const [height, setHeight] = createSignal(600)
+  const reading = useFlowReading()
+  const expandedRow = (row: ChartRow) => row.type === 'step' &&
+    (showThinking(row.step.call, reading?.mode) || row.step.failed ||
+      row.step.tools.some(t => changesOf(t).length || reading?.match?.test(t.target ?? '')))
+  const measured = new Map<string, number>()
+  const [revision, changed] = createSignal(0)
   // A turn's row holds two lines of its prompt: it is taller than a step's.
   const isTurn = (row: ChartRow) => row.type === 'step' && !row.span && !!props.turns?.has(row.step.id)
-  const offsets = createMemo(() => rowOffsets(props.rows, row => isTurn(row) ? ROW_PX.turn : undefined))
+  const offsets = createMemo(() => {
+    revision()
+    return rowOffsets(props.rows, row => expandedRow(row) ? measured.get(row.id) ?? 58 : isTurn(row) ? ROW_PX.turn : undefined)
+  })
 
   // The reader's lanes of the diagram: widths and hidden lanes, kept per browser.
   const storage = () => { try { return localStorage } catch { return undefined } }
@@ -370,7 +383,7 @@ export function FlowChart(props: ChartProps) {
   // Scroll position: open at the given row, keep the rows in view when older rows arrive above, follow the end.
   let anchor: { id: string; delta: number } | undefined
   let started = false
-  let atEnd = true
+  let atEnd = false
   let frame = 0
   const onScroll = () => {
     cancelAnimationFrame(frame)
@@ -390,7 +403,28 @@ export function FlowChart(props: ChartProps) {
     const next = Math.max(0, Math.min(y, total() - height()))
     scroller.scrollTop = next
     setTop(next)
+    // Scrolling to zero at startup fires no scroll event. Remember that prompt as the
+    // anchor now, so the first refresh doesn't mistake it for a reader following the end.
+    atEnd = next + height() >= total() - 4
+    const [first] = rowRange(offsets(), next, 1)
+    const row = props.rows[first]
+    anchor = row && { id: row.id, delta: next - offsets()[first] }
   }
+  const observer = typeof ResizeObserver === 'function' && new ResizeObserver(entries => {
+    const old = offsets(), y = scroller.scrollTop
+    const [first] = rowRange(old, y, 1)
+    let updated = false
+    for (const entry of entries) {
+      const el = entry.target as HTMLElement, id = el.dataset.rowId
+      const size = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
+      if (id && el.dataset.dynamic && size > 0 && measured.get(id) !== size) { measured.set(id, size); updated = true }
+    }
+    if (!updated) return
+    changed(n => n + 1)
+    const delta = offsets()[first] - old[first]
+    if (delta) scrollTo(y + delta)
+  })
+  onCleanup(() => observer && observer.disconnect())
   createEffect(() => props.rows, rows => {
     if (!scroller) return
     if (!rows.length) { started = false; return }
@@ -483,24 +517,33 @@ export function FlowChart(props: ChartProps) {
   </div>
 
   const rowStyle = () => ({ 'grid-template-columns': grid().template, 'min-inline-size': grid().total })
+  let boxObserver: ResizeObserver | undefined
+  onCleanup(() => boxObserver?.disconnect())
   return <div class={styles.chartBox} style={{ '--chart-width': lanes() ? diagramWidth(lanes()!) : grid().total }}>
     <div ref={node => {
       scroller = node
       setHeight(node.clientHeight || 600)
       if (typeof ResizeObserver === 'function') {
-        const observer = new ResizeObserver(entries => { const box = entries[0]?.contentRect; if (box?.height) setHeight(box.height) })
-        observer.observe(node)
-        onCleanup(() => observer.disconnect())
+        boxObserver = new ResizeObserver(entries => { const box = entries[0]?.contentRect; if (box?.height) setHeight(box.height) })
+        boxObserver.observe(node)
       }
     }} class={styles.chartList} data-flow-scroll role="region" aria-label="Flow chart rows" tabindex={0} onScroll={onScroll} onKeyDown={keys}>
       <Show when={lanes()} fallback={header}>{shown => <DiagramHead lanes={shown()} scales={props.scales} controls={controls} day={props.day} />}</Show>
-      <div role="list" aria-label="Flow steps" class={styles.chartRows} style={{ 'block-size': `${total()}px` }}>
+      <div role="list" aria-label="Flow steps" class={styles.chartRows}
+        style={{ 'padding-block-start': `${offsets()[range()[0]] ?? 0}px`, 'padding-block-end': `${total() - (offsets()[range()[1] + 1] ?? 0)}px` }}>
         <For each={visible()} keyed={item => item.row.id}>{item => {
           const row = () => item().row
+          const current = () => { const r = row(); return r.type === 'step' ? r.step : undefined }
+          let element: HTMLDivElement | undefined
+          onCleanup(() => { if (element && observer) observer.unobserve(element) })
           return <div role="listitem" class={styles.chartItem} data-row-id={row().id} data-row-index={item().index}
+            ref={el => { element = el; if (observer) observer.observe(el) }}
+            data-dynamic={expandedRow(row()) ? 'true' : undefined}
             aria-posinset={item().index + 1} aria-setsize={props.rows.length}
-            style={{ transform: `translateY(${offsets()[item().index]}px)`, 'block-size': `${offsets()[item().index + 1] - offsets()[item().index]}px` }}>
+            style={{ 'block-size': expandedRow(row()) ? 'auto' : `${offsets()[item().index + 1] - offsets()[item().index]}px` }}>
+            <Show when={current()}>{step => <ThinkingStripe step={step()} compact={!lanes()} />}</Show>
             <ChartLine row={row()} chart={props} style={rowStyle()} lanes={lanes()} />
+            <Show when={current()}>{step => <Outcomes step={step()} />}</Show>
           </div>
         }}</For>
       </div>

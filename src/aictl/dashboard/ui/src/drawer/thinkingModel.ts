@@ -43,7 +43,8 @@ export function thinkingCard(b: ThinkingBlock) {
 }
 
 /** Whether the call reported thinking: the inspector then reads its blocks at once, else when asked. */
-export const reportsThinking = (call: FlowEvent) => !!(call.thinking_chars || call.reasoning_tokens)
+export const reportsThinking = (call: FlowEvent) => !!(call.thinking_chars || call.reasoning_tokens || call.thinking_tokens ||
+  call.thinking_block_count || call.thinking_preview?.length)
 
 /** The query of the read of one call's blocks: the session, the call's time and its agent ("" for the main agent). */
 export const thinkingQuery = (session: string, call: FlowEvent) =>

@@ -1,14 +1,18 @@
 .tabs { composes: tabs from "../ui/Tabs.module.css"; }
-.list {
+.bar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1);
-  padding-block-end: var(--space-3);
+  gap: var(--space-2);
+  padding-block-end: var(--space-2);
   border-block-end: var(--border-size) solid var(--color-border-subtle);
 }
+.list { min-inline-size: 0; overflow-x: auto; scrollbar-width: none; }
+.track { display: flex; position: relative; inline-size: max-content; gap: var(--space-1); padding-block: 3px; }
+.tab:focus-visible { outline-offset: -2px; }
 .tab {
   composes: button small focus from "../ui/control.module.css";
+  flex: none;
+  white-space: nowrap;
   gap: var(--space-2);
   color: var(--color-muted);
 }
@@ -19,16 +23,30 @@
   color: var(--color-selected-text);
 }
 .tab[aria-selected="true"] svg { color: inherit; }
-.divider {
-  block-size: var(--space-5);
-  inline-size: var(--border-size);
-  margin-inline: var(--space-2);
-  background: var(--color-border);
+.tab[data-promoted] { position: sticky; inset-inline-end: 0; z-index: 1; }
+.dropdown { flex: none; position: relative; }
+.more { composes: secondary small focus from "../ui/control.module.css"; white-space: nowrap; }
+.popup {
+  position: absolute; inset-block-start: calc(100% + .35rem); inset-inline-end: 0; z-index: 3;
+  inline-size: min(17rem, 80vw); padding: var(--space-4); box-sizing: border-box;
+  background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-md);
+  box-shadow: var(--elevation-2);
 }
-/* Room for the widest compact count ("1.25 M"): a count arriving, or growing, does not move the tabs after it. */
+.search { composes: field from "../ui/control.module.css"; inline-size: 100%; box-sizing: border-box; }
+.menu { max-block-size: min(54dvh, 27rem); overflow-y: auto; }
+.group { display: block; color: var(--color-muted); font-size: var(--text-xs); padding: .65rem .45rem .2rem; }
+.option {
+  composes: button small focus from "../ui/control.module.css";
+  inline-size: 100%;
+  justify-content: flex-start !important;
+  text-align: start;
+  gap: .45rem;
+}
+.option .badge { margin-inline-start: auto; }
+.option[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 .badge {
   box-sizing: border-box;
-  min-inline-size: 6.5ch;
+  min-inline-size: 2.5ch;
   padding-inline: var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--color-hover);
