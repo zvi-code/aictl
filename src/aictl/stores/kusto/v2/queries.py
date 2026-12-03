@@ -821,11 +821,19 @@ session_aliases
     QuerySpecV2(
         name="skills.daily",
         description="Daily skill invocation and ref-invocation counts from daily_skill_usage_mv",
-        params=(("since", "datetime"), ("limit_rows", "long")),
+        params=(("since", "datetime"), ("limit_rows", "long"), ("node_filter", "string")),
         kql="""
-declare query_parameters(since:datetime, limit_rows:long = 100);
+declare query_parameters(since:datetime, limit_rows:long = 100, node_filter:string = '');
+let skill_names = skill_uses
+| where isempty(node_filter) or node_id == node_filter
+| where isnotempty(name) and not(name startswith 'sha256:')
+| mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)
+| where ref startswith 'sha256:'
+| summarize resolved_name=take_any(name) by node_id, ref;
 daily_skill_usage_mv
-| where day >= bin(since, 1d)
+| where day >= bin(since, 1d) and (isempty(node_filter) or node_id == node_filter)
+| lookup kind=leftouter skill_names on node_id, $left.name == $right.ref
+| extend name=coalesce(resolved_name, name)
 | summarize uses = sum(uses), ref_uses = sum(ref_uses) by tool, name, trigger = coalesce(trigger, ""), source = coalesce(source, ""), plugin_name = coalesce(plugin_name, "")
 | order by uses desc
 | take limit_rows

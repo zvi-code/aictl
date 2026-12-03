@@ -1,12 +1,12 @@
 import { createMemo, For, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import { fmtMs, fmtN } from '../design/format'
+import { fmtBytes, fmtMs, fmtN } from '../design/format'
 import { Icon } from '../ui/Icon'
 import { Menu } from '../ui/Menu'
 import { barLength, barShare, timingOf, type Scales } from './chartModel'
 import {
-  arrowSide, diagramOf, edgeSpan, hiddenNodes, keepModelNames, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort,
-  type DiagramNode, type LaneId, type Lanes,
+  arrowSide, diagramOf, hiddenNodes, keepModelNames, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort, payloadTier, visibleEdges,
+  type DiagramEdge, type DiagramNode, type LaneId, type Lanes,
 } from './diagramModel'
 import type { Step } from './flowSteps'
 import { Highlight } from './FlowEvidence'
@@ -27,6 +27,19 @@ export const diagramWidth = (lanes: Lanes) => `min(${diagramChars(lanes)}ch, 100
 export const DIAGRAM_CAPTION = 'Time goes down, one row per step. A box hangs on the line of who did it and says what was done; ' +
   'an arrow goes from who acted to what it called. The model\'s box is how long its request took and the context it read; ' +
   'the model is named on an arrow where it changes; a reply is the mark at the end of the model\'s box. A call writes its time when it took a second or more.'
+
+export function DiagramCaption() {
+  return <div class={styles.dCaption} data-diagram-caption>
+    <p>{DIAGRAM_CAPTION}</p>
+    <p class={styles.dLegend} title="Widths use a logarithmic scale from 1.25 to 5 pixels. Each lane sums only reported sizes.">
+      <span><b aria-hidden="true">──►</b> Call (width = sent bytes)</span>
+      <span><b aria-hidden="true">◄──</b> Return (width = returned bytes)</span>
+      <span class={styles.dHeavyKey} title="16,384 reported bytes or more">Amber ≥16 KiB</span>
+      <span class={styles.dFailedKey}>Red: failed</span>
+      <span>Dashed return: size not reported</span>
+    </p>
+  </div>
+}
 
 /** What the reader can do to the lanes from the head of the diagram. */
 export interface LaneControls {
@@ -126,6 +139,7 @@ export function DiagramHead(props: { lanes: Lanes; scales: Scales; controls?: La
 
 /** A call shorter than this, in ms, does not write its time in its box: only the calls that took time say so. */
 const TIME_WRITTEN_MS = 1000
+const notableReturn = (bytes?: number) => bytes != null && bytes >= 4_096
 
 /** "Context 182,345 tokens: input 2 · cache read 180,000 · cache write 2,343". */
 function contextTitle(context: NonNullable<DiagramNode['context']>) {
@@ -136,23 +150,29 @@ function contextTitle(context: NonNullable<DiagramNode['context']>) {
 
 const replyTitle = (reply: string) => reply ? `Reply: ${reply}` : 'The model answered here; the text of its reply is not stored.'
 
-function Box(props: { node: DiagramNode; side?: 'start' | 'end'; wide: boolean }) {
+function Box(props: { node: DiagramNode; edge?: DiagramEdge; side?: 'start' | 'end'; wide: boolean }) {
   const exact = () => props.node.ms != null ? fmtMs(props.node.ms) : ''
   // The model's box is its time and its context; a call's box is what it did, and its time when that is worth reading.
   const took = () => props.node.ms != null && (props.node.role === 'actor' || props.node.ms >= TIME_WRITTEN_MS) ? exact() : ''
   const context = () => props.node.context
+  const returned = () => props.edge?.returnedBytes
+  const reported = () => props.edge?.sentBytes != null || returned() != null
   const text = () => props.node.text || (props.node.role === 'actor' && props.node.lane === 'model' && !took() && !context() && !props.node.model ? 'request' : '')
   const title = () => [laneText[props.node.lane].name, props.node.model && `model ${props.node.model}`, props.node.text, exact() && `took ${exact()}`,
-    context() && contextTitle(context()!), props.node.failed ? 'failed' : '', props.node.reply != null ? replyTitle(props.node.reply) : ''].filter(Boolean).join(' · ')
+    context() && contextTitle(context()!), returned() != null && `${exactN(returned()!)} bytes returned`,
+    props.node.failed ? 'failed' : '', props.node.reply != null ? replyTitle(props.node.reply) : ''].filter(Boolean).join(' · ')
   return <span class={styles.dNode} data-node={props.node.lane} data-work={props.node.lane} data-role={props.node.role}
     data-arrow={props.side} data-failed={props.node.failed ? 'true' : undefined} aria-label={title()}
-    title={props.node.lane === 'read' || (props.node.lane === 'model' && props.node.role === 'actor') ? title() : undefined}
+    title={(props.node.lane === 'read' && !reported()) || (props.node.lane === 'model' && props.node.role === 'actor') ? title() : undefined}
     data-wide={props.wide || undefined}>
     <Show when={props.node.failed}><Icon glyph="warn" small /></Show>
     <Show when={props.node.lane === 'skill'}><i class={styles.diamond} /></Show>
     <Show when={props.node.model}>{model => <span class={styles.dModel} data-model title={`Model ${model()}`}>{modelShort(model())}</span>}</Show>
     <Show when={text()}><span class={styles.dText}><Highlight text={text()} /></span></Show>
     <Show when={took()}><span class={styles.dTook}>{took()}</span></Show>
+    <Show when={notableReturn(returned())}>
+      <span class={styles.dPayload} data-return-size={payloadTier(returned())}>↓ {fmtBytes(returned())}</span>
+    </Show>
     <Show when={context()}>{value => <span class={styles.dContext} data-context title={contextTitle(value())}>{fmtN(value().total)}</span>}</Show>
     <Show when={props.node.reply != null}>
       <span class={styles.dReply} data-reply role="img" aria-label="Reply" title={replyTitle(props.node.reply!)}><Icon glyph="reply" small /></span>
@@ -172,12 +192,20 @@ const hiddenText = (node: DiagramNode) => `${laneText[node.lane].name}: ${[node.
  */
 export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: string; scales: Scales; memory?: JSX.Element }) {
   const drawn = createMemo(() => keepModelNames(diagramOf(props.step, props.scopeAgent), props.lanes.ids))
-  const span = createMemo(() => edgeSpan(drawn().edges, props.lanes))
+  const segments = createMemo(() => visibleEdges(drawn().edges, props.lanes))
   const took = createMemo(() => timingOf(props.step).span)
   const hidden = createMemo(() => hiddenNodes(drawn(), props.lanes))
   const bar = () => barShare(took(), props.scales.time)
   // The last box of the row: nothing comes after it, so it may use the lanes after its own.
-  const lastLane = createMemo(() => Math.max(-1, ...drawn().nodes.filter(node => !empty(node)).map(node => props.lanes.ids.indexOf(node.lane))))
+  const lastLane = createMemo(() => Math.max(-1, ...drawn().nodes.map(node => props.lanes.ids.indexOf(node.lane))))
+  const edgeTo = (lane: LaneId) => drawn().edges.find(edge => edge.to === lane)
+  const cellColumns = (lane: LaneId, index: number) => {
+    if (index === lastLane()) return `${index + 1} / -1`
+    if (!notableReturn(edgeTo(lane)?.returnedBytes)) return index + 1
+    // Let the tool name and size use empty lanes, but stop before the next box (or actor dot).
+    const next = props.lanes.ids.findIndex((id, i) => i > index && drawn().nodes.some(node => node.lane === id))
+    return `${index + 1} / ${next + 1}`
+  }
   // The arrow into a lane that names its model, and the side of the box it comes from.
   const modelOn = (lane: LaneId) => {
     const edge = drawn().edges.find(item => item.to === lane && item.model && props.lanes.ids.includes(item.from))
@@ -186,17 +214,24 @@ export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: strin
   return <>
     <span class={styles.dLanes} style={{ 'grid-template-columns': laneColumns(props.lanes) }}>
       <For each={props.lanes.ids}>{(lane, index) =>
-        <span class={styles.dCell} style={{ 'grid-column': index() === lastLane() ? `${index() + 1} / -1` : index() + 1 }}>
+        <span class={styles.dCell} style={{ 'grid-column': cellColumns(lane, index()), '--box-anchor': `--flow-${lane}` }}>
           <Show when={modelOn(lane)}>{on =>
             <span class={styles.dModel} data-edge-model data-side={on().side}
               title={`Model ${on().model}: the model that made this call`}>{modelShort(on().model)}</span>}</Show>
           <For each={drawn().nodes.filter(node => node.lane === lane)}>{node =>
             <Show when={!empty(node)} fallback={<i class={styles.dDot} data-arrow={arrowSide(node, drawn().edges, props.lanes.ids)} />}>
-              <Box node={node} side={arrowSide(node, drawn().edges, props.lanes.ids)} wide={index() === lastLane()} /></Show>}</For>
+              <Box node={node} edge={edgeTo(lane)} side={arrowSide(node, drawn().edges, props.lanes.ids)}
+                wide={index() === lastLane()} /></Show>}</For>
         </span>
       }</For>
-      <Show when={span()}>{line =>
-        <i class={styles.dEdge} data-edge style={{ 'grid-column': `${line().first + 1} / ${line().last + 1}` }} />}</Show>
+      <For each={segments()}>{edge =>
+        <span class={styles.dEdge} data-edge data-dir={edge.dir} data-dual={edge.hasReturn || undefined}
+          data-sent={payloadTier(edge.sentBytes)} data-return={edge.returnTier} data-failed={edge.failed || undefined} aria-hidden="true"
+          style={{ 'grid-column': `${edge.first + 1} / ${edge.last + 2}`, '--first-box': `--flow-${props.lanes.ids[edge.first]}`,
+            '--last-box': `--flow-${props.lanes.ids[edge.last]}`, '--sent-w': `${edge.sentWidth}px`, '--ret-w': `${edge.returnWidth}px` }}>
+          <i class={styles.dCall} />
+          <Show when={edge.hasReturn}><i class={styles.dReturn} /></Show>
+        </span>}</For>
     </span>
     <span class={styles.dTime} data-memory-step={props.memory ? 'true' : undefined}
       title={took() == null ? 'The source did not report how long this step took.' : `From the start of the step to its last result: ${seconds(took()!)}`}>

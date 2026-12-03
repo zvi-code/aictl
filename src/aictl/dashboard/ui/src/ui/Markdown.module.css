@@ -26,6 +26,6 @@
 .markdown table { border-collapse: collapse; }
 .markdown :is(caption, th, td) { padding: var(--space-3) var(--space-4); text-align: start; }
 .markdown :is(th, td) { border: var(--border-size) solid var(--color-border); }
-.markdown th { background: var(--color-raised); }
+.markdown th { background: var(--color-raised); white-space: nowrap; overflow-wrap: normal; }
 .image, .task { color: var(--color-muted); }
 .task { margin-inline-end: var(--space-2); }

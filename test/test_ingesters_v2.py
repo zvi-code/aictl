@@ -9,6 +9,7 @@ All fixtures are synthetic and anonymized.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -498,6 +499,33 @@ def test_fusion_merges_late_handoffs_and_route_failures(tmp_path: Path, keep_tex
     assert bool(handoff["content_blob_hash"]) == keep_text
     assert bool(sink.rows("content_blobs")) == keep_text
     assert "message" not in handoff["detail"]
+
+
+@pytest.mark.parametrize("keep_text", [True, False])
+def test_copilot_skill_refs_recover_invocation_metadata(keep_text: bool) -> None:
+    sink = MemoryV2Sink(keep_text=keep_text)
+    reader = CopilotEventsReader("skills", sink)
+    content = "# Review résumé"
+    digest = hashlib.sha256(content.encode()).hexdigest()
+    ref = f"sha256:{digest}"
+    path = r"C:\skills\review\SKILL.md"
+    for kind, data in (
+        ("skill.invoked", {"name": "review", "path": path, "pluginName": "tools", "pluginVersion": "2",
+                           "source": "plugin", "trigger": "manual", "contentId": "inline-1", "content": content}),
+        ("skill.context_delivered_ref", {"contentId": ref}),
+        ("skill.invoked_ref", {"name": ref, "contentId": digest}),
+        ("skill.invoked_ref", {"contentId": "inline-1"}),
+    ):
+        reader.feed({"type": kind, "timestamp": T1, "id": str(len(sink.rows("skill_uses"))), "data": data})
+    uses = sink.rows("skill_uses")
+    assert len(uses) == 4
+    for row in uses:
+        assert (row["name"], row["path"], row["plugin_name"], row["plugin_version"], row["source"], row["trigger"]) == (
+            "review", path, "tools", "2", "plugin", "manual",
+        )
+        assert row["content_bytes"] == len(content.encode())
+        assert row["content_blob_hash"] == (digest if keep_text else None)
+    assert {row["name"] for row in sink.rows("session_timeline")} == {"review"}
 
 
 def test_copilot_loaded_files_match_full_prompt_without_retaining_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

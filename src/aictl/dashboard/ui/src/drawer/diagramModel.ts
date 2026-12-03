@@ -61,7 +61,31 @@ export interface DiagramNode {
  * An arrow of a step: from the lane that acted to the lane it called. The head is at `to`. `model`: the model that
  * made the call, written on the arrow where it changes (the first request of an agent, a new model, a subagent's model).
  */
-export interface DiagramEdge { from: LaneId; to: LaneId; model?: string }
+export interface DiagramEdge {
+  from: LaneId; to: LaneId; model?: string
+  /** Sums of the reported sizes on this lane; missing measurements are not zeroes. */
+  sentBytes?: number; returnedBytes?: number
+  hasReturn?: boolean; failed?: boolean
+}
+
+export function edgeStrokeWidth(bytes: number | undefined): number {
+  if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return 1.25
+  return Math.round(Math.min(5, Math.max(1.25, 1.25 + Math.log10(Math.max(bytes, 100) / 100) * 1.1)) * 100) / 100
+}
+
+export function payloadTier(bytes: number | undefined) {
+  return bytes == null ? 'unknown' : bytes >= 16_384 ? 'heavy' : bytes >= 2_048 ? 'medium' : 'small'
+}
+
+function toolEdge(from: LaneId, to: LaneId, tools: readonly FlowEvent[], model?: string) {
+  let sentBytes: number | undefined, returnedBytes: number | undefined, failed = false
+  for (const tool of tools) {
+    if (tool.input_bytes != null) sentBytes = (sentBytes ?? 0) + tool.input_bytes
+    if (tool.output_bytes != null) returnedBytes = (returnedBytes ?? 0) + tool.output_bytes
+    failed ||= failedEvent(tool)
+  }
+  return { from, to, model, sentBytes, returnedBytes, hasReturn: true, failed }
+}
 
 export interface StepDiagram { nodes: DiagramNode[]; edges: DiagramEdge[] }
 
@@ -141,10 +165,11 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
           nodes[0].text = [nodes[0].text, text].filter(Boolean).join(' · '); nodes[0].tools = tools
           nodes[0].calls = tools.length; nodes[0].failed ||= tools.some(failedEvent); continue
         }
-        node(lane, 'target', text, { tools, ms: spanMs(tools), calls: tools.length, failed: tools.some(failedEvent) })
         // A call made under another model than its request's says so on its arrow.
         const other = tools.find(tool => tool.model && tool.model !== step.model)?.model
-        edges.push({ from: actor, to: lane, ...other ? { model: other } : {} })
+        const edge = toolEdge(actor, lane, tools, other ?? undefined)
+        node(lane, 'target', text, { tools, ms: spanMs(tools), calls: tools.length, failed: edge.failed })
+        edges.push(edge)
       }
       if (shown) {
         const first = edges.find(edge => !edge.model)
@@ -162,27 +187,29 @@ export function diagramOf(step: Step, scopeAgent = ''): StepDiagram {
     case 'prompt': {
       // A prompt of the agent in view heads its turn; one inside a subagent is the main model handing it work.
       if (actor === 'model') node('model', 'note', stepTitle(step))
-      else { node('model', 'actor', ''); node('agent', 'target', stepTitle(step)); edges.push({ from: 'model', to: 'agent' }) }
+      else { node('model', 'actor', ''); node('agent', 'target', stepTitle(step)); edges.push({ from: 'model', to: 'agent', hasReturn: false }) }
       break
     }
     case 'task': case 'agent': {
       node('agent', 'target', stepTitle(step), { failed: step.failed })
       if (actor === 'agent') {
         node('model', 'actor', '')
-        edges.push({ from: 'model', to: 'agent', ...step.kind === 'agent' && lead.model ? { model: lead.model } : {} })
+        edges.push({ from: 'model', to: 'agent', hasReturn: false, ...step.kind === 'agent' && lead.model ? { model: lead.model } : {} })
       }
       break
     }
     case 'agent_end': {
       node('agent', 'actor', stepTitle(step), { ms: lead.duration_ms ?? undefined, failed: step.failed })
-      if (actor === 'agent') { node('model', 'target', 'result'); edges.push({ from: 'agent', to: 'model' }) }
+      if (actor === 'agent') { node('model', 'target', 'result'); edges.push({ from: 'agent', to: 'model', hasReturn: false }) }
       break
     }
     case 'skill': {
       const use = step.skills[0]
-      node('skill', 'target', use ? `${use.name} · ${skillEvidence(use)}` : stepTitle(step))
+      const tools = step.tools.filter(tool => laneOfTool(tool) === 'skill' || step.skills.some(skill => skill.call === tool))
+      const edge = toolEdge(actor, 'skill', tools)
+      node('skill', 'target', use ? `${use.name} · ${skillEvidence(use)}` : stepTitle(step), { failed: edge.failed })
       node(actor, 'actor', '')
-      edges.push({ from: actor, to: 'skill' })
+      edges.push(edge)
       break
     }
     default: {
@@ -217,7 +244,10 @@ export function lanesOf(steps: readonly Step[], scopeAgent = ''): Lanes {
   const used = new Map<LaneId, number>([['model', 0]])
   const tools = new Map<LaneId, Map<string, number>>()
   for (const step of steps) {
-    for (const node of diagramOf(step, scopeAgent).nodes) if (node.text || node.ms != null || node.context) used.set(node.lane, (used.get(node.lane) ?? 0) + 1)
+    for (const node of diagramOf(step, scopeAgent).nodes) {
+      // An untimed subagent can be just a dot, but its lane is still the endpoint of its calls.
+      used.set(node.lane, (used.get(node.lane) ?? 0) + (node.text || node.ms != null || node.context ? 1 : 0))
+    }
     for (const tool of step.tools) {
       const lane = laneOfTool(tool), name = toolKey(tool) || 'tool name not reported'
       const named = tools.get(lane) ?? new Map<string, number>()
@@ -248,6 +278,17 @@ const LEAST_LANES: readonly LaneId[] = ['model', 'agent']
 /** The grid columns of the lanes: each takes its weight of the width; when the row is narrow, the lanes of the
  * requests keep room for their boxes and the other lanes narrow (their text is cut, the whole text is on hover). */
 export const laneColumns = (lanes: Lanes) => lanes.weights.map((weight, index) => `minmax(${LEAST_LANES.includes(lanes.ids[index]) ? MODEL_LEAST : 0}, ${weight}fr)`).join(' ')
+
+/** One connector per visible pair of endpoints. Paint shorter spans last on their shared tracks. */
+export function visibleEdges(edges: readonly DiagramEdge[], lanes: Lanes) {
+  return edges.flatMap(edge => {
+    const from = lanes.ids.indexOf(edge.from), to = lanes.ids.indexOf(edge.to)
+    if (from < 0 || to < 0 || from === to) return []
+    return [{ ...edge, first: Math.min(from, to), last: Math.max(from, to), dir: from < to ? 'ltr' as const : 'rtl' as const,
+      sentWidth: edgeStrokeWidth(edge.sentBytes), returnWidth: edgeStrokeWidth(edge.returnedBytes),
+      returnTier: payloadTier(edge.returnedBytes), hasReturn: !!edge.hasReturn, failed: !!edge.failed }]
+  }).sort((a, b) => (b.last - b.first) - (a.last - a.first))
+}
 
 /** Where the arrow line of a row runs: from the line of the first lane it touches to the line of the last (0-based). */
 export function edgeSpan(edges: readonly DiagramEdge[], lanes: Lanes) {
@@ -339,7 +380,11 @@ export function keepModelNames(drawn: StepDiagram, shown: readonly LaneId[]): St
   const drawnEdge = (edge: DiagramEdge) => shown.includes(edge.from) && shown.includes(edge.to)
   const lost = drawn.edges.filter(edge => edge.model && !drawnEdge(edge)).map(edge => edge.model!)
   if (!lost.length) return drawn
-  const edges = drawn.edges.map(edge => drawnEdge(edge) || !edge.model ? { ...edge } : { from: edge.from, to: edge.to })
+  const edges = drawn.edges.map(edge => {
+    const copy = { ...edge }
+    if (!drawnEdge(edge)) delete copy.model
+    return copy
+  })
   const nodes = drawn.nodes.map(node => ({ ...node }))
   for (const model of lost) {
     if (edges.some(edge => edge.model === model && drawnEdge(edge))) continue

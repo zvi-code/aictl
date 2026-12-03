@@ -182,7 +182,7 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     dispose()
   })
 
-  it('draws each step as boxes in the lanes of who acted and what was called, with one arrow line between them', () => {
+  it('draws each tool call and return between its boxes, badging reported returns from 4 KiB', () => {
     const { host, dispose } = render({ diagram: true })
     const rows = Array.from(host.querySelectorAll<HTMLElement>('[data-diagram-row]'))
     expect(rows).toHaveLength(4)
@@ -191,7 +191,7 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     expect(drawn(rows[0])).toEqual([['model', 'note', 'Fix the flow chart', '']])
     // The model's box is its time and its context; a command over a second writes its time; the arrow reaches it
     // from the model, before it in the row.
-    expect(drawn(rows[1])).toEqual([['model', 'actor', '6 s226 k', ''], ['run', 'target', 'python3 check.py1.3 s', 'start']])
+    expect(drawn(rows[1])).toEqual([['model', 'actor', '6 s226 k', ''], ['run', 'target', 'python3 check.py1.3 s↓ 4.1 KB', 'start']])
     const command = rows[1].querySelector('[data-node=run]')!
     expect(command.hasAttribute('title')).toBe(false)
     expect(command.getAttribute('aria-label')).toContain('python3 check.py')
@@ -201,6 +201,8 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     // The reply is a mark at the end of the model's box: no arrow, no other box.
     expect(drawn(rows[3])).toEqual([['model', 'actor', '4 s226 k', '']])
     expect(rows.slice(1, 3).map(row => row.querySelectorAll('[data-edge]').length)).toEqual([1, 1])
+    expect(rows[1].querySelector('[data-edge][data-dual][data-return="medium"]')?.children).toHaveLength(2)
+    expect(rows[2].querySelector('[data-edge][data-dual][data-return="unknown"]')?.children).toHaveLength(2)
     expect(rows[3].querySelectorAll('[data-edge]')).toHaveLength(0)
     // No bare multiplier and no running number anywhere in the diagram.
     expect(rows.map(row => row.textContent).join(' ')).not.toMatch(/×|8768|8769/)
@@ -213,6 +215,25 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     expect(model.querySelector('[data-context]')?.textContent).toBe('226 k')
     expect(model.querySelector('[data-context]')?.getAttribute('title')).toBe('context 226,202 tokens (input 2 · cache read 225,000 · cache write 1,200)')
     expect(model.getAttribute('title')).toBe('Model · took 6 s · context 226,202 tokens (input 2 · cache read 225,000 · cache write 1,200)')
+    dispose()
+  })
+
+  it('keeps the heavy failed return on its own target, including when the actor is hidden', () => {
+    const { host, dispose } = render({ diagram: true, events: [
+      event('api_call', 1, { step: 1, model: 'm' }),
+      event('tool_use', 1, { step: 1, to: 'Read', target: 'a.ts', output_bytes: 4095 }),
+      event('tool_use', 1, { step: 1, to: 'report_intent', output_bytes: 16_384, success: false }),
+    ] })
+    const row = () => host.querySelector('[data-diagram-row]')!
+    const edges = Array.from(row().querySelectorAll('[data-edge]'))
+    expect(edges.map(el => [el.getAttribute('data-return'), el.hasAttribute('data-failed')])).toEqual([['heavy', true], ['medium', false]])
+    expect(row().querySelector('[data-node=read] [data-return-size]')).toBeNull()
+    const badge = () => row().querySelector('[data-node=context] [data-return-size="heavy"]')?.textContent
+    expect(badge()).toBe('↓ 16.4 KB')
+    host.querySelector<HTMLButtonElement>('[data-lane-hide=model]')!.click()
+    flush()
+    expect(row().querySelector('[data-edge]')).toBeNull()
+    expect(badge()).toBe('↓ 16.4 KB')
     dispose()
   })
 

@@ -1,16 +1,20 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import { fmtDur, fmtMoney, fmtN, fmtNum, fmtUsdEach, stampSec } from '../design/format'
+import { V2HoverCard } from '../panels/v2/V2Visuals'
 import { Icon } from '../ui/Icon'
+import { InfoBadge, InfoCardHead } from '../ui/InfoCard'
 import { Segmented } from '../ui/Segmented'
 import { workLabels } from './chartModel'
 import { laneText } from './diagramModel'
+import { useFlowReading } from './FlowEvidence'
 import { stepKindLabels } from './FlowParts'
 import { clockTime } from './flowModel'
 import {
   axisOf, binsOf, COMMIT_MARK_PX, commitMarks, commitsOf, contextPath, contextPoints, FAIL_MARK_PX, failureMarks, labelMarks, placeSteps, skillMarks,
-  skillsUsed, spanBars, stepAt, ticksOf, tokensIn, turnsOf, usageBins, usageCount, workTotals, type CommitMark, type UsageBin, type WorkTotal,
+  spanBars, stepAt, ticksOf, tokensIn, turnsOf, usageBins, usageCount, workTotals, type CommitMark, type UsageBin, type WorkTotal,
 } from './mapModel'
 import { stepTitle, totalsOf, waitLabel, type Step } from './flowSteps'
+import { path } from './shared'
 import styles from './flow.module.css'
 
 // How the cost and token lanes are drawn, remembered per browser: the sum of each stretch of time, or the running total.
@@ -21,12 +25,23 @@ function storedUsageView(): UsageView {
 }
 
 const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFixed(3)}%`
-/** How many of a skill's uses are listed by their time before "+n more". */
-const USES_SHOWN = 4
 /** The width of one character of the lane text, in px: how many characters of a label fit before the next mark. */
 const CHAR_PX = 6.4
 /** How many tools of the Other kind the key names before "+n more"; its hover names all. */
 const OTHER_NAMED = 3
+
+// V2HoverCard keeps its anchor and its top-layer popover as siblings. Treat focus moves to
+// the card's action buttons as internal; notify the anchor only when focus leaves both.
+function skillCardFocus(group: HTMLDivElement) {
+  group.addEventListener('focusout', event => {
+    const from = event.target as HTMLElement
+    if (group.contains(event.relatedTarget as Node | null)) {
+      if (from.hasAttribute('data-map-skill')) event.stopPropagation()
+    } else if (from.closest('[popover]')) {
+      group.querySelector('[data-map-skill]')?.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
+    }
+  }, true)
+}
 /**
  * The share of the axis between two ticks (`room`: a label and two characters of space, at least 14 %), and between the
  * last tick and the end (`end`: the end's label is drawn before the end, so both labels fit).
@@ -101,13 +116,38 @@ export function FlowMap(props: {
   const turns = createMemo(() => turnsOf(props.steps, axis(), props.scopeAgent))
   const [width, setWidth] = createSignal(760)
   const capacity = () => width() / CHAR_PX
-  const skills = createMemo(() => labelMarks(skillMarks(props.steps, axis()), capacity()))
+  // Unfiltered Flow reads session_timeline, whose older rows still carry hashes. Reuse the Loaded
+  // pane's session-scoped answer, not one full skill detail request per digest.
+  const reading = useFlowReading()
+  const aliasesRead = reading?.ctx.detail<{ skills?: { name: string; aliases?: string[] }[] }>(createMemo(() =>
+    reading.session && props.steps.some(step => step.skills.some(use => use.name.startsWith('sha256:')))
+      ? path(reading.ctx, '/api/board/agent', { id: reading.session, part: 'loaded' }) : undefined))
+  const aliases = createMemo(() => new Map((aliasesRead?.()?.data?.skills ?? []).flatMap(skill =>
+    (skill.aliases ?? []).map(ref => [ref, skill.name] as const))))
+  const skillName = (name: string) => aliases().get(name) ?? name
+  const skillGroups = createMemo(() => {
+    const scale = axis()
+    // skillMarks clusters consecutive uses in axis order. Keep each mark's actual steps for its actions.
+    const ordered = props.steps.flatMap(step => step.skills.map(use => ({ name: skillName(use.name), ts: use.ts,
+      failed: use.failed, step: step.id, x: scale.x(use.ts) }))).sort((a, b) => a.x - b.x)
+    let offset = 0
+    return skillMarks(props.steps, scale).map(mark => {
+      const byName = new Map<string, typeof ordered>()
+      for (const use of ordered.slice(offset, offset + mark.count)) {
+        const group = byName.get(use.name)
+        if (group) group.push(use)
+        else byName.set(use.name, [use])
+      }
+      offset += mark.count
+      return { mark: { ...mark, names: [...byName.keys()] }, groups: [...byName] }
+    })
+  })
+  const skills = createMemo(() => labelMarks(skillGroups().map(group => group.mark), capacity()))
   const failures = createMemo(() => failureMarks(props.steps, axis(), FAIL_MARK_PX / width()))
   const spans = createMemo(() => spanBars(props.steps, axis(), props.scopeAgent))
   const context = createMemo(() => contextPoints(props.steps, axis(), props.scopeAgent))
   const contextMax = createMemo(() => Math.max(0, ...context().map(point => point.value)))
   const placed = createMemo(() => placeSteps(props.steps, axis()))
-  const used = createMemo(() => skillsUsed(props.steps))
   const usage = createMemo(() => usageBins(props.steps, axis(), usageCount(width())))
   const loaded = createMemo(() => totalsOf(props.steps))
   const knownCommits = createMemo(() => props.commits == null ? undefined : commitsOf(props.commits))
@@ -190,7 +230,9 @@ export function FlowMap(props: {
     const step = under()
     if (step) {
       const took = step.end > step.start ? ` · ${fmtDur(step.end - step.start)}` : ''
-      return `${time(step.start)} · ${stepKindLabels[step.kind]} · ${stepTitle(step)}${took}`
+      const title = step.skills.some(use => aliases().has(use.name))
+        ? stepTitle({ ...step, skills: step.skills.map(use => ({ ...use, name: skillName(use.name) })) }) : stepTitle(step)
+      return `${time(step.start)} · ${stepKindLabels[step.kind]} · ${title}${took}`
     }
     return [`${fmtDur(axis().active)} of activity`,
       pauses() ? `${waitLabel(axis().paused)} paused in ${fmtN(pauses())} ${pauses() === 1 ? 'pause' : 'pauses'} over 30 s, drawn as narrow breaks` : '',
@@ -211,7 +253,7 @@ export function FlowMap(props: {
       }} class={styles.mapPlot} role="group" aria-label="Session map lanes" data-map-plot
         onPointerMove={event => { if (event.pointerType !== 'touch') setHot(at(event)) }} onPointerLeave={() => setHot(undefined)}
         onClick={event => {
-          if ((event.target as Element).closest('button')) return
+          if ((event.target as Element).closest('button, [popover]')) return
           const step = stepAt(placed(), at(event))
           if (step) props.pick(step.id)
         }}>
@@ -227,13 +269,41 @@ export function FlowMap(props: {
         </Show>
         <Show when={skills().length}>
           <div class={styles.lane} data-lane="skills">
-            <For each={skills()}>{mark =>
-              <button type="button" class={styles.mapSkill} data-map-skill data-side={mark.side}
-                style={mark.side === 'start' ? { 'inset-inline-end': pct(1 - mark.x) } : { 'inset-inline-start': pct(mark.x) }}
-                title={`${mark.count === 1 ? 'Skill' : `${mark.count} skill uses`} at ${time(mark.ts)}: ${mark.names.join(', ')}\nClick: go to the step`}
-                aria-label={`${mark.count === 1 ? 'Skill' : `${mark.count} skill uses`} at ${time(mark.ts)}: ${mark.names.join(', ')}`}
-                onClick={() => props.pick(mark.step)}>
-                <i class={styles.diamond} /><Show when={mark.label}><span>{mark.label}</span></Show></button>
+            <For each={skills()}>{(mark, i) => <div data-skill-card ref={skillCardFocus}>
+              <V2HoverCard tabIndex={-1} tone="tool" label={mark.names.join(', ')}
+                style={{ position: 'absolute', 'inset-block': '0', 'z-index': 1,
+                  [mark.side === 'start' ? 'inset-inline-end' : 'inset-inline-start']: pct(mark.side === 'start' ? 1 - mark.x : mark.x) }}
+                detail={<>
+                  <InfoCardHead
+                    title={mark.names.length <= 2 ? mark.names.join(', ') : `${mark.names[0]} +${mark.names.length - 1} skills`}
+                    time={time(mark.ts)} icon={<Icon glyph="spark" small />}
+                    meta={<InfoBadge tone="accent">{fmtNum(mark.count)} {mark.count === 1 ? 'use' : 'uses'}</InfoBadge>} />
+                  <div style={{ 'max-height': '15rem', 'overflow-y': 'auto', display: 'grid', gap: '.25rem', 'padding-inline-end': '.15rem' }}>
+                    <For each={skillGroups()[i()].groups}>{([name, uses]) => {
+                      const failed = uses.some(u => u.failed)
+                      return <section aria-label={name} style={{ display: 'flex', 'align-items': 'center', gap: '.4rem', padding: '.22rem 0', 'border-bottom': '1px solid var(--color-border-subtle)' }}>
+                        <strong style={{ flex: '1 1 auto', 'min-width': 0, overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'font-size': 'var(--text-xs)' }} title={name}>{name}</strong>
+                        <Show when={uses.length > 1}><span style={{ color: 'var(--color-muted)', 'font-size': 'var(--text-xs)', 'white-space': 'nowrap' }}>×{uses.length}</span></Show>
+                        <Show when={failed}><InfoBadge tone="bad">Failed</InfoBadge></Show>
+                        <Show when={props.openSkill}><button class={styles.button} type="button" data-open-skill
+                          aria-label={`Open skill ${name}`} onClick={() => props.openSkill?.(name)}>Open</button></Show>
+                        <button class={styles.button} type="button" data-jump-skill
+                          aria-label={`Jump to step for ${name} at ${time(uses[0].ts)}`} onClick={() => props.pick(uses[0].step)}>Step</button>
+                      </section>
+                    }}</For>
+                  </div>
+                </>}>
+                <button type="button" class={styles.mapSkill} data-map-skill data-side={mark.side}
+                  style={{ position: 'relative', height: '100%' }}
+                  aria-label={`${mark.count === 1 ? 'Skill' : `${mark.count} skill uses`} at ${time(mark.ts)}: ${mark.names.join(', ')}`}
+                  onKeyDown={event => {
+                    if (event.key !== 'Tab' || event.shiftKey) return
+                    const first = event.currentTarget.closest('[data-skill-card]')?.querySelector<HTMLButtonElement>('[popover] button')
+                    if (first) { event.preventDefault(); first.focus() }
+                  }}
+                  onClick={() => props.pick(mark.step)}>
+                  <i class={styles.diamond} /><Show when={mark.label}><span>{mark.label}</span></Show></button>
+              </V2HoverCard></div>
             }</For>
           </div>
         </Show>
@@ -370,25 +440,6 @@ export function FlowMap(props: {
             <Show when={commits().outside}><span class={styles.keyCount}>· {fmtNum(commits().outside)} outside the loaded steps</span></Show></li>
         }</Show>
       </ul>
-    </Show>
-    <Show when={used().length}>
-      <div class={styles.skillLine} data-skills-used>
-        <strong title="Each skill used in the loaded steps. A use is counted once, whatever number of records the tool wrote for it.">
-          {fmtN(used().reduce((total, skill) => total + skill.uses.length, 0))} skill {used().reduce((total, skill) => total + skill.uses.length, 0) === 1 ? 'use' : 'uses'}</strong>
-        <For each={used()}>{skill =>
-          <span class={styles.skillItem}>
-            <Show when={props.openSkill} fallback={<span class={styles.skillChip}><i class={styles.diamond} />{skill.name}</span>}>
-              <button type="button" class={styles.skillChip} data-open-skill title={`Skill ${skill.name}\nClick: open the skill`}
-                onClick={() => props.openSkill!(skill.name)}><i class={styles.diamond} />{skill.name}</button>
-            </Show>
-            <For each={skill.uses.slice(0, USES_SHOWN)}>{use =>
-              <button type="button" class={styles.skillUse} data-skill-use data-failed={use.failed ? 'true' : undefined}
-                title={`Used at ${time(use.ts)}${use.failed ? '; the call failed' : ''}\nClick: go to the step`} onClick={() => props.pick(use.step)}>{time(use.ts)}</button>
-            }</For>
-            <Show when={skill.uses.length > USES_SHOWN}><span class={styles.keyCount}>+{fmtN(skill.uses.length - USES_SHOWN)} more</span></Show>
-          </span>
-        }</For>
-      </div>
     </Show>
   </section>
 }

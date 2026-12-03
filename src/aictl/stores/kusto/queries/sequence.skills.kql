@@ -2,20 +2,30 @@ declare query_parameters(all_nodes:bool=true, requested_node:string='', requeste
     since:real, until:real, after_row:string='', row_limit:long);
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let cursor_row = parse_json(after_row);
-let uses = materialize(skill_uses
-    | where session_id == requested_session and (all_nodes or node_id == requested_node)
+let scoped = skill_uses | where session_id == requested_session and (all_nodes or node_id == requested_node);
+let skill_names = scoped
+    | where isnotempty(name) and not(name startswith 'sha256:')
+    | mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)
+    | where isnotempty(ref)
+    | summarize resolved_name=take_any(name), resolved_path=take_anyif(path, isnotempty(path)) by node_id, ref;
+let uses = materialize(scoped
     | invoke rows_around(since, until)
     | extend ts=(ts - datetime(1970-01-01)) / 1s
-    | where ts >= since and ts < until);
+    | where ts >= since and ts < until
+    | extend ref=coalesce(content_id, iff(name startswith 'sha256:', name, ''))
+    | lookup kind=leftouter skill_names on node_id, ref
+    | extend name=iff(name startswith 'sha256:', coalesce(resolved_name,name), name), path=coalesce(path,resolved_path));
 let steps = session_timeline
     | where session_id == requested_session and (all_nodes or node_id == requested_node) and ['kind'] == 'skill'
     | invoke rows_around(since, until)
     | extend ts=(ts - datetime(1970-01-01)) / 1s
     | where ts >= since and ts < until
     | join kind=leftanti (uses | project node_id, entity_key=skill_event_id) on node_id, entity_key
+    | lookup kind=leftouter skill_names on node_id, $left.name == $right.ref
+    | extend name=iff(name startswith 'sha256:', coalesce(resolved_name,name), name)
     | extend key=coalesce(event_id, tostring(seq))
     | project node_id, part='steps', ts, name, key, row_type='evidence',
-        values=pack_array(ts,agent_id,name,coalesce(phase,status),event_type,key,interaction_id,'');
+        values=pack_array(ts,agent_id,name,coalesce(phase,status),event_type,key,interaction_id,resolved_path);
 let loaded = session_loaded_files
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
@@ -33,6 +43,9 @@ let reported = OTELTraces
     | where ts >= since and ts < until and array_length(names)>0
     | mv-expand name=set_union(array_slice(names,0,255),dynamic([])) to typeof(string)
     | where name matches regex @"^[\w][\w.:-]{0,127}$"
+    | lookup kind=leftouter skill_names on node_id, $left.name == $right.ref
+    | extend name=iff(name startswith 'sha256:', coalesce(resolved_name,name), name)
+    | summarize by node_id, TraceID, SpanID, ts, name
     | summarize spans=count(), ts=min(ts), last_ts=max(ts) by name
     | project part='reported', ts, name, key=name, row_type='reported', values=pack_array(name,ts,last_ts,spans);
 union steps,

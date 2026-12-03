@@ -7,6 +7,7 @@ import { Icon, type Glyph } from '../ui/Icon'
 import { factLabel, humanizeStopReason, InfoBadge, InfoCardHead, InfoCardShell, InfoCode, InfoFacts,
   InfoFooter, InfoMetricGrid, InfoSection, type CardTone } from '../ui/InfoCard'
 import { moveFocus } from '../ui/keyboard'
+import { laneText, type DiagramEdge } from './diagramModel'
 import { durationOf, fullTime, oneDayOf, rowTime, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
 import type { LoadProgress } from './flowPages'
 import {
@@ -273,7 +274,7 @@ export const previewMetrics = (metrics: readonly Metric[]) => metrics.filter(m =
   ({ label: m.label ?? factLabel(m.key), value: m.value ?? m.text, title: m.title,
     tone: m.tone === 'danger' ? 'bad' as const : m.key === 'cost' ? 'accent' as const : undefined }))
 
-export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] }) {
+export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[]; lanePayloads?: readonly DiagramEdge[] }) {
   const step = () => props.step
   const reading = useFlowReading(), call = () => step().call
   const timeRange = () => fullTime(step().start) + (step().end > step().start
@@ -289,6 +290,10 @@ export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] 
     return s.tools.length ? '' : stepTitle(s)
   }
   const metrics = createMemo(() => step().kind === 'tool' ? [] : previewMetrics(stepMetrics(step())))
+  const bytes = (n?: number) => n == null ? 'not reported' : `${n.toLocaleString('en-US')} B`
+  const payloads = createMemo(() => props.lanePayloads?.filter(edge => edge.hasReturn).map(edge => ({
+    label: laneText[edge.to].name, value: `↑ sent: ${bytes(edge.sentBytes)} · ↓ returned: ${bytes(edge.returnedBytes)}`, mono: true,
+  })) ?? [])
   return <InfoCardShell tone={previewTones[stepColor(step())]}>
     <InfoCardHead icon={<Icon glyph={stepGlyph(step())} small />} title={`Step ${stepLabel(step())} · ${stepKindLabels[step().kind]}`}
       meta={<Show when={call()?.request_n != null}><InfoBadge label={`Request #${call()!.request_n}`}>#{call()!.request_n}</InfoBadge></Show>} time={timeRange()} />
@@ -304,6 +309,7 @@ export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] 
       <Show when={thinking()}>{text => <p class={styles.thinkingLine}>{text()}</p>}</Show>
       <Show when={drop()}>{text => <InfoBadge tone="warn">⚠ {text()}</InfoBadge>}</Show>
     </InfoSection></Show>
+    <Show when={payloads().length}><InfoSection title="Reported bytes by lane"><InfoFacts rows={payloads()} /></InfoSection></Show>
     <Show when={step().tools.length > 0}><InfoSection title={`Tools (${step().tools.length})`}>
       <For each={step().tools.slice(0, PREVIEW_TOOLS)}>{tool => <ToolPreview tool={tool} />}</For>
       <Show when={step().tools.length > PREVIEW_TOOLS}><small>+{step().tools.length - PREVIEW_TOOLS} more</small></Show>

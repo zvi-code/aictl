@@ -19,7 +19,7 @@ import { collapseRuns, contextGrowth, repeatsOf, scalesOf, tracksOf, turnFacts, 
 import { chartColumns, FlowChart } from '../FlowChart'
 import { FlowMap } from '../FlowMap'
 import { lanesOf } from '../diagramModel'
-import { DIAGRAM_CAPTION } from '../FlowDiagram'
+import { DiagramCaption } from '../FlowDiagram'
 import {
   arrangeColumns, clampWidth, emptyWidths, hideColumn, isDefault, moveColumn, readWidths, resolveWidths, writeWidths, type WidthState,
 } from '../flowWidths'
@@ -554,7 +554,7 @@ export default function Flow(props: TabProps) {
         <DroppedNotice dropped={pages.dropped} retry={() => { pages.retry(); read.retry() }} />
         <Show when={pages.problem()}><p class={styles.problem} role="alert">Could not load older events: {pages.problem()}</p></Show>
         <Show when={missing()}><p class={styles.notice} role="status">No event matches this reference.</p></Show>
-        <Show when={mode() === 'diagram' && rows().length}><p class={styles.dCaption} data-diagram-caption>{DIAGRAM_CAPTION}</p></Show>
+        <Show when={mode() === 'diagram' && rows().length}><DiagramCaption /></Show>
         {/* The reader sets the height of the steps (the list or chart scroll box takes --size-block); the width is the
             drawer's own grip. While the box is expanded or full screen it fills that room, and its grip is away. */}
         <Resizable id="flow-steps" label="Steps" target={`.${styles.list}, .${styles.chartList}`}

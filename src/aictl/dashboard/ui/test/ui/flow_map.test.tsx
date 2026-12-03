@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
+import { FlowReading } from '../../src/drawer/FlowEvidence'
 import { FlowMap } from '../../src/drawer/FlowMap'
 import { flowModel, fullTime } from '../../src/drawer/flowModel'
 import { stepsOf } from '../../src/drawer/flowSteps'
-import { installDom, mount } from './dom'
+import { installDom, key, mount, pointer } from './dom'
+import { harness } from './drawer_harness'
 
 const event = (type: string, ts: number, extra: Partial<FlowEvent> = {}): FlowEvent =>
   ({ type, ts, source: 'store', rt_tokens: null, cum_tokens: null, ...extra })
@@ -61,14 +64,68 @@ describe('DRW-FL-19 · The session map', () => {
     expect(marks.map(mark => mark.textContent)).toEqual(['doc-types', 'plain-writing'])
     marks[1].click()
     expect(picked).toEqual(['step:6'])
-    const used = host.querySelector('[data-skills-used]')!
-    expect(used.querySelector('strong')?.textContent).toBe('2 skill uses')
-    const names = all(used, '[data-open-skill]')
-    expect(names.map(name => name.textContent)).toEqual(['doc-types', 'plain-writing'])
-    names[0].click()
+    expect(host.querySelector('[data-skills-used]')).toBeNull()
+    pointer(marks[0], 'pointerenter', 0)
+    const card = host.querySelector('[popover][data-open]')!
+    expect(card.querySelector('header')?.textContent).toContain('doc-types1 use')
+    expect(card.querySelector('time')?.textContent).toBe(fullTime(1040))
+    all(card, '[data-open-skill]')[0].click()
     expect(opened).toEqual(['doc-types'])
-    all(used, '[data-skill-use]')[0].click()
+    all(card, '[data-jump-skill]')[0].click()
     expect(picked).toEqual(['step:6', 'step:2'])
+    dispose()
+  })
+
+  it('keeps the name and step of each use when nearby skills share a mark', () => {
+    const { host, dispose, picked, opened } = render([...events, skill(1040.1, 7, 'lint')])
+    const mark = all(host, '[data-map-skill]').find(el => el.getAttribute('aria-label')?.includes('lint'))!
+    pointer(mark, 'pointerenter', 0)
+    const card = host.querySelector('[popover][data-open]')!
+    expect(card.querySelector('header')?.textContent).toContain('2 uses')
+    const sections = all(card, 'section')
+    expect(sections.map(s => s.getAttribute('aria-label'))).toEqual(['doc-types', 'lint'])
+    all(sections[1], '[data-open-skill]')[0].click()
+    all(sections[1], '[data-jump-skill]')[0].click()
+    expect(opened).toEqual(['lint'])
+    expect(picked).toEqual(['step:7'])
+    dispose()
+  })
+
+  it('resolves a historical unfiltered timeline mark with the session’s Loaded skill aliases', () => {
+    const ref = `sha256:${'a'.repeat(64)}`
+    const { shell, asked } = harness({ '/api/board/agent': () => ({ skills: [{ name: 'review', aliases: [ref] }] }) })
+    const opened: string[] = []
+    const { host, dispose } = mount(() => <FlowReading value={{ ctx: shell.ctx, session: 'sess-1', mode: 'compact',
+      keepText: true, inspect() {} }}><FlowMap scopeAgent="" pick={() => {}} openSkill={name => opened.push(name)}
+        steps={stepsOf(flowModel([event('skill_event', 1000, { name: ref, phase: 'context_delivered_ref' })]).events)} />
+    </FlowReading>)
+    expect(asked).toEqual(['/api/board/agent?id=sess-1&part=loaded'])
+    const mark = all(host, '[data-map-skill]')[0]
+    expect(mark.getAttribute('aria-label')).toContain('review')
+    pointer(mark, 'pointerenter', 0)
+    all(host, '[popover][data-open] [data-open-skill]')[0].click()
+    expect(opened).toEqual(['review'])
+    expect(host.textContent).not.toContain(ref)
+    dispose()
+  })
+
+  it('keeps the popover open as keyboard focus moves through its actions', () => {
+    const { host, dispose } = render()
+    const [mark, nextMark] = all(host, '[data-map-skill]')
+    mark.focus()
+    flush()
+    const card = host.querySelector<HTMLElement>('[popover][data-open]')!
+    key(mark, 'Tab')
+    expect(document.activeElement).toBe(card.querySelector('[data-open-skill]'))
+    for (const action of all(card, 'button')) {
+      action.focus()
+      flush()
+      expect(document.activeElement).toBe(action)
+      expect(card.hasAttribute('data-open')).toBe(true)
+    }
+    nextMark.focus()
+    flush()
+    expect(card.hasAttribute('data-open')).toBe(false)
     dispose()
   })
 

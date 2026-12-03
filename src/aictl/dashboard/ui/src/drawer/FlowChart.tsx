@@ -12,7 +12,7 @@ import type { MemoryMark } from './memoryMarks'
 import { skillTitle, stepTitle, type Step } from './flowSteps'
 import { columnGrid, type Column } from './flowWidths'
 import { DiagramHead, DiagramStep, diagramWidth, type LaneControls } from './FlowDiagram'
-import { emptyLanePrefs, hideLane, readLanePrefs, resizeLane, shownLanes, writeLanePrefs, type LanePrefs, type Lanes } from './diagramModel'
+import { diagramOf, emptyLanePrefs, hideLane, readLanePrefs, resizeLane, shownLanes, writeLanePrefs, type LanePrefs, type Lanes } from './diagramModel'
 import styles from './flow.module.css'
 import { Highlight, Outcomes, ThinkingStripe, useFlowReading } from './FlowEvidence'
 import { changesOf, showThinking } from './flowEvidenceModel'
@@ -288,7 +288,8 @@ function DiagramLine(props: { item: StepItem; chart: ChartProps; lanes: Lanes })
     data-days={props.chart.day ? undefined : 'many'}
     aria-pressed={props.chart.selected === step().id ? 'true' : 'false'} style={{ 'min-inline-size': diagramWidth(props.lanes) }}
     aria-label={`Step ${step().n ?? ''}${request() != null ? `, request ${request()}` : ''} at ${fullTime(step().start)}: ${stepKindLabels[step().kind]}${props.item.span ? `, subagent ${props.item.span.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
-    {...props.chart.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.chart.select(step().id)}>
+    {...props.chart.hover.bind(() => <StepPreview step={step()} memory={memory()} lanePayloads={diagramOf(step(), props.chart.scopeAgent).edges} />)}
+    onClick={() => props.chart.select(step().id)}>
     <time class={styles.clock} title={fullTime(step().ts)}>{rowTime(step().ts, props.chart.day)}</time>
     <DiagramStep step={step()} lanes={props.lanes} scopeAgent={props.chart.scopeAgent} scales={props.chart.scales}
       memory={memory() && <MemoryChip marks={memory()!} />} />

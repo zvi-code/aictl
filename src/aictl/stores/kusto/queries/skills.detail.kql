@@ -1,22 +1,46 @@
 declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', since:real = real(null), until:real = real(null),
     requested_skill:string, requested_tools:dynamic = dynamic([]), restrict_tools:bool = false,
-    query_mode:string = 'detail', session_keys:dynamic = dynamic([]), after_row:string = '', row_limit:long
+    query_mode:string = 'detail', session_keys:dynamic = dynamic([]), text_floor:real = 0.0, after_row:string = '', row_limit:long
 );
 let cursor_row = parse_json(after_row);
 let wanted = key_sessions(session_keys);
+let scoped = skill_uses
+    | where all_nodes or node_id == requested_node
+    | where query_mode != 'starts'
+        or (session_id in (wanted) and strcat(strlen(node_id), ':', node_id, session_id) in (session_keys));
+let needed = materialize(union
+    (scoped | where name startswith 'sha256:' | project ref=coalesce(content_id,name)),
+    (print ref=requested_skill | where ref startswith 'sha256:')
+    | distinct ref);
+let skill_names = materialize(skill_uses
+    | where isnotempty(name) and not(name startswith 'sha256:')
+    | where content_id in (needed) or content_blob_hash in (needed | where ref startswith 'sha256:' | project substring(ref,7))
+    | mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)
+    | where ref in (needed) and (all_nodes or node_id == requested_node or ref startswith 'sha256:')
+    | summarize resolved_name=take_any(name), resolved_path=take_anyif(path, isnotempty(path)),
+        resolved_blob=take_anyif(content_blob_hash, isnotempty(content_blob_hash)) by node_id, ref);
+// A digest identifies the same content on every node. Borrow a missing name, never another node's path.
+let fleet_names = skill_names | where ref startswith 'sha256:' | summarize fleet_name=take_any(resolved_name) by ref;
+let requested_name = coalesce(toscalar(skill_names | where ref == requested_skill
+    | summarize local_name=take_anyif(resolved_name, all_nodes or node_id == requested_node), fleet_name=take_any(resolved_name)
+    | project coalesce(local_name,fleet_name)), requested_skill);
 let session_projects = sessions_current
     | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
     | where query_mode != 'starts' or session_id in (wanted)
     | project node_id, session_id, project_path;
 // The skill's total, first and last use are from all retained history, not just the selected range.
-let all_uses = materialize(skill_uses
-    | where all_nodes or node_id == requested_node
-    | where name == requested_skill or name endswith strcat(':', requested_skill)
-    | where query_mode != 'starts'
-        or (session_id in (wanted) and strcat(strlen(node_id), ':', node_id, session_id) in (session_keys))
+let all_uses = materialize(scoped
+    | where name == requested_name or name endswith strcat(':', requested_name) or name startswith 'sha256:'
+    | extend ref=coalesce(content_id, iff(name startswith 'sha256:', name, ''))
+    | lookup kind=leftouter skill_names on node_id, ref
+    | lookup kind=leftouter fleet_names on ref
+    | extend name=iff(name startswith 'sha256:', coalesce(resolved_name,fleet_name,name), name),
+        path=coalesce(path,resolved_path), content_blob_hash=coalesce(content_blob_hash,resolved_blob)
+    | where name == requested_name or name endswith strcat(':', requested_name)
     | lookup kind=leftouter session_projects on node_id, session_id
-    | project node_id, session_id, agent_id, ts=(ts - datetime(1970-01-01)) / 1s, tool, project_path, trigger, skill_event_id);
+    | project node_id, session_id, agent_id, ts=(ts - datetime(1970-01-01)) / 1s, tool, project_path, trigger, skill_event_id,
+        path, content_blob_hash);
 let selected = materialize(
     all_uses | where query_mode == 'detail'
     | where (isnull(since) or ts >= since) and (isnull(until) or ts < until)
@@ -24,8 +48,10 @@ let selected = materialize(
 );
 union
     (all_uses | where query_mode == 'detail' | summarize total=count(), first_ts=min(ts), last_ts=max(ts),
-            projects=make_set_if(project_path, isnotempty(project_path), 50)
-        | where query_mode == 'detail' | extend row_type='all'),
+            projects=make_set_if(project_path, isnotempty(project_path), 50), recorded_paths=make_set_if(path, isnotempty(path), 10),
+            recorded_blobs=make_set_if(content_blob_hash, isnotempty(content_blob_hash) and ts >= text_floor, 5),
+            recorded_files=make_set_if(bag_pack('node',node_id,'path',path,'blob',content_blob_hash), isnotempty(path), 50)
+        | where query_mode == 'detail' | extend row_type='all', resolved_name=requested_name),
     (selected | summarize uses=count(), agents=count_distinct(tostring(pack_array(node_id, session_id, coalesce(agent_id, session_id))))
         | where query_mode == 'detail' | extend row_type='counts'),
     (selected | extend row_type='item'),
@@ -40,4 +66,4 @@ union
 | order by row_type asc, ts desc nulls last, node_id asc, session_id asc, skill_event_id asc
 | take row_limit
 | extend _page_cursor=tostring(pack_array(row_type,ts,node_id,session_id,skill_event_id))
-| project-away skill_event_id
+| project-away skill_event_id, path, content_blob_hash

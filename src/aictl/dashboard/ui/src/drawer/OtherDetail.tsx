@@ -1,4 +1,4 @@
-import { createMemo, createSignal, lazy, Loading, Match, Show, Switch, untrack } from 'solid-js'
+import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCleanup, Show, Switch, untrack } from 'solid-js'
 import type { DetailError, DetailExcerpt, DetailFile, DetailPrompt, DetailSkill, DetailTool } from '../data/contract.gen'
 import { boardQuery, windowOf } from '../data/filters'
 import { nodeTag } from '../data/nodeNames'
@@ -8,8 +8,10 @@ import type { DrawerProps } from '../shell/drawerTypes'
 import { createBoxes, HiddenBoxes } from '../ui/Box'
 import { CodeView } from '../ui/CodeView'
 import { Drawer } from '../ui/Drawer'
+import { InfoBadge } from '../ui/InfoCard'
 import { Markdown } from '../ui/Markdown'
 import { PanelState } from '../ui/PanelState'
+import { Segmented } from '../ui/Segmented'
 import { NOT_IN_COPY, SESSION_NOTE } from '../offline/derive'
 import { offlineCopy } from '../offline/mode'
 import offlineStyles from '../offline/offline.module.css'
@@ -186,16 +188,76 @@ export function skillSearchNote(counts: { uses: number; total_uses: number }, se
     : `No use of this skill is recorded in ${where}, in all stored history${projects}.`
 }
 
-export function Skill(props: Props) {
+export function Skill(props: Props & { onName?: (requested: string, name: string) => void }) {
   const ctx = untrack(() => props.shell.ctx)
-  const read = ctx.detail<DetailSkill>(createMemo(() => skillPath(ctx, props.entry.name)))
+  type Location = DetailSkill['locations'][number] & { record?: string }
+  const read = ctx.detail<Omit<DetailSkill, 'locations'> & { locations: Location[] }>(createMemo(() => skillPath(ctx, props.entry.name)))
   const [picked, inspect] = createSignal<string>()
-  // The text of the first file is shown without a click: a reader who opens a skill wants to read it.
-  const location = () => picked() ?? read()?.data?.locations?.[0]?.path
+  const locations = () => read()?.data?.locations ?? []
+  const key = (loc: Location | undefined) => loc && `${loc.scope}:${loc.path}`
+  const location = createMemo(() => locations().find(loc => key(loc) === picked()) ?? locations().find(loc => loc.content) ?? locations()[0])
+  const snapshotUrl = createMemo(() => {
+    const loc = location()
+    if (loc?.scope !== 'recorded' || !loc.content || typeof URL.createObjectURL !== 'function') return undefined
+    const url = URL.createObjectURL(new Blob([loc.content], { type: 'text/plain;charset=utf-8' }))
+    onCleanup(() => URL.revokeObjectURL(url))
+    return url
+  })
+  const [sourcePath, showSource] = createSignal<string>()
+  createEffect(() => [props.entry.name, read()?.data?.name] as const, ([requested, name]) => {
+    if (requested && name) props.onName?.(requested, name)
+  })
   const note = () => skillFilesNote(ctx.scope(), nodeTag(ctx.nodeId()) === '[0]')
   const searched = (counts: { uses: number; total_uses: number }) => skillSearchNote(counts, { scope: ctx.scope(), node: nodeTag(ctx.nodeId()),
     projects: ctx.filters().projects, repos: ctx.filters().repos, tools: ctx.tools() })
   return <Resource read={read}>{data => <>
+    <Section title="Skill preview & info">
+      <Show when={data().locations?.length} fallback={<p class={styles.muted}>
+        {notInCopy(data(), 'locations') ?? 'No local skill file or retained snapshot is available.'}</p>}>
+        <Show when={data().locations.length > 1}>
+          <div class={styles.bar} role="group" aria-label="Skill locations">
+            <For each={data().locations}>{(loc, i) =>
+              <button type="button" class={styles.locationPill} title={loc.path} aria-label={`Preview ${loc.path}`}
+                aria-pressed={key(location()) === key(loc) ? 'true' : 'false'}
+                onClick={() => { inspect(key(loc)); showSource(undefined) }}>{i() + 1} · {loc.scope || 'File'}</button>
+            }</For>
+          </div>
+        </Show>
+        <Show when={location()}>{row => {
+          const text = () => row().content || data().locations.find(loc => loc.path === row().same_as)?.content
+          const openFile = () => props.shell.open({ type: 'file', path: row().path, line: 1, record: row().record })
+          return <>
+            <div class={styles.meta}>
+              <For each={[['Scope', row().scope], ['Owner', row().owner], ['Git', row().git_state],
+                ['Can start', row().starter], ['Reach', row().reach]].filter(([, value]) => value)}>{pair =>
+                <InfoBadge>{pair[0]}: {pair[1]}</InfoBadge>
+              }</For>
+            </div>
+            <div class={styles.bar}>
+              <Show when={row().scope !== 'recorded' && !offlineCopy()} fallback={
+                <Show when={snapshotUrl()} fallback={<code class={styles.meta}>{row().path}</code>}>{url => <>
+                  <a class={styles.nameLink} href={url()} target="_blank" rel="noopener">{row().path}</a>
+                  <a class={styles.button} href={url()} target="_blank" rel="noopener">Open stored snapshot</a>
+                </>}</Show>}>
+                <button type="button" class={styles.nameLink} onClick={openFile}>{row().path}</button>
+                <button type="button" class={styles.button} onClick={openFile}>Open skill file</button>
+              </Show>
+            </div>
+            <Show when={row().description}><p class={styles.muted}>{row().description}</p></Show>
+            <Show when={text()} fallback={<p class={styles.muted}>No retained Markdown is available for this location.</p>}>{content => <>
+              <Segmented label="Skill text" value={sourcePath() === row().path ? 'source' : 'preview'}
+                options={[{ id: 'preview', label: 'Preview' }, { id: 'source', label: 'Source' }]}
+                onChange={mode => showSource(mode === 'source' ? row().path : undefined)} />
+              <Show when={sourcePath() === row().path} fallback={<Markdown text={content()} />}>
+                <CodeView label="Skill source" text={content()} wrap />
+              </Show>
+              <Show when={row().truncated}><p class={styles.muted}>Only the beginning of this file is shown.</p></Show>
+            </>}</Show>
+          </>
+        }}</Show>
+      </Show>
+      <Show when={note()}>{text => <p class={styles.muted} data-skill-files-note>{text()}</p>}</Show>
+    </Section>
     <Section title="Skill usage">
       <Stats items={[{ label: 'Uses in range', value: data().uses }, { label: 'Total uses', value: data().total_uses },
         { label: 'Agents', value: data().agents }, { label: 'File reads', value: data().file_reads, detail: notInCopy(data(), 'file_reads') }]} />
@@ -203,22 +265,14 @@ export function Skill(props: Props) {
       <Rows label="Skill calls" rows={data().calls} identity={['agent_id', 'ts']} columns={[[ 'ts', 'Time', 'time' ], 'title', 'project', 'tool', 'trigger']}
         action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'flow', initialSkills: true }) }} />
     </Section>
-    <Section title="Skill locations">
-      <Show when={note()}>{text => <p class={styles.muted} data-skill-files-note>{text()}</p>}</Show>
-      <Rows label="Skill locations" rows={data().locations} identity={['path', 'scope']} empty={notInCopy(data(), 'locations')}
-        columns={[['path', 'Path', 'path'], 'scope', 'owner', 'reach', 'git_state']} actionColumn="path"
-        action={{ label: row => `Inspect ${row.path}`, run: row => inspect(row.path) }} />
-      <Show when={data().locations?.find(row => row.path === location())}>{row => <>
-        <Markdown text={row().content || row().description || 'No retained text.'} />
-        <Show when={ctx.scope() === 'local'}><button type="button" class={styles.button}
-          onClick={() => props.shell.open({ type: 'file', path: row().path, line: 1 })}>Open skill file</button></Show>
-      </>}</Show>
-    </Section>
   </>}</Resource>
 }
 
 export default function OtherDetail(props: Props) {
+  const [skillName, setSkillName] = createSignal<{ requested: string; name: string }>()
   const title = () => props.entry.type === 'hidden' ? 'Hidden context' : props.entry.type === 'prompt' ? 'Prompt' :
+    props.entry.type === 'skill' && props.entry.name?.startsWith('sha256:')
+      ? (skillName()?.requested === props.entry.name ? skillName()!.name : 'Skill') :
     props.entry.type === 'mcp' ? (props.entry.name === 'builtin' ? 'Built-in tools' : props.entry.name === 'unknown'
       ? 'Unknown MCP server' : `MCP server ${props.entry.name?.replace(/^mcp:/, '')}`) :
     props.entry.type === 'tool' ? (props.entry.group ? toolDetailLabel(props.entry.name, props.entry.group.kind, props.entry.group.detail)
@@ -234,7 +288,7 @@ export default function OtherDetail(props: Props) {
         <Match when={props.entry.type === 'prompt'}><Prompt {...props} /></Match>
         <Match when={props.entry.type === 'error'}><Failure {...props} /></Match>
         <Match when={props.entry.type === 'tool'}><Tool {...props} /></Match>
-        <Match when={props.entry.type === 'skill'}><Skill {...props} /></Match>
+        <Match when={props.entry.type === 'skill'}><Skill {...props} onName={(requested, name) => setSkillName({ requested, name })} /></Match>
         <Match when={props.entry.type === 'mcp'}><Loading fallback={<PanelState state="loading" />}><McpDetail {...props} /></Loading></Match>
         <Match when={props.entry.type === 'hidden'}><Loading fallback={<PanelState state="loading" />}><Hidden shell={props.shell} /></Loading></Match>
       </Switch>

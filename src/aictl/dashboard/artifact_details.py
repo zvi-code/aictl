@@ -26,9 +26,12 @@ from .board_projection import (
     _tool_error_key,
     error_label,
 )
+from .history_scope import identity
 from .projection_utils import MAX_DETAIL_ROWS, _ms, _one_line, _parse_detail, _usd, detail_rows, mask_secrets
 from .projections.history import (
     HistoryScope,
+    capture_mode,
+    text_floor,
 )
 from .skill_inventory import _SKILL_TEXT_CHARS, _read_text
 
@@ -143,8 +146,10 @@ def skill_detail(
         params |= {"since": since, "until": until}
     if tools is not None:
         params |= {"restrict_tools": True, "requested_tools": list(stored_ids_for(tools))}
-    page = history.read("skills.detail", requested_skill=name, limit=MAX_DETAIL_ROWS + 2, page=True, **params)
+    page = history.read("skills.detail", requested_skill=name, limit=MAX_DETAIL_ROWS + 2, page=True,
+                        text_floor=text_floor(db, now), **params)
     overall = next(r for r in page if r["row_type"] == "all")
+    name = overall.get("resolved_name") or name
     counts = next(r for r in page if r["row_type"] == "counts")
     fields = ("ts", "session_id", "agent_id", "tool", "project_path", "trigger")
     rows = [tuple(r[k] for k in fields) for r in page if r["row_type"] == "item"]
@@ -160,7 +165,27 @@ def skill_detail(
 
     locations = []
     seen_text: dict[str, str] = {}
-    for row in (skill_locations(name, projects) if here else []):
+    files = skill_locations(name, projects) if here else []
+    paths = {_path_key(row["path"]) for row in files}
+    recorded_files = overall.get("recorded_files") or []
+    local_node = normalize_node_id(local_node_id())
+    local_paths = (overall.get("recorded_paths") or []) if history.node is not None else [
+        f["path"] for f in recorded_files if f["node"] == local_node
+    ]
+    for path in (local_paths if here else []):
+        candidate = Path(path)
+        if (_path_key(path) in paths or not candidate.is_absolute() or candidate.anchor.startswith(("\\\\", "//"))
+                or candidate.name.lower() != "skill.md" or ".." in candidate.parts):
+            continue
+        try:
+            target = candidate.resolve(strict=True)
+            if target.anchor.startswith(("\\\\", "//")) or target.name.lower() != "skill.md" or not target.is_file():
+                continue
+        except (OSError, ValueError, RuntimeError):
+            continue
+        files.append({"path": path, "scope": "local", "owner": str(candidate.parent), "tools": [], "note": ""})
+        paths.add(_path_key(path))
+    for row in files:
         git_state = ""
         if row["scope"] == "project":
             git_state = _git_states(Path(row["owner"]), [row["path"]]).get(row["path"], "outside-repo")
@@ -173,8 +198,9 @@ def skill_detail(
         locations.append(
             {
                 **row,
+                **({"record": identity(local_node, row["path"])} if history.qualified else {}),
                 "git_state": git_state or None,
-                "reach": _skill_reach(row, git_state),
+                "reach": "Recorded on this node." if row["scope"] == "local" else _skill_reach(row, git_state),
                 "description": skill_description(content or "") or None,
                 "starter": _skill_starter(content or ""),
                 "allowed_tools": skill_field(content or "", "allowed-tools") or None,
@@ -183,6 +209,27 @@ def skill_detail(
                 "truncated": truncated,
             }
         )
+    hashes = overall.get("recorded_blobs") or []
+    if not any(loc["content"] for loc in locations) and hashes and capture_mode(db, default="full") == "full":
+        # memory.diff reads up to two hashes, checks node scope and reassembles chunked content_blobs.
+        for i in range(0, len(hashes), 2):
+            blobs = history.read("memory.diff", first_hash=hashes[i], second_hash=hashes[i + 1] if i + 1 < len(hashes) else "",
+                                 keep_text=True)
+            snapshot = next((b for b in blobs if b.get("content") and
+                             (b.get("size_bytes") is None or len(b["content"].encode()) == b["size_bytes"])), None)
+            if snapshot:
+                text = snapshot["content"]
+                content = mask_secrets(text[:_SKILL_TEXT_CHARS])
+                path = next((f["path"] for f in recorded_files if f["blob"] == snapshot["hash"]), None)
+                paths_seen = overall.get("recorded_paths") or []
+                locations.insert(0, {
+                    "path": path or (paths_seen[0] if len(paths_seen) == 1 else name),
+                    "scope": "recorded", "owner": "stored snapshot", "reach": "Recorded from the session's skill invocation.",
+                    "git_state": None, "tools": [], "note": "", "content": content, "same_as": None,
+                    "description": skill_description(content) or None, "starter": _skill_starter(content),
+                    "allowed_tools": skill_field(content, "allowed-tools") or None, "truncated": len(text) > _SKILL_TEXT_CHARS,
+                })
+                break
     return 200, {
         "name": name,
         "uses": counts["uses"],

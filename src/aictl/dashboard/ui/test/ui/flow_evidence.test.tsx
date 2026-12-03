@@ -25,7 +25,8 @@ const events = [
   event('tool_use', 3, 2, { to: 'Write', success: false, error_message: 'needle failed', observed_changes: [change] }),
   event('api_call', 4, 3, { request_key: 'r2', api_call_id: 'a2', model: 'm', duration_ms: 900,
     thinking_preview: [visible, encrypted], thinking_block_count: 4 }),
-  event('tool_use', 5, 3, { to: 'Edit', target: change.path, tool_call_id: 'edit', success: true, observed_changes: [change] }),
+  event('tool_use', 5, 3, { to: 'Edit', target: change.path, tool_call_id: 'edit', success: true,
+    output_bytes: 39_601, observed_changes: [change] }),
 ]
 const full = 'Complete retained text\n'.repeat(30) + 'END OF BLOCK'
 const render = (reference?: string, captureMode = 'full') => {
@@ -53,10 +54,12 @@ it('honors capture mode when the shared row popover opens outside the step list'
   const { host, dispose } = render(undefined, 'metadata')
   try {
     const row = host.querySelector('[data-row-id="step:3"] [data-step-row]')!
-    row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    const badge = row.querySelector('[data-return-size="heavy"]')!
+    badge.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
     vi.advanceTimersByTime(350); flush()
     const card = document.getElementById(row.getAttribute('aria-describedby')!)!
     expect(card.textContent).toContain('Select to inspect')
+    expect(card.textContent).toContain('↑ sent: not reported · ↓ returned: 39,601 B')
     expect(card.textContent).not.toContain('Find the needle')
   } finally { dispose(); vi.useRealTimers() }
 })

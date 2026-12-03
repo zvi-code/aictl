@@ -4,6 +4,7 @@
 // and the step of a session's flow linked to the skill and the tool it names.
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
 import { StepInspector } from '../../src/drawer/FlowParts'
@@ -27,6 +28,7 @@ import type { SkillsBody } from '../../src/panels/insights/skillsModel'
 import { Bars as WorkBars, Ranges } from '../../src/panels/insights/WorkCharts'
 import type { Detail, DetailState, PanelContext } from '../../src/panels/types'
 import { installDom, layoutHeaders, mount } from './dom'
+import { harness } from './drawer_harness'
 
 beforeEach(() => { installDom(); layoutHeaders(); history.replaceState(null, '', '/?screen=insights&range=all') })
 
@@ -296,6 +298,34 @@ describe('INS-OPEN · a step of a session flow', () => {
 })
 
 describe('INS-OPEN · the skill detail says whose files it read', () => {
+  it('opens a hash link with a named Markdown preview before usage and switches location and source', async () => {
+    const { default: OtherDetail } = await import('../../src/drawer/OtherDetail')
+    const locations = [
+      { scope: 'project', owner: 'work', path: '/work/review/SKILL.md', content: '# Review instructions' },
+      { scope: 'user', owner: 'user', path: '/home/review/SKILL.md', same_as: '/work/review/SKILL.md' },
+    ]
+    const { shell, opened } = harness({ '/api/board/skill': () => ({ name: 'review', uses: 2, total_uses: 2,
+      agents: 1, file_reads: 0, calls: [], locations }) })
+    const { host, dispose } = mount(() => <OtherDetail shell={shell} entry={{ type: 'skill', name: 'sha256:abc' }} />)
+    expect(host.querySelector('aside > header h3')?.textContent).toBe('review')
+    const sections = [...host.querySelectorAll('section')].filter(s => s.querySelector(':scope > h3'))
+    expect(sections.map(s => s.querySelector('h3')?.textContent)).toEqual(['Skill preview & info', 'Skill usage'])
+    expect(sections[0].querySelector('h1')?.textContent).toBe('Review instructions')
+    host.querySelector<HTMLButtonElement>('[aria-label="Preview /home/review/SKILL.md"]')!.click()
+    flush()
+    expect(sections[0].querySelector('h1')?.textContent).toBe('Review instructions')
+    const button = (label: string) => [...sections[0].querySelectorAll('button')].find(b => b.textContent === label)!
+    button('Open skill file').click()
+    expect(opened).toEqual([{ type: 'file', path: locations[1].path, line: 1 }])
+    button('Source').click()
+    flush()
+    expect(sections[0].textContent).toContain('# Review instructions')
+    button('Preview').click()
+    flush()
+    expect(sections[0].querySelector('h1')?.textContent).toBe('Review instructions')
+    dispose()
+  })
+
   it('names the serving node in all nodes scope, says nothing is read for another node, and nothing on this node', async () => {
     const { skillFilesNote } = await import('../../src/drawer/OtherDetail')
     expect(skillFilesNote('fleet', false)).toBe('Skill files are read from the disk of the node that serves this page ([0]). ' +

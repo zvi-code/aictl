@@ -3,6 +3,7 @@ import type { FlowEvent } from '../src/data/contract.gen'
 import {
   arrowSide, callsText, diagramOf, MODEL_LEAST, keepModelNames, edgeSpan, emptyLanePrefs, hiddenNodes, hideLane, laneColumns, lanesOf, laneText, laneToolsText, LANE_ORDER,
   LANE_PREFS_KEY, LANE_WEIGHT, MODEL_WEIGHT, modelShort, readLanePrefs, resizeLane, roomFrom, shownLanes, writeLanePrefs,
+  edgeStrokeWidth, payloadTier, visibleEdges,
 } from '../src/drawer/diagramModel'
 import { flowModel } from '../src/drawer/flowModel'
 import { stepsOf } from '../src/drawer/flowSteps'
@@ -53,6 +54,50 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
     expect(list).toHaveLength(4)
     expect(boxes(list[1])).toEqual([['model', 'actor', '', 6000, false], ['skill', 'target', 'doc-types', 260, false]])
     expect(arrows(list[1])).toEqual(['model>skill'])
+  })
+
+  it('scales reported bytes logarithmically, capping both ends without equating unknown with small', () => {
+    expect([undefined, NaN, Infinity, -1, 0, 100].map(edgeStrokeWidth)).toEqual(Array(6).fill(1.25))
+    expect([500, 4_096, 40_960, 256_000, 1_000_000].map(edgeStrokeWidth)).toEqual([2.02, 3.02, 4.12, 5, 5])
+    expect([undefined, 0, 2_047, 2_048, 16_383, 16_384].map(payloadTier)).toEqual(['unknown', 'small', 'small', 'medium', 'medium', 'heavy'])
+  })
+
+  it('sums only reported bytes per lane and per direction; zero and failure belong to the lane that reported them', () => {
+    const [round] = steps([
+      event('api_call', 1, { step: 1 }), bash(1, 'ls', { step: 1, input_bytes: 0, output_bytes: null }),
+      view(1, 'a', { step: 1, input_bytes: 100, output_bytes: 1000 }), view(1, 'b', { step: 1, input_bytes: 20, success: false }),
+      view(1, 'c', { step: 1, input_bytes: null, output_bytes: 16_000 }),
+      event('tool_use', 1, { step: 1, to: 'skill', params: '{"skill":"review"}', output_bytes: 40 }),
+    ])
+    const { edges } = diagramOf(round)
+    expect(edges).toEqual([
+      { from: 'model', to: 'skill', hasReturn: true, failed: false, returnedBytes: 40 },
+      { from: 'model', to: 'run', hasReturn: true, failed: false, sentBytes: 0 },
+      { from: 'model', to: 'read', hasReturn: true, failed: true, sentBytes: 120, returnedBytes: 17_000 },
+    ])
+    const shown = shownLanes(lanesOf([round]), hideLane(emptyLanePrefs(), 'skill'))
+    expect(visibleEdges(edges, shown)).toMatchObject([
+      { first: 0, last: 2, dir: 'ltr', sentWidth: edgeStrokeWidth(120), returnWidth: edgeStrokeWidth(17_000), returnTier: 'heavy', failed: true },
+      { first: 0, last: 1, dir: 'ltr', sentWidth: 1.25, returnWidth: 1.25, returnTier: 'unknown', failed: false },
+    ])
+  })
+
+  it('draws a return for standalone tools and skills, not for subagent prompts, starts, tasks or completions', () => {
+    const list = steps([
+      event('user_message', 1, { agent_id: 'a' }), event('task_prompt', 2, { agent_id: 'a' }),
+      event('subagent', 3, { agent_id: 'a' }), view(4, 'a', { agent_id: 'a', output_bytes: 0 }),
+      event('skill_event', 5, { name: 'review', agent_id: 'a' }), event('subagent_end', 6, { agent_id: 'a' }),
+    ])
+    const lanes = lanesOf(list)
+    const [prompt, task, start, tool, skill, end] = list.map(step => visibleEdges(diagramOf(step).edges, lanes)[0])
+    expect([prompt, task, start, end].map(edge => [edge.dir, edge.hasReturn])).toEqual([['ltr', false], ['ltr', false], ['ltr', false], ['rtl', false]])
+    expect(tool).toMatchObject({ dir: 'rtl', hasReturn: true, returnTier: 'small', returnedBytes: 0 })
+    expect(skill).toMatchObject({ dir: 'rtl', hasReturn: true, returnTier: 'unknown' })
+    expect(skill.sentBytes).toBeUndefined()
+    expect(skill.returnedBytes).toBeUndefined()
+    // A window can contain only the subagent's tool call, with neither a request duration nor a spawn record.
+    const lone = steps([view(1, 'a', { agent_id: 'a', output_bytes: 4096 })])
+    expect(visibleEdges(diagramOf(lone[0]).edges, lanesOf(lone))).toMatchObject([{ dir: 'rtl', hasReturn: true }])
   })
 
   it('draws a round as the model box with its time and one box per lane it called, a failure marked', () => {
@@ -114,10 +159,10 @@ describe('DRW-FL-20 · The Flow diagram: who acted, what it called, in lanes', (
       event('api_call', 4, { step: 4, model: 'opus', duration_ms: 1000 }), view(4, '/b', { step: 4, model: 'sonnet' }),
     ])
     const start = list.find(step => step.kind === 'agent')!
-    expect(diagramOf(start).edges).toEqual([{ from: 'model', to: 'agent', model: 'haiku' }])
+    expect(diagramOf(start).edges).toEqual([{ from: 'model', to: 'agent', model: 'haiku', hasReturn: false }])
     // The subagent's own first request names its model on its own arrow.
-    expect(diagramOf(list.find(step => step.agent === 'a1' && step.tools.length)!).edges).toEqual([{ from: 'agent', to: 'read', model: 'haiku' }])
-    expect(diagramOf(list.at(-1)!).edges).toEqual([{ from: 'model', to: 'read', model: 'sonnet' }])
+    expect(diagramOf(list.find(step => step.agent === 'a1' && step.tools.length)!).edges).toEqual([{ from: 'agent', to: 'read', model: 'haiku', hasReturn: true, failed: false }])
+    expect(diagramOf(list.at(-1)!).edges).toEqual([{ from: 'model', to: 'read', model: 'sonnet', hasReturn: true, failed: false }])
   })
 
   it('says how many calls a box stands for in words, never as a bare multiplier', () => {

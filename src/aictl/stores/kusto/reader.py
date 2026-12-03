@@ -298,8 +298,9 @@ _VIEWS = {
     ),
     "skills.agents": ("all_nodes requested_node requested_session requested_agent", "name uses agents started_by first_ts last_ts"),
     "skills.detail": (
-        f"{_TIME} requested_skill requested_tools restrict_tools query_mode session_keys after_row",
-        f"{_BOARD_ID} row_type ts tool project_path trigger uses agents total first_ts last_ts projects",
+        f"{_TIME} requested_skill requested_tools restrict_tools query_mode session_keys text_floor after_row",
+        f"{_BOARD_ID} row_type ts tool project_path trigger uses agents total first_ts last_ts projects "
+        "resolved_name recorded_paths recorded_blobs recorded_files",
     ),
     "board.activity_facts": ("all_nodes requested_node", "tool fact"),
     "board.history_start": ("all_nodes requested_node", "first_ts sessions"),

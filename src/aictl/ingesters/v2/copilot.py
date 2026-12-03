@@ -340,6 +340,18 @@ def recursive_folder_signature(folder: Path, *, max_entries: int = 200_000) -> t
 
 
 @dataclass
+class _SkillContent:
+    blob_hash: str | None = None
+    content_bytes: int | None = None
+    name: str | None = None
+    path: str | None = None
+    plugin_name: str | None = None
+    plugin_version: str | None = None
+    source: str | None = None
+    trigger: str | None = None
+
+
+@dataclass
 class _TurnState:
     interaction_id: str
     turn_index: int
@@ -621,7 +633,7 @@ class CopilotEventsReader:
         self._permission_wait_by_tool_call: dict[str, float] = {}
         self._permission_decision_by_tool_call: dict[str, str] = {}
         self._file_event_seq: int = 0
-        self._skill_content_by_id: dict[str, tuple[str, int]] = {}
+        self._skill_content_by_id: dict[str, _SkillContent] = {}
         self._loaded_files_seen: set[tuple[str, str]] = set()
 
     def apply_workspace_yaml(self, meta: Mapping[str, Any]) -> None:
@@ -2599,20 +2611,38 @@ class CopilotEventsReader:
         )
         content_id = clean_str(d.get("contentId"))
         content = d.get("content") if isinstance(d.get("content"), str) else ""
+        cached = self._skill_content_by_id.get(content_id or "")
+        if cached is None and content_id:
+            alternate = content_id[7:] if content_id.startswith("sha256:") else f"sha256:{content_id}"
+            cached = self._skill_content_by_id.get(alternate)
+        cached = cached or _SkillContent()
+        blob_hash = cached.blob_hash
         content_bytes = clean_int(d.get("contentLength"))
-        blob_hash = None
+        raw_ref = None
         if content:
-            content_bytes = len(content.encode("utf-8", errors="replace"))
+            encoded = content.encode("utf-8", errors="replace")
+            content_bytes = len(encoded)
+            # The CLI hashes the original bytes, even when retention redacts or omits the blob.
+            raw_ref = "sha256:" + hashlib.sha256(encoded).hexdigest()
             blob_hash = self.sink.store_blob(content, content_kind="skill", ts=when)
-            if content_id and blob_hash:
-                self._skill_content_by_id[content_id] = (blob_hash, content_bytes)
-        elif content_id and content_id in self._skill_content_by_id:
-            blob_hash, prev_bytes = self._skill_content_by_id[content_id]
-            content_bytes = content_bytes if content_bytes is not None else prev_bytes
-
-        name = clean_str(d.get("name")) or content_id or "unknown"
-        trigger = clean_str(d.get("trigger"))
-        path = clean_str(d.get("path"))
+        elif content_bytes is None:
+            content_bytes = cached.content_bytes
+        event_name = clean_str(d.get("name"))
+        real_name = event_name if event_name and not event_name.startswith("sha256:") else None
+        if real_name and cached.name and cached.name != real_name:
+            cached = _SkillContent()  # Identical content can ship under different skill names.
+        skill = _SkillContent(
+            blob_hash=blob_hash, content_bytes=content_bytes, name=real_name or cached.name,
+            path=clean_str(d.get("path")) or cached.path, plugin_name=clean_str(d.get("pluginName")) or cached.plugin_name,
+            plugin_version=clean_str(d.get("pluginVersion")) or cached.plugin_version, source=clean_str(d.get("source")) or cached.source,
+            trigger=clean_str(d.get("trigger")) or cached.trigger,
+        )
+        if content or (real_name and event_kind in ("invoked", "invoked_ref")):
+            for ref in (content_id, raw_ref, f"sha256:{blob_hash}" if blob_hash else None):
+                if ref:
+                    self._skill_content_by_id[ref] = skill
+        name = skill.name or event_name or content_id or "unknown"
+        trigger, path = skill.trigger, skill.path
         if etype == "skill.invoked":
             self._emit_loaded_file(path, loaded_files.SKILL, when, agent_id, {"name": name, "trigger": trigger})
         canon_model, _ = canonicalize_model(d.get("model"))
@@ -2629,10 +2659,10 @@ class CopilotEventsReader:
             "event_kind": event_kind,
             "name": name,
             "trigger": trigger,
-            "source": clean_str(d.get("source")),
+            "source": skill.source,
             "path": path,
-            "plugin_name": clean_str(d.get("pluginName")),
-            "plugin_version": clean_str(d.get("pluginVersion")),
+            "plugin_name": skill.plugin_name,
+            "plugin_version": skill.plugin_version,
             "model": canon_model,
             "content_id": content_id,
             "content_blob_hash": blob_hash,

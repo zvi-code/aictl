@@ -2,11 +2,21 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', requested_session:string,
     requested_agent:string = '', row_limit:long
 );
-skill_uses
-| where session_id == requested_session and (all_nodes or node_id == requested_node)
+let scoped = skill_uses | where session_id == requested_session and (all_nodes or node_id == requested_node);
+let skill_names = materialize(scoped
+    | where isnotempty(name) and not(name startswith 'sha256:')
+    | mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)
+    | where isnotempty(ref)
+    | summarize resolved_name=take_any(name) by node_id, ref);
+scoped
 | where isempty(requested_agent) or agent_id == requested_agent
+| extend ref=coalesce(content_id, iff(name startswith 'sha256:', name, ''))
+| lookup kind=leftouter skill_names on node_id, ref
+| extend name=iff(name startswith 'sha256:', coalesce(resolved_name,name), name)
 | summarize uses=count(), agents=count_distinct(agent_id), started_by=make_set(trigger, 32),
             first_ts=min(ts), last_ts=max(ts) by name
+| lookup kind=leftouter (skill_names | where ref startswith 'sha256:' | summarize aliases=make_set(ref) by resolved_name)
+    on $left.name == $right.resolved_name
 | order by uses desc, name asc
 | take row_limit
 | extend first_ts=(first_ts - datetime(1970-01-01)) / 1s, last_ts=(last_ts - datetime(1970-01-01)) / 1s
