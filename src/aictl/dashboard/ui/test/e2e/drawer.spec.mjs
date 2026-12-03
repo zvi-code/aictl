@@ -124,6 +124,43 @@ test('DRW-DP-01: recorded missing prompt is shown as a read error', async ({ pag
   await expect(drawer(page).getByRole('alert')).toContainText(`Could not load this: ${error}`);
 });
 
+test('Session map legend aligns swatches across rows, including after horizontal scrolling', async ({ page, snapshotReplay }) => {
+  const url = await recordedUrl(snapshotReplay, '/api/board/agent/flow');
+  const recorded = await (await fetch(url)).json();
+  const calls = ['gpt-6.1-sol', 'claude-opus-5-5', 'gpt-6.2-astra'].map((model, i) => ({
+    type: 'api_call', ts: 100 + i, step: i + 1, duration_ms: 1000, model, cost_usd: 10 + i,
+    tokens: { input: 5, cache_creation: 100, cache_read: 3000, output: 10 },
+  }));
+  const turns = [...calls,
+    { type: 'tool_use', ts: 103, step: 3, to: 'skill', params: '{"skill":"review"}', duration_ms: 1000 },
+    { type: 'tool_use', ts: 104, step: 3, to: 'Bash', duration_ms: 1000 },
+    { type: 'tool_use', ts: 105, step: 3, to: 'Read', duration_ms: 1000 },
+  ];
+  await prepare(page);
+  await page.route('**/api/board/agent/flow?*', route => route.fulfill({ json: { ...recorded, turns } }));
+  await page.goto(`${agentUrl(snapshotReplay, url.searchParams.get('id'), 'flow')}&scope=local`);
+  const work = page.locator('[data-work-key]'), usage = page.locator('[data-usage-key]');
+  await expect(usage.locator('strong').nth(2)).toHaveText('gpt-6.2-astra');
+  await expect(work.locator('strong').nth(2)).toHaveText('Cmds');
+  await captureFrame(page);
+  const geometry = () => work.evaluate(row => {
+    const key = row.parentElement, other = row.nextElementSibling;
+    const xs = el => Array.from(el.querySelectorAll('li > i'), i => i.getBoundingClientRect().x);
+    return { time: xs(row), usage: xs(other), height: [row.offsetHeight, other.offsetHeight], scroll: key.scrollLeft };
+  });
+  const compare = ({ time, usage, height }) => {
+    expect(time).toEqual(usage.slice(0, time.length));
+    for (const h of height) { expect(h).toBeGreaterThanOrEqual(20); expect(h).toBeLessThanOrEqual(22); }
+  };
+  compare(await geometry());
+  await page.locator('[data-box="map"]').screenshot({ path: test.info().outputPath('session-map.png') });
+  await page.setViewportSize({ width: 640, height: 900 });
+  await work.evaluate(row => { row.parentElement.scrollLeft = row.parentElement.scrollWidth; });
+  const narrow = await geometry();
+  expect(narrow.scroll).toBeGreaterThan(0);
+  compare(narrow);
+});
+
 test('DRW-FL-01/02 and DRW-EV-01: filter, page and inspect source evidence without losing Flow mode', async ({ page, snapshotReplay }) => {
   const url = await recordedUrl(snapshotReplay, '/api/board/agent/flow');
   const id = url.searchParams.get('id');

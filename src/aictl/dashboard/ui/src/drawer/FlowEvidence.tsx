@@ -88,7 +88,7 @@ export function ThinkingStripe(props: { step: Step; compact?: boolean; inspector
   const compact = () => !props.inspector && (props.compact || reading?.mode === 'compact')
   const blocks = () => call()?.thinking_preview ?? []
   const more = () => Math.max(0, (call()?.thinking_block_count ?? 0) - blocks().length)
-  return <Show when={showThinking(call(), props.inspector ? 'inline' : reading?.mode)}>
+  return <Show when={showThinking(call(), props.inspector ? undefined : reading?.mode)}>
     <section class={styles.stripe} aria-label="Round thinking" data-recovery={props.step.postFailure || undefined}>
       <Show when={props.step.postFailure}><strong class={styles.recovery}>Post-failure reasoning</strong></Show>
       <Show when={compact()}>

@@ -424,18 +424,21 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
   background: var(--color-chart-4); box-shadow: 0 0 0 var(--border-size) var(--color-surface);
 }
 .trackDot[data-main] { background: var(--color-text); }
-.mapKeys { min-inline-size: 0; overflow-x: auto; scrollbar-width: thin; }
+.mapLegend {
+  display: grid; grid-template-columns: repeat(var(--legend-cols), max-content); justify-content: start; gap: 2px .85rem;
+  min-inline-size: 0; overflow-x: auto; scrollbar-width: thin;
+}
 .workKey {
-  display: flex; align-items: center; inline-size: max-content; min-block-size: 22px; gap: 3px 12px;
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-block-size: 22px;
   margin: 0; padding: 0; list-style: none; color: var(--color-muted); font-size: 11.5px; line-height: 1.25; white-space: nowrap;
 }
 .workKey li { display: inline-flex; gap: 3px; align-items: center; }
-.workKey li > span { max-inline-size: 16ch; overflow: hidden; text-overflow: ellipsis; }
 .workKey li[title] { cursor: help; }
-.keyLead { inline-size: 3em; font-weight: var(--weight-medium); }
-.workKey strong, .hoverKey strong { color: var(--color-text); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; text-align: end; }
+.keyLead { font-weight: var(--weight-medium); }
+.workKey strong { color: var(--color-text); font-weight: var(--weight-strong); }
+.keyDetail { font-variant-numeric: tabular-nums; }
+.hoverKey strong { color: var(--color-text); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; text-align: end; }
 .mapLine { display: inline-block; flex: none; inline-size: 14px; block-size: 4px; border-radius: 2px; background: var(--work, var(--color-muted)); }
-[data-usage-total="in"] .mapLine { background: linear-gradient(to right, var(--map-cache-read) 0 33%, var(--map-cache-write) 33% 67%, var(--map-uncached) 67%); }
 .mapLine[data-work="pause"] { background: repeating-linear-gradient(135deg, var(--color-raised) 0 2px, var(--color-muted) 2px 4px); }
 .hoverKey { display: grid; gap: .25rem; padding: 0; margin: 0; list-style: none; }
 .hoverKey li { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; align-items: center; gap: .4rem; overflow-wrap: anywhere; }
@@ -457,7 +460,7 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 [data-lane="work"] { block-size: 30px; }
 [data-lane="context"] { block-size: 26px; }
 [data-lane="failed"] { block-size: 16px; }
-[data-lane="cost"], [data-lane="tokens-in"], [data-lane="tokens-out"] { block-size: 24px; }
+[data-lane="cost"], [data-lane="cached-in"], [data-lane="uncached-in"], [data-lane="tokens-out"] { block-size: 24px; }
 [data-lane="commits"] { block-size: 16px; }
 /* The plot is its own stacking context: the lanes' backgrounds, then a pause (z-index 0, later in the plot), then the
    charts and marks (z-index 1), then the selected step and the pointer (z-index 2). */
@@ -474,8 +477,6 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 /* A running total: its own colour per lane, a light fill under a solid edge. */
 .mapRunning { pointer-events: none; stroke-width: 2px; vector-effect: non-scaling-stroke; }
 .mapRunning[data-running="cost"] { fill: color-mix(in srgb, var(--map-cost) 28%, transparent); stroke: var(--map-cost); }
-.mapRunning[data-running="in"] { fill: var(--map-uncached); stroke: none; }
-.mapCached { fill: var(--map-cache-read); pointer-events: none; }
 .mapRunning[data-running="out"] { fill: color-mix(in srgb, var(--map-out) 28%, transparent); stroke: var(--map-out); }
 .mapStretch { pointer-events: none; }
 .mapHit { fill: transparent; }

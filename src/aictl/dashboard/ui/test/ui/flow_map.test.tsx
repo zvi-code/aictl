@@ -42,14 +42,15 @@ function hover(host: Element, target: Element, clientX = 0) {
   return card!
 }
 const metrics = (card: Element) => Object.fromEntries(all(card, 'dl dt').map(dt => [dt.textContent, dt.nextElementSibling?.textContent]))
-const keyRows = (host: Element, key: string) => all(host, `${key} li:has(strong)`).map(li => [li.querySelector('span')?.textContent, li.querySelector('strong')?.textContent])
+const keyRows = (host: Element, key: string) => all(host, `${key} li:has(strong)`).map(li =>
+  [li.querySelector('i + strong')?.textContent, li.querySelector('strong + span')?.textContent])
 
 beforeEach(() => { installDom() })
 
 describe('DRW-FL-19 · The session map', () => {
   it('draws a lane for the turns, the skills, the time spent, the context and the failures, and names each', () => {
     const { host, dispose } = render()
-    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Skills', 'Time spent', 'Context', 'Tokens in', 'Tokens out', 'Failed'])
+    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Skills', 'Time spent', 'Context', 'Cached in', 'Tokens out', 'Failed'])
     expect(all(host, '[data-map-turn]').map(turn => turn.textContent)).toEqual(['1Review the design', '2Now fix it'])
     // Each kind of work in the band is one of the colours of the key under it.
     const drawn = new Set(all(host, 'rect[data-work]').map(rect => rect.getAttribute('data-work')))
@@ -193,7 +194,7 @@ describe('DRW-FL-19 · The session map', () => {
   it('shows only durations beside short work labels; counts and failure overlap stay on hover', () => {
     const { host, dispose } = render()
     expect(keyRows(host, '[data-work-key]')).toEqual([
-      ['Model', '2 min 20 s'], ['Skills', '2 s'], ['Cmds', '20 s'], ['Failed', '20 s'], ['Paused', '16 m 40 s']])
+      ['Model', '(2 min 20 s)'], ['Skills', '(2 s)'], ['Cmds', '(20 s)'], ['Failed', '(20 s)'], ['Paused', '(16 m 40 s)']])
     const title = (work: string) => host.querySelector(`[data-work-key] li:has([data-work="${work}"])`)?.getAttribute('title')
     expect(title('model')).toContain('3 requests')
     expect(title('failed')).toContain('Failed (included above): 1')
@@ -211,8 +212,8 @@ describe('DRW-FL-19 · The session map', () => {
       event('tool_use', 20, { step: 1, to: 'zeta', duration_ms: 1000 }),
     ])
     const items = all(host, '[data-work-key] li')
-    const other = items.find(item => item.querySelector('span')?.textContent === 'Other')!
-    expect(other.querySelector('strong')?.textContent).toBe('5 s')
+    const other = items.find(item => item.querySelector('strong')?.textContent === 'Other')!
+    expect(other.querySelector('span')?.textContent).toBe('(5 s)')
     expect(other.getAttribute('title')).toContain('5 calls')
     expect(other.getAttribute('title')).toContain('Tools: zeta 2 calls, 2 s; alpha 1 call, 1 s; beta 1 call, 1 s; gamma 1 call, 1 s.')
     const run = items.find(item => item.textContent?.startsWith('Cmds'))!
@@ -265,11 +266,11 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
   ]
   const commits = [{ sha: 'abcdef1234', ts: 1014, subject: 'Fix it' }, { sha: '0123456789', ts: 10, subject: 'Before' }]
 
-  it('adds a lane each for cost, tokens in, tokens out and commits on the same axis, in order', () => {
+  it('draws the cached and uncached input lanes between cost and output, aligned with their names', () => {
     const { host, dispose } = render(priced, commits)
-    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Time spent', 'Context', 'Cost', 'Tokens in', 'Tokens out', 'Commits'])
+    expect(all(host, '[data-lane-name]').map(lane => lane.textContent)).toEqual(['Turns', 'Time spent', 'Context', 'Cost', 'Cached in', 'Uncached in', 'Tokens out', 'Commits'])
     // Every lane named on the left is drawn on the plot, in the same order.
-    expect(all(host, '[data-map-plot] > [data-lane]').map(lane => lane.dataset.lane)).toEqual(['turns', 'work', 'context', 'cost', 'tokens-in', 'tokens-out', 'commits'])
+    expect(all(host, '[data-map-plot] > [data-lane]').map(lane => lane.dataset.lane)).toEqual(['turns', 'work', 'context', 'cost', 'cached-in', 'uncached-in', 'tokens-out', 'commits'])
     dispose()
   })
 
@@ -278,14 +279,22 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     const { host, dispose } = render(priced, commits)
     const first = (lane: string) => host.querySelector(`[data-usage-lane="${lane}"] [data-usage-bin]`)!
     expect(metrics(hover(host, first('cost')))).toMatchObject({ 'Stretch cost': '$0.75', Requests: '2', Priced: '2' })
-    const bars = all(first('in'), '[data-stretch="in"]')
-    expect(bars.map(r => r.dataset.series)).toEqual(['cacheRead', 'cacheWrite', 'input'])
-    expect(bars.map(r => Number(r.getAttribute('y')))).toEqual([...bars.map(r => Number(r.getAttribute('y')))].sort((a, b) => b - a))
-    const inputCard = hover(host, first('in'))
-    expect(metrics(inputCard)).toMatchObject({ Total: '3,130', 'Cache hit %': '95.8%', 'Cache read': '3,000', 'Cache write': '100', Uncached: '30', Requests: '2' })
+    const cached = all(first('cached-in'), '[data-stretch]'), uncached = all(first('uncached-in'), '[data-stretch]')
+    expect(cached.map(r => [r.dataset.series, r.getAttribute('height')])).toEqual([['cacheRead', '100']])
+    expect(uncached.map(r => r.dataset.series)).toEqual(['cacheWrite', 'input'])
+    expect(Number(uncached[0].getAttribute('height'))).toBeCloseTo(100 * 100 / 130)
+    expect(Number(uncached[1].getAttribute('height'))).toBeCloseTo(100 * 30 / 130)
+    expect(Number(uncached[1].getAttribute('y'))).toBeCloseTo(0)
+    const bars = [...cached, ...uncached]
     const inks = bars.map(bar => bar.getAttribute('fill'))
-    expect(all(inputCard, 'dd i').map(i => i.style.background)).toEqual(inks)
-    const keyInks = all(host, '[data-usage-key] li').filter(li => ['Read', 'Write', 'Fresh'].includes(li.querySelector('span')?.textContent ?? ''))
+    expect(inks).toEqual(['var(--map-cache-read)', 'var(--map-cache-write)', 'var(--map-uncached)'])
+    for (const [lane, title] of [['cached-in', 'Cached in'], ['uncached-in', 'Uncached in']]) {
+      const card = hover(host, first(lane))
+      expect(card.querySelector('header strong')?.textContent).toBe(title)
+      expect(metrics(card)).toEqual({ 'Total in': '3,130', 'Cache hit %': '95.8%', 'Cache read': '3,000', 'Cache write': '100', 'Fresh in': '30', Requests: '2' })
+      expect(all(card, 'dd i').map(i => i.style.background)).toEqual(inks)
+    }
+    const keyInks = all(host, '[data-usage-key] li').filter(li => ['Cached', 'Cache write', 'Fresh in'].includes(li.querySelector('strong')?.textContent ?? ''))
     expect(keyInks.map(li => li.querySelector('i')?.style.background)).toEqual(inks)
     expect(host.querySelectorAll('[data-stretch="cost"]').length).toBe(2)
     expect(host.querySelectorAll('[data-running]').length).toBe(0)
@@ -307,7 +316,7 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     expect(all(card, 'dl dd:has(i)').map(dd => dd.textContent)).toEqual(model === 'm' ? ['Main · $0.25', 'Subagents · $0.5'] : ['m · $0.25', 'other-model · $0.5'])
     expect(metrics(card)).toMatchObject({ Requests: '3', Priced: '2' })
     const labels = model === 'm' ? ['Main', 'Subagents'] : ['m', 'other-model']
-    expect(keyRows(host, '[data-usage-key]')).toEqual(expect.arrayContaining([[labels[0], '$0.375'], [labels[1], '$0.5']]))
+    expect(keyRows(host, '[data-usage-key]')).toEqual(expect.arrayContaining([[labels[0], '($0.375)'], [labels[1], '($0.5)']]))
     expect(host.querySelector('[data-usage-key]')!.textContent).not.toContain('not priced')
     dispose()
   })
@@ -323,7 +332,6 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     // Opened again, the map keeps the running totals.
     const { host, dispose } = render(priced, commits)
     expect(host.querySelector('[data-usage-view-choice] [aria-checked="true"]')?.textContent).toBe('Cumulative')
-    expect(host.querySelector('[data-usage-total="in"]')?.getAttribute('title')).toContain('upper band combines cache writes and uncached input (135 tokens)')
     expect(host.querySelectorAll('[data-stretch]').length).toBe(0)
     const bins = (lane: string) => all(host, `[data-usage-lane="${lane}"] [data-usage-bin]`)
     const cost = bins('cost')
@@ -333,18 +341,23 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     expect(metrics(hover(host, cost[1]))).toMatchObject({ 'Running total': '$0.75', 'Stretch cost': '$0', Requests: '1', Priced: '0' })
     // A cost below a dollar keeps three significant digits: $0.125 is not rounded to $0.13.
     expect(metrics(hover(host, cost[2]))).toMatchObject({ 'Running total': '$0.875', 'Stretch cost': '$0.125', Requests: '1', Priced: '1' })
-    expect(metrics(hover(host, bins('in')[0]))).toMatchObject({ 'Running total': '3,130', 'Cache hit %': '95.8%' })
+    expect(metrics(hover(host, bins('cached-in')[0]))).toMatchObject({ 'Running total': '3,000', 'Total in': '3,130', 'Cache hit %': '95.8%' })
+    expect(metrics(hover(host, bins('uncached-in')[0]))).toMatchObject({ 'Running total': '130', 'Total in': '3,130', 'Cache hit %': '95.8%' })
     expect(metrics(hover(host, bins('out')[0]))).toMatchObject({ 'Running total': '12', Output: '12' })
     const plot = host.querySelector<HTMLElement>('[data-map-plot]')!
     plot.getBoundingClientRect = () => ({ ...new DOMRect(), left: 0, width: 1000 }) as DOMRect
     // Between replies the area holds, but the inspected stretch has no spend or requests of its own.
     const gap = hover(host, host.querySelector('[data-usage-lane="cost"]')!, 500)
     expect(metrics(gap)).toMatchObject({ 'Running total': '$0.75', 'Stretch cost': '$0', Requests: '0' })
-    expect(host.querySelectorAll('[data-usage-lane="in"] path')).toHaveLength(2)
-    expect(host.querySelector('path[data-series="cacheRead"]')!.getAttribute('d')).toMatch(/L1000,4\.3 L1000,100 Z$/)
-    // Each lane is drawn to the scale of its own total, written at its end, as one rising area in its own colour.
+    const uncached = all(host, '[data-running="uncached-in"]')
+    expect(uncached.map(p => [p.dataset.series, p.getAttribute('fill')])).toEqual([
+      ['input', 'var(--map-uncached)'], ['cacheWrite', 'var(--map-cache-write)']])
+    expect(uncached[0].getAttribute('d')).toMatch(/L1000,0 L1000,100 Z$/)
+    // Cache writes fill 104/135 of this lane at the end, irrespective of the 3,003 cache reads.
+    expect(uncached[1].getAttribute('d')).toMatch(/L1000,22\.96 L1000,100 Z$/)
+    expect(host.querySelector('[data-running="cached-in"]')!.getAttribute('d')).toMatch(/L1000,0 L1000,100 Z$/)
     expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('total $0.875')
-    expect(['cost', 'in', 'out'].map(lane => host.querySelectorAll(`[data-running="${lane}"]`).length)).toEqual([1, 1, 1])
+    expect(['cost', 'cached-in', 'uncached-in', 'out'].map(lane => host.querySelectorAll(`[data-running="${lane}"]`).length)).toEqual([1, 1, 2, 1])
     expect(host.querySelector('[data-running="cost"]')!.getAttribute('d')).toMatch(/L1000,0 L1000,100 Z$/)
     dispose()
   })
@@ -355,11 +368,11 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     expect(work.nextElementSibling).toBe(host.querySelector('[data-usage-key]'))
     expect(all(work.parentElement!, 'ul > li:first-child').map(li => li.textContent)).toEqual(['Time', 'Usage'])
     expect(keyRows(host, '[data-usage-key]')).toEqual([
-      ['Cost', '$0.875'], ['In', '3.1k (95.7%)'], ['Read', '3.0k'], ['Write', '104'], ['Fresh', '31'], ['Out', '14'], ['Commits', '1']])
+      ['Cost', '($0.875)'], ['Cached', '(3.0k · 95.7%)'], ['Cache write', '(104)'], ['Fresh in', '(31)'], ['Out', '(14)'], ['Commits', '(1)']])
     const title = (total: string) => host.querySelector(`[data-usage-total="${total}"]`)?.getAttribute('title')
     expect(title('cost')).toContain('3 of 4 priced')
     expect(title('cost')).toContain('Model: m')
-    expect(title('in')).toContain('3,138 input tokens')
+    expect(title('cacheRead')).toContain('3,138 input tokens')
     expect(title('commits')).toContain('1 outside the loaded steps')
     dispose()
   })
@@ -368,10 +381,30 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     const { host, dispose } = render([event('api_call', 1010, { model: 'm', agent_id: 'child', cost_usd: 10.15,
       tokens: usage(86, 19_234, 6_895_230, 1_678_884) })])
     expect(keyRows(host, '[data-usage-key]')).toEqual([
-      ['Cost', '$10.15'], ['In', '8.57M (80.4%)'], ['Read', '6.90M'], ['Write', '1.68M'], ['Fresh', '86'], ['Out', '19.2k']])
+      ['Cost', '($10.15)'], ['Cached', '(6.90M · 80.4%)'], ['Cache write', '(1.68M)'], ['Fresh in', '(86)'], ['Out', '(19.2k)']])
     expect(all(host, '[data-usage-key] li[title]').map(li => li.title)).toEqual(expect.arrayContaining([
       expect.stringContaining('6,895,230 input tokens served from cache'), expect.stringContaining('1,678,884 input tokens written to cache'),
       expect.stringContaining('19,234 output tokens')]))
+    dispose()
+  })
+
+  it('omits a zero cached lane while keeping fresh-only input at full scale', () => {
+    const { host, dispose } = render([event('api_call', 1010, { tokens: usage(3, 0, 0, 0) })])
+    expect(all(host, '[data-usage-lane]').map(el => el.dataset.usageLane)).toEqual(['uncached-in'])
+    expect(host.querySelector('[data-series="input"]')?.getAttribute('height')).toBe('100')
+    expect(keyRows(host, '[data-usage-key]')).toEqual([['Fresh in', '(3)']])
+    dispose()
+  })
+
+  it('places each work and usage item on the same numbered column of the shared grid', () => {
+    const { host, dispose } = render([...events,
+      ...['gpt-6.1-sol', 'gpt-6.2-astra', 'claude-opus-5-5'].map((model, i) => event('api_call', 2151 + i,
+        { step: 7 + i, model, cost_usd: 2 + i }))])
+    const work = host.querySelector('[data-work-key]')!, usage = host.querySelector('[data-usage-key]')!
+    expect(work.parentElement).toBe(usage.parentElement)
+    expect(work.parentElement!.style.getPropertyValue('--legend-cols')).toBe(String(Math.max(work.children.length, usage.children.length)))
+    expect(Array.from(work.children).slice(1, 4).map(li => li.querySelector('strong')?.textContent)).toEqual(['Model', 'Skills', 'Cmds'])
+    expect(Array.from(usage.children).slice(1, 4).map(li => li.querySelector('strong')?.textContent)).toEqual(['Cost', 'claude-opus-5-5', 'gpt-6.2-astra'])
     dispose()
   })
 

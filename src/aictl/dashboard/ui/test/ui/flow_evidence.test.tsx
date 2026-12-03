@@ -27,6 +27,8 @@ const events = [
     thinking_preview: [visible, encrypted], thinking_block_count: 4 }),
   event('tool_use', 5, 3, { to: 'Edit', target: change.path, tool_call_id: 'edit', success: true,
     output_bytes: 39_601, observed_changes: [change] }),
+  event('api_call', 6, 4, { request_key: 'r3', model: 'm', thinking_block_count: 0, thinking_preview: [],
+    thinking_dropped_blocks: 0, thinking_dropped_reasons: [] }),
 ]
 const full = 'Complete retained text\n'.repeat(30) + 'END OF BLOCK'
 const render = (reference?: string, captureMode = 'full') => {
@@ -34,7 +36,7 @@ const render = (reference?: string, captureMode = 'full') => {
     '/api/board/agent/flow': q => {
       const { visible, scope } = selectEvents(events, q)
       return { session_id: 'sess-1', turns: visible, scope, capture_mode: captureMode, summary: { total_turns: 1, session_turns: 1,
-        total_api_calls: 2, matched_events: visible.length, total_tokens: 0, offset: 0, turn_marks: [] } }
+        total_api_calls: 3, matched_events: visible.length, total_tokens: 0, offset: 0, turn_marks: [] } }
     },
     '/api/board/agent': () => ({}), '/api/session-mcp-usage': () => ({}),
     '/api/board/thinking': () => ({ blocks: [{ ...visible, text: full, text_state: 'kept', content_state: 'reassembled' }] }),
@@ -48,6 +50,27 @@ const press = (el: Element, label: string) => {
   expect(b, label).toBeDefined(); b!.click(); flush()
 }
 beforeEach(installDom)
+
+it('omits empty thinking stripes in Diagram, List and Table but keeps the inspector lookup', () => {
+  const { host, asked, dispose } = render()
+  try {
+    const empty = () => host.querySelector<HTMLElement>('[data-row-id="step:4"]')!
+    for (const view of ['Diagram', 'List', 'Table']) {
+      press(host, view)
+      for (const mode of ['Inline', 'Compact']) {
+        press(host.querySelector('[aria-label="Thinking display"]')!, mode)
+        expect(empty().querySelector('[data-step-row]')).not.toBeNull()
+        expect(empty().querySelector('[aria-label="Round thinking"]')).toBeNull()
+        expect(empty().textContent).not.toContain('No thinking reported')
+        expect(host.querySelector('[data-row-id="step:2"] [aria-label="Round thinking"]')?.textContent).toContain('3 dropped')
+      }
+    }
+    empty().querySelector<HTMLButtonElement>('[data-step-row]')!.click(); flush()
+    const lookup = host.querySelector('[aria-label="Step inspector"] details > summary')
+    expect(lookup?.textContent).toContain('Look up thinking text')
+    expect(asked.filter(v => v.includes('/thinking'))).toEqual([])
+  } finally { dispose() }
+})
 
 it('honors capture mode when the shared row popover opens outside the step list', () => {
   vi.useFakeTimers()

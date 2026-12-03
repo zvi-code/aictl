@@ -16,13 +16,13 @@ export function usageDetail(lane: UsageLane, bin: UsageBin, range: string, runni
   const missing = bin.requests - (lane === 'cost' ? bin.priced : bin.counted)
   const metrics = lane === 'cost' ? [metric('Stretch cost', costText(bin.cost))]
     : lane === 'out' ? [metric('Output', fmtNum(bin.output))]
-    : [metric('Total', fmtNum(tokensIn(bin))), metric('Cache hit %', cacheHit(bin))]
-  if (showRunning || lane === 'in') metrics.push(metric('Running total', lane === 'cost' ? costText(running) : fmtNum(running)))
+    : [metric('Total in', fmtNum(tokensIn(bin))), metric('Cache hit %', cacheHit(bin))]
+  if (showRunning) metrics.push(metric('Running total', lane === 'cost' ? costText(running) : fmtNum(running)))
   metrics.push(metric('Requests', fmtNum(bin.requests)))
   if (lane === 'cost') metrics.push(metric('Priced', fmtNum(bin.priced)))
   return {
     title: usageName[lane], time: range, metrics,
-    facts: (lane === 'cost' ? series : lane === 'in' ? inputSeries : []).map(s => ({
+    facts: (lane === 'cost' ? series : lane === 'out' ? [] : inputSeries).map(s => ({
       label: lane === 'cost' ? s.group ?? 'Model' : s.label,
       value: <span class={styles.splitFact}><i class={styles.mapLine} aria-hidden="true" style={{ background: s.ink }} />
         {lane === 'cost' ? `${s.label} · ${costText(s.value(bin))}` : fmtNum(s.value(bin))}</span>,

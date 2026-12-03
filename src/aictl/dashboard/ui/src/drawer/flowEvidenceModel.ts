@@ -16,7 +16,7 @@ export const failureText = (event: FlowEvent) => [event.error_type, event.error_
 
 export const hasDrops = (call: FlowEvent) => !!(call.thinking_dropped_blocks || call.thinking_dropped_reasons?.length)
 export const showThinking = (call: FlowEvent | undefined, mode?: string) =>
-  !!call && (mode == null ? reportsThinking(call) || hasDrops(call) : mode !== 'off')
+  !!call && mode !== 'off' && (reportsThinking(call) || hasDrops(call))
 export const droppedText = (call: FlowEvent) => {
   const lead = call.thinking_dropped_blocks ? `${call.thinking_dropped_blocks} dropped` : 'Dropped blocks'
   const summary = formatDropReasons(call.thinking_dropped_reasons)

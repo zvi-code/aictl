@@ -109,9 +109,11 @@ The drawer is a non-modal side workspace. Main agent tabs are listed in `src\aic
 
 In the Solid Flow **Session map**, hover a lane to inspect a stretch of the loaded steps. Narrow turns keep their prompt in the hover card even when their number cannot fit. Click a mark to jump to its step; Skills also offers **Open**. The figure header shows active and paused time on the left and the usage view on the right. Scrubbing does not change the summary.
 
-**Window** shows each stretch separately, stacking cache reads, cache writes and uncached input in that order. **Cumulative** separates running cache reads from the sum of writes and uncached input. Cost uses only reported `api_call.cost_usd`, at reply time. With multiple paying models, bars split by model; otherwise they split by agent if both main and subagents incurred cost.
+**Cached in** shows tokens read from cache. **Uncached in** stacks cache writes and fresh input. Each lane appears only when its total is positive. **Window** scales each lane to its largest stretch; **Cumulative** scales it to its own total. Hover either input lane for the full input breakdown and request count for that stretch. In Cumulative mode the card also shows the running total for that lane. Cost uses only reported `api_call.cost_usd`, at reply time. With multiple paying models, bars split by model; otherwise they split by agent if both main and subagents incurred cost.
 
-The two legend rows cover all loaded steps. **Time** shows durations; hover for call counts and per-tool times. **Usage** shows cost, input and output tokens, and commits. The percentage beside **In** is the share served from cache. Hover for exact token counts, pricing coverage and commits outside the loaded steps.
+The two aligned legend rows cover all loaded steps. **Time** shows durations; hover for call counts and per-tool times. **Usage** shows cost, input and output tokens, and commits. The percentage beside **Cached** is the share of all input tokens served from cache. Hover for exact token counts, pricing coverage and commits outside the loaded steps.
+
+Diagram, List and Table show thinking rows only for calls with reported thinking or dropped blocks, unless thinking display is off. Selecting a call without reported thinking still offers **Look up thinking text** in the inspector.
 
 | ID | Surface | Data and source | Interactions | URL state | States | Keyboard |
 |---|---|---|---|---|---|---|
