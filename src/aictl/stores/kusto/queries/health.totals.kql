@@ -1,4 +1,5 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', row_limit:long);
+// Append-only table counts are physical storage rows, including replays, not logical activity counts.
 union hint.concurrency=1
     (system_snapshots | where all_nodes or node_id == requested_node
         | summarize rows=count(), first_at=min(ts), last_at=max(ts)
@@ -26,5 +27,6 @@ union hint.concurrency=1
         | summarize rows=count() | extend ['table']='tool_invocations'),
     (agents_current | where (all_nodes or node_id == requested_node) and not(coalesce(_deleted, false))
         | summarize rows=count() | extend ['table']='agents')
+| extend count_basis=iff(['table'] in ('sessions','agents','files','data_quality_status'),'current_entities','physical_rows')
 | order by ['table'] asc
 | take row_limit

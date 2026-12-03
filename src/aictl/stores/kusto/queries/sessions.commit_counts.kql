@@ -5,6 +5,7 @@ session_commits
 | where all_nodes or node_id == requested_node
 | where session_id in (key_sessions(session_keys))
 | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+| invoke dedup_commits()
 | summarize count=count() by node_id, session_id
 | order by node_id asc, session_id asc
 | take row_limit

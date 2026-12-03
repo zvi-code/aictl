@@ -2,9 +2,7 @@
 # Copyright (c) 2026 Zvi Schneider. MIT License.
 """Parameterized KQL query library for Kusto v2 (Layout 15+).
 
-All queries target the unified shared physical tables and native materialized views
-(``sessions_current``, ``session_hourly_rollup_mv``, ``session_tools_hourly_mv``,
-``daily_skill_usage_mv``, ``daily_fusion_mv``, ``daily_hook_health_mv``, etc.) with:
+Queries use canonical append-only facts and current-state materialized views with:
 - Zero mutable ``project`` columns in join or summarize keys
 - Automatic extent pruning via ``UniformRange(ts, 1d)`` and ``Hash(session_id, 64)``
 - Strict typed parameters declared via ``declare query_parameters(...)``.
@@ -13,10 +11,11 @@ All queries target the unified shared physical tables and native materialized vi
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
-from ..view_functions import with_functions
+from ..tables import TABLES
+from ..view_functions import FACT_FUNCTIONS, with_functions
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,33 +30,53 @@ class QuerySpecV2:
     native_dynamic: bool = False
 
 
-_FACT_KEYS = {
-    "requests": "session_id,request_key", "tool_invocations": "session_id,tool_call_id",
-    "session_thinking": "session_id,thinking_key,block_index", "permission_events": "session_id,request_id",
-    "hook_executions": "session_id,hook_call_id", "cache_diagnostics": "session_id,event_id",
-    "compactions_and_rollovers": "session_id,event_id", "fusion_runs": "session_id,fusion_id",
-    "fusion_phases": "session_id,fusion_id,phase_id", "workspace_file_changes": "change_id", "git_head_moves": "move_id",
-}
+_SCOPE = """
+let in_window = (t:datetime, n:string) { t >= since and t < until and (isempty(node_filter) or n == node_filter) };
+let session_key = (n:string,s:string) {strcat(strlen(n),':',n,s)};
+let selected_tool = (t:string) {isempty(tool_filter) or t in (split(tool_filter,','))};
+let selected_model = (m:string) {isempty(model_filter) or m == model_filter
+    or (m startswith 'claude-' and replace_string(tolower(m),'.','-')==replace_string(tolower(model_filter),'.','-'))};
+let paths = print p=iff(gettype(parse_json(project_filter))=='array',parse_json(project_filter),split(project_filter,','))
+    | mv-expand p to typeof(string) | project project_key(trim(' ',p));
+let projects = sessions_current | where isnotempty(project_filter) and not(coalesce(_deleted,false))
+    | where isempty(node_filter) or node_id==node_filter
+    | where project_key(project_path) in (paths) or project_key(git_root) in (paths) | project session_key(node_id,session_id);
+let model_sessions = requests | where isnotempty(model_filter) and in_window(ts,node_id)
+    | invoke dedup_requests() | where selected_tool(tool) and selected_model(model) | project session_key(node_id,session_id);
+let scoped_sessions = sessions_current | where not(coalesce(_deleted,false)) and (isempty(node_filter) or node_id==node_filter)
+    | where isempty(project_filter) or session_key(node_id,session_id) in (projects)
+    | where selected_tool(tool)
+    | where isempty(model_filter) or session_key(node_id,session_id) in (model_sessions);
+"""
 
 
-def _window_view(name: str, description: str, body: str, *, limit: int = 100,
+def _window_view(name: str, description: str, body: str, *, limit: int = 100, native_dynamic: bool = True,
                  extra: tuple[tuple[str, str, str], ...] = ()) -> QuerySpecV2:
-    params = (("since", "datetime", ""), ("until", "datetime", ""), ("node_filter", "string", "''"),
+    session = any(p == "sid" for p, _, _ in extra)
+    params = (("since", "datetime", "datetime(2020-01-01)" if session else ""),
+              ("until", "datetime", "datetime(9999-12-31)" if session else ""), ("node_filter", "string", "''"),
+              ("project_filter", "string", "''"), ("tool_filter", "string", "''"), ("model_filter", "string", "''"),
               *extra, ("limit_rows", "long", str(limit)))
     declaration = ", ".join(f"{key}:{typ}" + (f"={default}" if default else "") for key, typ, default in params)
-    # A backfill can replay a completed fact. Count an event once at its source timestamp;
-    # some producers reuse IDs at different times. Keep the latest copy and prune before grouping.
-    facts = "\n".join(
-        f"let window_{table}={table} | where in_window(ts,node_id)"
-        f" | summarize arg_max(ingestion_time(),*) by node_id,ts,{keys};"
-        for table, keys in _FACT_KEYS.items() if f"window_{table}" in body
-    )
-    kql = f"""declare query_parameters({declaration});
-let in_window = (t:datetime, n:string) {{ t >= since and t < until and (isempty(node_filter) or n == node_filter) }};
-{facts}
-{body.strip()}"""
+    facts = []
+    for table, dedup in FACT_FUNCTIONS.items():
+        if f"window_{table}" not in body:
+            continue
+        columns = dict(TABLES[table].columns)
+        sid = " | where isempty(sid) or session_id==sid" if session else ""
+        project = "session_key(node_id,session_id) in (projects)"
+        if "repo" in columns:
+            project += " or project_key(repo) in (paths)"
+        tool = "selected_tool(tool)" if "tool" in columns else "session_key(node_id,session_id) in (scoped_sessions | project session_key(node_id,session_id))"
+        if "tool_hint" in columns:
+            tool += " or (isempty(session_id) and selected_tool(tool_hint))"
+        model = "selected_model(model)" if table in ("requests", "session_thinking") else "session_key(node_id,session_id) in (model_sessions)"
+        facts.append(f"let window_{table}={table} | where in_window(ts,node_id){sid}\n"
+                     f"    | where isempty(project_filter) or {project}\n"
+                     f"    | invoke {dedup}()\n    | where (isempty(tool_filter) or {tool}) and (isempty(model_filter) or {model});")
+    kql = "\n".join((f"declare query_parameters({declaration});", _SCOPE.strip(), *facts, body.strip()))
     return QuerySpecV2(name, description, tuple((key, typ) for key, typ, _ in params),
-                       with_functions(kql), native_dynamic=True)
+                       kql, native_dynamic=native_dynamic)
 
 
 _VISIBILITY = """case(block_kind == 'redacted', 'redacted',
@@ -67,14 +86,15 @@ _VISIBILITY = """case(block_kind == 'redacted', 'redacted',
 
 
 _NODES = _window_view("ops.nodes_overview", "Activity, cost, latency, failures and live health by node", """
-let S = sessions_current | where not(coalesce(_deleted,false))
+let S = scoped_sessions
     | where coalesce(last_activity_at,ended_at,started_at) >= since and coalesce(started_at,last_activity_at,ended_at) < until
     | where isempty(node_filter) or node_id == node_filter
     | summarize sessions=count(), clients=make_set_if(client_name,isnotempty(client_name),100) by node_id;
 let R = window_requests;
-let Q = R | summarize calls=count(), errors=countif(is_error), input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
+let Q = R | summarize calls=count(), active_sessions=count_distinct(session_id), errors=countif(is_error), input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
     cache_read_tokens=sum(cache_read_tokens), cache_creation_tokens=sum(cache_creation_tokens), thinking_tokens=sum(thinking_tokens),
     nano_aiu=sum(nano_aiu), billed_usd=sum(billed_cost_usd), list_usd=sum(estimated_list_usd),
+    billed_cost_calls=countif(isnotnull(billed_cost_usd)), list_cost_calls=countif(isnotnull(estimated_list_usd)),
     percentiles(ttft_ms,50,95), ttft_samples=countif(isnotnull(ttft_ms)) by node_id;
 let M = R | where isnotempty(model) | summarize n=count() by node_id,model
     | order by node_id asc,n desc,model asc | summarize top_models=make_list(bag_pack('model',model,'calls',n),5) by node_id;
@@ -84,27 +104,32 @@ let B = window_session_thinking | extend visibility_class=VISIBILITY
         encrypted_blocks=countif(has_encrypted_content or visibility_class=='encrypted'),redacted_blocks=countif(visibility_class=='redacted'),
         chars=sum(chars), encrypted_bytes=sum(encrypted_bytes) by node_id;
 let A = agents_current | where not(coalesce(_deleted,false)) and in_window(coalesce(started_at,observed_at),node_id)
+    | where (isempty(tool_filter) and isempty(model_filter) and isempty(project_filter)) or session_key(node_id,session_id) in (scoped_sessions | project session_key(node_id,session_id))
     | summarize agents=count() by node_id;
 let H = window_hook_executions | summarize hook_runs=count(), hook_failures=countif(success==false) by node_id;
 let P = window_permission_events | summarize permission_events=count(),
     denied=countif(decision startswith 'denied' or decision in~ ('deny','blocked')) by node_id;
 let HB = node_heartbeats | where isempty(node_filter) or node_id==node_filter
+    | where (isempty(tool_filter) and isempty(model_filter) and isempty(project_filter)) or node_id in (scoped_sessions | project node_id)
     | summarize arg_max(ts,state,aictl_version) by node_id | project node_id, heartbeat_at=ts,heartbeat_state=state,version=aictl_version;
 let L = live_inflight | where isempty(node_filter) or node_id==node_filter
+    | where (isempty(tool_filter) and isempty(model_filter) and isempty(project_filter)) or session_key(node_id,session_id) in (scoped_sessions | project session_key(node_id,session_id))
     | summarize arg_max(_v,_deleted,updated_at) by node_id,session_id,entity_kind,entity_id
     | where not(coalesce(_deleted,false)) and updated_at >= ago(1m*max_age_minutes)
     | summarize inflight=count() by node_id;
 union S,Q,M,T,B,A,H,P,HB,L
-| summarize sessions=sum(sessions), clients=take_any(clients), calls=sum(calls), errors=sum(errors),
+| summarize sessions=sum(sessions), active_sessions=sum(active_sessions), clients=take_any(clients), calls=sum(calls), errors=sum(errors),
     input_tokens=sum(input_tokens), output_tokens=sum(output_tokens), cache_read_tokens=sum(cache_read_tokens),
     cache_creation_tokens=sum(cache_creation_tokens), thinking_tokens=sum(thinking_tokens), nano_aiu=sum(nano_aiu),
+    billed_cost_calls=sum(billed_cost_calls), list_cost_calls=sum(list_cost_calls),
     billed_usd=sum(billed_usd), list_usd=sum(list_usd), ttft_p50_ms=max(percentile_ttft_ms_50),
     ttft_p95_ms=max(percentile_ttft_ms_95), ttft_samples=sum(ttft_samples), top_models=take_any(top_models),
     tool_calls=sum(tool_calls),tool_failures=sum(tool_failures), blocks=sum(blocks),visible_blocks=sum(visible_blocks),
     encrypted_blocks=sum(encrypted_blocks),redacted_blocks=sum(redacted_blocks),chars=sum(chars),encrypted_bytes=sum(encrypted_bytes), agents=sum(agents),
     hook_runs=sum(hook_runs),hook_failures=sum(hook_failures),permission_events=sum(permission_events),denied=sum(denied),
     heartbeat_at=max(heartbeat_at),heartbeat_state=take_any(heartbeat_state),version=take_any(version),inflight=sum(inflight) by node_id
-| extend ai_credits=nano_aiu/1e9,tokens=input_tokens+output_tokens, error_pct=iff(calls>0,100.0*errors/calls,real(null)),
+| extend billed_usd=iff(billed_cost_calls>0,billed_usd,real(null)),list_usd=iff(list_cost_calls>0,list_usd,real(null)),
+    ai_credits=nano_aiu/1e9,tokens=input_tokens+output_tokens, error_pct=iff(calls>0,100.0*errors/calls,real(null)),
     hook_failure_pct=iff(hook_runs>0,100.0*hook_failures/hook_runs,real(null)),
     denial_pct=iff(permission_events>0,100.0*denied/permission_events,real(null)),
     top_models=coalesce(top_models,dynamic([])), clients=coalesce(clients,dynamic([])),
@@ -114,7 +139,7 @@ union S,Q,M,T,B,A,H,P,HB,L
 
 
 _LATENCY = _window_view("analytics.latency", "Request latency distributions and TTFT trend anomalies", """
-let R = window_requests | where isempty(tool_filter) or tool==tool_filter
+let R = window_requests
     | project node_id,model,tool,effort,ts,ttft_ms,inter_token_latency_ms,duration_ms;
 let S = materialize(R | summarize percentiles(ttft_ms,50,90,95,99), percentiles(inter_token_latency_ms,50,90,95),
     percentiles(duration_ms,50,90,95),ttft_n=countif(isnotnull(ttft_ms)),itl_n=countif(isnotnull(inter_token_latency_ms)),
@@ -132,16 +157,15 @@ union (S | extend row_type='summary'),
         | extend (anomalies,score,baseline)=series_decompose_anomalies(filled)
         | project-away filled,score,baseline | extend row_type='trend'),
     (Trend | where populated < 12 | extend anomalies=dynamic(null),row_type='trend')
-""", extra=(("tool_filter", "string", "''"),))
+""")
 
 
 _REPO = _window_view("ops.repo_activity", "File changes and HEAD moves by repository and attributed session", """
 let E = materialize(union
     (window_workspace_file_changes
-        | where not(path has '/session-state/' or path has '\\\\session-state\\\\'
-            or path endswith 'events.jsonl' or path has '/backups/' or path has '\\\\backups\\\\'
-            or path has 'session-store.db' or path endswith '-wal' or path endswith '-shm'
-            or path endswith '.tmp' or path endswith '.lock')
+        | extend normalized=strcat('/', tolower(project_key(path)))
+        | where include_internal or not(normalized matches regex
+            @'/(?:\\.copilot|\\.claude|\\.codex|appdata/roaming/code|application support/code|session-state|backups)/|/logs/process-|/(?:platform-cache|session-store)\\.db$|(?:-wal|-shm|-journal|\\.tmp|\\.lock)$|\\.tmp\\.')
         | project node_id,session_id,ts,repo,event_id=change_id,
         event_kind='file',action=change,path,renamed_from,lines_added,lines_removed,growth_bytes,git_status,tool_call_id,attribution_confidence,tool_hint),
     (window_git_head_moves | project node_id,session_id,ts,repo,event_id=move_id,event_kind='head',
@@ -158,13 +182,13 @@ union (E | summarize file_changes=countif(event_kind=='file'),files_changed=dcou
     tool=take_any(tool),['title']=take_any(['title']) by node_id,session_id,repo
     | order by last_ts desc,node_id asc,session_id asc,repo asc | take limit_rows | extend row_type='summary'),
     (E | order by ts desc,node_id asc,event_kind asc,event_id asc | take limit_rows | extend row_type='event')
-""", extra=(("repo_filter", "string", "''"),))
+""", extra=(("repo_filter", "string", "''"), ("include_internal", "bool", "false")))
 
 
 _GRAPH = _window_view("graph.lineage", "Weak lineage components, or an undirected two-hop session neighborhood", """
 let vid=(k:string,n:string,s:string,i:string) { tostring(pack_array(k,n,s,i)) };
 let sess=(n:string,s:string) { vid('session',n,s,'') };
-let S=materialize(sessions_current | where not(coalesce(_deleted,false)) and isnotempty(session_id)
+let S=materialize(scoped_sessions | where isnotempty(session_id)
     | where isempty(node_filter) or node_id==node_filter
     | extend root=isnotempty(requested_session) and session_id==requested_session, last_ts=coalesce(last_activity_at,ended_at,started_at)
     | where root or (last_ts>=since and coalesce(started_at,last_ts)<until)
@@ -179,7 +203,9 @@ let A=materialize(agents_current | where not(coalesce(_deleted,false)) and isnot
 let W=materialize(workflow_runs_current | where isnotempty(run_id) | join kind=leftsemi S on node_id,session_id
     | order by (session_id==requested_session) desc,started_at desc,node_id asc,run_id asc | take 4000
     | project id=vid('workflow',node_id,session_id,run_id),node_id,session_id,tool,['title']=workflow_name,credits=consumed_nano_aiu/1e9,parent_run_id);
-let X=materialize(session_aliases | where isnotempty(alias_id) | join kind=leftsemi S on node_id,session_id
+let X=materialize(session_aliases | where isnotempty(alias_id) and (isempty(node_filter) or node_id==node_filter)
+    | where session_id in (S | project session_id) and session_key(node_id,session_id) in (S | project session_key(node_id,session_id))
+    | invoke dedup_aliases()
     | order by (session_id==requested_session) desc,first_seen_at desc,node_id asc,alias_id asc | take 6000
     | project id=vid('alias',node_id,alias_type,alias_id),node_id,session_id,tool,alias_type,alias_id,parent=tostring(detail.parent_session_id));
 let E=materialize(union
@@ -323,12 +349,10 @@ union Fleet,(Instances | where affected>=2 or failures>0 | order by affected des
 
 
 _TRACE = _window_view("session.thinking_trace", "Policy-filtered reasoning blocks and requests whose reasoning was dropped", """
-let R=materialize(requests | where session_id==sid and (isempty(node_filter) or node_id==node_filter)
-    | summarize arg_max(ingestion_time(),*) by node_id,session_id,request_key,ts
+let R=materialize(window_requests
     | project node_id,session_id,request_key,api_call_id,ts,agent_id,turn_index,tool,model,provider=thinking_provider,
         thinking_tokens,thinking_dropped_blocks,reasons=DROP_REASONS,effort,ttft_ms,request_duration_ms=duration_ms);
-let B=session_thinking | where session_id==sid and (isempty(node_filter) or node_id==node_filter)
-    | summarize arg_max(ingestion_time(),*) by node_id,session_id,thinking_key,ts,block_index;
+let B=window_session_thinking;
 let A=R | where isnotempty(api_call_id) | summarize arg_max(ts,request_key) by node_id,session_id,api_call_id
     | project node_id,session_id,api_call_id,api_key=request_key;
 let linked=B | lookup A on node_id,session_id,api_call_id | extend request_key=coalesce(request_key,api_key);
@@ -369,139 +393,85 @@ Page | join kind=leftouter (blob_texts(Hashes) | where isnull(size_bytes) or siz
                                         ("text_floor", "real", "0.0")))
 
 
+_CACHE_PCT = ("iff(input_tokens+cache_read_tokens+cache_creation_tokens>0, "
+              "round(100.0*cache_read_tokens/(input_tokens+cache_read_tokens+cache_creation_tokens),2), real(null))")
+
+_KPIS = _window_view("overview.kpis", "Requests, tools and active sessions in the exact window", """
+let S = scoped_sessions
+    | where coalesce(last_activity_at,ended_at,started_at)>=since and coalesce(started_at,last_activity_at,ended_at)<until
+    | summarize sessions=count();
+let R = window_requests | summarize active_sessions=count_distinct(session_key(node_id,session_id)), nodes=dcount(node_id),
+    requests=count(), request_errors=countif(is_error), input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
+    cache_read_tokens=sum(cache_read_tokens), cache_creation_tokens=sum(cache_creation_tokens), thinking_tokens=sum(thinking_tokens),
+    nano_aiu=sum(nano_aiu), estimated_list_usd=sum(estimated_list_usd), billed_cost_usd=sum(billed_cost_usd),
+    billed_cost_calls=countif(isnotnull(billed_cost_usd)), list_cost_calls=countif(isnotnull(estimated_list_usd)),
+    duration_ms_sum=sum(duration_ms);
+let T = window_tool_invocations | summarize tool_calls=count(), tool_errors=countif(is_error),
+    test_runs=countif(is_test_run), test_failures=countif(is_test_run and is_error), edits=countif(is_edit),
+    permission_denials=countif(confirm=='denied');
+union S, R, T
+| summarize sessions=sum(sessions), active_sessions=sum(active_sessions), nodes=sum(nodes),
+    requests=sum(requests), request_errors=sum(request_errors), input_tokens=sum(input_tokens), output_tokens=sum(output_tokens),
+    cache_read_tokens=sum(cache_read_tokens), cache_creation_tokens=sum(cache_creation_tokens), thinking_tokens=sum(thinking_tokens),
+    nano_aiu=sum(nano_aiu), estimated_list_usd=sum(estimated_list_usd), billed_cost_usd=sum(billed_cost_usd),
+    billed_cost_calls=sum(billed_cost_calls), list_cost_calls=sum(list_cost_calls), duration_ms_sum=sum(duration_ms_sum),
+    tool_calls=sum(tool_calls), tool_errors=sum(tool_errors), test_runs=sum(test_runs), test_failures=sum(test_failures),
+    edits=sum(edits), permission_denials=sum(permission_denials)
+| extend ai_credits=nano_aiu/1e9, billed_cost_usd=iff(billed_cost_calls>0,billed_cost_usd,real(null)),
+    estimated_list_usd=iff(list_cost_calls>0,estimated_list_usd,real(null)), cache_hit_pct=CACHE_PCT,
+    request_error_pct=iff(requests>0,round(100.0*request_errors/requests,2),real(null))
+| extend billed_usd=billed_cost_usd,list_usd=estimated_list_usd
+""".replace("CACHE_PCT", _CACHE_PCT))
+
+_MODELS = _window_view("overview.model_efficiency", "Request costs, cache use and errors by repository, client and model", """
+window_requests | lookup kind=leftouter (scoped_sessions | project node_id,session_id,repository,surface) on node_id,session_id
+| summarize sessions=count_distinct(session_key(node_id,session_id)), calls=count(), errors=countif(is_error),
+    input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),cache_read_tokens=sum(cache_read_tokens),
+    cache_creation_tokens=sum(cache_creation_tokens),thinking_tokens=sum(thinking_tokens),nano_aiu=sum(nano_aiu),
+    estimated_list_usd=sum(estimated_list_usd),billed_cost_usd=sum(billed_cost_usd),
+    billed_cost_calls=countif(isnotnull(billed_cost_usd)),list_cost_calls=countif(isnotnull(estimated_list_usd)),
+    avg_duration_ms=round(avg(duration_ms),1) by repository,tool,surface,model,effort
+| extend ai_credits=nano_aiu/1e9, error_pct=round(100.0*errors/calls,2), cache_hit_pct=CACHE_PCT,
+    estimated_list_usd=iff(list_cost_calls>0,estimated_list_usd,real(null)), billed_cost_usd=iff(billed_cost_calls>0,billed_cost_usd,real(null)),
+    thinking_share_pct=iff(output_tokens>0,round(100.0*thinking_tokens/output_tokens,1),real(null))
+| extend billed_usd=billed_cost_usd,list_usd=estimated_list_usd
+| order by calls desc,repository asc,tool asc,surface asc,model asc,effort asc | take limit_rows
+""".replace("CACHE_PCT", _CACHE_PCT))
+
+_TOOLS = _window_view("overview.tool_health", "Tool volume, errors, tests, edits and confirmation waits", """
+window_tool_invocations | summarize sessions=count_distinct(session_key(node_id,session_id)),calls=count(),errors=countif(is_error),
+    tests=countif(is_test_run),test_failures=countif(is_test_run and is_error),edits=countif(is_edit),
+    denied=countif(confirm=='denied'),blocked=countif(confirm=='blocked'),avg_duration_ms=round(avg(duration_ms),1),
+    confirm_wait_ms_sum=round(sum(confirm_wait_ms),1),input_bytes=sum(input_bytes),output_bytes=sum(output_bytes)
+    by tool,tool_name,category,mcp_server
+| extend error_pct=round(100.0*errors/calls,2)
+| order by calls desc,tool asc,tool_name asc,category asc,mcp_server asc | take limit_rows
+""")
+
+_SKILLS = _window_view("skills.daily", "Skill use by client, skill and trigger", """
+window_skill_uses | invoke resolve_skill_names(skill_names())
+| summarize uses=count(), ref_uses=countif(event_kind=='invoked_ref') by tool,name,trigger,source,plugin_name
+| order by uses desc,tool asc,name asc,trigger asc,source asc,plugin_name asc | take limit_rows
+""")
+
+_FUSION = _window_view("fusion.daily", "Fused-reply outcomes and credit cost", """
+window_fusion_runs | summarize runs=count(),degraded=countif(isnotempty(degraded_reason)),requests=sum(request_count),
+    ai_credits=sum(nano_aiu)/1e9,avg_duration_ms=round(avg(duration_ms),1) by synthetic_model,pattern,primary_model,final_source_model,outcome
+| order by runs desc,synthetic_model asc,pattern asc,primary_model asc,final_source_model asc,outcome asc | take limit_rows
+""")
+
+_HOOKS = _window_view("hooks.daily", "Hook execution counts, failures and latency", """
+window_hook_executions | summarize runs=count(),failures=countif(success==false),avg_duration_ms=round(avg(duration_ms),1) by tool,hook_type,source
+| extend failure_pct=round(100.0*failures/runs,2) | order by runs desc,tool asc,hook_type asc,source asc | take limit_rows
+""")
+
+
 _SPECS: tuple[QuerySpecV2, ...] = (
     _NODES, _GRAPH, _PATTERNS, _LATENCY, _REPO, _TRACE,
-    # ── Cross-session fleet analytics (native MVs, zero raw-table full scans) ──
-    QuerySpecV2(
-        name="overview.kpis",
-        description="Fleet-wide KPIs from native hourly rollup MVs and sessions_current",
-        params=(("since", "datetime"), ("until", "datetime"), ("node_filter", "string"), ("tool_filter", "string")),
-        kql="""
-declare query_parameters(since:datetime, until:datetime, node_filter:string = "", tool_filter:string = "");
-let req_stats =
-    session_hourly_rollup_mv
-    | where event_hour >= bin(since, 1h) and event_hour <= bin(until, 1h)
-    | where isempty(node_filter) or node_id == node_filter
-    | where isempty(tool_filter) or tool == tool_filter
-    | summarize
-        active_sessions = dcount(session_id),
-        nodes = dcount(node_id),
-        requests = sum(calls),
-        request_errors = sum(errors),
-        input_tokens = sum(input_tokens),
-        output_tokens = sum(output_tokens),
-        cache_read_tokens = sum(cache_read_tokens),
-        cache_creation_tokens = sum(cache_creation_tokens),
-        thinking_tokens = sum(thinking_tokens),
-        nano_aiu = sum(nano_aiu),
-        estimated_list_usd = round(sum(estimated_list_usd), 4),
-        billed_cost_usd = round(sum(billed_cost_usd), 4),
-        duration_ms_sum = round(sum(duration_ms_sum), 2);
-let tool_stats =
-    session_tools_hourly_mv
-    | where event_hour >= bin(since, 1h) and event_hour <= bin(until, 1h)
-    | where isempty(node_filter) or node_id == node_filter
-    | where isempty(tool_filter) or tool == tool_filter
-    | summarize
-        tool_calls = sum(calls),
-        tool_errors = sum(errors),
-        test_runs = sum(tests),
-        test_failures = sum(test_failures),
-        edits = sum(edits),
-        permission_denials = sum(denied);
-req_stats | extend _k = 1
-| join kind=leftouter (tool_stats | extend _k = 1) on _k
-| project-away _k, _k1
-| extend
-    ai_credits = round(todouble(nano_aiu) / 1e9, 4),
-    cache_hit_pct = round(100.0 * todouble(cache_read_tokens) / max_of(todouble(input_tokens + cache_read_tokens + cache_creation_tokens), 1.0), 2),
-    request_error_pct = round(100.0 * todouble(request_errors) / max_of(todouble(requests), 1.0), 2)
-""".strip(),
-    ),
-    QuerySpecV2(
-        name="overview.model_efficiency",
-        description="Cross-session credit, prompt-cache, thinking share, and error efficiency by repo/tool/model/effort",
-        params=(("since", "datetime"), ("until", "datetime"), ("node_filter", "string"), ("limit_rows", "long")),
-        kql="""
-declare query_parameters(since:datetime, until:datetime, node_filter:string = "", limit_rows:long = 100);
-session_hourly_rollup_mv
-| where event_hour >= bin(since, 1h) and event_hour <= bin(until, 1h)
-| where isempty(node_filter) or node_id == node_filter
-| join kind=leftouter (
-    sessions_current
-    | where not(coalesce(_deleted, false))
-    | project node_id, session_id, repository, surface, client_name
-) on node_id, session_id
-| summarize
-    sessions = dcount(session_id),
-    calls = sum(calls),
-    errors = sum(errors),
-    input_tokens = sum(input_tokens),
-    output_tokens = sum(output_tokens),
-    cache_read_tokens = sum(cache_read_tokens),
-    cache_creation_tokens = sum(cache_creation_tokens),
-    thinking_tokens = sum(thinking_tokens),
-    nano_aiu = sum(nano_aiu),
-    estimated_list_usd = round(sum(estimated_list_usd), 4),
-    billed_cost_usd = round(sum(billed_cost_usd), 4),
-    avg_duration_ms = round(sum(duration_ms_sum) / max_of(todouble(sum(calls)), 1.0), 1)
-  by repository = coalesce(repository, ""), tool, surface = coalesce(surface, ""), model = coalesce(model, ""), effort = coalesce(effort, "")
-| extend
-    ai_credits = round(todouble(nano_aiu) / 1e9, 4),
-    error_pct = round(100.0 * todouble(errors) / max_of(todouble(calls), 1.0), 2),
-    cache_hit_pct = round(100.0 * todouble(cache_read_tokens) / max_of(todouble(input_tokens + cache_read_tokens + cache_creation_tokens), 1.0), 1),
-    thinking_share_pct = round(100.0 * todouble(thinking_tokens) / max_of(todouble(output_tokens), 1.0), 1)
-| order by calls desc, ai_credits desc
-| take limit_rows
-""".strip(),
-    ),
-    QuerySpecV2(
-        name="overview.tool_health",
-        description="Cross-session tool volume, error rate, edit count, test rate, and confirm wait from session_tools_hourly_mv",
-        params=(("since", "datetime"), ("until", "datetime"), ("node_filter", "string"), ("limit_rows", "long")),
-        kql="""
-declare query_parameters(since:datetime, until:datetime, node_filter:string = "", limit_rows:long = 100);
-session_tools_hourly_mv
-| where event_hour >= bin(since, 1h) and event_hour <= bin(until, 1h)
-| where isempty(node_filter) or node_id == node_filter
-| summarize
-    sessions = dcount(session_id),
-    calls = sum(calls),
-    errors = sum(errors),
-    tests = sum(tests),
-    test_failures = sum(test_failures),
-    edits = sum(edits),
-    denied = sum(denied),
-    blocked = sum(blocked),
-    avg_duration_ms = round(sum(duration_ms_sum) / max_of(todouble(sum(calls)), 1.0), 1),
-    confirm_wait_ms_sum = round(sum(confirm_wait_ms_sum), 1),
-    input_bytes = sum(input_bytes),
-    output_bytes = sum(output_bytes)
-  by tool, tool_name, category = coalesce(category, ""), mcp_server = coalesce(mcp_server, "")
-| extend error_pct = round(100.0 * todouble(errors) / max_of(todouble(calls), 1.0), 2)
-| order by calls desc
-| take limit_rows
-""".strip(),
-    ),
-    QuerySpecV2(
-        name="sessions.list",
-        description="Paginated session list from sessions_current with capabilities and provenance",
-        params=(
-            ("since", "datetime"), ("until", "datetime"),
-            ("node_filter", "string"), ("tool_filter", "string"),
-            ("repo_filter", "string"), ("limit_rows", "long"),
-        ),
-        kql="""
-declare query_parameters(
-    since:datetime, until:datetime,
-    node_filter:string = "", tool_filter:string = "",
-    repo_filter:string = "", limit_rows:long = 100
-);
-sessions_current
-| where not(coalesce(_deleted, false))
-| where coalesce(last_activity_at, started_at) >= since and coalesce(started_at, last_activity_at) <= until
-| where isempty(node_filter) or node_id == node_filter
-| where isempty(tool_filter) or tool == tool_filter
+    _KPIS, _MODELS, _TOOLS,
+    _window_view("sessions.list", "Session list from sessions_current with capabilities and provenance", """
+scoped_sessions
+| where coalesce(last_activity_at,ended_at,started_at) >= since and coalesce(started_at,last_activity_at,ended_at) < until
 | where isempty(repo_filter) or repository has repo_filter or project_path has repo_filter
 | project
     node_id, session_id, tool, surface, client_name, source, data_quality,
@@ -516,24 +486,21 @@ sessions_current
     observed_sources, capabilities
 | order by coalesce(last_activity_at, started_at) desc
 | take limit_rows
-""".strip(),
-    ),
+""", extra=(("repo_filter", "string", "''"),), native_dynamic=False),
     QuerySpecV2(
         name="sessions.detail",
         description="Complete single-session record joined with aliases, folder stats, and autopilot objectives",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string);
-let s = sessions_current | where session_id == sid and not(coalesce(_deleted, false)) | take 1;
-let al = session_aliases | where session_id == sid | summarize aliases = make_list(pack("type", alias_type, "id", alias_id, "detail", detail));
-let fld = session_folders_current | where session_id == sid and not(coalesce(_deleted, false)) | project session_id, folder, files_total, bytes_total, custom_db_tables;
-let ap = autopilot_objectives_current | where session_id == sid | summarize objectives = make_list(pack("id", objective_id, "status", status, "turns", turn_count, "nano_aiu", credit_count_nano_aiu));
-s
-| join kind=leftouter fld on session_id
-| extend _k = 1
-| join kind=leftouter (al | extend _k = 1) on _k
-| join kind=leftouter (ap | extend _k = 1) on _k
-| project-away _k, _k1, _k2, session_id1
+declare query_parameters(sid:string, node_filter:string = "");
+let s = sessions_current | where session_id == sid and not(coalesce(_deleted,false)) and (isempty(node_filter) or node_id==node_filter);
+let al = session_aliases | where session_id == sid and (isempty(node_filter) or node_id==node_filter) | invoke dedup_aliases()
+    | summarize aliases=make_list(bag_pack('type',alias_type,'id',alias_id,'detail',detail)) by node_id,session_id;
+let fld = session_folders_current | where session_id == sid and not(coalesce(_deleted,false)) and (isempty(node_filter) or node_id==node_filter)
+    | project node_id,session_id,folder,files_total,bytes_total,custom_db_tables;
+let ap = autopilot_objectives_current | where session_id == sid and (isempty(node_filter) or node_id==node_filter)
+    | summarize objectives=make_list(bag_pack('id',objective_id,'status',status,'turns',turn_count,'nano_aiu',credit_count_nano_aiu)) by node_id,session_id;
+s | lookup fld on node_id,session_id | lookup al on node_id,session_id | lookup ap on node_id,session_id
 """.strip(),
     ),
     # ── Single-session deep forensic views (Hash(session_id, 64) extent pruning) ──
@@ -543,45 +510,28 @@ s
         params=(("sid", "string"), ("node_filter", "string"), ("limit_rows", "long")),
         kql="""
 declare query_parameters(sid:string, node_filter:string = "", limit_rows:long = 600);
-let scoped_reqs = materialize(
-    requests
-    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
-    | top limit_rows by ts desc
-);
-let api_ids = scoped_reqs | where isnotempty(api_call_id) | distinct api_call_id;
+let scoped_reqs = materialize(requests | where session_id==sid and (isempty(node_filter) or node_id==node_filter)
+    | invoke dedup_requests() | order by ts desc,node_id asc,request_key asc | take limit_rows);
+let api_keys = scoped_reqs | where isnotempty(api_call_id) | summarize arg_max(ts,request_key) by node_id,session_id,api_call_id
+    | project node_id,session_id,api_call_id,api_key=request_key;
 scoped_reqs
-| join kind=leftouter (
-    session_thinking
-    | where session_id == sid and (isempty(node_filter) or node_id == node_filter) and api_call_id in (api_ids)
-    | summarize
-        thinking_block_kinds = make_set(block_kind),
-        thinking_providers = make_set(provider),
-        visible_thinking_chars = sum(coalesce(chars, long(0))),
-        encrypted_thinking_bytes = sum(coalesce(encrypted_bytes, long(0)))
-      by api_call_id
-) on api_call_id
-| join kind=leftouter (
-    tool_invocations
-    | where session_id == sid and (isempty(node_filter) or node_id == node_filter) and api_call_id in (api_ids)
-    | summarize
-        tools = make_list(tool_name),
-        tool_errors = countif(is_error),
-        tool_duration_ms = round(sum(coalesce(duration_ms, 0.0)), 1),
-        permission_wait_ms = round(sum(coalesce(confirm_wait_ms, 0.0)), 1)
-      by api_call_id
-) on api_call_id
-| join kind=leftouter (
-    fusion_phases
-    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
-    | project fusion_phase_id = phase_id, phase_kind, fusion_verdict = verdict
-) on fusion_phase_id
+| lookup (session_thinking | where session_id==sid and (isempty(node_filter) or node_id==node_filter) | invoke dedup_thinking()
+    | lookup api_keys on node_id,session_id,api_call_id | extend request_key=coalesce(request_key,api_key) | where isnotempty(request_key)
+    | summarize thinking_block_kinds=make_set(block_kind),thinking_providers=make_set(provider),visible_thinking_chars=sum(chars),
+        encrypted_thinking_bytes=sum(encrypted_bytes) by node_id,session_id,request_key) on node_id,session_id,request_key
+| lookup (tool_invocations | where session_id==sid and (isempty(node_filter) or node_id==node_filter) | invoke dedup_tools()
+    | lookup api_keys on node_id,session_id,api_call_id | extend request_key=coalesce(request_key,api_key) | where isnotempty(request_key)
+    | summarize tools=make_list(tool_name),tool_errors=countif(is_error),tool_duration_ms=sum(duration_ms),
+        permission_wait_ms=sum(confirm_wait_ms) by node_id,session_id,request_key) on node_id,session_id,request_key
+| lookup (fusion_phases | where session_id==sid and (isempty(node_filter) or node_id==node_filter) | invoke dedup_fusion_phases()
+    | project node_id,session_id,fusion_id,fusion_phase_id=phase_id,phase_kind,fusion_verdict=verdict) on node_id,session_id,fusion_id,fusion_phase_id
 | extend
     thinking_dropped_reasons = coalesce(column_ifexists("thinking_dropped_reasons", dynamic(null)), ext.thinkingDroppedReasons),
     websocket_fallback_reason = coalesce(column_ifexists("websocket_fallback_reason", ""), tostring(ext.websocketFallbackReason)),
     websocket_fallback_error_kind = coalesce(column_ifexists("websocket_fallback_error_kind", ""), tostring(ext.websocketFallbackErrorKind)),
     websocket_fallback_after_ms = coalesce(column_ifexists("websocket_fallback_after_ms", real(null)), toreal(ext.websocketFallbackAfterMs))
 | project
-    ts, request_key, api_call_id, source, agent_id, turn_index, interaction_id,
+    node_id,session_id,ts, request_key, api_call_id, source, agent_id, turn_index, interaction_id,
     phase_kind, fusion_verdict,
     model, model_raw, effort, speed, inference_geo,
     input_tokens, cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens,
@@ -599,13 +549,13 @@ scoped_reqs
     QuerySpecV2(
         name="session.turns",
         description="Per-turn breakdown for one session from session_turns_current",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string);
+declare query_parameters(sid:string, node_filter:string = "");
 session_turns_current
-| where session_id == sid and not(coalesce(_deleted, false))
+| where (isempty(node_filter) or node_id==node_filter) and session_id == sid and not(coalesce(_deleted, false))
 | project
-    turn_index, interaction_id, agent_id, ts, ended_at, duration_ms,
+    node_id, session_id, turn_index, interaction_id, agent_id, ts, ended_at, duration_ms,
     origin, agent_mode, permission_mode, aborted, abort_reason,
     own_request_count, subagent_request_count, tool_call_count,
     error_count, api_error_count, ended_with_api_error, files_changed, compactions,
@@ -618,12 +568,13 @@ session_turns_current
     QuerySpecV2(
         name="session.timeline",
         description="Ordered forensic timeline for one session",
-        params=(("sid", "string"), ("limit_rows", "long")),
+        params=(("sid", "string"), ("node_filter", "string"), ("limit_rows", "long")),
         kql="""
-declare query_parameters(sid:string, limit_rows:long = 500);
+declare query_parameters(sid:string, node_filter:string = "", limit_rows:long = 500);
 session_timeline
-| where session_id == sid
-| project seq, ts, event_type, kind, phase, agent_id, turn_index, api_call_id, tool_call_id, entity_table, entity_key, name, status, duration_ms, context_tokens, context_limit, preview
+| where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+| invoke dedup_timeline()
+| project node_id, session_id, seq, ts, event_type, kind, phase, agent_id, turn_index, api_call_id, tool_call_id, entity_table, entity_key, name, status, duration_ms, context_tokens, context_limit, preview
 | order by seq asc
 | take limit_rows
 """.strip(),
@@ -631,23 +582,24 @@ session_timeline
     QuerySpecV2(
         name="session.workflow_dag",
         description="Workflow runs, agent DAG, and per-agent credit charges for one session",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string);
+declare query_parameters(sid:string, node_filter:string = "");
 let charges =
     workflow_credit_charges
-    | where session_id == sid
-    | summarize charge_count = count(), charged_nano_aiu = sum(coalesce(nano_aiu, long(0))) by run_id, agent_id = coalesce(agent_id, "");
+    | where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+    | invoke dedup_workflow_charges()
+    | summarize charge_count = count(), charged_nano_aiu = sum(coalesce(nano_aiu, long(0))) by node_id, session_id, run_id, agent_id = coalesce(agent_id, "");
 agents_current
-| where session_id == sid and not(coalesce(_deleted, false))
+| where (isempty(node_filter) or node_id==node_filter) and session_id == sid and not(coalesce(_deleted, false))
 | join kind=leftouter (
     workflow_runs_current
-    | where session_id == sid
-    | project workflow_run_id = run_id, workflow_name, workflow_status = status, workflow_elapsed_ms = elapsed_ms
-) on workflow_run_id
-| join kind=leftouter charges on $left.workflow_run_id == $right.run_id and $left.agent_id == $right.agent_id
+    | where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+    | project node_id,session_id,workflow_run_id = run_id, workflow_name, workflow_status = status, workflow_elapsed_ms = elapsed_ms
+) on node_id,session_id,workflow_run_id
+| join kind=leftouter charges on node_id, session_id, $left.workflow_run_id == $right.run_id, agent_id
 | project
-    agent_id, agent_name, agent_type, parent_agent_id, parent_tool_call_id, spawn_depth,
+    node_id, session_id, agent_id, agent_name, agent_type, parent_agent_id, parent_tool_call_id, spawn_depth,
     workflow_run_id, workflow_name, workflow_phase_id, workflow_status,
     status, cancelled, model, requested_model, resolved_effort,
     started_at, ended_at, duration_ms, active_ms,
@@ -659,61 +611,57 @@ agents_current
     QuerySpecV2(
         name="session.cache_timeline",
         description="Prompt-cache hit ratio and break-cause timeline for one session",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string);
+declare query_parameters(sid:string, node_filter:string = "");
 let req_cache =
     requests
-    | where session_id == sid
+    | where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+    | invoke dedup_requests()
     | project
-        ts, ['kind'] = "request", agent_id, model,
+        node_id,session_id,ts, ['kind'] = "request", agent_id, model,
         input_tokens, cache_read_tokens, cache_creation_tokens,
-        cache_hit_pct = round(100.0 * todouble(coalesce(cache_read_tokens, long(0))) / max_of(todouble(coalesce(input_tokens, long(0)) + coalesce(cache_read_tokens, long(0)) + coalesce(cache_creation_tokens, long(0))), 1.0), 1),
+        cache_hit_pct = CACHE_PCT,
         cache_ttl_seconds, cache_expires_at,
         detail = dynamic(null);
 let diag =
     cache_diagnostics
-    | where session_id == sid
+    | where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+    | invoke dedup_cache_diagnostics()
     | project
-        ts, ['kind'], agent_id, model,
+        node_id,session_id,ts, ['kind'], agent_id, model,
         input_tokens = long(null), cache_read_tokens = long(null), cache_creation_tokens = long(null),
         cache_hit_pct = real(null),
         cache_ttl_seconds, cache_expires_at,
         detail = pack("static_prefix_bytes", static_prefix_bytes, "dynamic_suffix_bytes", dynamic_suffix_bytes, "break_state", break_state);
 union req_cache, diag
 | order by ts asc
-""".strip(),
+""".replace("CACHE_PCT", _CACHE_PCT).strip(),
     ),
-    QuerySpecV2(
-        name="session.reasoning_efficiency",
-        description="Reasoning provider, block-kind breakdown, and thinking ratio for one session or fleet",
-        params=(("sid", "string"), ("since", "datetime"), ("until", "datetime"), ("node_filter", "string")),
-        kql="""
-declare query_parameters(sid:string = "", since:datetime = datetime(2020-01-01), until:datetime = datetime(9999-12-31), node_filter:string = "");
-session_thinking
-| where (isnotempty(sid) and session_id == sid) or (isempty(sid) and ts >= since and ts < until)
-| where isempty(node_filter) or node_id == node_filter
+    _window_view("session.reasoning_efficiency", "Reasoning provider and block-kind breakdown", """
+window_session_thinking
 | summarize
     blocks = count(),
-    sessions = dcount(session_id),
+    sessions = count_distinct(session_key(node_id,session_id)),
     visible_chars = sum(coalesce(chars, long(0))),
     encrypted_bytes = sum(coalesce(encrypted_bytes, long(0))),
     signed_blocks = countif(coalesce(has_signature, false)),
     avg_duration_ms = round(avgif(duration_ms, isnotnull(duration_ms)), 1)
-  by tool, model = coalesce(model, ""), provider = coalesce(provider, ""), block_kind = coalesce(block_kind, "")
+  by tool, node_id=iff(isempty(sid),'',node_id), model = coalesce(model, ""), provider = coalesce(provider, ""), block_kind = coalesce(block_kind, "")
 | order by blocks desc
-""".strip(),
-    ),
+""", extra=(("sid", "string", "''"),)),
     QuerySpecV2(
         name="session.permission_audit",
         description="Permission decisions, wait latency, sandbox bypasses, and recovery episodes",
-        params=(("sid", "string"), ("since", "datetime"), ("limit_rows", "long")),
+        params=(("sid", "string"), ("node_filter", "string"), ("since", "datetime"), ("until", "datetime"), ("limit_rows", "long")),
         kql="""
-declare query_parameters(sid:string = "", since:datetime = datetime(2026-01-01), limit_rows:long = 200);
+declare query_parameters(sid:string = "", node_filter:string = "", since:datetime = datetime(2026-01-01), until:datetime = datetime(9999-12-31), limit_rows:long = 200);
 permission_events
-| where (isnotempty(sid) and session_id == sid) or (isempty(sid) and ts >= since)
+| where isempty(node_filter) or node_id==node_filter
+| where (isempty(sid) or session_id == sid) and ts >= since and ts < until
+| invoke dedup_permissions()
 | project
-    ts, session_id, tool, agent_id, tool_call_id, kind, decision, decision_source,
+    node_id, session_id, ts, tool, agent_id, tool_call_id, kind, decision, decision_source,
     wait_ms, agent_mode, permission_mode, assisted_approval_status,
     request_sandbox_bypass, sandbox_bypass_reason, human_response_kind, was_freeform,
     recovery_episode_id, intention
@@ -724,13 +672,15 @@ permission_events
     QuerySpecV2(
         name="session.compactions",
         description="Context compaction and rollover trajectory (including failed compactions)",
-        params=(("sid", "string"), ("since", "datetime")),
+        params=(("sid", "string"), ("node_filter", "string"), ("since", "datetime"), ("until", "datetime")),
         kql="""
-declare query_parameters(sid:string = "", since:datetime = datetime(2026-01-01));
+declare query_parameters(sid:string = "", node_filter:string = "", since:datetime = datetime(2026-01-01), until:datetime = datetime(9999-12-31));
 compactions_and_rollovers
-| where (isnotempty(sid) and session_id == sid) or (isempty(sid) and ts >= since)
+| where isempty(node_filter) or node_id==node_filter
+| where (isempty(sid) or session_id == sid) and ts >= since and ts < until
+| invoke dedup_compactions()
 | project
-    ts, session_id, tool, agent_id, kind, trigger, success, outcome,
+    node_id, session_id, ts, tool, agent_id, kind, trigger, success, outcome,
     checkpoint_no, window_id, prev_window_id,
     before_tokens, after_tokens, tokens_removed, token_limit,
     before_messages, after_messages, duration_ms,
@@ -741,36 +691,39 @@ compactions_and_rollovers
     QuerySpecV2(
         name="session.files",
         description="All file reads, edits, creates, and rewind snapshots with agent_id attribution",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string);
+declare query_parameters(sid:string, node_filter:string = "");
 file_events
-| where session_id == sid
-| project ts, agent_id, turn_index, tool_call_id, tool_name, action, path, lines_added, lines_removed, source, before_source, after_source
+| where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+| invoke dedup_file_events()
+| project node_id, session_id, ts, agent_id, turn_index, tool_call_id, tool_name, action, path, lines_added, lines_removed, source, before_source, after_source
 | order by ts asc
 """.strip(),
     ),
     QuerySpecV2(
         name="session.fusion",
         description="Fused-reply runs and phase waterfall for one session",
-        params=(("sid", "string"),),
+        params=(("sid", "string"), ("node_filter", "string")),
         kql="""
-declare query_parameters(sid:string);
+declare query_parameters(sid:string, node_filter:string = "");
 let phases =
     fusion_phases
-    | where session_id == sid
+    | where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+    | invoke dedup_fusion_phases()
     | order by ts asc
     | summarize phases = make_list(pack(
         "phase_id", phase_id, "phase_kind", phase_kind, "role", role,
         "model", model, "effort", effort, "status", status, "verdict", verdict,
         "duration_ms", duration_ms, "request_count", request_count,
         "nano_aiu", nano_aiu, "error_reason", error_reason
-    )) by fusion_id;
+    )) by node_id,session_id,fusion_id;
 fusion_runs
-| where session_id == sid
-| join kind=leftouter phases on fusion_id
+| where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+| invoke dedup_fusion_runs()
+| join kind=leftouter phases on node_id,session_id,fusion_id
 | project
-    ts, fusion_id, interaction_id, turn_id, synthetic_model, policy, pattern,
+    node_id, session_id, ts, fusion_id, interaction_id, turn_id, synthetic_model, policy, pattern,
     route_source, primary_model, primary_effort, secondary_model, judge_model,
     final_source_model, outcome, degraded_reason, routing_latency_ms,
     phase_count, duration_ms, request_count, input_tokens, output_tokens,
@@ -783,13 +736,14 @@ fusion_runs
     QuerySpecV2(
         name="session.hooks",
         description="Hook executions, latency, overhead, decisions, and errors for one session",
-        params=(("sid", "string"), ("limit_rows", "long")),
+        params=(("sid", "string"), ("node_filter", "string"), ("limit_rows", "long")),
         kql="""
-declare query_parameters(sid:string, limit_rows:long = 200);
+declare query_parameters(sid:string, node_filter:string = "", limit_rows:long = 200);
 hook_executions
-| where session_id == sid
+| where (isempty(node_filter) or node_id==node_filter) and session_id == sid
+| invoke dedup_hooks()
 | project
-    ts, hook_call_id, hook_type, tool, source, agent_id, turn_index,
+    node_id, session_id, ts, hook_call_id, hook_type, tool, source, agent_id, turn_index,
     tool_call_id, tool_name, duration_ms, overhead_ms, success, decision,
     exit_code, stop_reason, error_message, error_source,
     payload_bytes, stdout_bytes, stderr_bytes
@@ -800,11 +754,13 @@ hook_executions
     QuerySpecV2(
         name="session.aliases",
         description="Cross-surface session aliases and spawn lineage (ahp-chat:// <-> copilotcli:/, OTel trace links)",
-        params=(("sid", "string"), ("limit_rows", "long")),
+        params=(("sid", "string"), ("node_filter", "string"), ("limit_rows", "long")),
         kql="""
-declare query_parameters(sid:string = "", limit_rows:long = 200);
+declare query_parameters(sid:string = "", node_filter:string = "", limit_rows:long = 200);
 session_aliases
+| where isempty(node_filter) or node_id==node_filter
 | where isempty(sid) or session_id == sid or alias_id has sid
+| invoke dedup_aliases()
 | project node_id, session_id, alias_type, alias_id, tool, first_seen_at, detail
 | order by first_seen_at desc
 | take limit_rows
@@ -817,73 +773,18 @@ session_aliases
         is_mgmt=True,
         kql=".show materialized-views | project Name, SourceTable, IsEnabled, IsHealthy, MaterializedTo, LastRun, LastRunResult, EffectiveDateTime | order by Name asc",
     ),
-    # ── Daily MV Rollups (skills, fusion, hooks) ──
-    QuerySpecV2(
-        name="skills.daily",
-        description="Daily skill invocation and ref-invocation counts from daily_skill_usage_mv",
-        params=(("since", "datetime"), ("limit_rows", "long"), ("node_filter", "string")),
-        kql="""
-declare query_parameters(since:datetime, limit_rows:long = 100, node_filter:string = '');
-let skill_names = skill_uses
-| where isempty(node_filter) or node_id == node_filter
-| where isnotempty(name) and not(name startswith 'sha256:')
-| mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)
-| where ref startswith 'sha256:'
-| summarize resolved_name=take_any(name) by node_id, ref;
-daily_skill_usage_mv
-| where day >= bin(since, 1d) and (isempty(node_filter) or node_id == node_filter)
-| lookup kind=leftouter skill_names on node_id, $left.name == $right.ref
-| extend name=coalesce(resolved_name, name)
-| summarize uses = sum(uses), ref_uses = sum(ref_uses) by tool, name, trigger = coalesce(trigger, ""), source = coalesce(source, ""), plugin_name = coalesce(plugin_name, "")
-| order by uses desc
-| take limit_rows
-""".strip(),
-    ),
-    QuerySpecV2(
-        name="fusion.daily",
-        description="Daily fused-reply outcomes, degradation rate, and credit cost from daily_fusion_mv",
-        params=(("since", "datetime"),),
-        kql="""
-declare query_parameters(since:datetime);
-daily_fusion_mv
-| where day >= bin(since, 1d)
-| summarize
-    runs = sum(runs),
-    degraded = sum(degraded),
-    requests = sum(requests),
-    ai_credits = round(todouble(sum(nano_aiu)) / 1e9, 4),
-    avg_duration_ms = round(sum(duration_ms_sum) / max_of(todouble(sum(runs)), 1.0), 1)
-  by synthetic_model = coalesce(synthetic_model, ""), pattern = coalesce(pattern, ""), primary_model = coalesce(primary_model, ""), final_source_model = coalesce(final_source_model, ""), outcome = coalesce(outcome, "")
-| order by runs desc
-""".strip(),
-    ),
-    QuerySpecV2(
-        name="hooks.daily",
-        description="Daily hook execution counts, failure rate, and latency from daily_hook_health_mv",
-        params=(("since", "datetime"),),
-        kql="""
-declare query_parameters(since:datetime);
-daily_hook_health_mv
-| where day >= bin(since, 1d)
-| summarize
-    runs = sum(runs),
-    failures = sum(failures),
-    avg_duration_ms = round(sum(duration_ms_sum) / max_of(todouble(sum(runs)), 1.0), 1)
-  by tool, hook_type = coalesce(hook_type, ""), source = coalesce(source, "")
-| extend failure_pct = round(100.0 * todouble(failures) / max_of(todouble(runs), 1.0), 2)
-| order by runs desc
-""".strip(),
-    ),
-    # ── Live & Fleet Operations ──
+    _SKILLS, _FUSION, _HOOKS,
     QuerySpecV2(
         name="live.inflight",
         description="Currently running turns, tools, and subagents from live_inflight (2h TTL)",
-        params=(("max_age_minutes", "long"),),
+        params=(("max_age_minutes", "long"), ("node_filter", "string"), ("tool_filter", "string")),
         kql="""
-declare query_parameters(max_age_minutes:long = 30);
+declare query_parameters(max_age_minutes:long = 30, node_filter:string='', tool_filter:string='');
 live_inflight
+| where isempty(node_filter) or node_id==node_filter
 | summarize arg_max(_v, *) by node_id, session_id, entity_kind, entity_id
 | where not(coalesce(_deleted, false))
+| where isempty(tool_filter) or tool in (split(tool_filter,','))
 | where updated_at >= ago(1m * max_age_minutes)
 | project node_id, session_id, entity_kind, entity_id, tool, agent_id, started_at, updated_at, status, name, detail
 | order by updated_at desc
@@ -892,10 +793,11 @@ live_inflight
     QuerySpecV2(
         name="ops.schema_drift",
         description="Upstream tool schema drift and unmapped event/key inventory from schema_observations_current",
-        params=(("only_unknown", "bool"),),
+        params=(("only_unknown", "bool"), ("node_filter", "string"), ("tool_filter", "string")),
         kql="""
-declare query_parameters(only_unknown:bool = true);
+declare query_parameters(only_unknown:bool = true, node_filter:string='', tool_filter:string='');
 schema_observations_current
+| where (isempty(node_filter) or node_id==node_filter) and (isempty(tool_filter) or tool in (split(tool_filter,',')))
 | where not(only_unknown) or array_length(unknown_keys) > 0
 | project node_id, tool, cli_version, source_kind, entity_type, unknown_count = array_length(unknown_keys), unknown_keys, observed_count = array_length(observed_keys), sample_count, first_seen_at, last_seen_at
 | order by unknown_count desc, sample_count desc
@@ -903,10 +805,10 @@ schema_observations_current
     ),
     QuerySpecV2(
         name="verify.ground_truth",
-        description="Automated Phase 3 invariant and data-hygiene verification across all v2 core tables",
+        description="Physical rows, canonical facts and data quality; duplicate ratios are surplus rows divided by physical rows",
         params=(),
         kql="""
-let req_check = requests | summarize
+let req_check = requests | invoke dedup_requests() | summarize
     total_requests = count(),
     copilot_usage_reqs = countif(tool in ("copilot-cli", "copilot-desktop") and source == "usage_record"),
     copilot_usage_with_api_id = countif(tool in ("copilot-cli", "copilot-desktop") and source == "usage_record" and isnotempty(api_call_id)),
@@ -921,22 +823,20 @@ let sess_check = sessions_current | where not(coalesce(_deleted, false)) | summa
     epoch0_sess_ts = countif(isnotnull(started_at) and started_at <= datetime(1970-01-02)),
     epoch0_last_ts = countif(isnotnull(last_activity_at) and last_activity_at <= datetime(1970-01-02)),
     non_canonical_sess_model = countif(initial_model startswith "claude-" and initial_model contains ".");
-let think_check = session_thinking | summarize
+let think_check = session_thinking | invoke dedup_thinking() | summarize
     total_thinking = count(),
     anth_visible = countif(provider == "anthropic-messages" and block_kind == "visible"),
     anth_redacted = countif(provider == "anthropic-messages" and block_kind == "redacted"),
     anth_encrypted_only_bug = countif(provider == "anthropic-messages" and block_kind == "encrypted_only"),
     legacy_anth_signature = countif(provider == "legacy-flat" and coalesce(has_signature, false));
-let skill_check = skill_uses | summarize
+let skill_check = skill_uses | invoke dedup_skill_uses() | summarize
     total_skills = count(),
     invoked_skills = countif(event_kind == "invoked"),
     ref_skills = countif(event_kind == "invoked_ref"),
     delivered_ref_skills = countif(event_kind == "context_delivered_ref"),
     embedding_skills = countif(event_kind == "embedding_retrieved");
-let mv_check = session_hourly_rollup_mv | summarize
-    mv_hourly_rows = count(),
-    mv_null_hour_rows = countif(isnull(event_hour));
-let alias_check = session_aliases | summarize
+let tool_check = tool_invocations | invoke dedup_tools() | summarize total_tools=count();
+let alias_check = session_aliases | invoke dedup_aliases() | summarize
     total_aliases = count(),
     ahp_chats = countif(alias_type == "ahp_chat"),
     ahp_spawns = countif(alias_type == "ahp_spawn_lineage");
@@ -944,11 +844,23 @@ req_check | extend _k = 1
 | join kind=inner (sess_check | extend _k = 1) on _k
 | join kind=inner (think_check | extend _k = 1) on _k
 | join kind=inner (skill_check | extend _k = 1) on _k
-| join kind=inner (mv_check | extend _k = 1) on _k
+| join kind=inner (tool_check | extend _k = 1) on _k
 | join kind=inner (alias_check | extend _k = 1) on _k
 | project-away _k, _k1, _k2, _k3, _k4, _k5
+| extend canonical_requests=total_requests,canonical_tools=total_tools,canonical_skills=total_skills,
+    canonical_thinking=total_thinking,canonical_aliases=total_aliases,
+    physical_requests=toscalar(requests | count),physical_tools=toscalar(tool_invocations | count),
+    physical_thinking=toscalar(session_thinking | count),physical_skills=toscalar(skill_uses | count),
+    physical_aliases=toscalar(session_aliases | count)
+| extend request_duplicate_ratio=iff(physical_requests>0,1.0-todouble(total_requests)/physical_requests,real(null)),
+    tool_duplicate_ratio=iff(physical_tools>0,1.0-todouble(total_tools)/physical_tools,real(null)),
+    thinking_duplicate_ratio=iff(physical_thinking>0,1.0-todouble(total_thinking)/physical_thinking,real(null)),
+    skill_duplicate_ratio=iff(physical_skills>0,1.0-todouble(total_skills)/physical_skills,real(null)),
+    alias_duplicate_ratio=iff(physical_aliases>0,1.0-todouble(total_aliases)/physical_aliases,real(null))
 """.strip(),
     ),
 )
 
-QUERIES_V2: Mapping[str, QuerySpecV2] = MappingProxyType({q.name: q for q in _SPECS})
+QUERIES_V2: Mapping[str, QuerySpecV2] = MappingProxyType({
+    q.name: q if q.is_mgmt else replace(q, kql=with_functions(q.kql)) for q in _SPECS
+})

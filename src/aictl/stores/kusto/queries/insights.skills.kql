@@ -23,14 +23,19 @@ let context_items = session_context_items_current
 let skill_uses_secs = skill_uses
     | invoke rows_around(since, until)
     | where all_nodes or node_id == requested_node
+    | invoke dedup_skill_uses()
     | join kind=leftouter session_projects on node_id, session_id
     | project-away node_id1, session_id1
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let requests_secs = requests
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 let tool_invocations_secs = tool_invocations
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_tools()
     | extend failed=coalesce(is_error, false) or coalesce(exit_code, 0) != 0
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let context_items_expanded = (items:(node_id:string, name:string, tokens:long, removed:long)) {
@@ -47,8 +52,10 @@ let context_items_expanded = (items:(node_id:string, name:string, tokens:long, r
 };
 let CommitRe = @'(?i)(?:^|[\s;&|({"''])(?:[^\s;&|({"'']*[/\\])?git(?:\.exe)?["'']?(?:\s+-c\s+\S+|\s+--no-p\S*|\s+--(?:git-dir|work-tree)=\S+)*\s+commit(?:[\s"'';)]|$)';
 let CreateTools = dynamic(['create', 'create_file']);
+let skill_dictionary = materialize(skill_names());
 let uses = materialize(skill_uses_secs
     | where all_nodes or node_id == requested_node
+    | invoke resolve_skill_names(skill_dictionary)
     | project node_id, ts, session_id, tool, name, interaction_id, project_path
     | where ts >= since and ts < until and isnotempty(name)
     | extend project_name=coalesce(extract(@'([^/\\]+)[/\\]*$', 1, project_path), '')
@@ -142,6 +149,7 @@ let per_skill = materialize(skill_sessions
     | project-away turn_rows);
 let listed_sessions = materialize(context_items
     | invoke context_items_expanded()
+    | invoke resolve_skill_names(skill_dictionary)
     | summarize arg_max(ts, *) by node_id, session_id, name
     | where removed == 0 and ts >= since and ts < until and name != 'skill listing'
     | project node_id, session_id, tool, name, tokens);

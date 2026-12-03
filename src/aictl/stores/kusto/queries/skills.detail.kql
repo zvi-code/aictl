@@ -8,13 +8,16 @@ let wanted = key_sessions(session_keys);
 let scoped = skill_uses
     | where all_nodes or node_id == requested_node
     | where query_mode != 'starts'
-        or (session_id in (wanted) and strcat(strlen(node_id), ':', node_id, session_id) in (session_keys));
+        or (session_id in (wanted) and strcat(strlen(node_id), ':', node_id, session_id) in (session_keys))
+    | invoke dedup_skill_uses();
 let needed = materialize(union
     (scoped | where name startswith 'sha256:' | project ref=coalesce(content_id,name)),
     (print ref=requested_skill | where ref startswith 'sha256:')
     | distinct ref);
 let skill_names = materialize(skill_uses
-    | where isnotempty(name) and not(name startswith 'sha256:')
+    | invoke dedup_skill_uses()
+    | where isnotempty(name)
+    | where not(name startswith 'sha256:')
     | where content_id in (needed) or content_blob_hash in (needed | where ref startswith 'sha256:' | project substring(ref,7))
     | mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)
     | where ref in (needed) and (all_nodes or node_id == requested_node or ref startswith 'sha256:')

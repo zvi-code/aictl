@@ -8,8 +8,10 @@ let runs = materialize(
     tool_invocations
     | where all_nodes or node_id == requested_node
     | invoke rows_around(since, until)
-    | where is_test_run and isnotempty(session_id)
+    | where isnotempty(session_id)
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | invoke dedup_tools()
+    | where is_test_run
     | extend ts = (ts - datetime(1970-01-01)) / 1s,
              failed = tolong(coalesce(is_error, false) or coalesce(exit_code, 0) != 0)
     | project node_id, session_id, agent_id, ts, test_label, failed, exit_code, duration_ms, tool_call_id

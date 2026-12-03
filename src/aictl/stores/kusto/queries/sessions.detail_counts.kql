@@ -12,10 +12,13 @@ declare query_parameters(
 //   no write reported it. The writes are the session's, with no agent of their own: a subagent's detail counts them too.
 let requests_rows = requests
     | where session_id == requested_session
-    | where all_nodes or node_id == requested_node;
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_requests();
 let prompt_rows = session_messages
-    | where session_id == requested_session and role == 'user'
-    | where all_nodes or node_id == requested_node;
+    | where session_id == requested_session
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_messages()
+    | where role == 'user';
 let counted_turns = union
     (prompt_rows | where iff(isempty(requested_agent), isempty(agent_id) or agent_id == session_id, agent_id == requested_agent)
         | summarize prompts=count()),
@@ -25,12 +28,14 @@ let counted_turns = union
     | summarize prompts=sum(prompts), calls=sum(calls), request_errors=sum(request_errors);
 let counted_failures = tool_invocations
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
+    | where (isempty(requested_agent) or agent_id == requested_agent)
+    | where not(tool_name startswith_cs 'permission:')
     | summarize tool_failures=countif(is_error);
 let counted_files = file_events
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where action in ('edit', 'create', 'write', 'delete') and actor != 'outside_session'
     | invoke distinct_file_edits()
+    | where action in ('edit', 'create', 'write', 'delete') and actor != 'outside_session'
     | summarize changed_files=count_distinct(tostring(pack_array(node_id, path))),
                 added=sum(lines_added), removed=sum(lines_removed),
                 added_n=countif(isnotnull(lines_added)), removed_n=countif(isnotnull(lines_removed));

@@ -118,6 +118,7 @@ class CodexSessionReader:
         path: Path,
         *,
         indexed_titles: Mapping[str, tuple[str, str]] | None = None,
+        fallback_ts: float | None = None,
     ) -> dict[str, Any] | None:
         """Parse one Codex ``rollout-*.jsonl[.zst]`` file into Layout 15 v2 tables."""
         if not path.is_file():
@@ -134,6 +135,7 @@ class CodexSessionReader:
             return None
 
         m_id = _CODEX_ID_RE.search(path.name)
+        rollout_name = path.name.removesuffix(".zst")
         fallback_sid = m_id.group(1) if m_id else path.stem.removesuffix(".jsonl")
         sid = fallback_sid
         agent_id = ""
@@ -207,7 +209,7 @@ class CodexSessionReader:
             payload = obj.get("payload") if isinstance(obj.get("payload"), Mapping) else {}
             ts = valid_ts(obj.get("timestamp"))
             _touch(ts)
-            when = ts or last_activity_at or started_at or file_mtime or time.time()
+            when = ts or last_activity_at or started_at or fallback_ts or file_mtime or time.time()
 
             if ltype == "session_meta":
                 if s := clean_str(payload.get("session_id") or payload.get("id")):
@@ -310,7 +312,7 @@ class CodexSessionReader:
                         rblob = self.sink.store_blob(rtxt, content_kind="thinking", ts=when)
                         self.sink.emit("session_thinking", {
                             "session_id": sid,
-                            "thinking_key": stable_key(sid, "cdx-think", line_no),
+                            "thinking_key": stable_key(sid, "cdx-think", rollout_name, line_no),
                             "ts": when,
                             "tool": self.tool,
                             "agent_id": agent_id or None,
@@ -545,7 +547,7 @@ class CodexSessionReader:
                         tblob = self.sink.store_blob(txt, content_kind="thinking", ts=when) if txt else None
                         self.sink.emit("session_thinking", {
                             "session_id": sid,
-                            "thinking_key": stable_key(sid, "cdx-resp-think", line_no),
+                            "thinking_key": stable_key(sid, "cdx-resp-think", rollout_name, line_no),
                             "ts": when,
                             "tool": self.tool,
                             "agent_id": agent_id or None,

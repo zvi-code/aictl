@@ -116,7 +116,7 @@ class _ClaudeCallState:
     thinking_encrypted_only_blocks: int = 0
     thinking_has_signature: bool = False
     num_tool_calls: int = 0
-    seen_thinking_indices: set[int] = field(default_factory=set)
+    seen_thinking_keys: set[str] = field(default_factory=set)
 
 
 @dataclass
@@ -167,6 +167,7 @@ class ClaudeSessionReader:
         *,
         subagent_files: list[Path] | None = None,
         workflows_dir: Path | None = None,
+        fallback_ts: float | None = None,
     ) -> dict[str, Any] | None:
         """Parse one Claude Code main transcript (+ optional subagent files) into v2 tables."""
         if not main_jsonl.is_file():
@@ -292,7 +293,7 @@ class ClaudeSessionReader:
 
                     ts = valid_ts(obj.get("timestamp"))
                     _touch(ts)
-                    when = ts or last_activity_at or started_at or file_mtime or time.time()
+                    when = ts or last_activity_at or started_at or fallback_ts or file_mtime or time.time()
 
                     if v := clean_str(obj.get("version")):
                         cli_version = cli_version or v
@@ -734,10 +735,16 @@ class ClaudeSessionReader:
                             api_bidx = clean_int(obj.get("apiBlockIndex"))
                             for blk in rs.blocks:
                                 bidx = api_bidx if (api_bidx is not None and len(c_blocks) == 1) else blk.block_index
-                                if cstate is not None and bidx in cstate.seen_thinking_indices:
+                                # A single-block line without an API index starts counting at zero again.
+                                # Only an explicitly indexed block can be identified across such lines.
+                                if api_bidx is not None and len(c_blocks) == 1 and (msg_id or req_id):
+                                    t_key = stable_key(sid, agent_id, call_key, "api", bidx)
+                                else:
+                                    t_key = stable_key(sid, agent_id, path.name, line_no, bidx)
+                                if cstate is not None and t_key in cstate.seen_thinking_keys:
                                     continue
                                 if cstate is not None:
-                                    cstate.seen_thinking_indices.add(bidx)
+                                    cstate.seen_thinking_keys.add(t_key)
                                     cstate.thinking_chars += blk.chars
                                     if blk.block_kind == "visible":
                                         cstate.thinking_visible_blocks += 1
@@ -748,7 +755,7 @@ class ClaudeSessionReader:
                                 t_blob = self.sink.store_blob(blk.text, content_kind="thinking", ts=when) if blk.text else None
                                 self.sink.emit("session_thinking", {
                                     "session_id": sid,
-                                    "thinking_key": stable_key(sid, call_key, bidx),
+                                    "thinking_key": t_key,
                                     "ts": when,
                                     "tool": self.tool,
                                     "agent_id": agent_id or None,

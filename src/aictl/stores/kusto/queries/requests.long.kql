@@ -11,6 +11,7 @@ requests
 | where isempty(requested_session) or session_id == requested_session
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(read_since, until)
+| invoke dedup_requests()
 | extend ts = (ts - datetime(1970-01-01)) / 1s, input_tokens=coalesce(input_tokens, 0), output_tokens=coalesce(output_tokens, 0),
     cache_read_tokens=coalesce(cache_read_tokens, 0), cache_creation_tokens=coalesce(cache_creation_tokens, 0)
 | where ts between (since .. until) and isnotempty(session_id)

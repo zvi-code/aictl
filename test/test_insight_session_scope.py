@@ -9,8 +9,8 @@ views run through the replay harness (recorded against the scratch database).
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -23,6 +23,7 @@ from aictl.stores.kusto.project_scope import PARAMETER, restricted_query
 from aictl.stores.kusto.reader import _CACHE_TTL_S, _VIEWS, _query
 from aictl.stores.kusto.session_scope import MODELS_PARAMETER, SESSION_SCOPED, SESSIONS_PARAMETER, TOOLS_PARAMETER
 from aictl.stores.kusto.tables import TABLES
+from aictl.stores.kusto.views import VIEWS
 
 QUERIES = Path(__file__).resolve().parent.parent / "src" / "aictl" / "stores" / "kusto" / "queries"
 NEWER = "2026-02-01"
@@ -38,7 +39,7 @@ SESSIONS = {
 OPUS = "claude-opus-5-5"
 # Node: the sessions it holds. `mixed` is narrowed by a filter; each other node holds what one filter chooses.
 NODES = {"mixed": ("a1", "a2", "c1", "c2"), "tool": ("a1", "a2"), "model": ("a1", "c2"), "both": ("a1",), "none": ()}
-CASES = {
+CASES: dict[str, dict[str, Any]] = {
     "tool": {"tools": ("claude-code",)},
     "model": {"model": OPUS},
     "both": {"tools": ("claude-code",), "model": OPUS},
@@ -136,7 +137,8 @@ def test_the_shown_query_is_the_narrowed_one():
     params = {"since": 0.0, "until": 10.0, "limit": 10, TOOLS_PARAMETER: ["claude-code"], MODELS_PARAMETER: [OPUS]}
     text = filled_query("insights.skills", params)
     assert 'let scope_tools = dynamic(["claude-code"]);' in text and f'let scope_models = dynamic(["{OPUS}"]);' in text
-    assert "let skill_uses_current = skill_uses_current | where session_id in (aictl_scope_ids);" in text
+    assert "let skill_uses = skill_uses | where session_id in (aictl_scope_ids | project session_id)" in text
+    assert "strcat(strlen(node_id), ':', node_id, session_id) in (aictl_scope_ids" in text
     # No filter: the view's own text, no scope.
     assert "aictl_scope" not in filled_query("insights.skills", {"since": 0.0, "until": 10.0, "limit": 10, TOOLS_PARAMETER: None})
 
@@ -144,12 +146,12 @@ def test_the_shown_query_is_the_narrowed_one():
 def test_every_table_with_a_session_is_narrowed_and_keeps_the_tombstone_rule():
     """A filter before the reduction of versions must keep a tombstone with its row (docs/storage-schema.md)."""
     for table, marker in SESSION_SCOPED.items():
-        spec = TABLES.get(table) or TABLES[table.removesuffix("_current")]
-        carried = "session_id" in spec.key or "session_id" in spec.tombstone_scope
+        spec = TABLES.get(table) or TABLES[VIEWS[table].source_table]
+        carried = "session_id" in spec.key
         # A tombstone that does not carry the session is kept by its marker column; one that does needs none.
         assert marker == (None if carried or spec.tombstone is None else spec.tombstone), table
-    assert {"sessions", "requests", "requests_current", "tool_invocations_current", "skill_uses_current", "session_prompts_current",
-            "session_context_items", "context_events", "session_turns", "session_steps", "session_commits"} <= set(SESSION_SCOPED)
+    assert {"sessions_current", "requests", "tool_invocations", "skill_uses", "session_messages",
+            "session_context_items", "session_turns", "session_timeline", "session_commits"} <= set(SESSION_SCOPED)
 
 
 def test_every_scoped_view_takes_the_scope_and_reads_the_chosen_sessions_before_it_shadows_them():
@@ -159,11 +161,12 @@ def test_every_scoped_view_takes_the_scope_and_reads_the_chosen_sessions_before_
         head = text.split(";", 1)[0]
         assert head.endswith(f"{PARAMETER}:dynamic, {TOOLS_PARAMETER}:dynamic, {MODELS_PARAMETER}:dynamic)"), view
         # The chosen sessions come from the stored rows of the chosen projects, not from the narrowed tables.
-        assert text.index("let aictl_scope_ids") < text.index("let sessions = sessions"), view
-        assert "let aictl_scope_tool_sessions = sessions | where ['project'] in (restrict_projects)" in text
-        assert "let aictl_scope_model_sessions = requests_current | where ['project'] in (restrict_projects)" in text
-        assert re.search(r"let requests_current = requests_current \| where \['project'\] in \(restrict_projects\)"
-                         r" \| where session_id in \(aictl_scope_ids\);", text), view
+        assert text.index("let aictl_scope_ids") < text.index("let requests = requests"), view
+        assert "let aictl_scope_tool_sessions = sessions_current" in text
+        assert "let aictl_scope_model_sessions = requests" in text
+        assert "invoke rows_around(since, until) | invoke dedup_requests()" in text
+        assert "session_id in (aictl_project_session_ids | project session_id)" in text
+        assert "session_id in (aictl_scope_ids | project session_id)" in text
     # The repository order of a narrowed card is read for the same sessions.
     assert "aictl_scope_ids" in restricted_query(_query("insights.repo_rank"), projects=False, tools=True)
     # A view with no period cannot be narrowed to a model: the model's sessions are those of the period.
@@ -180,7 +183,7 @@ class _Lists:
 
     def read(self, view, params):
         self.asked.append((view, {key: value for key, value in params.items() if key != "limit"}))
-        return ReadResult([{"session_id": sid} for sid in self.answers[view]], truncated=view in self.full)
+        return ReadResult([{"session_id": sid, "node_id": "n1"} for sid in self.answers[view]], truncated=view in self.full)
 
 
 def _chosen(reader, node=None, **filters):
@@ -192,15 +195,15 @@ def test_a_card_is_read_for_the_ids_of_the_chosen_sessions():
     """The ids come from queries of their own: computed inside the card's view they cost up to twice the cluster CPU."""
     reader = _Lists(tools=("a", "b", "c"), models=("b", "c", "d"))
     assert _chosen(reader) == {} and reader.asked == []
-    assert _chosen(reader, tools=("claude-code",)) == {SESSIONS_PARAMETER: ["a", "b", "c"]}
+    assert _chosen(reader, tools=("claude-code",)) == {SESSIONS_PARAMETER: ["2:n1a", "2:n1b", "2:n1c"]}
     assert reader.asked == [("insights.tool_sessions", {"requested_tools": ["claude-code"]})]
     # A model: the sessions that used it in the card's period, on the card's node.
     reader.asked.clear()
-    assert _chosen(reader, node="n1", model="claude-opus-5.5") == {SESSIONS_PARAMETER: ["b", "c", "d"]}
+    assert _chosen(reader, node="n1", model="claude-opus-5.5") == {SESSIONS_PARAMETER: ["2:n1b", "2:n1c", "2:n1d"]}
     assert reader.asked == [("insights.model_sessions", {"all_nodes": False, "requested_node": "n1", "since": 0.0, "until": 10.0,
                                                          "requested_models": [OPUS]})]
     # Both: the sessions both choose.
-    assert _chosen(reader, tools=("claude-code",), model=OPUS) == {SESSIONS_PARAMETER: ["b", "c"]}
+    assert _chosen(reader, tools=("claude-code",), model=OPUS) == {SESSIONS_PARAMETER: ["2:n1b", "2:n1c"]}
     # No tool chosen: no session, and nothing to ask the store.
     reader.asked.clear()
     assert _chosen(reader, tools=(), model=OPUS) == {SESSIONS_PARAMETER: []} and reader.asked == []
@@ -218,7 +221,8 @@ def test_the_session_lists_are_registered_cached_and_a_view_takes_ids_or_compute
     assert all(0 < _CACHE_TTL_S[view] <= 300 for view in ("insights.tool_sessions", "insights.model_sessions"))
     text = restricted_query(_query("insights.skills"), projects=True, sessions=True)
     assert text.split(";", 1)[0].endswith(f"{PARAMETER}:dynamic, {SESSIONS_PARAMETER}:dynamic)")
-    assert "let skill_uses_current = skill_uses_current | where ['project'] in (restrict_projects) | where session_id in (scope_sessions);" in text
+    assert "let skill_uses = skill_uses | where session_id in (aictl_project_session_ids" in text
+    assert "strcat(strlen(node_id), ':', node_id, session_id) in (scope_sessions)" in text
     # The ids are given: the view computes none.
     assert "aictl_scope" not in text
     with pytest.raises(ValueError, match="not both"):

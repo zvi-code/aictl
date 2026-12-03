@@ -13,6 +13,7 @@ import re
 
 from ...tool_targets import _SERVER_TOOL, AGENT_TOOLS, SHELL_TOOLS, SKILL_TOOLS, SQL_TOOLS
 from ...utils import BYTES_PER_TOKEN
+from .tables import TABLES
 
 _MCP_NAME = _SERVER_TOOL.pattern
 
@@ -24,14 +25,66 @@ def _names(names: frozenset[str]) -> str:
 _SINCE = "unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0))"
 _UNTIL = "unixtime_seconds_todatetime(min_of(max_of(until, 0.0), 32503680000.0))"
 
+FACT_FUNCTIONS = {
+    "requests": "dedup_requests", "tool_invocations": "dedup_tools", "hook_executions": "dedup_hooks",
+    "permission_events": "dedup_permissions", "session_thinking": "dedup_thinking",
+    "session_messages": "dedup_messages", "session_timeline": "dedup_timeline",
+    "file_events": "dedup_file_events", "skill_uses": "dedup_skill_uses",
+    "compactions_and_rollovers": "dedup_compactions", "cache_diagnostics": "dedup_cache_diagnostics",
+    "fusion_runs": "dedup_fusion_runs", "fusion_phases": "dedup_fusion_phases",
+    "session_commits": "dedup_commits", "session_loaded_files": "dedup_loaded_files",
+    "session_config_events": "dedup_config_events", "workflow_credit_charges": "dedup_workflow_charges",
+    "workspace_file_changes": "dedup_workspace_changes", "git_head_moves": "dedup_head_moves",
+    "session_aliases": "dedup_aliases", "tool_io_text": "dedup_tool_io",
+}
+
+
+def _dedup(table: str, function: str) -> str:
+    spec = TABLES[table]
+    keys = ("node_id", "session_id", "ts", "thinking_key", "block_index") if table == "session_thinking" else spec.key
+    columns = dict(spec.columns)
+    signature = ", ".join(f"{key}:{columns[key]}" for key in keys)
+    return (f"let {function} = (rows:({signature})) {{\n"
+            f"    rows | summarize _ingested=arg_max(ingestion_time(), *) by {', '.join(keys)}\n"
+            "    | project-away _ingested\n};")
+
+
 FUNCTIONS: dict[str, str] = {
+    **{function: _dedup(table, function) for table, function in FACT_FUNCTIONS.items()},
+    "project_key": r"""let project_key = (p:string) {
+    let path=coalesce(trim_end(@'[/\\]+',replace_string(p,'\\','/')),p);
+    iff(path matches regex @'^[A-Za-z]:' or path startswith '//',tolower(path),path)
+};""",
+    "skill_names": r"""let skill_names = () {
+    let skill_folder = (p:string) {extract(@'(?i)(?:^|[/\\])([^/\\]+)[/\\]SKILL\.md$',1,p)};
+    let digest = (v:string) {iff(isempty(v),'',strcat('sha256:',replace_regex(tolower(v),@'^sha256:','')))};
+    union
+        (skill_uses | where isnotempty(name) and not(name startswith 'sha256:')
+            | mv-expand hash=pack_array(content_id,content_blob_hash) to typeof(string)
+            | project ref=digest(hash),resolved_name=name,priority=3),
+        (session_artifacts_current | where not(coalesce(_deleted,false)) and rel_path endswith 'SKILL.md'
+            | mv-expand hash=pack_array(sha256,blob_hash) to typeof(string)
+            | project ref=digest(hash),resolved_name=skill_folder(rel_path),priority=1),
+        (session_loaded_files | where path endswith 'SKILL.md'
+            | mv-expand hash=pack_array(detail.content_id,detail.contentId,detail.content_blob_hash,detail.sha256,
+                iff(tostring(detail.name) startswith 'sha256:',tostring(detail.name),'')) to typeof(string)
+            | project ref=digest(hash),resolved_name=skill_folder(path),priority=2)
+    | where ref matches regex @'^sha256:[0-9a-f]{64}$' and isnotempty(resolved_name) and not(resolved_name startswith 'sha256:')
+    | summarize arg_max(priority,resolved_name) by ref | project ref,resolved_name
+};""",
+    "resolve_skill_names": """let resolve_skill_names = (rows:(name:string), names:(ref:string,resolved_name:string)) {
+    rows | lookup kind=leftouter names on $left.name == $right.ref
+    | extend name=iff(name startswith 'sha256:' and tostring(column_ifexists('kind','skills'))=='skills',
+        coalesce(resolved_name,'(unresolved skill)'),name)
+    | project-away resolved_name
+};""",
     "rows_around": (
-        "// Filter append-once fact rows by epoch-second [since, until] bounds (null is open),\n"
+        "// Filter fact rows by epoch-second [since, until) bounds (null is open),\n"
         "// hitting UniformRange(ts, 1d) extent pruning directly.\n"
         "let rows_around = (rows:(ts:datetime), since:real, until:real) {\n"
         "    rows\n"
         f"    | where isnull(since) or ts >= {_SINCE}\n"
-        f"    | where isnull(until) or ts <= {_UNTIL}\n"
+        f"    | where isnull(until) or ts < {_UNTIL}\n"
         "};"
     ),
     "distinct_file_edits": (
@@ -39,12 +92,10 @@ FUNCTIONS: dict[str, str] = {
         "let distinct_file_edits = (rows:(node_id:string, session_id:string, path:string, tool_call_id:string, ts:datetime,\n"
         "        lines_added:long, lines_removed:long, detail:dynamic, tool:string, tool_name:string, action:string,\n"
         "        agent_id:string, turn_index:long, file_event_key:string, after_bytes:long)) {\n"
-        "    rows\n"
-        "    | summarize lines_added=take_any(coalesce(lines_added,tolong(detail.lines_added))),\n"
-        "                lines_removed=take_any(coalesce(lines_removed,tolong(detail.lines_removed))),\n"
-        "                take_any(tool), take_any(tool_name), take_any(action), take_any(agent_id), take_any(turn_index),\n"
-        "                take_any(file_event_key), take_any(after_bytes), take_any(detail)\n"
-        "        by node_id, session_id, path, tool_call_id, ts\n"
+        "    rows | extend _edit_ingested=ingestion_time() | invoke dedup_file_events()\n"
+        "    | summarize arg_max(_edit_ingested, *) by node_id, session_id, path, tool_call_id, ts\n"
+        "    | extend lines_added=coalesce(lines_added,tolong(detail.lines_added)),\n"
+        "        lines_removed=coalesce(lines_removed,tolong(detail.lines_removed)) | project-away _edit_ingested\n"
         "};"
     ),
     "key_sessions": (

@@ -6,10 +6,12 @@ declare query_parameters(
 // The waits of approved and denied calls come back whole, so that percentiles stay exact.
 tool_invocations
 | where all_nodes or node_id == requested_node
-| where isnotempty(session_id) and isnotempty(confirm)
+| where isnotempty(session_id)
 | where isempty(requested_session) or session_id == requested_session
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, until)
+| invoke dedup_tools()
+| where isnotempty(confirm)
 | extend waited=confirm in ('approved', 'denied') and confirm_wait_ms > 0
 | summarize calls=count(), wait_count=countif(waited), waits=make_list_if(confirm_wait_ms, waited, 1000000)
     by node_id, session_id, tool_name, confirm

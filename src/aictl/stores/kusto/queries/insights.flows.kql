@@ -28,9 +28,13 @@ let session_projects = sessions_current
     | project node_id, session_id, project_path;
 let requests_secs = requests
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 let tool_invocations_secs = tool_invocations
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_tools()
     | extend failed=coalesce(is_error, false) or coalesce(exit_code, 0) != 0
     | where all_nodes or node_id == requested_node
     | join kind=leftouter session_projects on node_id, session_id

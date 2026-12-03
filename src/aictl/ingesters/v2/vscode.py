@@ -227,6 +227,7 @@ class VSCodeSessionReader:
         chat_path: Path,
         *,
         workspace_folder: str | None = None,
+        fallback_ts: float | None = None,
     ) -> dict[str, Any] | None:
         """Replay one ``chatSessions/<sid>.jsonl`` (or ``emptyWindowChatSessions/<sid>.jsonl``) into v2 tables."""
         state = replay_vscode_chat_jsonl(chat_path)
@@ -242,7 +243,7 @@ class VSCodeSessionReader:
 
         raw_sid = clean_str(state.get("sessionId")) or chat_path.stem
         sid = raw_sid
-        created_ts = valid_ts(state.get("creationDate")) or file_mtime
+        created_ts = valid_ts(state.get("creationDate")) or fallback_ts or file_mtime
         last_ts = created_ts
         cwd = workspace_folder
         if not cwd and isinstance(state.get("repoData"), Mapping):
@@ -452,7 +453,7 @@ class VSCodeSessionReader:
                     t_blob = self.sink.store_blob(t_text, content_kind="thinking", ts=ts) if t_text else None
                     self.sink.emit("session_thinking", {
                         "session_id": sid,
-                        "thinking_key": stable_key(sid, req_id, "think", part_idx),
+                        "thinking_key": stable_key(sid, "vscode-chat", idx, req_id, part_idx),
                         "ts": ts,
                         "tool": self.tool,
                         "interaction_id": req_id,

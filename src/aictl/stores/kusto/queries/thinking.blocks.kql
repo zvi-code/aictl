@@ -8,7 +8,9 @@ let wanted_agent = call_agent;
 let call = requests
     | where isempty(block_key)
     | where session_id == requested_session and ts between ((call_time - 1ms) .. (call_time + 1ms))
-    | where (all_nodes or node_id == requested_node) and agent_id == wanted_agent and isnotempty(request_key)
+    | where (all_nodes or node_id == requested_node) and isnotempty(request_key)
+    | invoke dedup_requests()
+    | where agent_id == wanted_agent
     // The flow's time is the stored time in seconds: equal to it within a millisecond, the nearest first.
     | extend apart = abs(ts - call_time)
     | where apart < 1ms
@@ -18,10 +20,10 @@ let call = requests
 let Page=materialize(session_thinking
 | where isnotempty(block_key) or (ts >= call_time - 1d and ts <= call_time + 1d)
 | where session_id == requested_session and (all_nodes or node_id == requested_node)
+| invoke dedup_thinking()
 | where (isnotempty(block_key) and thinking_key == block_key)
     or (isempty(block_key) and (request_key in (call | project request_key)
         or (agent_id == wanted_agent and ts between ((call_time - 1ms) .. (call_time + 1ms)))))
-| summarize arg_max(ingestion_time(),*) by node_id,session_id,thinking_key,ts,block_index
 | lookup kind=leftouter call on node_id, request_key
 | where isnotempty(block_key) or matched or (agent_id == wanted_agent and abs(ts - call_time) < 1ms)
 | order by block_index asc, ts asc, node_id asc, thinking_key asc

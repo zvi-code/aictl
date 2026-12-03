@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -21,6 +23,7 @@ from uuid import uuid4
 from ... import platforms
 from ...index_breakdown import FILE_STATES, DiskSession, codex_thread, copilot_databases
 from ...state_file import StateFile
+from ...stores.kusto.writer import KustoV2Writer
 from .claude import ClaudeSessionReader
 from .codex import CodexSessionReader, read_codex_session_index
 from .copilot import (
@@ -32,7 +35,7 @@ from .copilot import (
 )
 from .cursor import DEFAULT_CURSOR_DB, CursorSessionReader
 from .observer import SchemaObserver
-from .sink import KustoV2Sink, V2Sink
+from .sink import KustoV2Sink, V2Sink, valid_ts
 from .vscode import AgentHostReader, VSCodeSessionReader, read_workspace_folder
 
 log = logging.getLogger(__name__)
@@ -409,17 +412,30 @@ class V2BackfillRunner:
         self.sink = sink
         self.options = options or BackfillOptions()
         self.observer = observer if observer is not None else SchemaObserver()
-        self._state = _load_checkpoint(self.options.checkpoint_path)
+        self._state: dict[str, Any] = {}
+        if isinstance(sink, KustoV2Sink):
+            sink.bind_checkpoint(self.options.checkpoint_path)
         self._requests: dict[Path, tuple[set[str], set[Path]]] = {}
-        self._dropped = self._dropped_rows()
+        self._reread_sources: dict[str | Path, set[str] | None] = {}
+        self._reread_dir: Path | None = None
+        self._start_counts = dict(sink.counts) if isinstance(sink, KustoV2Sink) else {}
+        self._start_tables = (sink.writer.health().get("tables", {}) if isinstance(sink, KustoV2Sink)
+                              and hasattr(sink.writer, "health") else {})
 
-    def _dropped_rows(self) -> int:
-        if isinstance(self.sink, KustoV2Sink) and hasattr(self.sink.writer, "health"):
-            return sum(t.get("rows_dropped", 0) for t in self.sink.writer.health().get("tables", {}).values())
-        return 0
+    def _fallback_ts(self, source: str, path: Path) -> float | None:
+        """Do not move historical events without a timestamp each time a transcript grows."""
+        if self.options.checkpoint_path is None:
+            return None
+        times: dict[str, float] = self._state.setdefault("fallback_times", {})
+        if source not in times:
+            times[source] = valid_ts(path.stat().st_mtime) or time.time()
+        return times[source]
 
     def apply_reread_requests(self, restart_dir: Path) -> None:
-        """Claim this poll's immutable requests. Leave them on disk for crash recovery until commit."""
+        """Claim outstanding requests when this pass owns the checkpoint; acknowledge them after flush."""
+        self._reread_dir = restart_dir
+
+    def _claim_requests(self, restart_dir: Path) -> None:
         for path in sorted(restart_dir.glob(V2_REREAD_GLOB)):
             try:
                 req = json.loads(path.read_text(encoding="utf-8"))
@@ -432,6 +448,7 @@ class V2BackfillRunner:
                                                                since=since, all_files=req.get("all_files", False))}
                 for key in matched:
                     self._state["files"].pop(key, None)
+                    self._reread_sources[key] = None
                 stores: set[Path] = set()
                 if req.get("copilot_store"):
                     if not tools or tools & {"copilot", "copilot-cli", "copilot-desktop"}:
@@ -439,8 +456,13 @@ class V2BackfillRunner:
                     if tools & {"vscode", "copilot-vscode"}:
                         user = self.options.vscode_user_dir or _default_vscode_user_dir()
                         stores.add(user / "globalStorage" / "github.copilot-chat" / "session-store.db")
+                    selected_sids = sessions or None
                     for store in stores:
                         self._state["store_watermarks"].pop(str(store), None)
+                        previous = self._reread_sources.get(store, set())
+                        self._reread_sources[store] = (
+                            previous | selected_sids if previous is not None and selected_sids is not None else None
+                        )
                 if legacy := req.get("legacy_request"):
                     from ..transcript_usage import REREAD_REQUEST_GLOB
 
@@ -450,6 +472,18 @@ class V2BackfillRunner:
                 self._requests[path] = matched, stores
             except (OSError, ValueError, TypeError, AttributeError) as exc:
                 log.warning("v2-backfill: could not take reread request %s: %s", path, exc)
+
+    @contextmanager
+    def _reading(self, source: str | Path) -> Iterator[None]:
+        if isinstance(self.sink, KustoV2Sink) and source in self._reread_sources:
+            previous = self.sink.force_sessions
+            self.sink.force_sessions = self._reread_sources[source]
+            try:
+                yield
+            finally:
+                self.sink.force_sessions = previous
+        else:
+            yield
 
     def _save_checkpoint(self) -> bool:
         cp = self.options.checkpoint_path
@@ -471,17 +505,47 @@ class V2BackfillRunner:
             writer.flush()
             # The Kusto writer retains failed batches and reports the failure through health(), not flush().
             health = writer.health() if hasattr(writer, "health") else {}
-            if health.get("status") in ("disabled", "degraded") or self._dropped_rows() > self._dropped:
+            if health.get("status") in ("disabled", "degraded"):
                 raise OSError("v2-backfill: writer did not flush successfully")
+            for name, count in self.sink.counts.items():
+                emitted = count - self._start_counts.get(name, 0)
+                if not emitted:
+                    continue
+                before, after = self._start_tables.get(name, {}), health.get("tables", {}).get(name, {})
+                if (after.get("rows_dropped", 0) > before.get("rows_dropped", 0)
+                        or after.get("lost_at_exit", 0) > before.get("lost_at_exit", 0)
+                        or (isinstance(writer, KustoV2Writer)
+                            and after.get("rows_sent", 0) - before.get("rows_sent", 0) < emitted)):
+                    raise OSError(f"v2-backfill: writer did not deliver all {name} rows")
+
+    def _flush_checkpoint(self) -> bool:
+        self._flush()
+        if isinstance(self.sink, KustoV2Sink) and self.sink.ledger is not None:
+            self.sink.ledger.publish()
+        return self._save_checkpoint()
 
     def _maybe_flush(self, processed_since_flush: int) -> int:
         if processed_since_flush >= self.options.flush_every_sessions:
-            self._flush()
-            self._save_checkpoint()
+            self._flush_checkpoint()
             return 0
         return processed_since_flush
 
     def run(self) -> BackfillSummary:
+        cp = self.options.checkpoint_path
+        ledger = self.sink.ledger if isinstance(self.sink, KustoV2Sink) else None
+        with _writer_lock(ledger.directory) if ledger is not None else nullcontext():
+            try:
+                self._state = _load_checkpoint(cp)
+                self._requests.clear()
+                self._reread_sources.clear()
+                if self._reread_dir is not None:
+                    self._claim_requests(self._reread_dir)
+                return self._run()
+            finally:
+                if ledger is not None:
+                    ledger.discard_batch()
+
+    def _run(self) -> BackfillSummary:
         t0 = time.monotonic()
         summary = BackfillSummary()
         cutoff = (time.time() - self.options.since_days * 86400.0) if self.options.since_days else 0.0
@@ -500,8 +564,7 @@ class V2BackfillRunner:
 
         summary.schema_observations = self.observer.flush_to(self.sink)
         self._state["event_sessions"] = sorted(event_backed)
-        self._flush()
-        saved = self._save_checkpoint()
+        saved = self._flush_checkpoint()
         if self.options.checkpoint_path and not saved:
             summary.errors.append("could not save v2 backfill checkpoint")
         if saved and not summary.errors:
@@ -538,13 +601,15 @@ class V2BackfillRunner:
                     summary.copilot_skipped += 1
                     continue
                 try:
-                    row = reader.read_session_dir(sdir, session_id=sid)
-                    if row is not None:
-                        summary.copilot_sessions += 1
-                        files_state[ck_key] = sig
-                        since_flush = self._maybe_flush(since_flush + 1)
+                    with self._reading(ck_key):
+                        row = reader.read_session_dir(sdir, session_id=sid, fallback_ts=self._fallback_ts(ck_key, sdir))
                 except Exception as exc:  # noqa: BLE001
                     summary.errors.append(f"copilot session {sid}: {exc}")
+                    continue
+                if row is not None:
+                    summary.copilot_sessions += 1
+                    files_state[ck_key] = sig
+                    since_flush = self._maybe_flush(since_flush + 1)
 
         # Sibling session-store.db & data.db
         if self.options.include_store_fallback:
@@ -557,7 +622,8 @@ class V2BackfillRunner:
                     watermark_state=wm_all.get(str(store_db)),
                 )
                 try:
-                    res = sr.read_session_store(store_db, event_backed_sessions=event_backed)
+                    with self._reading(store_db):
+                        res = sr.read_session_store(store_db, event_backed_sessions=event_backed)
                     summary.copilot_store_sessions += res["sessions"]
                     wm_all[str(store_db)] = sr.watermarks
                 except Exception as exc:  # noqa: BLE001
@@ -598,21 +664,23 @@ class V2BackfillRunner:
                     if sig is None or files_state.get(key) == sig:
                         continue
                     try:
-                        if kind == "vsc-edit":
-                            summary.vscode_editing_files += reader.read_editing_session(path.parent)
-                        elif kind == "vsc-tr":
-                            if reader.read_extension_transcript(path, workspace_folder=ws_folder) is None:
-                                continue
-                            summary.vscode_transcripts += 1
-                        elif kind == "vsc-dbg":
-                            summary.vscode_debug_spans += reader.read_debug_log(path, workspace_folder=ws_folder)
-                        else:
-                            reader.read_models_json(path, project_path=ws_folder or "")
-                        files_state[key] = sig
-                        if kind == "vsc-tr":
-                            since_flush = self._maybe_flush(since_flush + 1)
+                        with self._reading(key):
+                            if kind == "vsc-edit":
+                                summary.vscode_editing_files += reader.read_editing_session(path.parent)
+                            elif kind == "vsc-tr":
+                                if reader.read_extension_transcript(path, workspace_folder=ws_folder) is None:
+                                    continue
+                                summary.vscode_transcripts += 1
+                            elif kind == "vsc-dbg":
+                                summary.vscode_debug_spans += reader.read_debug_log(path, workspace_folder=ws_folder)
+                            else:
+                                reader.read_models_json(path, project_path=ws_folder or "")
                     except Exception as exc:  # noqa: BLE001
                         summary.errors.append(f"{kind} {path.name}: {exc}")
+                        continue
+                    files_state[key] = sig
+                    if kind == "vsc-tr":
+                        since_flush = self._maybe_flush(since_flush + 1)
                 if (ext_dir := ws_entry / "GitHub.copilot-chat").is_dir():
                     summary.vscode_memory_files += reader.read_memory_dir(
                         ext_dir / "memory-tool", project_path=ws_folder or "", scope="workspace_memory"
@@ -635,17 +703,21 @@ class V2BackfillRunner:
 
         for _, cf, ws_folder in chat_candidates:
             sig = _file_sig(cf)
-            if sig and files_state.get(f"vsc-chat:{cf}") == sig:
+            key = f"vsc-chat:{cf}"
+            if sig and files_state.get(key) == sig:
                 summary.vscode_skipped += 1
                 continue
             try:
-                if reader.read_chat_session_file(cf, workspace_folder=ws_folder) is not None:
-                    summary.vscode_chat_sessions += 1
-                    if sig:
-                        files_state[f"vsc-chat:{cf}"] = sig
-                    since_flush = self._maybe_flush(since_flush + 1)
+                with self._reading(key):
+                    row = reader.read_chat_session_file(cf, workspace_folder=ws_folder, fallback_ts=self._fallback_ts(key, cf))
             except Exception as exc:  # noqa: BLE001
                 summary.errors.append(f"vscode chat {cf.name}: {exc}")
+                continue
+            if row is not None:
+                summary.vscode_chat_sessions += 1
+                if sig:
+                    files_state[key] = sig
+                since_flush = self._maybe_flush(since_flush + 1)
 
         # Global github.copilot-chat store + memory
         g_ext = vsc_dir / "globalStorage" / "github.copilot-chat"
@@ -658,7 +730,8 @@ class V2BackfillRunner:
                     observer=self.observer, watermark_state=wm_all.get(str(sdb)),
                 )
                 try:
-                    res = sr.read_session_store(sdb, event_backed_sessions=event_backed)
+                    with self._reading(sdb):
+                        res = sr.read_session_store(sdb, event_backed_sessions=event_backed)
                     summary.vscode_store_sessions += res["sessions"]
                     wm_all[str(sdb)] = sr.watermarks
                 except Exception as exc:  # noqa: BLE001
@@ -688,17 +761,21 @@ class V2BackfillRunner:
         since_flush = 0
         for jf in _recent("claude", proj_root, self.options, cutoff):
             sig = _file_sig(jf)
-            if sig and files_state.get(f"claude:{jf}") == sig:
+            key = f"claude:{jf}"
+            if sig and files_state.get(key) == sig:
                 summary.claude_skipped += 1
                 continue
             try:
-                if reader.read_session_file(jf, workflows_dir=wf_dir) is not None:
-                    summary.claude_sessions += 1
-                    if sig:
-                        files_state[f"claude:{jf}"] = sig
-                    since_flush = self._maybe_flush(since_flush + 1)
+                with self._reading(key):
+                    row = reader.read_session_file(jf, workflows_dir=wf_dir, fallback_ts=self._fallback_ts(key, jf))
             except Exception as exc:  # noqa: BLE001
                 summary.errors.append(f"claude {jf.stem}: {exc}")
+                continue
+            if row is not None:
+                summary.claude_sessions += 1
+                if sig:
+                    files_state[key] = sig
+                since_flush = self._maybe_flush(since_flush + 1)
 
     def _run_codex(self, summary: BackfillSummary, cutoff: float) -> None:
         cdx_home = self.options.codex_home or _default_codex_home()
@@ -713,19 +790,22 @@ class V2BackfillRunner:
             since_flush = 0
             for rf in _recent("codex", sess_root, self.options, cutoff):
                 sig = _file_sig(rf)
-                if sig and files_state.get(f"codex:{rf}") == sig:
+                key = f"codex:{rf}"
+                if sig and files_state.get(key) == sig:
                     summary.codex_skipped += 1
                     continue
                 try:
-                    row = reader.read_rollout_file(rf, indexed_titles=titles)
-                    if row is not None:
-                        rollout_sids.add(row["session_id"])
-                        summary.codex_sessions += 1
-                        if sig:
-                            files_state[f"codex:{rf}"] = sig
-                        since_flush = self._maybe_flush(since_flush + 1)
+                    with self._reading(key):
+                        row = reader.read_rollout_file(rf, indexed_titles=titles, fallback_ts=self._fallback_ts(key, rf))
                 except Exception as exc:  # noqa: BLE001
                     summary.errors.append(f"codex {rf.name}: {exc}")
+                    continue
+                if row is not None:
+                    rollout_sids.add(row["session_id"])
+                    summary.codex_sessions += 1
+                    if sig:
+                        files_state[key] = sig
+                    since_flush = self._maybe_flush(since_flush + 1)
 
         if self.options.include_store_fallback:
             for dbp in sorted(cdx_home.glob("state_*.sqlite")):
@@ -748,3 +828,23 @@ class V2BackfillRunner:
             wm["messages"] = high_id
         except Exception as exc:  # noqa: BLE001
             summary.errors.append(f"cursor {dbp.name}: {exc}")
+
+
+@contextmanager
+def _writer_lock(directory: Path) -> Iterator[None]:
+    """Prevent a daemon poll and a CLI backfill from publishing competing snapshots."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / "v2_emitted.lock").open("ab") as lock:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise OSError("v2-backfill: cannot acquire the restart directory's writer lock") from exc
+        yield  # close releases the OS lock, including on process exit

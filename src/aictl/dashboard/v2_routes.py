@@ -10,10 +10,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qs
 
+from ..data.model_pricing import canonical_model_id
+from ..stores import local_node_id, normalize_node_id
 from ..stores.base import StoreError, UnknownViewError
 from ..stores.kusto.layout import LAYOUT_VERSION
 from ..stores.kusto.v2.queries import QUERIES_V2
 from ..stores.kusto.v2.reader import KustoV2Reader
+from ..tool_scope import stored_ids_for
 from .projection_utils import mask_secrets
 
 V2_ROUTE_MAP: dict[str, str] = {
@@ -130,8 +133,8 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
     if until is None:
         return 400, _json_bytes({"error": "Invalid until timestamp"})
     if "since" in qs:
-        since = _parse_dt(_one("since"))
-    elif view_name == "session.thinking_trace" and "days" not in qs:
+        since = datetime(1970, 1, 1, tzinfo=timezone.utc) if _one("since") == "all" else _parse_dt(_one("since"))
+    elif view_name.startswith("session.") and (_one("session_id") or _one("sid")) and "days" not in qs:
         since = datetime(2020, 1, 1, tzinfo=timezone.utc)
     else:
         try:
@@ -148,9 +151,34 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
     if "until" in param_names:
         params["until"] = until
     if "node_filter" in param_names:
-        params["node_filter"] = _one("node")
+        scope = _one("scope")
+        node = _one("node_id") or _one("node")
+        if scope not in ("", "local", "node", "fleet") or (scope == "node" and not node):
+            return 400, _json_bytes({"error": "scope must be local, fleet, or node with a node_id"})
+        if _one("node") and _one("node_id") and _one("node").lower() != _one("node_id").lower():
+            return 400, _json_bytes({"error": "Conflicting node and node_id"})
+        try:
+            local = normalize_node_id(local_node_id()) if scope == "local" else ""
+            node = normalize_node_id(node) if node else local
+        except ValueError:
+            return 400, _json_bytes({"error": "Invalid node_id"})
+        if local and node != local:
+            return 400, _json_bytes({"error": "node_id conflicts with local scope"})
+        params["node_filter"] = node
+    if "project_filter" in param_names:
+        paths = [*qs.get("project", []), *(p for v in qs.get("projects", []) for p in v.split(","))]
+        paths = sorted({p.strip().replace("\\", "/") for p in paths if p.strip() and p.strip() != "all"})
+        params["project_filter"] = json.dumps(paths) if any("," in p or p.startswith("[") for p in paths) else ",".join(paths)
+    if "model_filter" in param_names:
+        params["model_filter"] = canonical_model_id(_one("model")) if _one("model") not in ("", "all") else ""
     if "tool_filter" in param_names:
-        params["tool_filter"] = _one("tool")
+        tools = [part.strip() for raw in qs.get("tool", []) for part in raw.split(",") if part.strip()]
+        params["tool_filter"] = "" if not tools or "all" in tools else ",".join(stored_ids_for(tools)) or "-"
+    if "include_internal" in param_names:
+        raw = _one("include_internal").lower() or "false"
+        if raw not in ("1", "true", "yes", "on", "0", "false", "no", "off"):
+            return 400, _json_bytes({"error": "include_internal must be a boolean"})
+        params["include_internal"] = raw in ("1", "true", "yes", "on")
     if "repo_filter" in param_names:
         params["repo_filter"] = _one("repo")
     if "requested_session" in param_names:

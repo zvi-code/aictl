@@ -8,10 +8,11 @@ declare query_parameters(
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 tool_invocations
 | where all_nodes or node_id == requested_node
-| where isempty(requested_tool_name) or tool_name == requested_tool_name
 | where not(restrict_sessions) or session_id in (key_sessions(session_keys))
 | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, until)
+| invoke dedup_tools()
+| where isempty(requested_tool_name) or tool_name == requested_tool_name
 | where not(tool_name startswith_cs 'permission:')
 | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
 | where ts between (since .. until)

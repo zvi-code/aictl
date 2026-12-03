@@ -11,9 +11,13 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let requests_secs = requests
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 let tool_invocations_secs = tool_invocations
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_tools()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let Day = 86400000.0;
 let WaitingWords = dynamic(['sleep', 'until', 'while', 'wait']);

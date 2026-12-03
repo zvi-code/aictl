@@ -9,8 +9,10 @@ let calls = materialize(
     tool_invocations
     | where all_nodes or node_id == requested_node
     | invoke rows_around(since, until)
-    | where isnotempty(session_id) and not(tool_name startswith_cs 'permission:')
+    | where isnotempty(session_id)
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
+    | invoke dedup_tools()
+    | where not(tool_name startswith_cs 'permission:')
     | extend ts = (ts - datetime(1970-01-01)) / 1s,
              failed = tolong(coalesce(is_error, false) or (coalesce(is_test_run, false) and coalesce(exit_code, 0) != 0))
     | project node_id, session_id, agent_id, ts, tool_name, target, exit_code, error_summary, failed, tool_call_id

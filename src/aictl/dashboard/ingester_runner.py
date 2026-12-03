@@ -26,6 +26,7 @@ from ..ingesters.v2 import (
     V2BackfillRunner,
 )
 from ..ingesters.v2.backfill import CHECKPOINT_FILENAME, scan_v2_inventory
+from ..ingesters.v2.sink import EmittedFactLedger
 from ..monitoring.pace import PACE
 from ..platforms import copilot_session_dir, load_config
 from ..state_file import restart_directory
@@ -81,6 +82,7 @@ class V2IngesterRunner:
     ) -> None:
         self.writer = writer
         self.checkpoint_path = checkpoint_path
+        self._ledger = EmittedFactLedger(checkpoint_path.parent)
         self.since_days = since_days
         self._keeps_text = keeps_text
         self.quality = quality
@@ -115,7 +117,7 @@ class V2IngesterRunner:
         task_name = "v2_backfill"
         if initial:
             TASKS.begin(task_name, "v2 initial backfill", "scanning local session corpora")
-        sink = KustoV2Sink(self.writer, keep_text=bool(self._keeps_text()))
+        sink = KustoV2Sink(self.writer, keep_text=bool(self._keeps_text()), ledger=self._ledger)
         runner = V2BackfillRunner(sink, options=self._options())
         try:
             runner.apply_reread_requests(self.checkpoint_path.parent)

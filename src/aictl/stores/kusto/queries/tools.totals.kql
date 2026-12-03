@@ -5,7 +5,9 @@ declare query_parameters(
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let tool_calls = materialize(tool_invocations
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
+    | where (isempty(requested_agent) or agent_id == requested_agent)
+    | where not(tool_name startswith_cs 'permission:')
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
     | invoke call_detail());
 // A timed call: one with a duration. 0 ms is a duration (a read_agent call that returned at once), not a missing one,

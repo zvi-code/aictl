@@ -7,6 +7,6 @@ declare query_parameters(
 sessions_current
 | where all_nodes or node_id == requested_node
 | where not(coalesce(_deleted, false)) and tool in (requested_tools)
-| distinct session_id
-| order by session_id asc
+| distinct node_id,session_id
+| order by node_id asc,session_id asc
 | take row_limit

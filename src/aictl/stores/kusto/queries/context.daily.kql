@@ -7,6 +7,7 @@ let calendar = print intervals=zip(calendar_days,array_slice(calendar_starts,0,-
 requests
 | invoke rows_around(since, until)
 | where all_nodes or node_id == requested_node
+| invoke dedup_requests()
 | where not(restrict_tools) or tool in (requested_tools)
 | extend ts=(ts - datetime(1970-01-01)) / 1s, join_key=1
 | where ts < until

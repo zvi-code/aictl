@@ -17,6 +17,8 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 let requests_secs = requests
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 let context_items = session_context_items_current
     | where (all_nodes or node_id == requested_node) and (isempty(agent_id) or agent_id == session_id)
@@ -24,6 +26,8 @@ let context_items = session_context_items_current
               removed=tolong(removed), ts=(ts - datetime(1970-01-01)) / 1s, tool;
 let skill_uses_secs = skill_uses
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_skill_uses()
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let context_items_expanded = (items:(node_id:string, name:string, path:string, tokens:long, estimated:long, removed:long)) {
     let pointers = items | where name matches regex @'^list:[0-9a-f]{32}$'
@@ -39,8 +43,10 @@ let context_items_expanded = (items:(node_id:string, name:string, path:string, t
                 removed=item_removed
             | project-away list_node,list_key,list_ref,item_*)
 };
+let skill_dictionary = materialize(skill_names());
 let items = materialize(context_items
     | invoke context_items_expanded()
+    | invoke resolve_skill_names(skill_dictionary)
     | where ['kind'] !in ('report', 'report_category', 'report_item')
     | summarize arg_max(ts, *) by node_id, session_id, ['kind'], name
     | project node_id, session_id, ['kind'], name, path, tokens, estimated, removed, ts, tool);
@@ -115,6 +121,7 @@ let session_kinds = materialize(in_period
     | summarize tokens=sum(tokens), items=count(), estimated=max(estimated) by node_id, session_id, tool, ['kind'], repo);
 let used = skill_uses_secs
     | where all_nodes or node_id == requested_node
+    | invoke resolve_skill_names(skill_dictionary)
     | project node_id, ts, session_id, tool, name, trigger
     | where ts >= since and ts < until and isnotempty(name)
     | summarize uses=count(), triggers=make_set(trigger) by tool, name;

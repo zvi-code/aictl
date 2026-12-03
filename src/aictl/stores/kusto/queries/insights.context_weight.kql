@@ -14,6 +14,7 @@ let session_projects = sessions_current
 let requests_secs = requests
     | invoke rows_around(since, until)
     | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | join kind=leftouter session_projects on node_id, session_id
     | project-away node_id1, session_id1
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);

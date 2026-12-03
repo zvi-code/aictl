@@ -14,6 +14,7 @@ tool_invocations
 | where isnotempty(session_id) and (isempty(requested_session) or session_id == requested_session)
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, until)
+| invoke dedup_tools()
 | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
 | where ts between (since .. until)
 | extend is_call=not(tool_name startswith_cs 'permission:')

@@ -2,7 +2,7 @@ declare query_parameters(all_nodes:bool=true, requested_node:string='', requeste
     since:real, until:real, keep_text:bool=true, text_floor:real=0.0, after_row:string='', row_limit:long);
 // Filter stored times before converting to the flow's exact epoch-second window.
 let epoch = datetime(1970-01-01);
-let window_to = unixtime_seconds_todatetime(min_of(max_of(until, 0.0), 32503680000.0)) + 1s;
+let window_to = unixtime_seconds_todatetime(min_of(max_of(until, 0.0), 32503680000.0));
 let cursor_row = parse_json(after_row);
 let session_rows = materialize(sessions_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
@@ -11,13 +11,16 @@ let session_rows = materialize(sessions_current
     | project tool, project_path, started_at, ended_at);
 let first_tool = requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where isnotempty(tool) and isempty(toscalar(session_rows | project tool))
     | invoke session_hours(all_nodes, requested_node, requested_session)
+    | invoke dedup_requests()
+    | where isnotempty(tool)
+    | where isempty(toscalar(session_rows | project tool))
     | top 1 by ts asc
     | project tool;
 let calls = requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_requests()
     | extend ts=(ts - epoch) / 1s
     | where ts >= since and ts < until
     | project row_type='call', node_id, ts, key=request_key, values=pack_array(ts,agent_id,model,input_tokens,output_tokens,
@@ -29,31 +32,34 @@ let calls = requests
 let thinking_previews = session_thinking
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_thinking()
     | extend ts=(ts - epoch) / 1s
     | where ts >= since and ts < until
     | extend visibility_class=case(block_kind=='redacted','redacted',block_kind=='encrypted_only','encrypted',
         block_kind=='empty','empty',block_kind in ('visible','summary','summary_with_encrypted'),'visible',
         has_encrypted_content==true,'encrypted',isempty(block_kind) and (chars>0 or isnotempty(['text'])),'visible','unknown')
     | extend shown=keep_text and ts >= text_floor and visibility_class=='visible'
-    | project node_id, ts, key=thinking_key, source_order=block_index, revision=ingestion_time(),
+    | project node_id, ts, key=thinking_key, source_order=block_index,
         values=pack_array(ts,thinking_key,request_key,api_call_id,agent_id,block_index,provider,block_kind,visibility_class,
             chars,encrypted_bytes,has_signature,iff(shown,substring(['title'],0,240),''),duration_ms,
             isnotempty(blob_hash),iff(shown,substring(['text'],0,240),''),node_id)
-    | summarize arg_max(revision,ts,source_order,values) by node_id,key
     | project row_type='thinking_preview', node_id, ts, key, source_order, values;
 let file_effects = file_events
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where action in ('edit','create','write','delete') and isnotempty(tool_call_id)
     | invoke rows_around(since, until)
+    | invoke dedup_file_events()
+    | where action in ('edit','create','write','delete')
+    | where isnotempty(tool_call_id)
     | extend ts=(ts - epoch) / 1s
     | where ts >= since and ts < until
-    | project node_id, ts, key=file_event_key, revision=ingestion_time(),
+    | project node_id, ts, key=file_event_key,
         values=pack_array(tool_call_id,action,iff(keep_text and ts >= text_floor,path,''),lines_added,lines_removed,ts,node_id)
-    | summarize arg_max(revision,ts,values) by node_id,key
     | project row_type='file_effect', node_id, ts, key, values;
 let messages = materialize(session_messages
-    | where session_id == requested_session and (all_nodes or node_id == requested_node) and role in ('user','assistant')
+    | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_messages()
+    | where role in ('user','assistant')
     | extend ts=(ts - epoch) / 1s
     | where ts >= since and ts < until
     | extend visible=keep_text and ts >= text_floor
@@ -63,14 +69,16 @@ let messages = materialize(session_messages
     | project node_id, ts, message_key, message_kind, role, interaction_id, text_status, text=iff(visible,text,''), agent_id);
 let flow_tools = materialize(tool_invocations
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where not(tool_name startswith_cs 'permission:')
     | invoke rows_around(since, until)
+    | invoke dedup_tools()
+    | where not(tool_name startswith_cs 'permission:')
     | extend ts=(ts - epoch) / 1s
     | where ts >= since and ts < until);
 let tool_text = tool_io_text
     | where keep_text and session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
     | where tool_call_id in (flow_tools | where ts >= text_floor | project tool_call_id)
+    | invoke dedup_tool_io()
     | project node_id, session_id, tool_call_id, retained_input=tostring(input), retained_result=result_preview;
 let agent_rows = materialize(agents_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
@@ -90,15 +98,17 @@ let outcomes = materialize(session_digests_current
 let outcome_hashes = toscalar(outcomes | where isnotempty(blob_hash) | summarize make_set(blob_hash));
 let timeline_rows = materialize(session_timeline
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where ['kind'] in ('session_command','context','skill','agent','config') or event_type startswith_cs 'subagent.'
     | invoke rows_around(since, until)
+    | invoke dedup_timeline()
+    | where ['kind'] in ('session_command','context','skill','agent','config') or event_type startswith_cs 'subagent.'
     | extend ts=(ts - epoch) / 1s
     | where ts >= since and ts < until
     | extend key=coalesce(event_id,tostring(seq)));
 let session_lifecycle = session_config_events
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
-    | where ['kind'] in ('config.session_resume','session.shutdown','session_shutdown')
     | invoke rows_around(since, until)
+    | invoke dedup_config_events()
+    | where ['kind'] in ('config.session_resume','session.shutdown','session_shutdown')
     | extend ts=(ts - epoch) / 1s, lifecycle_kind=iff(['kind'] == 'config.session_resume',['kind'],'session_shutdown')
     | where ts >= since and ts < until
     | project row_type='lifecycle', node_id, ts, key=event_id,
@@ -140,7 +150,9 @@ union
             values=pack_array(ts,lifecycle_kind,agent_id,status,duration_ms,tool_call_id,bag_pack('name',name))),
     (compactions_and_rollovers
         | where session_id == requested_session and (all_nodes or node_id == requested_node) and ts < window_to
-        | where ['kind'] == 'compaction' and coalesce(success,true)
+        | invoke dedup_compactions()
+        | where ['kind'] == 'compaction'
+        | where coalesce(success,true)
         | extend ts=(ts - epoch) / 1s
         | where ts < until
         | order by ts asc, event_id asc, node_id asc

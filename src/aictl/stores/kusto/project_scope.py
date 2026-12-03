@@ -1,23 +1,8 @@
-"""Restrict any view to the rows of chosen projects, without changing the view's own text.
+"""Shadow a view's inputs with the rows of the selected projects, tools, models or sessions.
 
-Every table of a session's activity files its rows under the session's working folder: the key
-column ``project`` holds the row's ``project_path``. A view read for a set of projects runs inside
-a function whose first statements shadow each table it reads with only the rows of those projects.
-A filter on a key column may come before the reduction of versions (docs/storage-schema.md): a
-tombstone carries its key, so it stays with its row.
-
-Three tables file rows under another value, and are restricted by the session instead:
-``session_commits`` (the root of the session's repository), ``session_processes`` (the folder
-the source reported, or "") and ``session_sources`` (always ""; a session file the import has not
-read yet belongs to no known project). Their rows count when their session's row in ``sessions`` is
-filed under a chosen project and is not deleted.
-
-Tables with no project (OTel, registry, configuration files, host samples, context lists) are
-not restricted: their rows belong to no project. ``memory_snapshots`` is filed under a repository
-root; a chosen project that is a repository root keeps its memory rows.
-
-The same function also restricts a view to the sessions of chosen coding tools and models
-(session_scope.py): one statement per table holds its project filter, then its session filter.
+Sessions match a selected project path or Git root. Session facts without a project column
+match through the current session's (node_id, session_id), never the bare session ID. Tables
+with their own path or repository compare that field; host-wide tables are unaffected.
 """
 
 from __future__ import annotations
@@ -34,7 +19,6 @@ from .session_scope import (
 )
 
 PARAMETER = "restrict_projects"
-_MAX_SESSIONS = 1_000_000
 
 # Layout 15 tables/MVs that carry project_path directly.
 DIRECT_PROJECT_TABLES = (
@@ -88,26 +72,34 @@ def restricted_query(
         *(sorted(SESSION_SCOPED) if by_session else ()),
     )
     used = {table for table in named if re.search(rf"\b{table}\b", code)}
-    in_projects = f" | where project_path in ({PARAMETER})" if projects else ""
+    in_projects = " | where _aictl_project_key(project_path) in (aictl_paths)" if projects else ""
+    session_projects = in_projects + " or _aictl_project_key(git_root) in (aictl_paths)" if projects else ""
+    nodes = " | where all_nodes or node_id==requested_node" if "all_nodes:" in names and "requested_node:" in names else ""
     lets = []
+    if projects:
+        lets.append(
+            r"let _aictl_project_key = (p:string) {"
+            r" let path=coalesce(trim_end(@'[/\\]+',replace_string(p,'\\','/')),p);"
+            r" iff(path matches regex @'^[A-Za-z]:' or path startswith '//',tolower(path),path) };"
+        )
+        lets.append(f"let aictl_paths = print p={PARAMETER} | mv-expand p to typeof(string) | project _aictl_project_key(p);")
     if projects and used & set(SESSION_PROJECT_TABLES):
         lets.append(
-            f"let {_PROJECT_IDS} = toscalar(sessions_current"
-            f" | where not(coalesce(_deleted, false)) and project_path in ({PARAMETER})"
-            f" | summarize make_set(session_id, {_MAX_SESSIONS}));"
+            f"let {_PROJECT_IDS} = sessions_current{nodes} | where not(coalesce(_deleted, false))"
+            f"{session_projects} | project node_id, session_id;"
         )
     if tools or models:
-        lets += chosen_sessions(tools=tools, models=models, projects=in_projects)
+        lets += chosen_sessions(tools=tools, models=models, projects=session_projects, nodes=nodes)
     for table in dict.fromkeys(named):
         if table not in used:
             continue
         steps = ""
         if projects and table in DIRECT_PROJECT_TABLES:
-            steps += in_projects
+            steps += session_projects if table in ("sessions", "sessions_current") else in_projects
         elif projects and table in REPO_PROJECT_TABLES:
-            steps += f" | where repo in ({PARAMETER})"
+            steps += " | where _aictl_project_key(repo) in (aictl_paths)"
         elif projects and table in SESSION_PROJECT_TABLES:
-            steps += f" | where session_id in ({_PROJECT_IDS})"
+            steps += filter_of(table, _PROJECT_IDS)
         if by_session and table in SESSION_SCOPED:
             steps += filter_of(table, SESSIONS_PARAMETER) if sessions else filter_of(table)
         if steps:

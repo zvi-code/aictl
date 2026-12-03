@@ -17,6 +17,7 @@ import math
 import socket
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -98,9 +99,14 @@ class OtelV2Sink:
         writer: KustoWriter | Any,
         *,
         drop_unattributed_metrics: bool = True,
+        payload_cache_size: int = 50_000,
     ) -> None:
         self.writer = writer
         self.drop_unattributed_metrics = drop_unattributed_metrics
+        self._payload_capacity = max(0, payload_cache_size)
+        self._payloads: OrderedDict[tuple[str, int], None] = OrderedDict()
+        self._payload_lock = threading.Lock()
+        self._payload_losses = 0
         self.written: dict[str, int] = {"OTELTraces": 0, "OTELPayloads": 0, "OTELLogs": 0, "OTELMetrics": 0}
         self.dropped_unattributed_metrics: int = 0
 
@@ -119,8 +125,42 @@ class OtelV2Sink:
         return self._emit("OTELTraces", normalized)
 
     def write_payloads(self, rows: Iterable[Mapping[str, Any]]) -> int:
-        normalized = [_normalize_otel_row("OTELPayloads", r) for r in rows]
-        return self._emit("OTELPayloads", normalized)
+        # This writer owns one node. Only dictionary chunks, never their referencing
+        # spans/logs, are shared across HTTP requests (including concurrent requests).
+        with self._payload_lock:
+            _, before = self._payload_state()
+            fresh: dict[tuple[str, int], dict[str, Any]] = {}
+            for row in rows:
+                key = (row["PayloadId"], row["ChunkNo"])
+                if key in self._payloads:
+                    self._payloads.move_to_end(key)
+                elif key not in fresh:
+                    fresh[key] = _normalize_otel_row("OTELPayloads", row)
+            if not fresh:
+                return 0
+            count = self._emit("OTELPayloads", list(fresh.values()))
+            no_losses, after = self._payload_state()
+            if no_losses and (before is None or after is not None and after - before >= count):
+                self._payloads.update(dict.fromkeys(fresh))
+                while len(self._payloads) > self._payload_capacity:
+                    self._payloads.popitem(last=False)
+            return count
+
+    def _payload_state(self) -> tuple[bool, int | None]:
+        # append() queues rows; a failed network flush retains them, but queue
+        # overflow can silently evict chunks. In that case prefer replay to a dangling reference.
+        if not hasattr(self.writer, "health"):
+            return True, None
+        health = self.writer.health()
+        table = health.get("tables", {}).get("OTELPayloads", {})
+        losses = table.get("rows_dropped", 0) + table.get("lost_at_exit", 0)
+        total = (sum(table.get(k, 0) for k in ("queue_depth", "in_flight", "rows_sent"))
+                 if isinstance(self.writer, KustoWriter) else None)
+        if losses != self._payload_losses or health.get("status") == "disabled":
+            self._payloads.clear()
+            self._payload_losses = losses
+            return False, total
+        return True, total
 
     def write_logs(self, rows: Iterable[Mapping[str, Any]]) -> int:
         normalized = [_normalize_otel_row("OTELLogs", r) for r in rows]

@@ -18,8 +18,7 @@ Tombstones: a filter before the reduction of versions must keep a tombstone with
 tombstone scope) the filter keeps it. Where it does not, every tombstone is kept beside the chosen rows: one
 of another session finds no row to delete and is dropped where the view drops deleted rows.
 
-Sessions are matched by ``session_id`` alone, so the filter reaches the stored rows through the column's
-index. Two nodes that hold a session under the same id hold the same session (a copied tool folder).
+Sessions are matched by node and session ID. The bare ID predicate also permits hash extent pruning.
 
 Tables with no ``session_id`` (tool and file registries, context lists, node state) are not restricted: a
 view reaches them through its session rows.
@@ -36,7 +35,7 @@ SESSIONS_PARAMETER = "scope_sessions"
 PARAMETERS = (TOOLS_PARAMETER, MODELS_PARAMETER, SESSIONS_PARAMETER)
 
 _IDS = "aictl_scope_ids"
-_MAX_SESSIONS = 1_000_000
+COMPOSITE = "strcat(strlen(node_id), ':', node_id, session_id)"
 
 
 def _columns(table: str) -> set[str]:
@@ -58,21 +57,20 @@ SESSION_SCOPED |= {
 }
 
 
-def chosen_sessions(*, tools: bool, models: bool, projects: str = "") -> list[str]:
-    """Compute the chosen session_ids from Layout 15 native MVs and append-once requests."""
+def chosen_sessions(*, tools: bool, models: bool, projects: str = "", nodes: str = "") -> list[str]:
+    """Keep the fallback cohort tabular: do not truncate it to a dynamic array."""
     lets = []
     if tools:
         lets.append(
             "let aictl_scope_tool_sessions = sessions_current"
             " | where not(coalesce(_deleted, false))"
-            f"{projects} | where tool in ({TOOLS_PARAMETER})"
+            f"{nodes}{projects} | where tool in ({TOOLS_PARAMETER})"
             " | distinct node_id, session_id;"
         )
     if models:
         lets.append(
-            "let aictl_scope_model_sessions = session_hourly_rollup_mv"
-            " | where isnull(since) or event_hour >= bin(unixtime_seconds_todatetime(min_of(max_of(since, 0.0), 32503680000.0)), 1h) - 1h"
-            " | where isnull(until) or event_hour <= unixtime_seconds_todatetime(min_of(max_of(until, 0.0), 32503680000.0)) + 1h"
+            f"let aictl_scope_model_sessions = requests{nodes} | invoke rows_around(since, until)"
+            " | invoke dedup_requests() | extend model=iff(model startswith 'claude-',replace_string(tolower(model),'.','-'),model)"
             f" | where model in ({MODELS_PARAMETER})"
             " | distinct node_id, session_id;"
         )
@@ -80,11 +78,12 @@ def chosen_sessions(*, tools: bool, models: bool, projects: str = "") -> list[st
         chosen = "aictl_scope_tool_sessions | join kind=inner aictl_scope_model_sessions on node_id, session_id"
     else:
         chosen = "aictl_scope_tool_sessions" if tools else "aictl_scope_model_sessions"
-    lets.append(f"let {_IDS} = toscalar({chosen} | summarize make_set(session_id, {_MAX_SESSIONS}));")
+    lets.append(f"let {_IDS} = {chosen} | project node_id,session_id;")
     return lets
 
 
 def filter_of(table: str, ids: str = _IDS) -> str:
     marker = SESSION_SCOPED[table]
-    keep = f"session_id in ({ids})"
+    keep = (f"session_id in (key_sessions({ids})) and {COMPOSITE} in ({ids})" if ids == SESSIONS_PARAMETER else
+            f"session_id in ({ids} | project session_id) and {COMPOSITE} in ({ids} | project {COMPOSITE})")
     return f" | where {keep} or coalesce({marker}, false)" if marker else f" | where {keep}"

@@ -1,8 +1,8 @@
 declare query_parameters(all_nodes:bool = true, requested_node:string = '', since:real, until:real, row_limit:long);
 // The pause before each model request: the time since the previous request of the same session and agent
 // ended. Only requests in the period count, so the first request of each session and agent in the period
-// has no pause. A prompt cache entry lapses after about 5 minutes without use. A project is the last folder of
-// the request's project path; the project rows are the ten projects and tools with the highest cost after a long pause.
+// has no pause. Gap buckets describe elapsed time; only a reported TTL can establish that a gap exceeded it.
+// A project is the last folder of the request's project path. Project rows show the ten costliest long-pause groups.
 // The cause of a long pause (5 minutes or more), from what the session recorded between the two requests: the agent's own
 // calls and the prompts it was given, and the requests of the session's other agents. In this order, the first that holds:
 // tool_running: the agent's calls ran for at least half the pause (summed; a call that starts a subagent is not counted
@@ -25,6 +25,7 @@ let session_projects = sessions_current
 let requests_secs = requests
     | invoke rows_around(since, until)
     | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | join kind=leftouter session_projects on node_id, session_id
     | project-away node_id1, session_id1
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
@@ -33,7 +34,7 @@ let period_requests = materialize(requests_secs
     | where all_nodes or node_id == requested_node
     | where ts >= since and ts < until
     | project node_id, session_id, agent_id, ts, tool, input_tokens, cache_read_tokens, cache_creation_tokens,
-              cost_usd, duration_ms, project_path);
+              cost_usd, duration_ms, cache_ttl_seconds, request_key, project_path);
 let rank_requests = period_requests | project node_id, session_id, cost_usd;
 let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // <repository map>
@@ -74,26 +75,32 @@ let repo_of = (rows:(node_id:string, session_id:string)) {
 let calls = period_requests
     | where coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0) > 0
     | project node_id, session_id, agent_id, ts, tool, input_tokens, cache_read_tokens, cache_creation_tokens,
-              cost_usd, duration_ms, project_path;
+              cost_usd, duration_ms, cache_ttl_seconds, request_key, project_path;
 // nth: the request's place among all requests of its session, so the requests of other agents between two requests
 // of one agent are counted by a difference. seq: its place among the requests of its session and agent.
-let numbered = materialize(calls
-    | sort by node_id asc, session_id asc, ts asc
+let numbered = materialize(period_requests
+    | sort by node_id asc, session_id asc, ts asc, request_key asc
     | extend nth=row_cumsum(1, not(prev(node_id) == node_id and prev(session_id) == session_id)));
 let paused = materialize(numbered
-    | sort by node_id asc, session_id asc, agent_id asc, ts asc
+    | sort by node_id asc, session_id asc, agent_id asc, ts asc, request_key asc
     | extend fresh=not(prev(node_id) == node_id and prev(session_id) == session_id and prev(agent_id) == agent_id)
     | extend seq=row_cumsum(1, fresh)
     | extend pause_s=iff(not(fresh), ts - prev(ts) - coalesce(prev(duration_ms), 0.0) / 1000, real(null)),
+             prior_ttl=prev(cache_ttl_seconds), prior_ms=prev(duration_ms),
              between_n=iff(not(fresh), nth - prev(nth) - 1, long(null))
     | where isnotnull(pause_s)
+    | where coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0) > 0
     | extend bucket=case(pause_s < 60, 'under_1m', pause_s < 300, '1_5m', pause_s < 3600, '5_60m', 'over_60m'));
 let long_keys = materialize(paused | where bucket in ('5_60m', 'over_60m') | distinct node_id, session_id, agent_id);
 let tool_invocations_secs = tool_invocations
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_tools()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let user_messages_secs = session_messages
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_messages()
     | where role == 'user'
     | extend ts = (ts - datetime(1970-01-01)) / 1s;
 let DayMs = 86400000.0;
@@ -158,6 +165,9 @@ let caused_repo = materialize(caused
           by node_id, session_id, tool, cause, tool_name, program
     | invoke repo_of());
 union
+    (paused | extend ttl=iff(prior_ttl>0,strcat(prior_ttl,'s'),'unknown'),
+                 ttl_state=case(isnull(prior_ttl) or prior_ttl<=0 or isnull(prior_ms),'unknown',pause_s>=prior_ttl,'expired','within_ttl')
+        | summarize requests=count() by tool, bucket, program=ttl, cause=ttl_state | extend row_type='ttl'),
     (paused
         | summarize requests=count(), input_tokens=sum(input_tokens), cache_read_tokens=sum(cache_read_tokens),
                     cache_creation_tokens=sum(cache_creation_tokens), priced=countif(isnotnull(cost_usd)),

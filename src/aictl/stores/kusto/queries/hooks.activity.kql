@@ -2,16 +2,26 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
                          counts_only:bool = false, row_limit:long);
 let hooks = materialize(hook_executions
     | where all_nodes or node_id == requested_node
-    | where session_id != 'aictl-verify' and isnotempty(hook_type) and not(coalesce(tobool(payload['_aictl_verify']), false))
+    | where session_id != 'aictl-verify'
     | invoke rows_around(since, until)
+    | invoke dedup_hooks()
+    | where isnotempty(hook_type)
+    | where not(coalesce(tobool(payload['_aictl_verify']), false))
     | project ts=(ts - datetime(1970-01-01)) / 1s, tool, hook_type, payload, tool_name);
 let session_tools = sessions_current
     | where not(coalesce(_deleted, false)) and not(counts_only) and (all_nodes or node_id == requested_node)
     | project node_id, session_id, session_tool=tool;
 let stored_tools = union
-    (tool_invocations | where not(counts_only) and tool_name !~ 'Skill'
+    (tool_invocations | where not(counts_only)
+        | where all_nodes or node_id==requested_node
+        | invoke rows_around(since, until)
+        | invoke dedup_tools()
+        | where tool_name !~ 'Skill'
         | project row_type='call', name=tool_name, node_id, session_id, ts, tool),
     (skill_uses | where not(counts_only)
+        | where all_nodes or node_id==requested_node
+        | invoke rows_around(since, until)
+        | invoke dedup_skill_uses()
         | project row_type='skill', name, node_id, session_id, ts, tool)
     | where session_id != 'aictl-verify' and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)

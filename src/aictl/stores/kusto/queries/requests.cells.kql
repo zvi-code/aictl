@@ -10,12 +10,14 @@ let session_paths = sessions_current
     | project node_id, session_id, project_path;
 requests
 | where all_nodes or node_id == requested_node
+| where isempty(requested_session) or session_id == requested_session
+| where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
+| where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, until)
+| invoke dedup_requests()
 | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false)),
          cost_usd = coalesce(billed_cost_usd, estimated_list_usd)
 | where ts between (since .. until) and isnotempty(session_id)
-| where isempty(requested_session) or session_id == requested_session
-| where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | extend g=min_of(grid - 1, tolong((ts - since) / ((until - since) / grid)))
 // A call stored with no cost has none that can be known (its source lacks what a price needs): it is
 // a cell of its own, so its tokens are never priced at read time like a stored zero is.

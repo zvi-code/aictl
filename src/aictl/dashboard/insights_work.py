@@ -82,7 +82,7 @@ def day_step_for(filters: Filters) -> float:
 
 
 def filter_params(filters: Filters) -> dict:
-    """The page's tool and model filters, as the work views take them."""
+    """Work views select tool/model cohorts in KQL; their shared history reader applies the project scope."""
     params: dict = {}
     if filters.tools is not None:
         # Every stored spelling of a chosen tool, as the other cards' session scope takes it (insights.session_scope).

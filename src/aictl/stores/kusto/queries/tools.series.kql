@@ -7,9 +7,11 @@ declare query_parameters(
 // 20,000 values, and a 90-day bucket of a busy fleet holds more calls of one tool than that.
 let calls = materialize(tool_invocations
     | where all_nodes or node_id == requested_node
-    | where session_id in (key_sessions(session_keys)) and not(tool_name startswith_cs 'permission:')
+    | where session_id in (key_sessions(session_keys))
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | invoke rows_around(since, until)
+    | invoke dedup_tools()
+    | where not(tool_name startswith_cs 'permission:')
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
     | where ts between (since .. until)
     | project tool_name, g=min_of(grid - 1, tolong((ts - since) / ((until - since) / grid))), is_error, duration_ms,

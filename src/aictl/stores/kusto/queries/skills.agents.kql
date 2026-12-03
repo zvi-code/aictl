@@ -2,7 +2,8 @@ declare query_parameters(
     all_nodes:bool = true, requested_node:string = '', requested_session:string,
     requested_agent:string = '', row_limit:long
 );
-let scoped = skill_uses | where session_id == requested_session and (all_nodes or node_id == requested_node);
+let scoped = skill_uses | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_skill_uses();
 let skill_names = materialize(scoped
     | where isnotempty(name) and not(name startswith 'sha256:')
     | mv-expand ref=pack_array(content_id, iff(isnotempty(content_blob_hash), strcat('sha256:', content_blob_hash), '')) to typeof(string)

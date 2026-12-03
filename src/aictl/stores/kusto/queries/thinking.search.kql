@@ -29,7 +29,7 @@ let matches = (t:string) {
 let in_range = session_thinking
     | where ts >= lo and ts < hi
     | where all_nodes or node_id == requested_node
-    | summarize arg_max(ingestion_time(),*) by node_id,session_id,thinking_key,ts,block_index
+    | invoke dedup_thinking()
     | where isempty(provider_filter) or provider==provider_filter
     | where not(restrict_tools) or tool in (requested_tools)
     | extend model=canon(model)

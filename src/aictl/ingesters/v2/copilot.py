@@ -617,6 +617,7 @@ class CopilotEventsReader:
 
         # Correlation buffers (held per session until finalize)
         self._timeline_seq: int = 0
+        self._event_ordinal = 0
         self._main_turn_counter: int = 0
         self._active_turn_by_agent: dict[str, _TurnState] = {}
         self._turns: dict[str, _TurnState] = {}
@@ -645,7 +646,6 @@ class CopilotEventsReader:
         self._current_api_call_by_agent: dict[str, str] = {}
         self._permission_wait_by_tool_call: dict[str, float] = {}
         self._permission_decision_by_tool_call: dict[str, str] = {}
-        self._file_event_seq: int = 0
         self._skill_content_by_id: dict[str, _SkillContent] = {}
         self._loaded_files_seen: set[tuple[str, str]] = set()
 
@@ -954,7 +954,9 @@ class CopilotEventsReader:
         d: Mapping[str, Any] = data if isinstance(data, Mapping) else {}
         ts = valid_ts(rec.get("timestamp"))
         self._touch_ts(ts)
-        event_id = clean_str(rec.get("id")) or stable_key(self.session_id, etype, line_no, ts)
+        self._event_ordinal += 1
+        position = line_no or self._event_ordinal
+        event_id = clean_str(rec.get("id")) or stable_key(self.session_id, etype, position, ts)
         parent_id = clean_str(rec.get("parentId"))
         agent_id = clean_str(rec.get("agentId")) or ""
         originating_msg_id = clean_str(rec.get("__copilotOriginatingMessageId"))
@@ -1000,7 +1002,7 @@ class CopilotEventsReader:
         elif etype == "assistant.turn_end":
             self._on_turn_end(d, ts, event_id, parent_id, agent_id)
         elif etype == "assistant.message":
-            self._on_assistant_message(d, ts, event_id, parent_id, agent_id, originating_msg_id)
+            self._on_assistant_message(d, ts, event_id, parent_id, agent_id, originating_msg_id, position)
         elif etype == "session.usage_record":
             self._on_usage_record(d, ts, event_id, agent_id)
         elif etype == "assistant.usage":
@@ -1567,6 +1569,7 @@ class CopilotEventsReader:
         parent_id: str | None,
         agent_id: str,
         originating_msg_id: str | None,
+        position: int,
     ) -> None:
         content = d.get("content") if isinstance(d.get("content"), str) else ""
         msg_id = clean_str(d.get("messageId")) or event_id
@@ -1595,7 +1598,7 @@ class CopilotEventsReader:
                     if blk.text
                     else None
                 )
-                t_key = stable_key(self.session_id, api_call_id or msg_id, blk.block_index)
+                t_key = stable_key(self.session_id, self.source_label, position, event_id, blk.block_index)
                 if when is not None:
                     self.sink.emit("session_thinking", {
                         "session_id": self.session_id,
@@ -2338,9 +2341,10 @@ class CopilotEventsReader:
         actor: str | None = None,
         detail: dict[str, Any] | None = None,
         source: str = "transcript",
+        snapshot_id: str | None = None,
     ) -> None:
-        self._file_event_seq += 1
-        key = stable_key(self.session_id, tool_call_id or self._file_event_seq, action, path)
+        key = (stable_key(self.session_id, tool_call_id, action, path) if tool_call_id else
+               stable_key(self.session_id, source, snapshot_id, action, path))
         if action in ("edit", "create", "write", "delete"):
             self.changed_files.add(path)
             if lines_added is not None:
@@ -3558,7 +3562,9 @@ class CopilotSessionReader:
         self.live_mode = live_mode
         self.include_artifacts = include_artifacts
 
-    def read_session_dir(self, session_dir: Path, *, session_id: str | None = None) -> dict[str, Any] | None:
+    def read_session_dir(
+        self, session_dir: Path, *, session_id: str | None = None, fallback_ts: float | None = None,
+    ) -> dict[str, Any] | None:
         """Read all files inside *session_dir* and emit complete v2 rows. Returns the emitted ``sessions`` row."""
         if not session_dir.is_dir():
             return None
@@ -3580,7 +3586,7 @@ class CopilotSessionReader:
             reader.feed_file(events_path)
 
         # Read structured sidecars before finalize() so counts & agents reconcile cleanly!
-        custom_db_tables = self._read_session_db(session_dir / "session.db", reader)
+        custom_db_tables = self._read_session_db(session_dir / "session.db", reader, fallback_ts)
         self._read_checkpoints(session_dir / "checkpoints", reader)
         self._read_recovery(session_dir / "recovery", reader)
         self._read_archived_windows(session_dir / "files" / "history", reader)
@@ -3642,7 +3648,7 @@ class CopilotSessionReader:
 
     # ── Sidecar readers ───────────────────────────────────────────────────
 
-    def _read_session_db(self, db_path: Path, reader: CopilotEventsReader) -> list[dict[str, Any]]:
+    def _read_session_db(self, db_path: Path, reader: CopilotEventsReader, fallback_ts: float | None) -> list[dict[str, Any]]:
         """Read ``todos``, ``todo_deps``, ``inbox_entries``, ``workflow_*`` (ignoring ``factory_*``),
         and inventory agent-created custom SQLite tables."""
         if not db_path.is_file():
@@ -3706,7 +3712,7 @@ class CopilotSessionReader:
 
             # 3. Workflow tables ONLY (explicitly ignore factory_* trigger mirrors to prevent double-counting!)
             if "workflow_runs" in tables:
-                self._read_workflow_tables(conn, tables, reader)
+                self._read_workflow_tables(conn, tables, reader, fallback_ts)
 
             # 4. Inventory agent-created custom tables (names + row counts only; never dump private cell values)
             for tname in sorted(tables - _SYSTEM_SESSION_DB_TABLES):
@@ -3721,7 +3727,7 @@ class CopilotSessionReader:
             conn.close()
         return custom_tables
 
-    def _read_workflow_tables(self, conn: Any, tables: set[str], reader: CopilotEventsReader) -> None:
+    def _read_workflow_tables(self, conn: Any, tables: set[str], reader: CopilotEventsReader, fallback_ts: float | None) -> None:
         cols = [str(r[1]) for r in conn.execute("PRAGMA table_info(workflow_runs)")]
         col_idx = {c: i for i, c in enumerate(cols)}
 
@@ -3861,7 +3867,7 @@ class CopilotSessionReader:
 
         if "workflow_credit_charges" in tables:
             wcols = [str(r[1]) for r in conn.execute("PRAGMA table_info(workflow_credit_charges)")]
-            when_fallback = reader.last_activity_at or reader.started_at or time.time()
+            when_fallback = fallback_ts or reader.started_at or reader.last_activity_at or time.time()
             for crow in conn.execute("SELECT * FROM workflow_credit_charges"):
                 cm = dict(zip(wcols, crow))
                 rid = clean_str(cm.get("run_id"))
@@ -4164,10 +4170,10 @@ class CopilotSessionReader:
                                     action="rewind_snapshot", path=fp,
                                     before_source="rewind-file-snapshots",
                                     detail={"backup_hash": bhash} if bhash else None,
-                                    source="rewind_tracking",
+                                    source="rewind_tracking", snapshot_id=str(k),
                                 )
                 elif isinstance(tracking, list):
-                    for v in tracking:
+                    for idx, v in enumerate(tracking):
                         if isinstance(v, Mapping):
                             fp = clean_str(v.get("path") or v.get("filePath"))
                             bhash = clean_str(v.get("backupHash") or v.get("hash") or v.get("initialHash"))
@@ -4179,7 +4185,7 @@ class CopilotSessionReader:
                                     action="rewind_snapshot", path=fp,
                                     before_source="rewind-file-snapshots",
                                     detail={"backup_hash": bhash} if bhash else None,
-                                    source="rewind_tracking",
+                                    source="rewind_tracking", snapshot_id=str(idx),
                                 )
 
         # 2. Legacy rewind-snapshots/index.json (also check rewind-file-snapshots/index.json for older builds)
@@ -4223,7 +4229,7 @@ class CopilotSessionReader:
                             action="rewind_snapshot", path=str(fp),
                             before_source="rewind-snapshots",
                             detail={"backup_id": str(bh), "snapshot_id": snap_id},
-                            source="rewind_index",
+                            source="rewind_index", snapshot_id=snap_id,
                         )
 
     def _read_vscode_sidecars(self, session_dir: Path, reader: CopilotEventsReader) -> None:

@@ -31,28 +31,14 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // Medians (thinking time) and effort are not split.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
 // A call of the period can be attributed to an earlier request in its session.
-let requests_secs = requests
-    | invoke rows_around(real(null), until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
-// The requests of the period only, to find the sessions of the period without reading every hour again.
-let requests_in_period = requests
-    | invoke rows_around(since, until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s;
 // Every use of the calls keeps only the calls of the period.
 let tool_invocations_secs = tool_invocations
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_tools()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let Day = 86400000.0;
-// Sessions first: only the requests of sessions with a request or call in the period are kept. The period applies
-// again after. For all stored history (since 0) every session counts and the filter is skipped.
-let active = toscalar(union
-        (requests_in_period | where (all_nodes or node_id == requested_node) and ts >= since and ts < until | distinct session_id),
-        (tool_invocations_secs | where (all_nodes or node_id == requested_node) and ts >= since and ts < until | distinct session_id)
-    | summarize make_set(session_id));
-let everything = since <= 0.0;
 let all_calls = materialize(tool_invocations_secs
-    | where (all_nodes or node_id == requested_node)
-        and (everything or session_id in (active))
     | project node_id, ts, session_id, agent_id, tool, tool_name, is_error, exit_code,
               source, confirm, target_kind, target, command_name, url_host, mcp_server, mcp_tool, command_sub
     | where ts >= since and ts < until and not(tool_name startswith_cs 'permission:')
@@ -65,38 +51,39 @@ let all_calls = materialize(tool_invocations_secs
                        or (tool == 'copilot-vscode' and tool_name == 'run_in_terminal')),
               tool_name, detail_kind, detail);
 let event_calls = all_calls | where not(store);
-let event_called = toscalar(event_calls | summarize make_set(session_id));
+let event_called = event_calls | distinct node_id, session_id;
+let session_key=(n:string,s:string) {strcat(strlen(n),':',n,s)};
 // The requests in the period, and every request of a session with a tool call in the period.
-let reqs = materialize(requests_secs
-    | where (all_nodes or node_id == requested_node)
-        and (everything or session_id in (active))
+let reqs = materialize(requests
+    | where all_nodes or node_id == requested_node
+    | invoke rows_around(real(null), until)
+    | where ts >= unixtime_seconds_todatetime(since) or (session_id in (event_called | project session_id)
+        and session_key(node_id,session_id) in (event_called | project session_key(node_id,session_id)))
+    | invoke dedup_requests()
+    | extend ts = (ts - datetime(1970-01-01)) / 1s, cost_usd=coalesce(billed_cost_usd, estimated_list_usd)
     | extend fact_key=request_key
     | project node_id, fact_key, ts, session_id, agent_id, tool, model, effort, input_tokens,
               output_tokens, cache_read_tokens, cache_creation_tokens, cache_details_reported, cost_usd, thinking_ms, thinking_tokens
     | extend inside=ts >= since and ts < until
-    | where inside or session_id in (event_called)
     | project node_id, session_id, agent=iff(isempty(agent_id) or agent_id == session_id, '', agent_id), ts, inside, tool,
               model, effort=tolower(effort), input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, cost_usd,
               split=tool != 'copilot-vscode' or coalesce(cache_details_reported, false), write_split=tool != 'copilot-vscode',
               thinking_ms=iff(thinking_ms <= Day, thinking_ms, real(null)), thinking_tokens, tiebreak=hash(fact_key));
 // Sessions whose requests in the period have a subagent lane while their calls have none: lanes not separable.
 let unsplit = materialize(reqs
-    | where inside and isnotempty(agent) and session_id in (event_called)
+    | where inside and isnotempty(agent) and session_key(node_id,session_id) in (event_called | project session_key(node_id,session_id))
     | distinct node_id, session_id
     | join kind=leftanti (event_calls | where isnotempty(agent) | distinct node_id, session_id) on node_id, session_id);
 let calls = materialize(event_calls | join kind=leftanti unsplit on node_id, session_id);
-let called = toscalar(calls | summarize make_set(session_id));
+let called = calls | distinct id=session_key(node_id,session_id);
 // One group per request with the calls after it; nothing is filtered between the sort and prev().
 let ordered = materialize(union
-        (reqs | where session_id in (called) | project node_id, session_id, agent, ts, ord=0, tiebreak, model, effort),
+        (reqs | where session_key(node_id,session_id) in (called) | project node_id, session_id, agent, ts, ord=0, tiebreak, model, effort),
         (calls | project node_id, session_id, agent, ts, ord=1, tiebreak=0, tool, failed, refused, exit_unknown, tool_name,
                          detail_kind, detail)
-    | partition hint.strategy=shuffle by session_id (
-        sort by node_id asc, session_id asc, agent asc, ts asc, ord asc, tiebreak asc
-        | extend g0=row_cumsum(toint(ord == 0 or prev(node_id) != node_id or prev(session_id) != session_id
-                                     or prev(agent) != agent)))
-    | extend g=strcat(session_id, '|', g0)
-    | project-away g0, tiebreak);
+    | sort by node_id asc, session_id asc, agent asc, ts asc, ord asc, tiebreak asc
+    | extend g=row_cumsum(toint(ord == 0 or prev(node_id) != node_id or prev(session_id) != session_id or prev(agent) != agent))
+    | project-away tiebreak);
 let attributed = materialize(ordered
     | summarize model=take_anyif(model, ord == 0), effort=take_anyif(effort, ord == 0), asked=countif(ord == 0),
                 calls=countif(ord == 1 and not(refused)), failures=countif(ord == 1 and failed and not(refused)),
@@ -122,12 +109,12 @@ let cells = materialize(union
                         output_tokens=sum(output_tokens),
                         thinking_reported=countif(isnotnull(thinking_ms)), thinking=tdigest(thinking_ms),
                         reasoning_reported=countif(isnotnull(thinking_tokens)), reasoning_tokens=sum(thinking_tokens),
-                        request_sessions=hll_if(session_id, isnotempty(session_id)),
-                        recorded_sessions=hll_if(session_id, session_id in (called)), first_ts=min(ts), last_ts=max(ts)
+                        request_sessions=hll_if(session_key(node_id,session_id), isnotempty(session_id)),
+                        recorded_sessions=hll_if(session_key(node_id,session_id), session_key(node_id,session_id) in (called)), first_ts=min(ts), last_ts=max(ts)
                   by tool, model, effort),
         (attributed_sessions
             | summarize calls=sum(calls), failures=sum(failures), refused=sum(refused), exit_unknown=sum(exit_unknown),
-                        call_sessions=hll_if(session_id, calls > 0) by tool, model, effort));
+                        call_sessions=hll_if(session_key(node_id,session_id), calls > 0) by tool, model, effort));
 let names = cells
     | distinct tool, model
     | extend raw_model=replace_regex(tolower(trim(@'\s+', model)), @'^[a-z0-9_.-]+/', '')
@@ -239,13 +226,13 @@ union
                         no_model_calls=sumif(calls, isempty(model)) by tool),
         (attributed
             | summarize calls=sum(calls), failures=sum(failures), refused=sum(refused), exit_unknown=sum(exit_unknown),
-                        no_request_calls=sumif(calls, asked == 0), call_sessions=dcountif(session_id, calls > 0) by tool),
+                        no_request_calls=sumif(calls, asked == 0), call_sessions=dcountif(session_key(node_id,session_id), calls > 0) by tool),
         // Copilot reads requests and tool calls from different files: sessions whose calls have no request at all.
         (attributed | summarize asked=sum(asked) by tool, node_id, session_id
             | summarize call_only_sessions=countif(asked == 0) by tool),
-        (all_calls | where store | summarize store_calls=count(), store_sessions=dcount(session_id) by tool),
+        (all_calls | where store | summarize store_calls=count(), store_sessions=dcount(session_key(node_id,session_id)) by tool),
         (event_calls | join kind=leftsemi unsplit on node_id, session_id
-            | summarize unsplit_calls=count(), unsplit_sessions=dcount(session_id) by tool),
+            | summarize unsplit_calls=count(), unsplit_sessions=dcount(session_key(node_id,session_id)) by tool),
         (calls | summarize recorded_calls=count() by tool)
     | summarize requests=sum(requests), no_model=sum(no_model), priced=sum(priced), cache_reported=sum(cache_reported),
                 cache_write_reported=sum(cache_write_reported), effort_reported=sum(effort_reported),

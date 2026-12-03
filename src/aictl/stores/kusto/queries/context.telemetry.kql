@@ -1,21 +1,12 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', since:real=0.0, until:real=1.0e20, row_limit:long);
-// Use rollups for whole hours and individual requests for hours cut by either endpoint.
-let since_at = unixtime_seconds_todatetime(min_of(max_of(since,0.0),32503680000.0));
-let until_at = unixtime_seconds_todatetime(min_of(max_of(until,0.0),32503680000.0));
-let whole_start = bin(since_at + 1h - 1tick,1h);
-let whole_end = bin(until_at,1h);
-let usage = materialize(union
-    (session_hourly_rollup_mv
-        | where event_hour >= whole_start and event_hour < whole_end and (all_nodes or node_id == requested_node)
-        | project node_id,session_id,tool,model,calls,input_tokens,output_tokens,cache_read_tokens,
-            cache_creation_tokens,billed_cost_usd,billed_cost_calls,last_ts),
-    (requests
+let usage = materialize(requests
         | invoke rows_around(since, until)
-        | where (ts < whole_start or ts >= whole_end) and (all_nodes or node_id == requested_node)
+        | where all_nodes or node_id == requested_node
+        | invoke dedup_requests()
         | summarize calls=count(),input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),
             cache_read_tokens=sum(cache_read_tokens),cache_creation_tokens=sum(cache_creation_tokens),
             billed_cost_usd=sum(billed_cost_usd),billed_cost_calls=countif(isnotnull(billed_cost_usd)),last_ts=max(ts)
-            by node_id,session_id,tool,model));
+            by node_id,session_id,tool,model);
 let models = usage
     | summarize input_tokens=sum(input_tokens),output_tokens=sum(output_tokens) by node_id,tool,model
     | extend model_tokens=input_tokens+output_tokens
@@ -34,6 +25,7 @@ let projects = usage
 let messages = session_messages
     | invoke rows_around(since, until)
     | where all_nodes or node_id == requested_node
+    | invoke dedup_messages()
     | summarize total_messages=count() by node_id,tool;
 usage
 | summarize ts=max(last_ts),input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),

@@ -15,11 +15,13 @@ let session_projects = sessions_current
     | where session_id in (wanted)
     | project node_id, session_id, project_path;
 session_messages
-| where role == 'user' and (all_nodes or node_id == requested_node)
-| where isempty(agent_id) or agent_id == session_id
+| where (all_nodes or node_id == requested_node)
 | where session_id in (wanted)
 | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, read_until)
+| invoke dedup_messages()
+| where role == 'user'
+| where isempty(agent_id) or agent_id == session_id
 | extend ts=(ts - datetime(1970-01-01)) / 1s
 | where isempty(after_row) or case(
     isnull(ts) != isnull(cursor_row[0]), isnull(ts),

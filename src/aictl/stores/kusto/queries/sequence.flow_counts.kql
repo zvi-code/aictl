@@ -6,22 +6,31 @@ let scoped = (rows:(node_id:string, session_id:string)) {
     rows | where session_id == requested_session and (all_nodes or node_id == requested_node)
 };
 let messages = materialize(session_messages | invoke scoped()
+    | invoke rows_around(real(null), until)
+    | invoke dedup_messages()
     | where role in ('user','assistant')
     | project ts=(ts - epoch) / 1s, main_prompt=(role == 'user' and isempty(agent_id)));
-let request_times = materialize(requests | invoke scoped() | project ts=(ts - epoch) / 1s);
+let request_times = materialize(requests | invoke scoped()
+    | invoke rows_around(real(null), until)
+    | invoke dedup_requests() | project ts=(ts - epoch) / 1s);
 let cuts = toscalar(union
     (request_times | where chunk_rows > 0),
     (messages | where chunk_rows > 0 | project ts),
     (tool_invocations | where chunk_rows > 0 | invoke scoped() | invoke rows_around(since,until)
+        | invoke dedup_tools()
         | where not(tool_name startswith_cs 'permission:') | project ts=(ts - epoch) / 1s),
     (session_timeline | where chunk_rows > 0 | invoke scoped() | invoke rows_around(since,until)
+        | invoke dedup_timeline()
         | where ['kind'] in ('session_command','context','skill','agent') or event_type startswith_cs 'subagent.'
             or event_type == 'session.context_changed'
         | where event_type != 'session.compaction_complete' | project ts=(ts - epoch) / 1s),
     (session_config_events | where chunk_rows > 0 | invoke scoped() | invoke rows_around(since,until)
+        | invoke dedup_config_events()
         | where ['kind'] in ('config.session_resume','session.shutdown','session_shutdown') | project ts=(ts - epoch) / 1s),
     (compactions_and_rollovers | where chunk_rows > 0 | invoke scoped() | invoke rows_around(since,until)
-        | where ['kind'] == 'compaction' and coalesce(success,true) | project ts=(ts - epoch) / 1s),
+        | invoke dedup_compactions()
+        | where ['kind'] == 'compaction'
+        | where coalesce(success,true) | project ts=(ts - epoch) / 1s),
     (session_digests_current | where chunk_rows > 0 | invoke scoped() | invoke rows_around(since,until)
         | where ['kind'] == 'task_summary' | project ts=(ts - epoch) / 1s),
     (agents_current | where chunk_rows > 0 | invoke scoped()

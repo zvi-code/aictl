@@ -6,11 +6,12 @@ file_events
 | invoke rows_around(since, until)
 | where (all_nodes or node_id == requested_node)
     and (isempty(requested_session) or session_id == requested_session)
+| where not(restrict_sessions) or session_id in (key_sessions(session_keys))
+| where not(restrict_sessions) or strcat(strlen(node_id),':',node_id,session_id) in (session_keys)
+| invoke distinct_file_edits()
 // A change the tool saw made outside the session is not the session's edit.
 | where action !in~ ('read','rewind_snapshot','editing_snapshot') and actor != 'outside_session'
-| where not(restrict_sessions) or strcat(strlen(node_id),':',node_id,session_id) in (session_keys)
 | where array_length(requested_paths)==0 or path in (requested_paths)
-| invoke distinct_file_edits()
 | project node_id, path, session_id, tool, ts=(ts - datetime(1970-01-01)) / 1s,
     added=lines_added, removed=lines_removed
 | join kind=leftouter (sessions_current

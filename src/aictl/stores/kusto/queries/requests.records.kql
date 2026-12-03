@@ -9,6 +9,7 @@ let session_paths = sessions_current
 let calls = materialize(
     requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_requests()
     | lookup kind=leftouter session_paths on node_id, session_id
     | where isempty(requested_project) or project_path == requested_project
     | extend is_error = tolong(coalesce(is_error, false))

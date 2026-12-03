@@ -26,9 +26,6 @@ declare query_parameters(all_nodes:bool = true, requested_node:string = '', sinc
 // A session whose shell calls carry no command text (capture not full on its node) is left out of
 // every count but sessions_no_text: none of its commits can be seen and most test runs cannot.
 // Stored times are UTC datetimes and flags bools; this view reads them as epoch seconds and 0/1.
-let tool_invocations_secs = tool_invocations
-    | invoke rows_around(real(null), until)
-    | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error);
 let EditTools = dynamic(['edit', 'write', 'multiedit', 'notebookedit', 'create', 'apply_patch', 'str_replace_editor',
     'str_replace_based_edit_tool', 'create_file', 'replace_string_in_file', 'multi_replace_string_in_file',
     'insert_edit_into_file', 'edit_file', 'edit_notebook_file', 'copilot_replacestring', 'copilot_multireplacestring',
@@ -58,6 +55,8 @@ let NotSourceRe = @'(?i)\.(?:md|mdx|markdown|rst|txt|adoc|json|jsonl|ndjson|csv|
 let PassTools = dynamic(['copilot-cli', 'copilot-desktop']);
 let requests_secs = requests
     | invoke rows_around(since, until)
+    | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(is_error), cost_usd=coalesce(billed_cost_usd, estimated_list_usd);
 let sessions_secs = sessions_current | extend started_at = (started_at - datetime(1970-01-01)) / 1s;
 // The requests of the period, read only to rank the repositories (their cost) as insights.repo_rank does.
@@ -100,13 +99,19 @@ let repo_of = (rows:(node_id:string, session_id:string)) {
     | project-away ranked
 };
 // </repository rank>
-let versions = tool_invocations_secs
-    | where all_nodes or node_id == requested_node
-    | where tool_name in~ (EditTools) or tool_name in~ (ShellTools) or tool_name in~ (TestTools);
 // Sessions first: the sessions with a call in the period, then their calls.
-let period_sessions = versions | where ts >= since and ts < until | distinct session_id;
-let reduced = materialize(versions
-    | where since <= 0 or session_id in (period_sessions)
+let period_sessions = tool_invocations
+    | invoke rows_around(since,until)
+    | where all_nodes or node_id == requested_node
+    | distinct node_id,session_id;
+let reduced = materialize(tool_invocations
+    | invoke rows_around(real(null),until)
+    | where all_nodes or node_id == requested_node
+    | where since<=0 or (session_id in (period_sessions | project session_id)
+        and strcat(strlen(node_id),':',node_id,session_id) in (period_sessions | project strcat(strlen(node_id),':',node_id,session_id)))
+    | invoke dedup_tools()
+    | where tool_name in~ (EditTools) or tool_name in~ (ShellTools) or tool_name in~ (TestTools)
+    | extend ts=(ts-datetime(1970-01-01))/1s, is_error=tolong(is_error)
     | extend cmd=target_kind == 'command'
     // Only a line that can hold a commit, a test run, an in-place edit or ssh keeps its text into the reduction.
     | extend keep=cmd and (target contains 'commit' or target contains 'test' or target contains 'invoke-p'
@@ -241,8 +246,9 @@ union
         (edit_sessions | summarize edit_sessions=count(), untested_sessions=countif(tests == 0) by tool),
         (reduced | where ts >= since
             | lookup kind=inner session_facts on node_id, session_id
-            | summarize commands=countif(cmd), commands_with_text=countif(has_text), sessions_no_text=dcountif(session_id, not(readable)),
-                        sessions_edits_unrecorded=dcountif(session_id, not(recorded) and readable) by tool),
+            | summarize commands=countif(cmd), commands_with_text=countif(has_text),
+                        sessions_no_text=dcountif(strcat(strlen(node_id),':',node_id,session_id), not(readable)),
+                        sessions_edits_unrecorded=dcountif(strcat(strlen(node_id),':',node_id,session_id), not(recorded) and readable) by tool),
         (calls | where ts >= since
             | summarize test_runs=countif(is_test and readable), test_results=countif(is_test and readable and recorded and status != 'unknown'),
                         remote_commits=countif(remote_commit and readable), edits_no_file=countif(no_file) by tool)

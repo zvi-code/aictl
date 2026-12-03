@@ -5,17 +5,22 @@ declare query_parameters(
 // The turns of one agent, newest first; before_ts (a turn's start) gives the page of the turns before it.
 let facts = materialize(union
     (session_messages
-        | where session_id == requested_session and role == 'user' and (all_nodes or node_id == requested_node)
+        | where session_id == requested_session and (all_nodes or node_id == requested_node)
+        | invoke dedup_messages()
+        | where role == 'user'
         | where iff(isempty(requested_agent), isempty(agent_id) or agent_id == session_id, agent_id == requested_agent)
         | project node_id, ts, fact_key=message_key, prompt=true, call=false, agent_id, text),
     (requests
         | where session_id == requested_session and (all_nodes or node_id == requested_node)
+        | invoke dedup_requests()
         | where isempty(requested_agent) or agent_id == requested_agent
         | project node_id, ts, fact_key=request_key, prompt=false, call=true, agent_id, model, input_tokens, output_tokens,
             cache_read_tokens, cache_creation_tokens, cost_usd=coalesce(billed_cost_usd, estimated_list_usd), duration_ms),
     (tool_invocations
         | where session_id == requested_session and (all_nodes or node_id == requested_node)
-        | where (isempty(requested_agent) or agent_id == requested_agent) and not(tool_name startswith_cs 'permission:')
+        | invoke dedup_tools()
+        | where (isempty(requested_agent) or agent_id == requested_agent)
+        | where not(tool_name startswith_cs 'permission:')
         | project node_id, ts, fact_key=tool_call_id, prompt=false, call=false, agent_id));
 let turn_facts = materialize(
     facts

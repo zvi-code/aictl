@@ -13,12 +13,14 @@ from collections.abc import Callable
 from typing import Any
 
 from ..data.model_pricing import canonical_model_id
+from ..ingesters._common import project_key
 from ..stores.kusto.session_scope import MODELS_PARAMETER, SESSIONS_PARAMETER, TOOLS_PARAMETER
 from ..stores.kusto.session_scope import PARAMETERS as SCOPE_PARAMETERS
 from ..tool_scope import stored_ids_for
 from . import insights_flows, insights_work
 from .board_filters import Filters
 from .panel_kql import query_block
+from .project_filter import resolve, scoped
 from .projection_utils import _label
 from .projections.history import HistoryScope, node_scope
 from .reused_answers import ReusedAnswers
@@ -328,6 +330,9 @@ def pause_tax(rows: list[dict], order: list[dict] | None = None) -> dict:
     _pause_repos(rows, tools, projects, causes, cause_tools, quick_avg, order or [])
     return {
         "tools": tools, "projects": projects, "causes": causes, "cause_tools": cause_tools,
+        "ttl_gaps": [{"tool": row["tool"], "bucket": row["bucket"], "ttl": row["program"],
+                      "cache_ttl_seconds": int(row["program"][:-1]) if row["program"] != "unknown" else None,
+                      "state": row["cause"], "requests": _int(row.get("requests"))} for row in _of(rows, "ttl")],
         "summary": {
             "causes": overall, "cause": _cause_lead(overall),
             "sessions": _int(next(iter(_of(rows, "reach")), {}).get("reached")),
@@ -1466,22 +1471,22 @@ def chosen_sessions(history: HistoryScope, params: dict, scope: dict) -> dict:
         return {}
     reader = history.require_reader()
     node = node_scope(history.node)
-    chosen: set[str] | None = None
+    chosen: set[tuple[str, str]] | None = None
     if TOOLS_PARAMETER in scope:
         chosen = set()
         if scope[TOOLS_PARAMETER]:
             found = reader.read("insights.tool_sessions", {**node, "requested_tools": scope[TOOLS_PARAMETER], "limit": SCOPE_SESSIONS})
             if found.truncated:
                 return scope
-            chosen = {row["session_id"] for row in found.rows}
+            chosen = {(row["node_id"], row["session_id"]) for row in found.rows}
     if MODELS_PARAMETER in scope and chosen != set():
         found = reader.read("insights.model_sessions", {**node, "since": params["since"], "until": params["until"],
                                                          "requested_models": scope[MODELS_PARAMETER], "limit": SCOPE_SESSIONS})
         if found.truncated:
             return scope
-        by_model = {row["session_id"] for row in found.rows}
+        by_model = {(row["node_id"], row["session_id"]) for row in found.rows}
         chosen = by_model if chosen is None else chosen & by_model
-    return {SESSIONS_PARAMETER: sorted(chosen or ())}
+    return {SESSIONS_PARAMETER: [f"{len(n)}:{n}{s}" for n, s in sorted(chosen or ())]}
 
 
 # Each card's answer reads months of rows (15 to 90 s under load): it is reused per card and parameters
@@ -1496,23 +1501,27 @@ def insight(card: str, filters: Filters, now: float | None = None, *, history: H
     if card not in CARDS:
         return 404, {"error": "No such insight"}
     now = time.time() if now is None else now
+    projects = tuple(sorted({project_key(p) for p in resolve(history, filters.projects, filters.repos)}))
+    history = scoped(history, projects)
     # The work cards take the page's coding tool and model filters in their own views; every other card is read for
     # the sessions the two filters choose (stores/kusto/session_scope.py), and its repository order with it.
     own = insights_work.PARAMS.get(card)
     scope = {} if own else session_scope(filters)
     params = {"since": filters.since, "until": filters.until, **(own(filters) if own else {})}
-    key = (history.reader, history.node, history.qualified, card,
+    key = (history.reader, history.node, history.qualified, projects, card,
            json.dumps({**params, **scope}, sort_keys=True, default=str))
     return 200, (answers or ANSWERS).answer(key, lambda: _answer(card, filters, now, history, params, scope), now)
 
 
 def _answer(card: str, filters: Filters, now: float, history: HistoryScope, params: dict, scope: dict) -> dict:
     view = CARDS[card]
-    narrowed = {**params, **chosen_sessions(history, params, scope)}
+    # Work cards filter their own facts, but their separate repository ranking needs the same cohort.
+    cohort = chosen_sessions(history, params, scope if card not in insights_work.PARAMS else session_scope(filters))
+    narrowed = {**params, **cohort} if card not in insights_work.PARAMS else params
     rows = READS[card](history, narrowed)
     meta = next(iter(_of(rows, "meta")), {})
     node = {} if history.node is None else {"all_nodes": False, "requested_node": history.node}
-    repos = repo_order(history, narrowed)
+    repos = repo_order(history, {**params, **cohort})
     shape = SHAPES[card](rows, repos["repo_order"]) if card in REPO_SPLIT_CARDS else SHAPES[card](rows)
     shape = session_names(history, shape)
     return {

@@ -8,11 +8,13 @@ let session_projects = sessions_current
     | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
     | project node_id, session_id, project_path;
 session_messages
-| where role == 'user' and (all_nodes or node_id == requested_node) and isnotempty(session_id)
+| where (all_nodes or node_id == requested_node) and isnotempty(session_id)
 | where isempty(requested_session) or session_id == requested_session
 | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
 | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, until)
+| invoke dedup_messages()
+| where role == 'user'
 | extend elapsed=(ts - datetime(1970-01-01)) / 1s - since
 | extend g=iff(isempty(agent_id) or agent_id == session_id, min_of(grid - 1, tolong(elapsed / ((until - since) / grid))), -1)
 // Prompts without a recorded whole size are estimated from their stored text.

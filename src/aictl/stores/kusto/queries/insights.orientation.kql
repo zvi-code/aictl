@@ -17,20 +17,23 @@ let session_projects = sessions_current
 let active = materialize(requests
     | invoke rows_around(since, until)
     | where (all_nodes or node_id == requested_node) and (ts - datetime(1970-01-01)) / 1s < until
+    | invoke dedup_requests()
     | distinct node_id, session_id);
 let active_ids = active | distinct session_id;
 let reqs = requests
     | where session_id in (active_ids) and (all_nodes or node_id == requested_node)
+    | invoke dedup_requests()
     | join kind=leftsemi active on node_id, session_id
     | join kind=leftouter session_projects on node_id, session_id
     | project node_id, session_id, ts=(ts - datetime(1970-01-01)) / 1s, tool, project_path,
               cost_usd=coalesce(billed_cost_usd, estimated_list_usd), main=isempty(agent_id) or agent_id == session_id;
 let edits = tool_invocations
     | where session_id in (active_ids) and (all_nodes or node_id == requested_node)
-        and not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
+    | where not(tool_name startswith_cs 'permission:')
     | where tool_name matches regex @'(?i)edit|write|patch|replace|create_?file|insert|^create$'
-        and not(tool_name matches regex @'(?i)_agents?$|^write_(?:bash|powershell|stdin)$|^todo_?write$')
-        and not(tool_name matches regex @'^mcp(__|_|\.|:)|^[\w.-]+/[\w.-]+$')
+    | where not(tool_name matches regex @'(?i)_agents?$|^write_(?:bash|powershell|stdin)$|^todo_?write$')
+    | where not(tool_name matches regex @'^mcp(__|_|\.|:)|^[\w.-]+/[\w.-]+$')
     | join kind=leftsemi active on node_id, session_id
     | summarize first_edit=(min(ts) - datetime(1970-01-01)) / 1s by node_id, session_id;
 // One read of the requests: per session, its main agent's figures, and the cost of all its agents' requests in the

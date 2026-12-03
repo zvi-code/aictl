@@ -27,6 +27,7 @@ let use_hooks = toscalar(pairs
 let invocations = tool_invocations
     | invoke rows_around(since, until)
     | where not(use_hooks) and (all_nodes or node_id == requested_node)
+    | invoke dedup_tools()
     | project node_id, session_id, tool, tool_name, ts=(ts - datetime(1970-01-01)) / 1s,
               duration_ms=coalesce(duration_ms, 0.0), is_error=tolong(is_error)
     | join kind=leftouter officials on node_id, session_id
