@@ -107,9 +107,11 @@ The default section/panel map is `src\aictl\dashboard\ui\src\components\board\la
 
 The drawer is a non-modal side workspace. Main agent tabs are listed in `src\aictl\dashboard\ui\src\components\board\Drawer.js:207–227`. Source steps, native output, KQL and OTel are embedded views in the old UI, not four more visible tab buttons. “Timeline” is both a Flow display mode and a separate session tab. Rows below distinguish those surfaces.
 
-In the Solid Flow **Session map**, hover a lane to inspect a stretch of the loaded steps. Narrow turns keep their prompt in the hover card even when their number cannot fit. Click a mark to jump to its step; Skills also offers **Open**. The activity and pause summary below the plot does not change while scrubbing.
+In the Solid Flow **Session map**, hover a lane to inspect a stretch of the loaded steps. Narrow turns keep their prompt in the hover card even when their number cannot fit. Click a mark to jump to its step; Skills also offers **Open**. The figure header shows active and paused time on the left and the usage view on the right. Scrubbing does not change the summary.
 
-**Per stretch** stacks input tokens as cache reads, cache writes, and uncached input, in that order. Cache hit percentage is the share of total input served from cache. **Running total** separates cache reads from the sum of writes and uncached input. Cost uses only reported `api_call.cost_usd`, at reply time. With multiple models that incurred cost, bars show the split by model; otherwise a split by main agent versus subagents is shown when subagents incurred cost. The legend totals cover all loaded steps, not just the stretch under the pointer.
+**Window** shows each stretch separately, stacking cache reads, cache writes and uncached input in that order. **Cumulative** separates running cache reads from the sum of writes and uncached input. Cost uses only reported `api_call.cost_usd`, at reply time. With multiple paying models, bars split by model; otherwise they split by agent if both main and subagents incurred cost.
+
+The two legend rows cover all loaded steps. **Time** shows durations; hover for call counts and per-tool times. **Usage** shows cost, input and output tokens, and commits. The percentage beside **In** is the share served from cache. Hover for exact token counts, pricing coverage and commits outside the loaded steps.
 
 | ID | Surface | Data and source | Interactions | URL state | States | Keyboard |
 |---|---|---|---|---|---|---|

@@ -22,13 +22,14 @@ const cents = new Intl.NumberFormat('en-US', { maximumFractionDigits: 4 })
 export const costText = (usd: number) => usd >= 1 ? `$${dollars.format(usd)}` : `$${cents.format(usd)}`
 
 export interface MapSeries { key: string; label: string; ink: string; value: (bin: UsageBin) => number; group?: 'Agent' | 'Model' }
-export const inputSeries: MapSeries[] = [
-  { key: 'cacheRead', label: 'Cache read', ink: 'var(--color-success)', value: b => b.cacheRead },
-  { key: 'cacheWrite', label: 'Cache write', ink: 'var(--color-warning)', value: b => b.cacheWrite },
-  { key: 'input', label: 'Uncached', ink: 'var(--color-usage-in)', value: b => b.input },
+export const costInk = 'var(--map-cost)'
+export const inputSeries: (MapSeries & { short: string; description: string })[] = [
+  { key: 'cacheRead', label: 'Cache read', short: 'Read', description: 'input tokens served from cache', ink: 'var(--map-cache-read)', value: b => b.cacheRead },
+  { key: 'cacheWrite', label: 'Cache write', short: 'Write', description: 'input tokens written to cache', ink: 'var(--map-cache-write)', value: b => b.cacheWrite },
+  { key: 'input', label: 'Uncached', short: 'Fresh', description: 'input tokens neither read from nor written to cache', ink: 'var(--map-uncached)', value: b => b.input },
 ]
 export const outputSeries: MapSeries[] = [
-  { key: 'output', label: 'Tokens out', ink: 'var(--color-usage-out)', value: b => b.output },
+  { key: 'output', label: 'Tokens out', ink: 'var(--map-out)', value: b => b.output },
 ]
 
 export function costSeries(total: UsageBin): MapSeries[] {
@@ -37,11 +38,11 @@ export function costSeries(total: UsageBin): MapSeries[] {
     const slots = colourSlots('model', models)
     return models.map((name, i) => ({ key: name, label: name, ink: `var(${seriesToken(slots[i], i)})`, value: b => b.byModel[name] ?? 0 }))
   }
-  if (total.subagentCost > 0) return [
-    { key: 'mainCost', label: 'Main', group: 'Agent', ink: 'var(--color-usage-cost)', value: b => b.mainCost },
-    { key: 'subagentCost', label: 'Subagents', group: 'Agent', ink: 'var(--color-chart-5)', value: b => b.subagentCost },
+  if (total.mainCost > 0 && total.subagentCost > 0) return [
+    { key: 'mainCost', label: 'Main', group: 'Agent', ink: 'var(--work-run)', value: b => b.mainCost },
+    { key: 'subagentCost', label: 'Subagents', group: 'Agent', ink: 'var(--work-agent)', value: b => b.subagentCost },
   ]
-  return [{ key: 'cost', label: models[0] ?? 'Cost', ink: 'var(--color-usage-cost)', value: b => b.cost }]
+  return [{ key: 'cost', label: models[0] ?? 'Cost', ink: costInk, value: b => b.cost }]
 }
 
 export function stack(series: readonly MapSeries[], bin: UsageBin, max: number) {

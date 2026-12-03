@@ -4,14 +4,13 @@ import { V2HoverCard } from '../panels/v2/V2Visuals'
 import { Icon } from '../ui/Icon'
 import { InfoBadge, InfoCardHead } from '../ui/InfoCard'
 import { Segmented } from '../ui/Segmented'
-import { workLabels } from './chartModel'
 import { laneText } from './diagramModel'
 import { useFlowReading } from './FlowEvidence'
 import { stepKindLabels } from './FlowParts'
 import { clockTime, failedEvent } from './flowModel'
 import { failureText } from './flowEvidenceModel'
 import { MapHoverCard, usageDetail, type MapAnchor, type MapDetail } from './MapHoverCard'
-import { cacheHit, costSeries, costText, inputSeries, outputSeries, stack, totalUsage, usageValue, type UsageLane } from './mapUsage'
+import { cacheHit, costInk, costSeries, costText, inputSeries, outputSeries, stack, totalUsage, usageValue, type UsageLane } from './mapUsage'
 import {
   axisOf, binsOf, COMMIT_MARK_PX, commitMarks, commitsOf, contextPath, contextPoints, FAIL_MARK_PX, failureMarks, labelMarks, placeSteps, skillMarks,
   emptyUsage, spanBars, stepAt, ticksOf, timeAt, tokensIn, turnsOf, usageBins, usageCount, WORK_BINS, workTotals, type UsageBin, type WorkTotal,
@@ -30,13 +29,22 @@ function storedUsageView(): UsageView {
 const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFixed(3)}%`
 /** The width of one character of the lane text, in px: how many characters of a label fit before the next mark. */
 const CHAR_PX = 6.4
-/** How many tools of the Other kind the key names before "+n more"; its hover names all. */
-const OTHER_NAMED = 3
+const shortWork: Record<WorkTotal['work'], string> = {
+  model: 'Model', skill: 'Skills', run: 'Cmds', read: 'Read', edit: 'Edit', web: 'Web', mcp: 'MCP',
+  agent: 'Subagents', context: 'Notes', ask: 'User', other: 'Other',
+}
+const shortTokens = (n: number) => n >= 10_000 && n < 100_000 ? `${+(n / 1000).toFixed(1)}k` : fmtN(n).replace(' ', '')
+function keyTitle(total: WorkTotal) {
+  const { name, what } = laneText[total.work]
+  const noun = total.work === 'model' ? 'request' : 'call'
+  const tools = total.tools.map(t => `${t.name} ${fmtNum(t.count)} ${t.count === 1 ? 'call' : 'calls'}, ${Math.round(t.seconds * 1000) / 1000} s`)
+  return `${name}: ${total.work === 'model' ? 'time from sending each request to its reply' : what}. ${fmtNum(total.count)} ${noun}${total.count === 1 ? '' : 's'}${total.failed ? `; ${fmtNum(total.failed)} failed` : ''}. Overlapping requests and calls each count in full.${tools.length ? ` Tools: ${tools.join('; ')}.` : ''}`
+}
 
-function LegendRow(p: { label: string; value: string; note?: string; title?: string; work?: string; ink?: string; total?: string; memory?: boolean }) {
+function LegendRow(p: { label: string; value: string; title: string; work?: string; ink?: string; total?: string; memory?: boolean }) {
   return <li title={p.title} data-usage-total={p.total} data-memory-key={p.memory || undefined}>
     <i class={styles.mapLine} aria-hidden="true" data-work={p.work} style={{ background: p.ink }} /><span>{p.label}</span>
-    <strong>{p.value}<Show when={p.note}>{note => <small class={styles.keyCount}> · {note()}</small>}</Show></strong>
+    <strong>{p.value}</strong>
   </li>
 }
 
@@ -301,21 +309,17 @@ export function FlowMap(props: {
     ['commits', 'Commits', commits().marks.length], ['failed', 'Failed', failures().length],
   ] as const).filter(([, , visible]) => visible))
   const pauses = () => axis().breaks.length
-  // The key names each colour as the diagram names its lane, with the time that kind of work took. What remains in
-  // Other is named by its tools, so "other" never hides where the time went.
-  const keyLabel = (total: WorkTotal) => total.work === 'other' && total.tools.length
-    ? `${laneText.other.name}: ${total.tools.slice(0, OTHER_NAMED).map(tool => tool.name).join(', ')}${total.tools.length > OTHER_NAMED ? ` +${total.tools.length - OTHER_NAMED} more` : ''}`
-    : laneText[total.work].name
-  const keyTitle = (total: WorkTotal) => {
-    const model = total.work === 'model'
-    const tools = total.tools.length ? ` Tools: ${total.tools.map(tool => `${tool.name} ${fmtN(tool.count)} ${tool.count === 1 ? 'call' : 'calls'}, ${fmtDur(tool.seconds)}`).join('; ')}.` : ''
-    return `${model ? 'Model requests: the time from sending each request to its reply' : `Tool calls: ${workLabels[total.work]}`}, summed over ${fmtN(total.count)} ${model ? 'requests' : 'calls'}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.${tools}`
-  }
-  const readout = () => [`${fmtDur(axis().active)} of activity`,
-    pauses() ? `${waitLabel(axis().paused)} paused in ${fmtN(pauses())} ${pauses() === 1 ? 'pause' : 'pauses'}` : '',
+  const readout = () => [`${fmtDur(axis().active)} active`, pauses() ? `${waitLabel(axis().paused)} paused` : '',
     props.partial ? 'loaded steps only' : ''].filter(Boolean).join(' · ')
 
   return <section class={styles.map} aria-label="Session map">
+    <header class={styles.mapMeta}>
+      <p class={styles.mapReadout} data-map-readout title={readout()}>{readout()}</p>
+      <Show when={usageLanes().length}>
+        <div data-usage-view-choice><Segmented label="How cost and tokens are drawn" value={usageView()} onChange={chooseUsageView}
+          options={[{ id: 'stretch', label: 'Window' }, { id: 'running', label: 'Cumulative' }]} /></div>
+      </Show>
+    </header>
     <div class={styles.mapGrid}>
       <div class={styles.laneNames} aria-hidden="true">
         <For each={lanes()}>{([id, name]) => <span class={styles.laneName} data-lane={id} data-lane-name>{name}</span>}</For>
@@ -489,47 +493,43 @@ export function FlowMap(props: {
       </div>
     </div>
     <MapHoverCard id={cardId} detail={detail()} anchor={hot()} dismiss={dismiss} />
-    <p class={styles.mapReadout} data-map-readout>{readout()}</p>
-    <ul class={styles.workKey} aria-label="Where the time went" data-work-key>
-      <li class={styles.keyLead}>Time spent, by colour:</li>
-      <For each={totals()}>{total =>
-        <LegendRow work={total.work} label={keyLabel(total)} value={fmtDur(total.seconds)} note={fmtN(total.count)} title={keyTitle(total)} />
-      }</For>
-      <Show when={failedWork().count}><LegendRow work="failed" label="Failed (included above)" value={fmtDur(failedWork().seconds)}
-        note={fmtNum(failedWork().count)} title="Failed requests and tool calls are also counted in their work categories." /></Show>
-      <Show when={pauses()}><LegendRow work="pause" label="Paused" value={waitLabel(axis().paused)} note={fmtN(pauses())}
-        title="Time with no step recorded, in pauses longer than 30 s: waiting for a person, or the session was closed." /></Show>
-      <Show when={props.memory}><LegendRow memory ink="var(--color-memory)" label="Memory update" value={fmtN(props.memory)}
-        title="Steps that updated a memory or instruction file. A dashed mark means no tool call of the flow made the change." /></Show>
-    </ul>
-    <Show when={usageLanes().length || knownCommits()}>
-      <ul class={styles.workKey} aria-label="Cost, tokens and commits of the loaded steps" data-usage-key>
-        <li class={styles.keyLead} data-usage-view-choice={usageLanes().length ? '' : undefined}>
-          <Show when={usageLanes().length}>
-            <Segmented label="How cost and tokens are drawn" value={usageView()} onChange={chooseUsageView}
-              options={[{ id: 'stretch', label: 'Per stretch' }, { id: 'running', label: 'Running total' }]} />
-          </Show>
-          <span>Totals of the loaded steps:</span></li>
-        <Show when={usageLane('cost')}>
-          <LegendRow total="cost" ink="var(--color-usage-cost)" label="Cost" value={costText(loaded().cost)}
-            note={`${fmtNum(loaded().priced)} of ${fmtNum(loaded().requests)} priced`} title="Sum of reported cost_usd. Requests without a price do not contribute." />
-          <For each={costs()}>{s => <LegendRow label={s.label} value={costText(s.value(loaded()))} ink={s.ink} />}</For>
-        </Show>
-        <Show when={usageLane('in')}>
-          <LegendRow total="in" ink="var(--color-usage-in)" label="Tokens in" value={fmtNum(tokensIn(loaded()))}
-            title="Uncached input + cache read + cache write for every loaded request." />
-          <LegendRow label="Cache hit %" ink={inputSeries[0].ink} value={cacheHit(loaded())} title="Cache read divided by all input tokens." />
-          <For each={inputSeries}>{s => <LegendRow label={s.label} ink={s.ink} value={fmtNum(s.value(loaded()))} />}</For>
-          <Show when={usageView() === 'running'}><LegendRow label="Uncached + cache write" ink="var(--color-usage-in)"
-            value={fmtNum(loaded().input + loaded().cacheWrite)} title="Upper band of the running input area; cache reads form the lower band." /></Show>
-        </Show>
-        <Show when={usageLane('out')}><LegendRow total="out" label="Tokens out" ink="var(--color-usage-out)" value={fmtNum(loaded().output)}
-          title="Output tokens the model wrote, including tool calls." /></Show>
-        <Show when={knownCommits()}>{list =>
-          <LegendRow total="commits" ink="var(--color-text)" label="Commits" value={fmtNum(list().length - commits().outside)}
-            note={commits().outside ? `${fmtNum(commits().outside)} outside the loaded steps` : undefined} />
-        }</Show>
+    <div class={styles.mapKeys}>
+      <ul class={styles.workKey} aria-label="Where the time went" data-work-key>
+        <li class={styles.keyLead}>Time</li>
+        <For each={totals()}>{total =>
+          <LegendRow work={total.work} label={shortWork[total.work]} value={fmtDur(total.seconds)} title={keyTitle(total)} />
+        }</For>
+        <Show when={failedWork().count}><LegendRow work="failed" label="Failed" value={fmtDur(failedWork().seconds)}
+          title={`Failed (included above): ${fmtNum(failedWork().count)} failed requests or tool calls. Their time is already counted in the work categories.`} /></Show>
+        <Show when={pauses()}><LegendRow work="pause" label="Paused" value={waitLabel(axis().paused)}
+          title={`${fmtNum(pauses())} ${pauses() === 1 ? 'pause' : 'pauses'} longer than 30 s with no step recorded: waiting for a person, or the session was closed.`} /></Show>
+        <Show when={props.memory}><LegendRow memory ink="var(--color-memory)" label="Memory" value={fmtN(props.memory)}
+          title={`Memory updates: ${fmtNum(props.memory)} steps updated a memory or instruction file. A dashed mark means no tool call of the flow made the change.`} /></Show>
       </ul>
-    </Show>
+      <Show when={usageLanes().length || knownCommits()}>
+        <ul class={styles.workKey} aria-label="Cost, tokens and commits of the loaded steps" data-usage-key>
+          <li class={styles.keyLead}>Usage</li>
+          <Show when={usageLane('cost')}>
+            <LegendRow total="cost" ink={costInk} label="Cost" value={costText(loaded().cost)}
+              title={`${fmtNum(loaded().priced)} of ${fmtNum(loaded().requests)} priced. Sum of reported cost_usd; requests without a price do not contribute.${costs().length === 1 ? ` Model: ${costs()[0].label}.` : ''}`} />
+            <Show when={costs().length > 1}><For each={costs()}>{s =>
+              <LegendRow label={s.label} value={costText(s.value(loaded()))} ink={s.ink} title={`${s.group ?? 'Model'}: ${s.label} · ${costText(s.value(loaded()))}`} />
+            }</For></Show>
+          </Show>
+          <Show when={usageLane('in')}>
+            <LegendRow total="in" label="In" value={`${shortTokens(tokensIn(loaded()))} (${cacheHit(loaded())})`}
+              title={`${fmtNum(tokensIn(loaded()))} input tokens: cache read + cache write + uncached. Cache hit: ${cacheHit(loaded())} of input tokens served from cache.${usageView() === 'running' ? ` The upper band combines cache writes and uncached input (${fmtNum(loaded().input + loaded().cacheWrite)} tokens); the lower band is cache reads.` : ''}`} />
+            <For each={inputSeries}>{s => <LegendRow label={s.short} ink={s.ink} value={shortTokens(s.value(loaded()))}
+              title={`${s.label}: ${fmtNum(s.value(loaded()))} ${s.description}.`} />}</For>
+          </Show>
+          <Show when={usageLane('out')}><LegendRow total="out" label="Out" ink={outputSeries[0].ink} value={shortTokens(loaded().output)}
+            title={`${fmtNum(loaded().output)} output tokens written by the model, including tool calls.`} /></Show>
+          <Show when={knownCommits()}>{list =>
+            <LegendRow total="commits" ink="var(--color-text)" label="Commits" value={fmtNum(list().length - commits().outside)}
+              title={`Commits within the loaded steps; ${fmtNum(commits().outside)} outside the loaded steps.`} />
+          }</Show>
+        </ul>
+      </Show>
+    </div>
   </section>
 }
