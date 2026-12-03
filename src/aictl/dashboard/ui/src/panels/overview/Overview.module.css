@@ -1,0 +1,155 @@
+/* The shell canvas is an implicit grid. An auto track must not take its min-content
+   width from a long repository name, a chart legend or a full-table view. */
+:global(div:has(> [data-screen="board"])) { grid-template-columns: minmax(0, 1fr); min-inline-size: 0; }
+:global(main:has([data-screen="board"])), :global([data-screen="board"]), :global([data-screen="board"] > [data-dock-mode]),
+:global([data-screen="board"] div:has(> [data-edit-layout])) {
+  box-sizing: border-box; inline-size: 100%; max-inline-size: 100%; min-inline-size: 0;
+}
+.kpiFrame, .portfolioFrame, .kpis, .tile, .tileTrigger, .projectCard, .hero, .rankRow { box-sizing: border-box; min-inline-size: 0; }
+.kpiFrame, .portfolioFrame { container-type: inline-size; }
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: var(--space-4); }
+@media (width < 1100px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (width < 54rem) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (width < 640px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.tile, .projectCard {
+  min-inline-size: 0; border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-lg);
+  color: var(--color-text); background: var(--color-surface);
+}
+.tile { display: grid; --spark-color: var(--color-chart-1); }
+.tileTrigger { display: grid; align-content: space-between; gap: var(--space-4); padding: var(--space-4) var(--space-6); border-radius: inherit; }
+.tile dt, .eyebrow { color: var(--color-muted); font: var(--weight-strong) var(--text-xs)/var(--leading-tight) var(--font-ui); letter-spacing: .06em; text-transform: uppercase; }
+.tile dd { overflow-wrap: anywhere; }
+.tile dl { gap: var(--space-2); }
+.tile dd:first-of-type { letter-spacing: -.035em; font-size: clamp(var(--text-xl), 2.4cqi, var(--text-3xl)); }
+.tile small { padding: 0 var(--space-5) var(--space-4); }
+.tile[data-metric="cost_usd"] { --spark-color: var(--color-usage-cost); }
+.tile[data-metric="tool_calls"] { --spark-color: var(--color-chart-6); }
+.tile[data-metric="p95_ms"] { --spark-color: var(--color-chart-5); }
+.tile[data-metric="running"], .tile[data-tone="ok"] { --spark-color: var(--color-success); }
+.tile[data-tone="warn"] { --spark-color: var(--color-warning); }
+.tile[data-tone="bad"] { --spark-color: var(--color-danger); }
+.tile[data-metric="fail_rate"]:not([data-tone="neutral"]) dd:first-of-type { color: var(--spark-color); }
+.tile:is(:hover, :focus-within), .projectCard:is(:hover, :focus-within) { border-color: var(--color-accent); }
+.textButton { composes: button small focus from "../../ui/control.module.css"; color: var(--color-accent); }
+.controls, .pills { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); }
+.controls { justify-content: space-between; margin-block-end: var(--space-4); }
+.note { margin: 0; color: var(--color-muted); font-size: var(--text-sm); }
+.track { display: block; block-size: var(--space-3); inline-size: 100%; background: var(--color-raised); border-radius: var(--radius-pill); }
+.track > i { display: block; height: 100%; background: var(--bar-color, var(--color-series-1)); border-radius: inherit; }
+.rhythm { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto minmax(min-content, 1fr) auto;
+  align-items: start; gap: var(--space-3) var(--space-6); flex: 1; }
+.rhythm > :not(:has(> [role="radiogroup"])) { grid-column: 1 / -1; min-inline-size: 0; }
+.rhythm > div:has(> figure) { align-self: stretch; }
+.rhythm > div > figure { min-block-size: clamp(10rem, 12vw, 14rem); }
+:global(#p-tokens) > section[data-flow]:not([data-capped]), :global(#p-tokens) > section[data-flow] > div:has(> .rhythm) {
+  display: flex; flex-direction: column; min-inline-size: 0;
+}
+:global(#p-tokens) > section[data-flow] > div:has(> .rhythm) { flex: 1; container-type: inline-size; }
+@container (width < 33rem) {
+  .rhythm { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(min-content, 1fr) auto; }
+}
+.hero { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-7);
+  padding: var(--space-5) var(--space-6); border: var(--border-size) solid var(--color-border-subtle);
+  border-inline-start: var(--space-3) solid var(--color-accent); border-radius: var(--radius-lg);
+  background: linear-gradient(110deg, color-mix(in srgb, var(--color-surface) 92%, var(--color-accent)), var(--color-surface) 60%); }
+.heroHead { display: grid; }
+.heroHead strong { font-size: var(--text-xl); letter-spacing: -.025em; }
+.heroStats, .machines { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-4) var(--space-5); min-inline-size: 0; }
+.heroStats span { color: var(--color-muted); font-size: var(--text-sm); }
+.heroStats b { color: var(--color-text); font-size: var(--text-md); }
+.heroLink { composes: textButton; flex: none; white-space: nowrap; justify-self: end; grid-area: link; }
+:global(#p-v2Telemetry) > section > div { container-type: inline-size; }
+.hero:has(.heroLink) {
+  display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto;
+  grid-template-areas: "head stats machines link";
+}
+.heroHead { grid-area: head; }
+.heroStats { grid-area: stats; }
+.hero .machines { grid-area: machines; }
+@media (width <= 1500px) {
+  .hero { column-gap: var(--space-4); padding-inline: var(--space-4); }
+  .heroStats { column-gap: var(--space-3); }
+  .hero .machine { padding-inline: var(--space-2); }
+}
+@container (width < 54rem) {
+  .hero:has(.heroLink) { grid-template-columns: 1fr auto; grid-template-areas: "head link" "stats stats" "machines machines"; }
+}
+.machines { gap: var(--space-3); }
+.machine { display: inline-flex; align-items: center; gap: var(--space-3); padding: var(--space-1) var(--space-4);
+  color: var(--color-text); font-size: var(--text-sm); border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-pill); overflow-wrap: anywhere; }
+.machine span { color: var(--color-muted); }
+.machine i { width: var(--space-3); height: var(--space-3); background: var(--color-success); border-radius: 50%; }
+.machine i[data-stale] { background: var(--color-warning); }
+.micro { display: grid; gap: var(--space-4); align-content: start; min-inline-size: 0; overflow-wrap: anywhere; }
+.microLink { composes: textButton; justify-self: start; }
+.repoChange { display: grid; gap: var(--space-2); border-top: var(--border-size) solid var(--color-border-subtle); padding-block-start: var(--space-4); }
+:global([data-dock-mode="static"]) :is(:global(#p-thinkingMix), :global(#p-latencyPulse), :global(#p-activeSignals)) > section:has([data-offline-intelligence]) { display: none; }
+:global(#p-cacheRate) > section[data-flow]:not([data-capped]), :global(#p-cacheRate) > section[data-flow] > div:has(.efficiencyViews) {
+  display: flex; flex-direction: column; min-inline-size: 0;
+}
+:global(#p-cacheRate) > section[data-flow] > div:has(.efficiencyViews) { flex: 1; container-type: inline-size; }
+/* The ranked list sizes both modes. The trend draws into the same box, so neither
+   its seven series nor an empty split can resize the neighbouring rhythm plot. */
+.efficiencyViews { position: relative; flex: 1; min-inline-size: 0; min-block-size: 16rem; }
+.efficiencyList[aria-hidden="true"] { visibility: hidden; }
+.cacheTrend { position: absolute; inset: 0; min-inline-size: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.cacheTrend > div:has(> figure) { flex: 1 1 0; min-block-size: 0; }
+.cacheTrend > div > figure { min-block-size: 0; block-size: 100%; grid-template-rows: minmax(0, 1fr) auto; }
+.cacheTrend figcaption { position: absolute; clip-path: inset(50%); inline-size: 1px; block-size: 1px; overflow: hidden; }
+.cacheTrend > div:has(table) { min-block-size: 0; overflow: auto; }
+.cacheTrend button { white-space: normal; }
+.cacheControls { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: var(--space-2); }
+.cacheTrend [data-chart-tools] { gap: var(--space-2); }
+.cacheTrend [data-chart-tools] :is(button, [role="button"]) { min-block-size: var(--control-size-sm); }
+@container (width < 18rem) { .efficiencyViews { min-block-size: 20rem; } }
+.ranking { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--space-4); container-type: inline-size; }
+.rankRow, .rankLabels { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; padding: var(--space-2) var(--space-4); gap: inherit; line-height: var(--leading-tight); }
+.rankLabels { color: var(--color-muted); font: var(--text-xs)/var(--leading-tight) var(--font-ui); }
+.rankRow { border-block-start: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-sm); }
+.rankRow:hover { background: var(--color-hover); }
+.rankName { min-inline-size: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.rankName b { font-weight: var(--weight-strong); }
+.rankName small, .rowValue { color: var(--color-muted); font-size: var(--text-xs); }
+.rankName .track { margin-block-start: var(--space-1); }
+.rowValue { text-align: end; }
+@container (width < 15rem) {
+  .rankLabels { display: none; }
+  .rankRow { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-2); }
+  .rankName { grid-column: 1 / -1; }
+}
+.selected { box-shadow: inset 0 0 0 var(--focus-size) var(--color-accent); }
+.portfolio { --columns: 2; --gap: var(--space-5); display: grid; gap: var(--gap);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(19rem, calc((100% - (var(--columns) - 1) * var(--gap)) / var(--columns)))), 1fr)); }
+@media (min-width: 85rem) { .portfolio { --columns: 3; } }
+@media (min-width: 112rem) { .portfolio { --columns: 4; } }
+.projectCard { display: flex; flex-direction: column; }
+.projectBody { flex: 1; display: grid; align-content: start; gap: var(--space-4); padding: var(--space-6); border-radius: inherit; }
+.cardHead, .cardVolume { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-4); }
+.cardHead { justify-content: space-between; }
+.cardHead strong { overflow-wrap: anywhere; }
+.cardVolume { color: var(--color-muted); font-size: var(--text-sm); }
+.cardVolume b { color: var(--color-text); font-size: var(--text-lg); }
+.cardVolume > span { margin-inline-start: auto; }
+.add { color: var(--color-success); }
+.remove { color: var(--color-danger); }
+.sessionLink { composes: textButton; margin: 0 var(--space-4) var(--space-3); align-self: end; }
+
+/* The dock owns column weights. Stretch the actual surfaces through its group and slot wrappers;
+   half gutters keep the eight-column edge on the same line as the second four-column edge. */
+:global(#dock-usage) [data-axis="HORIZONTAL"]:has(> div > [data-dock-group]:is([data-dock-group="tokens"],[data-dock-group="thinkingMix"])) {
+  column-gap: 0; align-items: stretch; margin-inline: calc(-1 * var(--space-2));
+  > div { padding-inline: var(--space-2); }
+  > div > [data-dock-group], > div > [data-dock-group] > div[id^="view-"],
+  > div > [data-dock-group] > div[id^="view-"] > div[id^="p-"] { min-block-size: 100%; display: grid; }
+}
+:global(#dock-usage) :is(:global(#p-tokens), :global(#p-cacheRate), :global(#p-projects), :global(#p-thinkingMix), :global(#p-latencyPulse), :global(#p-activeSignals)) > section {
+  border-color: var(--color-border-subtle); border-radius: var(--radius-lg);
+}
+:global([data-dock-mode="static"]) :is(:global(#p-v2Telemetry), :global(#p-kpis)) > section { background: transparent; border: none; }
+:global([data-dock-mode="static"]) :is(:global(#p-v2Telemetry), :global(#p-kpis)) > section > header { position: absolute; clip-path: inset(50%); }
+:global([data-dock-mode="static"]) :is(:global(#p-v2Telemetry), :global(#p-kpis)) > section > div { padding: 0; }
+:global([data-dock-mode="static"]) :global(#sec-top) > div:first-child:has([aria-expanded="true"]) {
+  inset-inline-end: var(--space-2); inset-block-start: var(--space-2);
+}
+:global([data-dock-mode="static"]) :global(#sec-top) .hero { padding-inline-end: calc(var(--control-size) + var(--space-5)); }
+:global(#p-changesT) > section[data-flow] { align-self: start; }

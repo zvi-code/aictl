@@ -22,7 +22,7 @@ import { Scatter } from '../../src/panels/insights/charts/Scatter'
 import { BarChart } from '../../src/panels/insights/FlowsBars'
 import { scopeText } from '../../src/panels/insights/InsightCard'
 import { RepoLegend } from '../../src/panels/insights/RepoLegend'
-import { INSIGHT_VIEWS } from '../../src/panels/insights/views'
+import { INSIGHT_VIEWS, isLens } from '../../src/panels/insights/views'
 import Skills from '../../src/panels/insights/Skills'
 import type { SkillsBody } from '../../src/panels/insights/skillsModel'
 import { Bars as WorkBars, Ranges } from '../../src/panels/insights/WorkCharts'
@@ -351,13 +351,12 @@ describe('INS-OPEN · a skill with no use says what was searched', () => {
 })
 
 describe('INS-OPEN · no view is drawn without openers', () => {
-  it('every Insights view builds its openers from the one map', () => {
+  it('every classic Insights view builds its openers from the one map', () => {
     const folder = join(__dirname, '../../src/panels/insights')
     const source = (file: string) => readFileSync(join(folder, file), 'utf8')
     const views = readdirSync(folder).filter(file => file.endsWith('.tsx') && file !== 'InsightCard.tsx' &&
-      (/<InsightCard[<\s]/.test(source(file)) || file === 'V2Insights.tsx'))
-    // One file per view of views.ts.
-    expect(views).toHaveLength(INSIGHT_VIEWS.length)
+      /<InsightCard[<\s]/.test(source(file)))
+    expect(views).toHaveLength(INSIGHT_VIEWS.filter(view => !isLens(view.id) && view.id !== 'v2').length)
     // A view that draws names as plain text is a dead end for the reader: a new view has to say what its names open.
     expect(views.filter(file => !/\bopens\(/.test(source(file)))).toEqual([])
   })

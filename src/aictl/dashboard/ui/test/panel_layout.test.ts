@@ -5,6 +5,11 @@ import { healthPanels } from '../src/panels/health'
 import { keyedRows, nodeColumn } from '../src/panels/kinds/model'
 
 describe('saved dock layout', () => {
+  it('places fleet and KPIs first and keeps usage, intelligence and portfolio on aligned dock bands', () => {
+    const bands = (id: string) => sections.board.find(s => s.id === id)!.bands.map(b => b.map(p => [p.id, p.span]))
+    expect(bands('top')).toEqual([[['v2Telemetry', 12]], [['kpis', 12]]])
+    expect(bands('usage')).toEqual([[['tokens', 8], ['cacheRate', 4]], [['thinkingMix', 4], ['latencyPulse', 4], ['activeSignals', 4]], [['projects', 12]]])
+  })
   const tree = {
     grid: { width: 1200, height: 320, orientation: 'HORIZONTAL',
       root: { type: 'branch', size: 1200, data: [{ type: 'leaf', size: 1200,

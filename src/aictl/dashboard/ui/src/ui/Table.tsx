@@ -39,6 +39,42 @@ type Column<T> = { id: string; label: string; pin?: 'start' | 'end'; field?: Fie
  *  words, and the region scrolls sideways beyond that, instead of cutting values to "8,282,…". */
 export const columnFloor = (columns: number) => `calc(${Math.max(1, columns)} * var(--table-column-min))`
 
+/** Shortest unambiguous path suffix, keeping any parts required to identify the kind of entry. */
+export function pathLabels(paths: readonly string[], minParts: (path: string) => number = () => 1) {
+  const parts = new Map([...new Set(paths)].map(path => [path, path.split(/[\\/]+/).filter(Boolean)]))
+  const counts = new Map<string, number>()
+  for (const segments of parts.values()) for (let i = 0; i < segments.length; i++) {
+    const tail = segments.slice(i).join('/')
+    counts.set(tail, (counts.get(tail) ?? 0) + 1)
+  }
+  return new Map([...parts].map(([path, segments]) => {
+    for (let n = Math.min(minParts(path), segments.length); n <= segments.length; n++) {
+      const tail = segments.slice(-n).join('/')
+      if (counts.get(tail) === 1) return [path, tail]
+    }
+    return [path, path]
+  }))
+}
+
+function distinctPathField<T>(field: Field<T>, rows: Accessor<readonly T[]>): Field<T> {
+  if (field.id !== 'path' || !field.format || field.render) return field
+  const format = field.format
+  const paths = new Set(rows().map(row => field.read(row)).filter((p): p is string => typeof p === 'string'))
+  const shown = new Set<string>(), repeated = new Set<string>()
+  for (const path of paths) {
+    const label = format(path)
+    if (!label.startsWith('…/')) continue
+    if (shown.has(label)) repeated.add(label)
+    shown.add(label)
+  }
+  if (!repeated.size) return field
+  const labels = pathLabels([...paths])
+  return { ...field, format: value => {
+    const label = format(value)
+    return typeof value === 'string' && repeated.has(label) ? labels.get(value) ?? label : label
+  } }
+}
+
 function useColumns<T extends object>(props: TableProps<T>) {
   const actions = createMemo(() => {
     const a = props.action
@@ -57,7 +93,9 @@ function useColumns<T extends object>(props: TableProps<T>) {
     legacy: () => props.legacyKeys,
   })
   const controls = createColumnControls({ control, label: () => props.label, columns })
-  const fields = createMemo(() => control.visible().flatMap(column => column.field ?? []))
+  const rows = () => props.rows
+  const fields = createMemo(() => control.visible().flatMap(column => column.field ?? [])
+    .map(field => props.pageSize ? distinctPathField(field, rows) : field))
   const showAction = () => control.visible().some(column => column.id === actionColumnId)
   return { control, controls, fields, showAction, actions }
 }
@@ -131,7 +169,7 @@ function Cells<T extends object>(props: SortedTableProps<T> & { row: T }) {
       const missing = () => isMissing(value())
       const short = () => {
         const raw = value()
-        if (missing()) return NA
+        if (missing()) return field().render && (field().id === 'lines_added' || field().id === 'lines_removed') ? '—' : NA
         if (!props.pageSize) return
         if (typeof raw === 'number') return field().compact?.(raw)
       }
@@ -199,10 +237,10 @@ function PagedTable<T extends object>(props: SortedTableProps<T>) {
           onClick={() => { if (index() < last()) setPage(index() + 1) }}>Next page</button>
       </div>
     </Show>
-    <div class={columnStyles.frame}>
+    <div class={`${columnStyles.frame} ${styles.pickerFrame}`}>
       <div ref={setHost} class={styles.pageViewport} role={overflow() ? 'region' : undefined}
         aria-label={overflow() ? `${props.label} scroll area` : undefined} tabindex={overflow() ? 0 : undefined}>
-        <table ref={element => { setTable(element); controls().setTable(element) }} class={styles.paged} aria-label={props.label}
+        <table ref={element => { setTable(element); controls().setTable(element) }} class={styles.paged} aria-label={props.label} data-table-id={props.tableId}
           aria-rowcount={rows().length + 1} data-sized={controls().sized() ? '' : undefined} style={controls().tableStyle()}>
           <props.columns.controls.ColGroup />
           <Header {...props} changeSort={field => { setPage(0); props.changeSort(field) }} />
@@ -283,7 +321,7 @@ function VirtualTable<T extends object>(props: SortedTableProps<T>): JSX.Element
   const colSpan = () => props.columns.control.visible().length
   const controls = () => props.columns.controls
   return (
-    <div class={columnStyles.frame}>
+    <div class={`${columnStyles.frame} ${styles.pickerFrame}`}>
       <div ref={setScroll} class={styles.viewport} role="region" aria-label={`${props.label} scroll area`} tabindex={0}>
         <span class={styles.ruler} data-row-ruler aria-hidden="true" />
         <table ref={element => controls().setTable(element)} class={styles.table} aria-label={props.label} aria-rowcount={rows().length + 1}

@@ -1,116 +1,106 @@
 import { createMemo, For, Show, untrack } from 'solid-js'
-import { Stat } from '../../ui/Stat'
-import { Spark, sparkPoints } from '../../ui/Spark'
-import { errorParts } from '../../ui/errorParts'
-import type { BoardKpis, BoardRange } from '../../data/contract.gen'
-import { fmtMs } from '../../design/format'
-import type { PanelProps } from '../types'
-import { presentation, scalar } from '../kinds/model'
-import { States } from '../kinds/States'
-import { monitoredReport } from './monitoredReport'
+import type { BoardKpis } from '../../data/contract.gen'
 import { runtimeSummary } from '../../data/runtimeAgents'
-import { runningDetail, unlinkedText } from './agentTree'
+import { fmtCredits, fmtMs, fmtN, fmtNum, fmtRate, fmtUsd } from '../../design/format'
+import { InfoBadge, InfoFacts, InfoFooter, type BadgeTone } from '../../ui/InfoCard'
+import { Spark, sparkPoints } from '../../ui/Spark'
+import { Stat } from '../../ui/Stat'
+import { PanelState } from '../../ui/PanelState'
+import { errorParts } from '../../ui/errorParts'
+import { V2HoverCard } from '../v2/V2Visuals'
+import type { PanelProps } from '../types'
 import { billedCost, copilotBilledText, costTitle } from './copilotCost'
-import styles from '../kinds/kinds.module.css'
+import { monitoredReport } from './monitoredReport'
+import s from './Overview.module.css'
 
-const metrics = [
-  ['running', 'Agents running', 'agents', 'running'],
-  ['messages', 'Messages', 'usage', 'messages'],
-  ['tokens', 'Tokens', 'usage', 'tokens'],
-  ['cached_share', 'Cached', 'usage', 'cached'],
-  // The title follows what the figure is: costTitle.
-  ['cost_usd', 'Cost', 'usage', 'cost'],
-  ['tool_calls', 'Tool calls', 'tools', 'tool_calls'],
-  ['failures', 'Failures', 'tools', 'failures'],
-  ['p95_ms', 'p95 reply', 'tools', 'p95'],
-  ['loops', 'Loops', 'tools', 'loops'],
-] as const
-
-/** What each tile counts, where the datapoint catalog has no words for it. */
-const COUNTS: Record<string, string> = {
-  running: 'Sessions and subagents with a running status in the selected range.',
-  cached_share: 'Cache reads as a share of all input tokens (input, cache read and cache write).',
-  cost_usd: 'List price of the recorded tokens, or what Copilot billed where it records credits.',
-  failures: 'Tool calls that ended in an error.',
-  p95_ms: 'The reply time that 95 of 100 model replies stay under.',
-  loops: 'Agents that repeated the same call without progress.',
+type Value = number | undefined | null
+type Tile = {
+  label: string; key: keyof Omit<BoardKpis, 'spark'>; section: string; raw: () => Value; format: (n: number) => string
+  chip: () => string | undefined; tone?: () => BadgeTone; trend: () => readonly Value[]; trendName?: string
+  trendFormat?: (n: number) => string; detail: () => string; source?: () => string
 }
-
-/** A tile's hover: its value, what it is (the datapoint catalog, else the board's own words) and how the range began
- *  and ended on its trend, the twelfth of the range at each end. */
-export function tileTitle(label: string, value: string | null | undefined, description: string | undefined,
-  points: readonly string[]) {
-  return [`${label}: ${value ?? 'Not available from this source'}`, description,
-    points.length > 1 ? `First twelfth of the range ${points[0]}` : '', points.length > 1 ? `Last twelfth ${points.at(-1)}` : '',
-  ].filter(Boolean).join('\n')
-}
+const exact = (n: Value) => n == null ? 'Not reported' : n.toLocaleString('en-US', { maximumFractionDigits: 20 })
+const count = (n: Value, label: string) => n == null ? undefined : `${fmtN(n)} ${label}`
 
 export default function Kpis(props: PanelProps) {
-  const ctx = untrack(() => props.ctx)
-  const history = createMemo(() => ctx.read({ field: 'kpis' }))
-  const data = () => history().value as BoardKpis | undefined
-  const report = monitoredReport(ctx)
-  const range = () => ctx.board('range') as BoardRange | undefined
+  const data = createMemo(() => props.ctx.board('kpis'))
+  const sparks = () => data()?.spark
+  const credits = () => props.ctx.board('credits')
+  const billed = () => billedCost(credits())
+  const amount = () => billed() ?? data()?.cost_usd
+  const report = monitoredReport(untrack(() => props.ctx))
+  const history = createMemo(() => props.ctx.read({ field: 'kpis' }))
   const runtime = createMemo(() => {
-    if (ctx.scope() !== 'local') return
-    const index = ctx.client.store.topic('runtime.agent')
-    if (!index) return
-    return runtimeSummary([...index.values()], ctx.tools())
+    if (props.ctx.scope() !== 'local') return
+    const index = props.ctx.client.store.topic('runtime.agent')
+    return index && runtimeSummary([...index.values()], props.ctx.tools())
   })
-  const monitored = createMemo(() => {
-    if (ctx.scope() !== 'local') return report()
-    return runtime() ? { count: runtime()!.sessions, hosts: 1 } : undefined
-  })
-  const format = (key: string, value: unknown) => {
-    const item = scalar(value)
-    if (item == null) return null
-    if (typeof item === 'number' && (key === 'p95_ms' || key === 'p50_ms')) return fmtMs(item)
-    return presentation(ctx, { path: key, datapoint: `board.kpi.${key}` }).format(item)
-  }
-  return <>
-    <Show when={history().state === 'loading' || history().state === 'error' || history().state === 'unavailable'}>
-      <Stat label="Sessions live now" value={monitored()?.count} detail="Independent of the selected history range." />
-    </Show>
-    <States result={history} retry={ctx.refresh} reserveStaleSpace>
-      <div class={styles.kpiFrame}><div class={`${styles.stats} ${styles.kpiStats}`}>
-        <Stat label="Sessions live now" value={monitored()?.count}
-          detail={ctx.scope() === 'local' ? [ctx.paused() ? 'Last received runtime data' : 'Live runtime, independent of filters',
-            runtime()?.unlinked ? unlinkedText(runtime()!.unlinked) : ''].filter(Boolean).join(' · ') :
-            monitored() ? `${monitored()!.hosts} reporting ${monitored()!.hosts === 1 ? 'node' : 'nodes'}` : 'No fresh monitor report'} />
-        <For each={metrics}>{([key, label, section, spark]) => {
-        // A node or fleet board reads its tiles from several sections: each tile shows its own figure as
-        // soon as its section answers, and says so while it is read or when it could not be read.
-        const tile = createMemo(() => ctx.read({ field: 'kpis', path: key }))
-        const missing = () => tile().state === 'loading' ? 'Reading…' : tile().state === 'error' ? 'Could not be read' : undefined
-        const detail = () => {
-          if (tile().state === 'error') return <span title={tile().message}>{errorParts(tile().message ?? '').summary}{' '}
-            <button type="button" class={styles.tileRetry} onClick={event => { event.preventDefault(); event.stopPropagation(); ctx.refresh() }}>Retry</button>
-          </span>
-          if (key === 'cost_usd' && copilotBilledText(ctx.board('credits'))) return copilotBilledText(ctx.board('credits'))
-          if (key === 'running') return runningDetail(runtime(), data() as Parameters<typeof runningDetail>[1])
-          if (key === 'failures') return format('fail_rate', data()?.fail_rate)
-          if (key === 'p95_ms' && tile().state === 'loading') return null
-          if (key === 'p95_ms') return `p50: ${format('p50_ms', data()?.p50_ms) ?? 'Not available from this source'}`
-          if (key === 'cached_share') {
-            const read = ctx.board('by_model')?.flatMap(row => row.cache_read == null ? [] : [row.cache_read])
-            if (read?.length) return `${format('tokens', read.reduce((sum, n) => sum + n, 0))} read`
-          }
-          return null
-        }
-        const title = () => key === 'cost_usd' ? costTitle(ctx.board('credits')) : label
-        const value = () => format(key, (key === 'running' ? runtime()?.running : undefined) ??
-          (key === 'cost_usd' ? billedCost(ctx.board('credits')) : undefined) ?? data()?.[key])
-        const trend = () => data()?.spark?.[spark] ?? []
-        const points = createMemo(() => sparkPoints(trend(), range(), item => format(key, item) ?? ''))
-        const describe = () => ctx.metadata(`board.kpi.${key}`)?.description ?? COUNTS[key]
-        return <a href={`#sec-${section}`} onClick={event => { event.preventDefault(); ctx.jump(section) }}
-          title={tileTitle(title(), value(), describe(), points())}>
-          <Stat label={title()} value={value()} missing={missing()}
-            detail={<div class={styles.kpiDetail}>
-              <span>{detail()}</span><Spark class={styles.spark} values={trend()} points={points()} />
-            </div>} />
-        </a>
-      }}</For></div></div>
-    </States>
-  </>
+  const monitored = () => props.ctx.scope() === 'local' ? runtime()?.sessions : report()?.count
+  const running = () => runtime()?.running ?? data()?.running
+  const errors = () => data()?.fail_rate
+  const tiles: Tile[] = [
+    { key: 'tokens', label: 'Tokens', section: 'usage', raw: () => data()?.tokens, format: fmtN,
+      chip: () => data()?.cached_share == null ? undefined : `${fmtRate(data()!.cached_share)} cached`,
+      tone: () => (data()?.cached_share ?? 0) >= .8 ? 'ok' : 'warn', trend: () => sparks()?.tokens ?? [],
+      detail: () => 'Includes input, cache reads, cache writes and output. Cache share uses input tokens only.' },
+    { key: 'cost_usd', label: 'Spend / credits', section: 'usage', raw: () => amount() ?? credits()?.amount,
+      format: n => amount() == null ? `${fmtCredits(n)} credits` : fmtUsd(n), trendFormat: fmtUsd, trendName: 'List-price spend',
+      chip: () => billed() != null ? ((billed()! - credits()!.usd!) >= .005 ? 'Billed + est.' : 'Billed') :
+        amount() == null && credits()?.amount != null ? 'Billed' : 'List est.',
+      trend: () => sparks()?.cost ?? [], detail: () => [
+        costTitle(credits()), copilotBilledText(credits()), 'List price is an estimate, not a bill.',
+        props.ctx.board('unpriced')?.tokens ? `List price excludes ${exact(props.ctx.board('unpriced')!.tokens)} unpriced tokens.` : '',
+        props.ctx.board('saved_usd') != null ? `Estimated cache savings: ${fmtUsd(props.ctx.board('saved_usd'))} before extra cache-write costs.` : '',
+      ].filter(Boolean).join(' '), source: () => 'Board usage and reported Copilot billing credits' },
+    { key: 'tool_calls', label: 'Activity', section: 'tools', raw: () => data()?.tool_calls, format: fmtN,
+      chip: () => count(data()?.messages, 'msgs'), trend: () => sparks()?.tool_calls ?? [],
+      detail: () => `Recorded tool calls. The selection includes ${exact(data()?.messages)} messages.` },
+    { key: 'p95_ms', label: 'Speed (p95)', section: 'tools', raw: () => data()?.p95_ms, format: fmtMs,
+      chip: () => data()?.p50_ms == null ? undefined : `p50 ${fmtMs(data()?.p50_ms)}`, trend: () => sparks()?.p95 ?? [],
+      detail: () => `Model reply time in milliseconds. Median: ${exact(data()?.p50_ms)} ms.` },
+    { key: 'fail_rate', label: 'Reliability', section: 'tools', raw: errors, format: fmtRate,
+      chip: () => [count(data()?.failures, 'fail'), count(data()?.loops, data()?.loops === 1 ? 'loop' : 'loops')].filter(Boolean).join(' · '),
+      tone: () => errors() == null ? 'neutral' : errors()! >= .05 ? 'bad' : errors()! > 0 ? 'warn' : 'ok',
+      trend: () => (sparks()?.failures ?? []).map((n, i) => {
+        const calls = sparks()?.tool_calls?.[i]
+        return n == null || !calls ? null : n / calls
+      }), detail: () => `${exact(data()?.failures)} failed tool calls out of ${exact(data()?.tool_calls)}. Loops: ${exact(data()?.loops)}.` },
+    { key: 'running', label: 'Live / active', section: 'agents', raw: monitored, format: n => `${fmtN(n)} live`,
+      chip: () => count(running(), 'agents'), trend: () => sparks()?.running ?? [], trendName: 'Sessions active per history bucket',
+      trendFormat: fmtNum, detail: () => `Monitored sessions are independent of the history range. Running agents: ${exact(running())}.`,
+      source: () => props.ctx.scope() === 'local' ? 'Last received local runtime report' : 'Fresh node monitor reports' },
+  ]
+  return <div class={s.kpiFrame}><Show when={history().state === 'stale'}>
+    <PanelState state="stale" inline message={history().message} updatedAt={history().updatedAt} />
+  </Show><div class={s.kpis} aria-label="Overview metrics">
+    <For each={tiles}>{tile => {
+      const read = createMemo(() => props.ctx.read({ field: 'kpis', path: tile.key }))
+      const value = () => tile.raw()
+      const missing = () => read().state === 'loading' ? 'Reading…' : read().state === 'error' ? 'Could not be read' : '—'
+      const format = tile.trendFormat ?? tile.format
+      const trend = createMemo(tile.trend)
+      const points = createMemo(() => sparkPoints(trend(), props.ctx.board('range'), format))
+      const delta = () => {
+        const first = trend()[0], last = trend().at(-1)
+        if (trend().length < 2 || first == null || last == null) return 'Endpoints not reported'
+        const change = last - first
+        return `${format(first)} → ${format(last)} (${change < 0 ? '−' : '+'}${tile.key === 'fail_rate'
+          ? `${fmtNum(Math.abs(change) * 100)} pp` : format(Math.abs(change))})`
+      }
+      return <div class={s.tile} data-metric={tile.key} data-tone={tile.tone?.()}>
+        <V2HoverCard title={tile.label} class={s.tileTrigger} onClick={() => props.ctx.jump(tile.section)}
+          detail={<><InfoFacts rows={[
+            { label: 'Exact value', value: exact(value()) }, { label: 'Measure', value: tile.detail() },
+            { label: tile.trendName ?? 'First → last bucket', value: delta() },
+          ]} /><InfoFooter>Source: {tile.source?.() ?? `Board history · ${tile.key}`}.</InfoFooter></>}>
+          <Stat label={tile.label} value={value() != null ? tile.format(value()!) : null} missing={missing()}
+            unit={value() != null && tile.key === 'tool_calls' ? 'calls' : value() != null && tile.key === 'fail_rate' ? 'errors' : undefined}
+            detail={<Show when={tile.chip()}>{chip => <InfoBadge tone={tile.tone?.()}>{chip()}</InfoBadge>}</Show>} />
+          <Show when={trend().some(n => n != null)}><Spark values={trend()} points={points()} /></Show>
+        </V2HoverCard>
+        <Show when={read().state === 'error'}><small title={read().message}>{errorParts(read().message ?? '').summary}{' '}
+          <button type="button" class={s.textButton} onClick={() => props.ctx.refresh()}>Retry</button></small></Show>
+      </div>
+    }}</For>
+  </div></div>
 }

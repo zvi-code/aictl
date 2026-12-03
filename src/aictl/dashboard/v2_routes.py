@@ -14,7 +14,7 @@ from ..data.model_pricing import canonical_model_id
 from ..stores import local_node_id, normalize_node_id
 from ..stores.base import StoreError, UnknownViewError
 from ..stores.kusto.layout import LAYOUT_VERSION
-from ..stores.kusto.v2.queries import QUERIES_V2
+from ..stores.kusto.v2.queries import INSIGHT_ROW_FIELDS, QUERIES_V2
 from ..stores.kusto.v2.reader import KustoV2Reader
 from ..tool_scope import stored_ids_for
 from .projection_utils import mask_secrets
@@ -27,6 +27,13 @@ V2_ROUTE_MAP: dict[str, str] = {
     "/api/v2/graph/lineage": "graph.lineage",
     "/api/v2/patterns": "analytics.patterns",
     "/api/v2/latency": "analytics.latency",
+    "/api/v2/insights/rhythm": "analytics.rhythm",
+    "/api/v2/insights/frontier": "analytics.frontier",
+    "/api/v2/insights/cache-expiry": "analytics.cache_expiry",
+    "/api/v2/insights/compaction": "analytics.compaction",
+    "/api/v2/insights/tool-quadrant": "analytics.tool_quadrant",
+    "/api/v2/insights/orchestration": "analytics.orchestration",
+    "/api/v2/insights/delivery": "analytics.delivery",
     "/api/v2/repo-activity": "ops.repo_activity",
     "/api/v2/session/thinking": "session.thinking_trace",
     "/api/v2/sessions": "sessions.list",
@@ -122,12 +129,7 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
         return (qs.get(key) or [""])[0].strip()
 
     days = _int_param(qs, "days", 30, low=1, high=3650)
-    default_limit = {
-        "graph.lineage": 60,
-        "analytics.patterns": 80,
-        "session.thinking_trace": 120,
-        "session.waterfall": 600,
-    }.get(view_name, 100)
+    default_limit = 600 if view_name == "session.waterfall" else spec.default_limit
     limit_rows = _int_param(qs, "limit", default_limit, low=1, high=2000)
     until = _parse_dt(_one("until")) if "until" in qs else datetime.now(timezone.utc)
     if until is None:
@@ -192,6 +194,14 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
         params.update(include_text=raw in ("1", "true", "yes", "on"), keep_text=keep_text, text_floor=text_floor)
     if "limit_rows" in param_names:
         params["limit_rows"] = limit_rows
+    if "tz_offset_minutes" in param_names:
+        try:
+            offset = int(_one("tz_offset_minutes") or "0")
+            if not -840 <= offset <= 840:
+                raise ValueError
+        except ValueError:
+            return 400, _json_bytes({"error": "tz_offset_minutes must be an integer from -840 to 840"})
+        params["tz_offset_minutes"] = offset
     if "max_age_minutes" in param_names:
         params["max_age_minutes"] = _int_param(qs, "minutes", 30, low=1, high=120)
     if "only_unknown" in param_names:
@@ -215,4 +225,6 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
             for field in ("text", "block_title"):
                 if row.get(field):
                     row[field] = mask_secrets(row[field])
+    if variants := INSIGHT_ROW_FIELDS.get(view_name):
+        rows = [{"row_type": r["row_type"], **{k: r[k] for k in variants[r["row_type"]]}} for r in rows]
     return 200, _json_bytes({"view": view_name, "count": len(rows), "rows": rows})

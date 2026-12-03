@@ -142,7 +142,7 @@ export async function provideHealthSeries(page, { fleet = manyNodes, local = 're
 export async function goToBoard(page, replay) {
   await provideCatalog(page);
   await page.goto(replay.url + boardUrl);
-  await expect(page.locator('#p-kpis').getByText('Messages', { exact: true })).toBeVisible();
+  await expect(page.locator('#p-kpis').getByText('Activity', { exact: true })).toBeVisible();
 }
 
 export async function captureFrame(page) {

@@ -1,9 +1,9 @@
 import { createMemo, For, lazy, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Meter, type MeterTone } from '../../ui/Meter'
-import { Stat } from '../../ui/Stat'
+import { FieldRail, MetricRail } from '../kinds/Stats'
 import { at } from '../data'
-import { presentation, scalar } from '../kinds/model'
+import type { presentation } from '../kinds/model'
 import type { FieldRef, KeyedRow, PanelContext, Read } from '../types'
 import styles from './Summary.module.css'
 
@@ -25,32 +25,18 @@ export function StatStrip(props: {
   label: string
   items: readonly { label: string; value?: number | string; tone?: 'neutral' | 'positive' | 'warning' }[]
 }) {
-  return <div class={styles.stats} role="group" aria-label={props.label} data-summary>
-    <For each={props.items} keyed={item => item.label}>{item =>
-      <Stat label={item().label} value={item().value} tone={item().tone} />
-    }</For>
-  </div>
+  return <MetricRail label={props.label} items={props.items} />
 }
 
 type MetricProps = { ctx: PanelContext; columns: readonly FieldRef[]; value: unknown }
 export function MetricItems(props: MetricProps & {
   numericOnly?: boolean; describe?: typeof presentation
 }) {
-  return <For each={props.columns}>{column => {
-    const field = createMemo(() => (props.describe ?? presentation)(props.ctx, column))
-    const value = () => (props.numericOnly ? measured : scalar)(at(props.value, column.path))
-    const shown = () => value() == null ? undefined : field().format(value()!)
-    // The tile's hover: its value and, where the catalog has the datapoint, what it counts.
-    const title = () => [`${field().label}: ${shown() ?? 'Not available from this source'}`,
-      props.ctx.metadata(column.datapoint ?? column.path)?.description].filter(Boolean).join('\n')
-    return <Stat label={field().label} value={shown()} title={title()} />
-  }}</For>
+  return <FieldRail {...props} />
 }
 
 export function FieldStats(props: MetricProps & { label: string }) {
-  return <div class={styles.stats} role="group" aria-label={props.label} data-summary>
-    <MetricItems ctx={props.ctx} columns={props.columns} value={props.value} numericOnly />
-  </div>
+  return <FieldRail {...props} numericOnly />
 }
 
 type BarItem = { id: string; label: string; value: number; tone?: MeterTone }

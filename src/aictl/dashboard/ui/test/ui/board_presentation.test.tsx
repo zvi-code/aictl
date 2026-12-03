@@ -9,7 +9,8 @@ import { stamp } from '../../src/design/format'
 import { roleRows } from '../../src/panels/overview/agentRows'
 import { Coverage } from '../../src/panels/overview/b/Effects'
 import { Changes, HistoryBreakdown, LinkTable, ToolCalls } from '../../src/panels/overview/b/History'
-import { tileTitle } from '../../src/panels/overview/Kpis'
+import Kpis from '../../src/panels/overview/Kpis'
+import { overviewA } from '../../src/panels/overview/a'
 import type { PanelContext, PanelDef, PanelProps } from '../../src/panels/types'
 import { READING, sectionSummary } from '../../src/shell/railSummary'
 import { errorParts } from '../../src/ui/errorParts'
@@ -71,7 +72,7 @@ describe('F9 · a table keeps the column that names the row', () => {
       board: { changes: { files: [changeRow('desk-1', path)] } } })
     const { host, dispose } = mount(() => <Changes {...props} />)
     const cell = host.querySelector('tbody td[data-col="path"]')!
-    expect(cell.textContent).toBe('…/prompts/review.prompt.mjs')
+    expect(cell.querySelector('button')?.textContent).toBe('…/prompts/review.prompt.mjs')
     expect(cell.getAttribute('title')).toBe(path)
     expect(cell.querySelector('[dir="ltr"]')).toBeNull()
     dispose()
@@ -131,8 +132,7 @@ describe('F10 · Tool calls draws its trend and keeps its totals apart', () => {
     expect(points).toHaveLength(12)
     expect(points[2]).toBe(`${stamp(range.since + 2 * 3600, true)} – ${stamp(range.since + 3 * 3600, true)}: 11,226 calls`)
     expect(points[11]).toContain('n/a calls')
-    // The two totals are two tiles, each with its own label, not "175,419 0".
-    expect(pairs(host, 'Tool call totals')).toEqual([['Total calls', '175,419'], ['Calls without a tool name', '163,748']])
+    expect(pairs(host, 'Tool call totals')).toEqual([['Total calls', '175.4 K'], ['Top tool', 'Bash'], ['Calls without a tool name', '163.7 K']])
     dispose()
   })
 
@@ -167,9 +167,18 @@ describe('F10 · Tool calls draws its trend and keeps its totals apart', () => {
 })
 
 describe('F11 · hover gives the detail', () => {
-  it('names a tile\'s value, what it counts and the two ends of its trend', () => {
-    expect(tileTitle('Tool calls', '175,419', 'Tool calls in the range.', ['a: 1', 'b: 2', 'c: 3'])).toBe(
-      'Tool calls: 175,419\nTool calls in the range.\nFirst twelfth of the range a: 1\nLast twelfth c: 3')
+  it('shows compact totals, with the exact count, trend change and source on keyboard focus', () => {
+    const { ctx } = boardContext('fleet', {}, { kpis: { tokens: 3_420_000_123, cached_share: .936, spark: { tokens: [100, 150] } } })
+    const { host, dispose } = mount(() => <Kpis ctx={ctx} def={overviewA.find(d => d.id === 'kpis')!} params={{}} />)
+    const tile = host.querySelector('[data-metric="tokens"]')!
+    expect(host.querySelectorAll('[data-metric]')).toHaveLength(6)
+    expect(tile.querySelector('dl')!.textContent).toBe('Tokens3.42 B93.6% cached')
+    tile.querySelector<HTMLElement>('[role="button"]')!.focus(); flush()
+    const tip = tile.querySelector('[role="tooltip"]')!
+    expect(tip.textContent).toContain('3,420,000,123')
+    expect(tip.textContent).toContain('100 → 150 (+50)')
+    expect(tip.textContent).toContain('Board history · tokens')
+    dispose()
   })
 
   it('gives a board cell its column, its value as shown and what the column means', () => {
@@ -189,9 +198,9 @@ describe('F15 · the rail reads while a section is still to come', () => {
   it('says the figures are being read, not n/a, until their section answers', () => {
     const board = (kpis: unknown) => ((field: string) => field === 'kpis' ? kpis : undefined) as never
     expect(sectionSummary('tools', board({ messages: 3, tokens: 9 }))).toBe(READING)
-    expect(sectionSummary('tools', board({ tool_calls: 1200, fail_rate: 0.1 }))).toBe('1.2 k calls · 10% failed')
+    expect(sectionSummary('tools', board({ tool_calls: 1200, fail_rate: 0.1 }))).toBe('1.2 k · 10% err')
     // A figure the source reports as missing is n/a, not being read.
-    expect(sectionSummary('tools', board({ tool_calls: null, fail_rate: null }))).toBe('n/a calls · n/a failed')
+    expect(sectionSummary('tools', board({ tool_calls: null, fail_rate: null }))).toBe('n/a · n/a err')
   })
 })
 

@@ -1,6 +1,10 @@
 import { createMemo, lazy, Show, untrack, type Accessor } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import { fmtN, fmtUsd } from '../../design/format'
+import { fmtN, fmtUsd, projectName, tailPath } from '../../design/format'
+import { InfoFacts } from '../../ui/InfoCard'
+import { V2HoverCard } from '../v2/V2Visuals'
+import { compactCount, exact } from './Stats'
+import styles from './kinds.module.css'
 import { at } from '../data'
 import type { FieldRef, KeyedRow, PanelProps, Read, RowOptions } from '../types'
 import { keyedRows, presentFields, rowAction, scalar } from './model'
@@ -24,7 +28,7 @@ export type VisualRowOptions = RowOptions & {
 }
 
 export default function Rows(props: PanelProps & { setup?: (props: PanelProps) => VisualRowOptions }) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const identity = 'rowIdentity' in def ? def.rowIdentity : undefined
   const setup: VisualRowOptions | undefined = untrack(() => (props.setup ?? ('setup' in def ? def.setup : undefined))?.(props))
   const read = createMemo(() => setup?.result() ?? ctx.read(def.sources[0]))
@@ -44,10 +48,11 @@ export default function Rows(props: PanelProps & { setup?: (props: PanelProps) =
     return Array.isArray(source.value) && (!source.value.length || keyed().length)
       && (source.state === 'ready' || source.state === 'stale' || source.state === 'empty') ? rows() : undefined
   }
+  const paged = () => setup?.flowColumns || ['skills', 'promptsL', 'loops'].includes(def.id)
   const contents = () => <Show when={rows().length} fallback={
     setup?.status ? undefined : <p>{setup?.empty?.() ?? def.empty ?? 'No results'}</p>}>
-    <RowTable panel={props} rows={rows()} tableId={def.id} pageSize={setup?.flowColumns ? pageSize : undefined} action={setup?.action}
-      defaultHidden={setup?.flowColumns && def.columns.slice(1).flatMap(field => setup.flowColumns!.includes(field.path) ? [] : [field.path])}
+    <RowTable panel={props} rows={rows()} tableId={def.id} pageSize={def.id === 'promptsL' ? 6 : paged() ? pageSize : undefined} action={setup?.action}
+      defaultHidden={def.id === 'promptsL' ? ['prompt_file'] : setup?.flowColumns && def.columns.slice(1).flatMap(field => setup.flowColumns!.includes(field.path) ? [] : [field.path])}
       legacyKeys={setup?.flowColumns ? { visible: `aictl-panel-visible-columns-v1-${def.id}` } : { hidden: `aictl-panel-columns-${def.id}` }} />
   </Show>
   return <>
@@ -57,7 +62,7 @@ export default function Rows(props: PanelProps & { setup?: (props: PanelProps) =
     {setup?.description}
     {setup?.status ? <Show when={result().state === 'ready' || result().state === 'stale'}>{contents()}</Show> :
       <States result={result} empty={setup?.empty?.() ?? def.empty} retry={setup?.retry ?? ctx.refresh}
-        reserveStaleSpace={!setup?.flowColumns}>{contents()}</States>}
+        reserveStaleSpace={!paged()}>{contents()}</States>}
   </>
 }
 
@@ -69,8 +74,21 @@ export function RowTable(props: {
   /** The narrowest the table may get before its region scrolls sideways. */
   minWidth?: string
 } & Pick<TableProps<KeyedRow>, 'tableId' | 'defaultHidden' | 'legacyKeys'>) {
-  const { ctx, def } = untrack(() => props.panel)
+  const ctx = untrack(() => props.panel.ctx), def = untrack(() => props.panel.def)
   const columns = () => props.columns ?? def.columns
+  const maxUses = createMemo(() => def.id === 'skills' ? Math.max(1, ...props.rows.map(entry => Number(entry.row.uses) || 0)) : 1)
+  const drawn = (field: FieldRef) => {
+    if ((def.id === 'skills' || def.id === 'promptsL') && field.path === 'tokens') return (entry: KeyedRow) =>
+      <V2HoverCard title={field.label} detail={<InfoFacts rows={[{ label: 'Exact tokens', value: exact(Number(entry.row.tokens)) }]} />}>{fmtN(Number(entry.row.tokens))}</V2HoverCard>
+    if (def.id === 'skills' && field.path === 'uses') return (entry: KeyedRow) =>
+      <span class={styles.usageBar}>{compactCount(Number(entry.row.uses))}<progress value={Number(entry.row.uses)} max={maxUses()} aria-label="Uses relative to the most-used skill" /></span>
+    if (def.id === 'skills' && field.path === 'name') return (entry: KeyedRow) => <span class={styles.skillName}>{String(entry.row.name)}</span>
+    if (def.id === 'promptsL' && field.path === 'project') return (entry: KeyedRow) => <span title={String(entry.row.project)}>{projectName(entry.row.project)}</span>
+    if (def.id === 'loops' && field.path === 'pattern') return (entry: KeyedRow) =>
+      <V2HoverCard title="Repeated call" detail={<InfoFacts rows={[{ label: 'Recorded pattern', value: String(entry.row.pattern) }]} />}>
+        {String(entry.row.pattern).replace(/(?:[A-Za-z]:[\\/]|\/)[^\r\n]*?(?= fails$|$)/g, path => tailPath(path, 2))}
+      </V2HoverCard>
+  }
   const fields = createMemo(() => presentFields([
     ...columns(),
     ...(nodeColumnShown(ctx.scope(), props.rows) && !columns().some(field => field.path === 'node_id')
@@ -87,7 +105,7 @@ export function RowTable(props: {
     const hint = field.hint
     const fullPath = path ? ({ row }: KeyedRow) => { const text = at(row, field.path); return typeof text === 'string' && text ? text : undefined } : undefined
     return {
-      id: field.path, label, read, numeric, format, describe: describe ?? '',
+      id: field.path, label, read, numeric, format, describe: describe ?? '', render: drawn(field),
       sortable: props.sorted ? props.sorted.columns.has(field.path) : undefined,
       hint: node?.hint ?? (hint ? ({ row }: KeyedRow) => { const text = at(row, hint); return typeof text === 'string' && text ? text : undefined } : fullPath),
       compact: unit === 'count' || unit === 'tokens' || unit === 'usd' ? (value: number) => {

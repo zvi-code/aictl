@@ -2,7 +2,7 @@
 import { flush } from 'solid-js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { metric, overviewB } from '../../src/panels/overview/b'
-import { Coverage } from '../../src/panels/overview/b/Effects'
+import { Coverage, Settings } from '../../src/panels/overview/b/Effects'
 import { Daemon, Processes, ResourceHistory, Traffic } from '../../src/panels/overview/b/Machine'
 import { displayField } from '../../src/panels/overview/b/View'
 import type { PanelContext, PanelDef, PanelProps } from '../../src/panels/types'
@@ -39,7 +39,7 @@ const runtimeNodes = {
   scope: 'fleet', view: 'runtime', generated_at: 1, read_only: true, fleet_available: true, local_node: {},
   rows: [
     { node_id: node, captured_at: 1000, status: 'reported', agents: { captured_at: 1000, total: 2, rows: [
-      { session_id: 'copilot-desktop:90300:1795352502.287', native_session_id: null, tool: 'copilot-desktop', status: 'idle',
+      { session_id: 'copilot-desktop:90300:1795352502.287', native_session_id: null, tool: 'copilot-desktop', status: 'unknown',
         running: true, cpu_percent: 3.5, mem_mb: 512, started_at: 900 },
       { session_id: 'aaaa-bbbb', native_session_id: 'aaaa-bbbb', tool: 'copilot-cli', status: 'running',
         running: true, cpu_percent: 12, mem_mb: 256, started_at: 950 },
@@ -66,17 +66,24 @@ describe('BOARD-MACHINE-01 · Processes in fleet scope lists the sessions each n
     const { host, dispose } = mount(() => <Processes ctx={ctx} def={def('procs')} {...({} as Omit<PanelProps, 'ctx' | 'def'>)} />)
     const text = host.textContent!
     expect(text).toContain('Fix the build')
-    expect(text).toContain('Not on this board')
+    expect(text).not.toContain('Not on this board')
     expect(text).not.toMatch(/\["/)
     expect(text).not.toContain('lead')
     expect(text).toContain('4100, 4101')
-    expect(text).toContain('None recorded')
+    const table = () => host.querySelector('table[aria-label="Running sessions"]')!
+    expect(table().textContent).not.toContain('Background session')
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"]')!
+    toggle.click(); flush()
+    expect(table().textContent).toContain('Background session 1')
+    expect(table().textContent).toContain('None recorded')
+    expect(table().querySelector('[title="Activity not reported"]')?.textContent).toContain('—')
+    expect(table().textContent).not.toContain('unknown')
     expect(text).toMatch(/Running sessions\s*2/)
     expect(text).not.toContain('Recorded process rows')
     expect(text).not.toContain('Not available from this source')
     expect(text).toContain('Not reported by old-node')
     const buttons = Array.from(host.querySelectorAll('button')).filter(button => /^Open /.test(button.textContent ?? ''))
-    expect(buttons.map(button => button.textContent)).toEqual(['Open Fix the build', 'Open session'])
+    expect(buttons.map(button => button.textContent)).toEqual(['Open Fix the build', 'Open Background session 1'])
     buttons[1].click()
     expect(openAgent).toHaveBeenCalledWith(JSON.stringify([node, 'copilot-desktop:90300:1795352502.287']))
     dispose()
@@ -110,10 +117,13 @@ describe('BOARD-MACHINE-02 · Network, tokens and files writes each unit once an
     expect(text).toContain('51.2 KB/s')
     expect(text).not.toContain('B/s B/s')
     expect(text).not.toContain('Whole host')
-    expect(text).toContain('34.4 GB of 68.7 GB')
-    expect(text).toContain('Older than 5 minutes')
-    const headers = Array.from(view.querySelectorAll('thead th')).map(cell => cell.textContent?.replace(/\s*↕$/, ''))
-    expect(headers).not.toContain('Tokens per second (estimate)')
+    expect(text).toContain('34.4 / 68.7 GB')
+    expect(text).toContain('Stale')
+    expect(view.querySelector('table')).toBeNull()
+    expect(view.querySelector('meter[aria-label="Memory"]')).toMatchObject({ value: 32768, max: 65536 })
+    expect(view.querySelector('meter[aria-label="CPU"]')).toMatchObject({ value: 51.5, max: 100 })
+    view.querySelector<HTMLElement>('[aria-label="Machine · win-01"]')!.focus(); flush()
+    expect(view.querySelector('[role="tooltip"][data-open]')?.textContent).toContain('65,536 MiB')
     expect(text).not.toContain('network estimates')
     dispose()
   })
@@ -138,8 +148,14 @@ describe('BOARD-MACHINE-03 · aictl resources and history in fleet scope shows w
     expect(text).not.toContain('Local daemon resources are not available')
     expect(text).toContain('23.3%')
     expect(text).toContain('410 MB')
-    expect(text).toContain('1,500')
-    expect(text).toContain('No, last report older than 5 minutes')
+    expect(text).toContain('1.5 k rows')
+    expect(text).toContain('2 dropped')
+    expect(text).toContain('Stale')
+    expect(host.querySelector('table')).toBeNull()
+    const stale = host.querySelector('[aria-label="Daemon · mac-02"]')!
+    expect(stale.textContent).not.toMatch(/n\/a|RAM|threads|dropped/i)
+    host.querySelector<HTMLElement>('[aria-label="Daemon · win-01"]')!.focus(); flush()
+    expect(host.querySelector('[role="tooltip"][data-open]')?.textContent).toContain('1,500')
     dispose()
   })
 })
@@ -208,11 +224,43 @@ describe('BOARD-COVERAGE-01 · What each tool reports shows short states and onl
     const fold = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.includes('exact for every tool'))!
     expect(fold.textContent).toContain('2 data types exact for every tool')
     const cell = host.querySelector('td[data-col="copilot-cli"]') as HTMLElement
-    expect(cell.textContent).toBe('≈ Estimate')
+    expect(cell.querySelector('[data-tone="accent"]')?.textContent).toBe('≈ Estimate')
     expect(cell.title).toBe(`Estimate: ${guess.why}`)
     fold.click()
     flush()
     expect(body()).toContain('Tokens')
     dispose()
   })
+
+  it('states a zero exact count without a generic zero pill', () => {
+    const { ctx } = boardContext('fleet', {}, { options, coverage: { notes: [], rows: [coverage.rows[1]] } })
+    const { host, dispose } = mount(() => <Coverage ctx={ctx} def={def('coverage')} params={{}} />)
+    expect(host.querySelector('[aria-label="Coverage summary"]')?.textContent).toContain('Exact for every selected tool0')
+    expect(host.textContent).not.toContain('at zero')
+    dispose()
+  })
+})
+
+it('keeps state badges short and reveals the full setting source on keyboard focus', () => {
+  const path = 'C:\\workspace\\config\\settings.json'
+  const rows = [
+    { key: 'example_mode', label: 'Mode', state: 'set-no-default', documented: false, value: 'custom', source: path, line: 12, set: true },
+    { key: 'confirm', state: 'set-changed', value: 'never', danger: true, set: true },
+    { key: 'theme', state: 'default', set: false, value: 'auto' },
+  ]
+  const { ctx } = boardContext('fleet', { '/api/board/settings': { nodes: [{ node_id: 'node-a', published_at: 300, project_path: 'C:\\workspace',
+    tool_configs: [{ tool: 'copilot-cli', sections: [{ id: 'other', rows }],
+      env_vars: [{ name: 'EXAMPLE_MODE', label: 'Mode override', set: true, masked: true, value: '<hidden>' }] }] }] } })
+  const openDetail = vi.fn()
+  const { host, dispose } = mount(() => <Settings ctx={{ ...ctx, openDetail }} def={def('settings')} params={{}} />)
+  expect(Array.from(host.querySelectorAll('td[data-col="state"] span[data-tone]'), el => el.textContent)).toEqual(['Set', 'Risky', 'Default', 'Set'])
+  const tip = () => host.querySelector('[role="tooltip"][data-open]')?.textContent
+  host.querySelector<HTMLElement>('[aria-label="Mode: Set"]')!.focus(); flush()
+  expect(tip()).toContain('Set (no documented default)')
+  expect(tip()).toContain(path)
+  host.querySelector<HTMLElement>('[aria-label="Mode override: Set"]')!.focus(); flush()
+  expect(tip()).toContain('EXAMPLE_MODE')
+  host.querySelector<HTMLElement>('[data-col="where"] [role="button"]')!.click()
+  expect(openDetail).toHaveBeenCalledWith({ type: 'file', path, line: 12, record: JSON.stringify(['node-a', path]) })
+  dispose()
 })

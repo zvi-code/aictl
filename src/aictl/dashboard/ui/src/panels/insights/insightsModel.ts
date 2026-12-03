@@ -69,6 +69,7 @@ export type PauseCauseTool = {
  */
 export type PauseLong = { requests: number; priced: number; cost_usd: Num; estimate_usd: Num; repos?: RepoSegment[] }
 export type PauseBody = Base<'pause'> & {
+  ttl_gaps?: { tool: string; bucket: Bucket; ttl: string; cache_ttl_seconds: Num; state: string; requests: number }[]
   tools: { tool: string; cache_reported: boolean; buckets: PauseCell[]; long_pause?: PauseLong }[]; projects?: PauseProject[]
   causes?: (PauseCauseRow & { tool: string; buckets: { bucket: Bucket; requests: number; sessions: number; cost_usd: Num }[]; repos?: RepoSegment[] })[]
   cause_tools?: PauseCauseTool[]

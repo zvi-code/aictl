@@ -28,6 +28,7 @@ class QuerySpecV2:
     kql: str
     is_mgmt: bool = False
     native_dynamic: bool = False
+    default_limit: int = 100
 
 
 _SCOPE = """
@@ -38,11 +39,11 @@ let selected_model = (m:string) {isempty(model_filter) or m == model_filter
     or (m startswith 'claude-' and replace_string(tolower(m),'.','-')==replace_string(tolower(model_filter),'.','-'))};
 let paths = print p=iff(gettype(parse_json(project_filter))=='array',parse_json(project_filter),split(project_filter,','))
     | mv-expand p to typeof(string) | project project_key(trim(' ',p));
-let projects = sessions_current | where isnotempty(project_filter) and not(coalesce(_deleted,false))
+let projects = materialize(sessions_current | where isnotempty(project_filter) and not(coalesce(_deleted,false))
     | where isempty(node_filter) or node_id==node_filter
-    | where project_key(project_path) in (paths) or project_key(git_root) in (paths) | project session_key(node_id,session_id);
-let model_sessions = requests | where isnotempty(model_filter) and in_window(ts,node_id)
-    | invoke dedup_requests() | where selected_tool(tool) and selected_model(model) | project session_key(node_id,session_id);
+    | where project_key(project_path) in (paths) or project_key(git_root) in (paths) | project session_key(node_id,session_id));
+let model_sessions = materialize(requests | where isnotempty(model_filter) and in_window(ts,node_id)
+    | invoke dedup_requests() | where selected_tool(tool) and selected_model(model) | distinct session_key(node_id,session_id));
 let scoped_sessions = sessions_current | where not(coalesce(_deleted,false)) and (isempty(node_filter) or node_id==node_filter)
     | where isempty(project_filter) or session_key(node_id,session_id) in (projects)
     | where selected_tool(tool)
@@ -51,7 +52,8 @@ let scoped_sessions = sessions_current | where not(coalesce(_deleted,false)) and
 
 
 def _window_view(name: str, description: str, body: str, *, limit: int = 100, native_dynamic: bool = True,
-                 extra: tuple[tuple[str, str, str], ...] = ()) -> QuerySpecV2:
+                 extra: tuple[tuple[str, str, str], ...] = (), request_neighbors: str = "",
+                 logical_edits: bool = False) -> QuerySpecV2:
     session = any(p == "sid" for p, _, _ in extra)
     params = (("since", "datetime", "datetime(2020-01-01)" if session else ""),
               ("until", "datetime", "datetime(9999-12-31)" if session else ""), ("node_filter", "string", "''"),
@@ -62,6 +64,9 @@ def _window_view(name: str, description: str, body: str, *, limit: int = 100, na
     for table, dedup in FACT_FUNCTIONS.items():
         if f"window_{table}" not in body:
             continue
+        if table == "file_events" and logical_edits:
+            # This reducer captures ingestion_time before invoking canonical dedup_file_events itself.
+            dedup = "distinct_file_edits"
         columns = dict(TABLES[table].columns)
         sid = " | where isempty(sid) or session_id==sid" if session else ""
         project = "session_key(node_id,session_id) in (projects)"
@@ -73,10 +78,11 @@ def _window_view(name: str, description: str, body: str, *, limit: int = 100, na
         model = "selected_model(model)" if table in ("requests", "session_thinking") else "session_key(node_id,session_id) in (model_sessions)"
         facts.append(f"let window_{table}={table} | where in_window(ts,node_id){sid}\n"
                      f"    | where isempty(project_filter) or {project}\n"
-                     f"    | invoke {dedup}()\n    | where (isempty(tool_filter) or {tool}) and (isempty(model_filter) or {model});")
+                     f"    | invoke {dedup}(){request_neighbors if table == 'requests' else ''}\n"
+                     f"    | where (isempty(tool_filter) or {tool}) and (isempty(model_filter) or {model});")
     kql = "\n".join((f"declare query_parameters({declaration});", _SCOPE.strip(), *facts, body.strip()))
     return QuerySpecV2(name, description, tuple((key, typ) for key, typ, _ in params),
-                       kql, native_dynamic=native_dynamic)
+                       kql, native_dynamic=native_dynamic, default_limit=limit)
 
 
 _VISIBILITY = """case(block_kind == 'redacted', 'redacted',
@@ -160,12 +166,20 @@ union (S | extend row_type='summary'),
 """)
 
 
+# Match both path separators directly instead of normalizing every watcher row. A trailing
+# separator alone is not a child of an internal directory; a trailing separator on a file is ignored.
+_SEP = r"[/\\]"
+_INTERNAL_WORKSPACE_PATH = (
+    rf"path matches regex @'(?i)(?:^|{_SEP})(?:\.copilot|\.claude|\.codex|appdata{_SEP}roaming{_SEP}code|"
+    rf"application support{_SEP}code|session-state|backups){_SEP}+[^/\\]|(?:^|{_SEP})logs{_SEP}process-|"
+    rf"(?:^|{_SEP})(?:platform-cache|session-store)\.db{_SEP}*$|(?:-wal|-shm|-journal|\.tmp|\.lock){_SEP}*$|\.tmp\.'"
+)
+
+
 _REPO = _window_view("ops.repo_activity", "File changes and HEAD moves by repository and attributed session", """
 let E = materialize(union
     (window_workspace_file_changes
-        | extend normalized=strcat('/', tolower(project_key(path)))
-        | where include_internal or not(normalized matches regex
-            @'/(?:\\.copilot|\\.claude|\\.codex|appdata/roaming/code|application support/code|session-state|backups)/|/logs/process-|/(?:platform-cache|session-store)\\.db$|(?:-wal|-shm|-journal|\\.tmp|\\.lock)$|\\.tmp\\.')
+        | where include_internal or not(INTERNAL_WORKSPACE_PATH)
         | project node_id,session_id,ts,repo,event_id=change_id,
         event_kind='file',action=change,path,renamed_from,lines_added,lines_removed,growth_bytes,git_status,tool_call_id,attribution_confidence,tool_hint),
     (window_git_head_moves | project node_id,session_id,ts,repo,event_id=move_id,event_kind='head',
@@ -182,7 +196,8 @@ union (E | summarize file_changes=countif(event_kind=='file'),files_changed=dcou
     tool=take_any(tool),['title']=take_any(['title']) by node_id,session_id,repo
     | order by last_ts desc,node_id asc,session_id asc,repo asc | take limit_rows | extend row_type='summary'),
     (E | order by ts desc,node_id asc,event_kind asc,event_id asc | take limit_rows | extend row_type='event')
-""", extra=(("repo_filter", "string", "''"), ("include_internal", "bool", "false")))
+""".replace("INTERNAL_WORKSPACE_PATH", _INTERNAL_WORKSPACE_PATH),
+                     extra=(("repo_filter", "string", "''"), ("include_internal", "bool", "false")))
 
 
 _GRAPH = _window_view("graph.lineage", "Weak lineage components, or an undirected two-hop session neighborhood", """
@@ -466,8 +481,283 @@ window_hook_executions | summarize runs=count(),failures=countif(success==false)
 """)
 
 
+def _session_examples(keys: str, n: int, *, errors: str = "", credits: bool = False) -> str:
+    """Reduce per node-qualified session before ranking; ties have a stable drill-down order."""
+    aggregate = ", errors=countif(" + errors + ")" if errors else ""
+    fields = ", 'errors',errors" if errors else ""
+    if credits:
+        aggregate += ", credits=iff(countif(isnotnull(nano_aiu))>0,sum(nano_aiu)/1e9,real(null))"
+        fields += ", 'credits',credits"
+    return f"""
+    | summarize calls=count(){aggregate} by {keys},node_id,session_id
+    | extend attributed=isnotempty(session_id) and isnotempty(node_id)
+    | order by calls desc,node_id asc,session_id asc
+    | summarize sessions=countif(attributed),top_sessions=make_list_if(
+        bag_pack('node_id',node_id,'session_id',session_id,'calls',calls{fields}),attributed,{n}) by {keys}"""
+
+
+# Kusto union tables are rectangular; the HTTP discriminated unions expose only each variant's columns.
+_GAP_METRICS = "requests sessions same_model_pct cache_hit_pct avg_cache_creation avg_cache_read avg_input list_usd top_sessions"
+INSIGHT_ROW_FIELDS = {
+    "analytics.cache_expiry": {
+        "by_gap": ("ttl_group gap_bucket bucket_order " + _GAP_METRICS).split(),
+        "by_ratio": ("ttl_group ttl_ratio_bucket ratio_order " + _GAP_METRICS).split(),
+    },
+    "analytics.compaction": {
+        "summary": ("kind tool events sessions avg_before_tokens avg_after_tokens avg_drop_pct p50_before_tokens "
+                    "p90_before_tokens total_dropped_tokens top_sessions").split(),
+        "event": ("node_id session_id ts kind trigger tool before_tokens after_tokens dropped_tokens dropped_messages "
+                  "preserved_messages title repository").split(),
+        "prefix_split": ("kind tool events sessions p50_prefix_bytes p50_suffix_bytes "
+                         "p50_cumulative_credits top_sessions").split(),
+    },
+    "analytics.tool_quadrant": {
+        "tool": ("tool_name category mcp_server calls sessions errors error_pct p50_duration_ms p95_duration_ms "
+                 "p50_output_bytes p95_output_bytes total_output_bytes tests test_failures edits denied "
+                 "confirm_wait_p50_ms confirm_wait_total_ms top_sessions").split(),
+        "hook": "hook_type tool runs failures failure_pct p50_ms p95_ms total_ms sessions top_sessions".split(),
+        "permission": "decision tool_name events sessions sandbox_bypasses assisted p50_wait_ms total_wait_ms top_sessions".split(),
+    },
+    "analytics.orchestration": {
+        "delegation": ("bucket bucket_order sessions p50_credits p90_credits p50_calls p50_tools "
+                       "child_credit_share_pct top_sessions").split(),
+        "fusion_run": ("node_id session_id title fusion_id phases outcome primary_model final_model total_duration_ms "
+                       "nano_aiu ai_credits ts").split(),
+        "autopilot": "node_id session_id title objective_id status updated_at".split(),
+    },
+}
+
+
+def _insight_union(view: str, **variants: str) -> str:
+    def branch(tag: str, expr: str) -> str:
+        columns = ",".join(f"['{col}']" for col in INSIGHT_ROW_FIELDS[view][tag])
+        return f"({expr} | project row_type='{tag}',{columns})"
+    return "\nunion " + ",\n".join(branch(tag, expr) for tag, expr in variants.items())
+
+
+_RHYTHM = _window_view("analytics.rhythm", "Observed request activity by weekday and hour at a fixed UTC offset", f"""
+let R=materialize(window_requests | extend local_ts=ts+1m*tz_offset_minutes
+    | project dow=toint(dayofweek(local_ts)/1d),hour=datetime_part('hour',local_ts),node_id,session_id,model,
+        is_error,nano_aiu,estimated_list_usd,input_tokens,output_tokens,cache_creation_tokens,cache_read_tokens,ttft_ms);
+let S=R {_session_examples("dow,hour", 3, credits=True)};
+let M=R | where isnotempty(model) | summarize n=count() by dow,hour,model | order by n desc,model asc
+    | summarize models=make_list(model,1) by dow,hour | project dow,hour,top_model=tostring(models[0]);
+R | summarize calls=count(),errors=countif(is_error),nano_aiu=iff(countif(isnotnull(nano_aiu))>0,sum(nano_aiu),long(null)),
+    list_usd=iff(countif(isnotnull(estimated_list_usd))>0,sum(estimated_list_usd),real(null)),
+    input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),cache_read_tokens=sum(cache_read_tokens),
+    cache_creation_tokens=sum(cache_creation_tokens),ttft_p50_ms=percentile(ttft_ms,50) by dow,hour
+| lookup S on dow,hour | lookup M on dow,hour
+| project dow,hour,calls,sessions,errors,error_pct=100.0*errors/calls,ai_credits=nano_aiu/1e9,nano_aiu,list_usd,
+    input_tokens,output_tokens,cache_hit_pct={_CACHE_PCT},ttft_p50_ms,top_model,top_sessions
+| order by dow asc,hour asc | take limit_rows
+""", limit=168, extra=(("tz_offset_minutes", "long", "0"),))
+
+
+_FRONTIER = _window_view("analytics.frontier", "Request latency, cache, reasoning and cost by model, effort and client", f"""
+let R=materialize(window_requests | extend reasons={_DROP_REASONS}
+    | project node_id,session_id,model,effort,tool,is_error,ttft_ms,inter_token_latency_ms,duration_ms,input_tokens,
+        output_tokens,cache_read_tokens,cache_creation_tokens,thinking_tokens,nano_aiu,estimated_list_usd,
+        dropped=thinking_dropped_blocks>0 or {_HAS_REASONS},
+        fallback=isnotempty(coalesce(websocket_fallback_reason,tostring(ext.websocketFallbackReason))) or
+            isnotempty(coalesce(websocket_fallback_error_kind,tostring(ext.websocketFallbackErrorKind))) or
+            isnotnull(coalesce(websocket_fallback_after_ms,toreal(ext.websocketFallbackAfterMs))) or
+            isnotnull(coalesce(websocket_fallback_status_code,tolong(ext.websocketFallbackStatusCode))));
+let S=R {_session_examples("model,effort,tool", 4, credits=True)};
+R | summarize calls=count(),errors=countif(is_error),ttft_p50_ms=percentile(ttft_ms,50),ttft_p90_ms=percentile(ttft_ms,90),
+    ttft_p95_ms=percentile(ttft_ms,95),ttft_n=countif(isnotnull(ttft_ms)),itl_p50_ms=percentile(inter_token_latency_ms,50),
+    itl_p95_ms=percentile(inter_token_latency_ms,95),itl_n=countif(isnotnull(inter_token_latency_ms)),
+    duration_p50_ms=percentile(duration_ms,50),duration_p95_ms=percentile(duration_ms,95),duration_n=countif(isnotnull(duration_ms)),
+    input_tokens=sum(input_tokens),output_tokens=sum(output_tokens),cache_read_tokens=sum(cache_read_tokens),
+    cache_creation_tokens=sum(cache_creation_tokens),thinking_tokens=iff(countif(isnotnull(thinking_tokens))>0,sum(thinking_tokens),long(null)),
+    nano_aiu=iff(countif(isnotnull(nano_aiu))>0,sum(nano_aiu),long(null)),
+    list_usd=iff(countif(isnotnull(estimated_list_usd))>0,sum(estimated_list_usd),real(null)),
+    thinking_dropped_calls=countif(dropped),ws_fallbacks=countif(fallback) by model,effort,tool
+| order by calls desc,model asc,effort asc,tool asc | take limit_rows
+| lookup S on model,effort,tool
+| extend ai_credits=nano_aiu/1e9,error_pct=100.0*errors/calls,cache_hit_pct={_CACHE_PCT},
+    thinking_share_pct=iff(output_tokens>0,100.0*thinking_tokens/output_tokens,real(null)),
+    usd_per_1k_out=iff(output_tokens>0 and isnotnull(list_usd),round(1000.0*list_usd/output_tokens,4),real(null))
+| order by calls desc,model asc,effort asc,tool asc
+""", limit=120)
+
+
+# Select the *current* request's model/tool after prev(): a model switch must not invent a longer idle gap.
+_REQUEST_NEIGHBORS = """
+    | project node_id,session_id,agent_id,request_key,ts,model,tool,cache_ttl_seconds,nano_aiu,estimated_list_usd,
+        cache_creation_tokens,cache_read_tokens,input_tokens
+    | order by node_id asc,session_id asc,agent_id asc,ts asc,request_key asc
+    | serialize prev_ttl=prev(cache_ttl_seconds),prev_model=prev(model),gap_s=(ts-prev(ts))/1s,
+        same_stream=node_id==prev(node_id) and session_id==prev(session_id) and agent_id==prev(agent_id)
+    | where same_stream and gap_s>0 and gap_s<=14400"""
+
+_CACHE_EXPIRY = _window_view("analytics.cache_expiry", "Observed cache reads after idle gaps, by prior request TTL", f"""
+let P=materialize(window_requests
+    | extend ttl_group=case(prev_ttl==300,'5m',prev_ttl==1800,'30m',prev_ttl>0,strcat(tostring(prev_ttl/60.0),'m'),'unknown'),
+        ratio=iff(prev_ttl>0,gap_s/prev_ttl,real(null)),
+        bucket_order=case(gap_s<30,0,gap_s<120,1,gap_s<300,2,gap_s<900,3,gap_s<1800,4,gap_s<3600,5,6)
+    | extend ratio_order=case(isnull(ratio),int(null),ratio<0.25,0,ratio<0.5,1,ratio<0.85,2,ratio<1,3,ratio<1.5,4,ratio<=3,5,6)
+    | project node_id,session_id,ttl_group,bucket_order,ratio_order,same_model=iff(isnotempty(model) and isnotempty(prev_model),
+        todouble(model==prev_model),real(null)),cache_creation_tokens,cache_read_tokens,input_tokens,nano_aiu,estimated_list_usd);
+let B=materialize(union (P | project-away ratio_order | extend row_type='by_gap' | project-rename ord=bucket_order),
+    (P | where isnotnull(ratio_order) | project-away bucket_order | extend row_type='by_ratio' | project-rename ord=ratio_order));
+let S=B {_session_examples("row_type,ttl_group,ord", 3, credits=True)};
+let Curves=materialize(B | summarize requests=count(),same_model_pct=100.0*avg(same_model),
+    avg_cache_creation=avg(cache_creation_tokens),avg_cache_read=avg(cache_read_tokens),avg_input=avg(input_tokens),
+    cache_read_tokens=sum(cache_read_tokens),cache_creation_tokens=sum(cache_creation_tokens),input_tokens=sum(input_tokens),
+    list_usd=iff(countif(isnotnull(estimated_list_usd))>0,sum(estimated_list_usd),real(null)) by row_type,ttl_group,ord
+    | lookup S on row_type,ttl_group,ord | extend cache_hit_pct={_CACHE_PCT});
+""" + _insight_union("analytics.cache_expiry",
+    by_gap="""Curves | where row_type=='by_gap' | extend bucket_order=ord,
+        gap_bucket=tostring(dynamic(['<30s','30s-2m','2m-5m','5m-15m','15m-30m','30m-60m','1h-4h'])[ord])
+        | order by ttl_group asc,ord asc | take limit_rows""",
+    by_ratio="""Curves | where row_type=='by_ratio' | extend ratio_order=ord,
+        ttl_ratio_bucket=tostring(dynamic(['<0.25x','0.25-0.5x','0.5-0.85x','0.85-1.0x','1.0-1.5x','1.5-3.0x','>3.0x'])[ord])
+        | order by ttl_group asc,ord asc | take limit_rows"""), request_neighbors=_REQUEST_NEIGHBORS)
+
+
+_COMPACTION = _window_view("analytics.compaction", "Context reduction events and reported prompt-prefix/checkpoint measurements", f"""
+let C=materialize(window_compactions_and_rollovers | project node_id,session_id,event_id,ts,['kind'],trigger,tool,before_tokens,
+    after_tokens,dropped_tokens=coalesce(tokens_removed,before_tokens-after_tokens),
+    dropped_messages=coalesce(messages_removed,iff(['kind'] in ('truncation','context_cleared'),before_messages-after_messages,long(null))),
+    preserved_messages=coalesce(before_messages-messages_removed,iff(['kind'] in ('truncation','context_cleared'),after_messages,long(null))));
+let D=materialize(window_cache_diagnostics | where ['kind'] in ('system_prompt_split','usage_checkpoint')
+    | project node_id,session_id,['kind'],tool,static_prefix_bytes,dynamic_suffix_bytes,cumulative_nano_aiu);
+let CS=C {_session_examples("['kind'],tool", 3)};
+let DS=D {_session_examples("['kind'],tool", 3)};
+let Summary=C | summarize events=count(),avg_before_tokens=avg(before_tokens),avg_after_tokens=avg(after_tokens),
+    avg_drop_pct=avg(iff(before_tokens>0,100.0*(before_tokens-after_tokens)/before_tokens,real(null))),
+    p50_before_tokens=percentile(before_tokens,50),p90_before_tokens=percentile(before_tokens,90),
+    total_dropped_tokens=iff(countif(isnotnull(dropped_tokens))>0,sum(dropped_tokens),long(null)) by ['kind'],tool
+    | lookup CS on ['kind'],tool;
+let Events=C | order by ts desc,node_id asc,session_id asc,event_id asc | take limit_rows
+    | lookup (scoped_sessions | project node_id,session_id,['title'],repository) on node_id,session_id
+    | order by ts desc,node_id asc,session_id asc,event_id asc;
+let Prefix=D | summarize events=count(),p50_prefix_bytes=percentile(static_prefix_bytes,50),
+    p50_suffix_bytes=percentile(dynamic_suffix_bytes,50),p50_cumulative_credits=percentile(cumulative_nano_aiu,50)/1e9
+    by ['kind'],tool | lookup DS on ['kind'],tool;
+""" + _insight_union("analytics.compaction", summary="Summary", event="Events", prefix_split="Prefix"), limit=60)
+
+
+_TOOL_QUADRANT = _window_view("analytics.tool_quadrant", "Tool payloads and failures, hook latency and permission waits", f"""
+let T=materialize(window_tool_invocations | project node_id,session_id,tool_call_id,tool_name,category,mcp_server,
+    duration_ms,output_bytes,is_error,is_test_run,is_edit,confirm,confirm_wait_ms);
+let H=materialize(window_hook_executions | project node_id,session_id,hook_type,tool,success,duration_ms);
+let P=materialize(window_permission_events | project node_id,session_id,tool_call_id,decision,wait_ms,
+        request_sandbox_bypass,assisted_approval_status
+    | join kind=leftouter (T | where isnotempty(tool_call_id) | project node_id,session_id,tool_call_id,tool_name)
+        on node_id,session_id,tool_call_id | project-away node_id1,session_id1,tool_call_id1);
+let TS=T {_session_examples("tool_name,category,mcp_server", 3, errors="is_error")};
+let HS=H {_session_examples("hook_type,tool", 3, errors="success==false")};
+let PS=P {_session_examples("decision,tool_name", 3)};
+let Tools=T | summarize calls=count(),errors=countif(is_error),p50_duration_ms=percentile(duration_ms,50),
+    p95_duration_ms=percentile(duration_ms,95),p50_output_bytes=percentile(output_bytes,50),
+    p95_output_bytes=percentile(output_bytes,95),total_output_bytes=iff(countif(isnotnull(output_bytes))>0,sum(output_bytes),long(null)),
+    tests=countif(is_test_run),test_failures=countif(is_test_run and is_error),edits=countif(is_edit),
+    denied=countif(confirm startswith 'denied' or confirm in~ ('deny','blocked')),confirm_wait_p50_ms=percentile(confirm_wait_ms,50),
+    confirm_wait_total_ms=iff(countif(isnotnull(confirm_wait_ms))>0,sum(confirm_wait_ms),real(null)) by tool_name,category,mcp_server
+    | extend error_pct=100.0*errors/calls | order by calls desc,tool_name asc,category asc,mcp_server asc
+    | take min_of(80,limit_rows) | lookup TS on tool_name,category,mcp_server | order by calls desc,tool_name asc,category asc,mcp_server asc;
+let Hooks=H | summarize runs=count(),failures=countif(success==false),p50_ms=percentile(duration_ms,50),
+    p95_ms=percentile(duration_ms,95),total_ms=iff(countif(isnotnull(duration_ms))>0,sum(duration_ms),real(null)) by hook_type,tool
+    | extend failure_pct=100.0*failures/runs | order by total_ms desc,hook_type asc,tool asc
+    | take min_of(40,limit_rows) | lookup HS on hook_type,tool | order by total_ms desc,hook_type asc,tool asc;
+let Permissions=P | summarize events=count(),sandbox_bypasses=countif(request_sandbox_bypass),
+    assisted=countif(isnotempty(assisted_approval_status)),p50_wait_ms=percentile(wait_ms,50),
+    total_wait_ms=iff(countif(isnotnull(wait_ms))>0,sum(wait_ms),real(null)) by decision,tool_name
+    | order by events desc,decision asc,tool_name asc | take min_of(40,limit_rows)
+    | lookup PS on decision,tool_name | order by events desc,decision asc,tool_name asc;
+""" + _insight_union("analytics.tool_quadrant", tool="Tools", hook="Hooks", permission="Permissions"), limit=80)
+
+
+_ORCHESTRATION = _window_view("analytics.orchestration", "Delegation fan-out, request credits, fusion phases and objective updates", """
+let S=materialize(scoped_sessions | project node_id,session_id,['title']);
+let A=agents_current | where not(coalesce(_deleted,false)) and isnotempty(agent_id)
+    | where isempty(node_filter) or node_id==node_filter
+    | where coalesce(started_at,observed_at,ended_at)<until and coalesce(ended_at,observed_at,started_at)>=since
+    | join kind=leftsemi S on node_id,session_id | summarize subagents=count() by node_id,session_id;
+let R=window_requests | summarize calls=count(),known=countif(isnotnull(nano_aiu)),nano=sum(nano_aiu),
+    child_nano=sumif(nano_aiu,isnotempty(agent_id)) by node_id,session_id;
+let T=window_tool_invocations | summarize tool_calls=count() by node_id,session_id;
+let Cohort=union A,R,T | summarize calls=sum(calls),known=sum(known),nano=sum(nano),child_nano=sum(child_nano),
+    tool_calls=sum(tool_calls),subagents=sum(subagents) by node_id,session_id | lookup S on node_id,session_id
+    | extend credits=iff(calls==0 or known>0,nano/1e9,real(null)),
+        bucket_order=case(subagents==0,0,subagents<=2,1,subagents<=5,2,subagents<=15,3,4);
+let Delegation=Cohort | order by credits desc,calls desc,node_id asc,session_id asc
+    | summarize sessions=count(),p50_credits=percentile(credits,50),p90_credits=percentile(credits,90),
+        p50_calls=percentile(calls,50),p50_tools=percentile(tool_calls,50),nano=sum(nano),child_nano=sum(child_nano),
+        top_sessions=make_list(bag_pack('node_id',node_id,'session_id',session_id,'title',['title'],
+            'subagents',subagents,'credits',credits,'calls',calls),4) by bucket_order
+    | extend bucket=tostring(dynamic(['0 (solo)','1-2','3-5','6-15','16+'])[bucket_order]),
+        child_credit_share_pct=iff(nano>0,100.0*child_nano/nano,real(null)) | order by bucket_order asc;
+let Runs=materialize(window_fusion_runs | project node_id,session_id,fusion_id,outcome,primary_model,
+    final_model=final_source_model,total_duration_ms=duration_ms,nano_aiu,ai_credits=nano_aiu/1e9,ts
+    | order by ts desc,node_id asc,session_id asc,fusion_id asc | take min_of(40,limit_rows));
+let Phases=window_fusion_phases | join kind=leftsemi Runs on node_id,session_id,fusion_id
+    | order by ts asc,phase_id asc | summarize phases=make_list(bag_pack('phase_kind',phase_kind,'model',model,
+        'duration_ms',duration_ms,'status',status)) by node_id,session_id,fusion_id;
+let Fusion=Runs | lookup Phases on node_id,session_id,fusion_id | lookup S on node_id,session_id
+    | extend phases=coalesce(phases,dynamic([])) | order by ts desc,node_id asc,session_id asc,fusion_id asc;
+let Objectives=autopilot_objectives_current | where in_window(updated_at,node_id)
+    | lookup kind=inner S on node_id,session_id | order by updated_at desc,node_id asc,session_id asc,objective_id asc
+    | take limit_rows;
+""" + _insight_union("analytics.orchestration", delegation="Delegation", fusion_run="Fusion", autopilot="Objectives"), limit=40)
+
+
+_DELIVERY = _window_view("analytics.delivery", "Repository request credits, logical edits, observed workspace churn and distinct commits", f"""
+let S=materialize(scoped_sessions | project node_id,session_id,['title'],session_tool=tool,
+    session_repo=project_key(coalesce(git_root,project_path)),started_at,ended_at,last_activity_at);
+let R=materialize(window_requests | summarize calls=count(),nano=sum(nano_aiu),known=countif(isnotnull(nano_aiu)),list_cost_calls=countif(isnotnull(estimated_list_usd)),
+    usd=sum(estimated_list_usd),it=sum(input_tokens),cr=sum(cache_read_tokens),cw=sum(cache_creation_tokens),last_ts=max(ts)
+    by node_id,session_id,model);
+let C=materialize(window_session_commits | where isnotempty(sha) | project node_id,session_id,sha,ts);
+let Commits=C | lookup S on node_id,session_id | where isnotempty(session_repo)
+    | summarize commits=count_distinct(sha) by repository=session_repo;
+let Models=R | where isnotempty(model) | lookup S on node_id,session_id | where isnotempty(session_repo)
+    | summarize n=sum(calls) by repository=session_repo,model | order by n desc,model asc
+    | summarize top_models=make_list(model,3) by repository;
+let PerSession=union
+    (S | where coalesce(last_activity_at,ended_at,started_at)>=since and coalesce(started_at,last_activity_at,ended_at)<until
+        | project node_id,session_id,last_ts=max_of(iff(in_window(started_at,node_id),started_at,datetime(null)),
+            iff(in_window(ended_at,node_id),ended_at,datetime(null)),iff(in_window(last_activity_at,node_id),last_activity_at,datetime(null)))),
+    (R | project-away model),
+    (window_tool_invocations | summarize tool_calls=count(),tool_errors=countif(is_error),test_runs=countif(is_test_run),
+        test_failures=countif(is_test_run and is_error),last_ts=max(ts) by node_id,session_id),
+    (window_file_events
+        | where action !in~ ('read','rewind_snapshot','editing_snapshot') and actor!='outside_session'
+        | summarize edits=count(),last_ts=max(ts) by node_id,session_id),
+    (C | summarize session_commits=count(),last_ts=max(ts) by node_id,session_id),
+    (window_workspace_file_changes | where not({_INTERNAL_WORKSPACE_PATH})
+        | summarize added=sum(lines_added),removed=sum(lines_removed),an=countif(isnotnull(lines_added)),
+            rn=countif(isnotnull(lines_removed)),last_ts=max(ts) by node_id,session_id,repo | extend observed_repo=project_key(repo)),
+    (window_git_head_moves | summarize head_moves=count(),last_ts=max(ts) by node_id,session_id,repo | extend observed_repo=project_key(repo))
+    | lookup S on node_id,session_id | extend repository=coalesce(session_repo,observed_repo) | where isnotempty(repository)
+    | summarize calls=sum(calls),nano=sum(nano),known=sum(known),usd=sum(usd),list_cost_calls=sum(list_cost_calls),it=sum(it),cr=sum(cr),cw=sum(cw),
+        tool_calls=sum(tool_calls),tool_errors=sum(tool_errors),edits=sum(edits),test_runs=sum(test_runs),test_failures=sum(test_failures),
+        added=sum(added),removed=sum(removed),an=sum(an),rn=sum(rn),session_commits=sum(session_commits),head_moves=sum(head_moves),
+        last_ts=max(last_ts),['title']=take_any(['title']),tool=take_any(session_tool) by repository,node_id,session_id
+    | extend credits=iff(calls==0 or known>0,nano/1e9,real(null));
+PerSession | order by credits desc,session_commits desc,node_id asc,session_id asc
+| summarize sessions=countif(isnotempty(session_id)),active_sessions=countif(calls>0 and isnotempty(session_id)),
+    calls=sum(calls),nano_aiu=iff(sum(calls)==0 or sum(known)>0,sum(nano),long(null)),
+    list_usd=iff(sum(list_cost_calls)>0,sum(usd),real(null)),input_tokens=sum(it),
+    cache_read_tokens=sum(cr),cache_creation_tokens=sum(cw),tool_calls=sum(tool_calls),tool_errors=sum(tool_errors),edits=sum(edits),
+    lines_added=iff(sum(an)>0,sum(added),long(null)),lines_removed=iff(sum(rn)>0,sum(removed),long(null)),
+    test_runs=sum(test_runs),test_failures=sum(test_failures),head_moves=sum(head_moves),last_ts=max(last_ts),
+    tools=make_set_if(tool,isnotempty(tool)),top_sessions=make_list_if(bag_pack('node_id',node_id,'session_id',session_id,
+        'title',['title'],'credits',credits,'commits',session_commits),isnotempty(session_id),4) by repository
+| lookup Commits on repository | lookup Models on repository
+| extend ai_credits=nano_aiu/1e9,cache_hit_pct={_CACHE_PCT},commits=coalesce(commits,long(0)),top_models=coalesce(top_models,dynamic([])),
+    tool_error_pct=iff(tool_calls>0,100.0*tool_errors/tool_calls,real(null)),
+    test_pass_pct=iff(test_runs>0,100.0*(test_runs-test_failures)/test_runs,real(null))
+| extend credits_per_commit=iff(commits>0,ai_credits/commits,real(null))
+| project-away input_tokens,cache_read_tokens,cache_creation_tokens,tool_errors
+| order by ai_credits desc,repository asc | take limit_rows
+""", limit=40, logical_edits=True)
+
+
 _SPECS: tuple[QuerySpecV2, ...] = (
     _NODES, _GRAPH, _PATTERNS, _LATENCY, _REPO, _TRACE,
+    _RHYTHM, _FRONTIER, _CACHE_EXPIRY, _COMPACTION, _TOOL_QUADRANT, _ORCHESTRATION, _DELIVERY,
     _KPIS, _MODELS, _TOOLS,
     _window_view("sessions.list", "Session list from sessions_current with capabilities and provenance", """
 scoped_sessions

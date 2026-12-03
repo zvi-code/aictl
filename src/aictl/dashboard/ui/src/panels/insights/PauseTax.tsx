@@ -100,10 +100,14 @@ export default function PauseTax(props: CardProps) {
   return <InsightCard<PauseBody> {...props} sessionsBy="by cost after long pauses" card="pause" tab="flow"
     hero={pauseHero}
     finding={pauseLine}
-    visual={body => <Visual body={body} label={label} link={link} by={by()} setBy={setBy} />}
+    visual={body => <><Visual body={body} label={label} link={link} by={by()} setBy={setBy} />
+      <p class={charts.note}>Five minutes is an idle-gap bucket, not a universal cache lifetime.{' '}
+        <Show when={body.ttl_gaps?.length}>Observed prior TTLs: {[...new Set(body.ttl_gaps?.map(row =>
+          row.cache_ttl_seconds == null ? 'unreported' : `${fmtNum(row.cache_ttl_seconds)}s`))].join(', ')}. </Show>Compare gaps with the
+        previous request’s reported cache_ttl_seconds in the <button type="button" onClick={() => ctx.navigate({ view: 'cache' })}>
+          TTL-normalized cache expiry curve</button>.</p></>}
     note={'Pause: from the end of the previous request of the same session and agent to the start of this one; buckets are under ' +
-      '1 minute, 1 to under 5 minutes, 5 to under 60 minutes and 60 minutes or more. The prompt cache of these tools expires ' +
-      'after 5 minutes, so the columns of pauses of 5 minutes or more have their own colour. Only requests in the period count, ' +
+      '1 minute, 1 to under 5 minutes, 5 to under 60 minutes and 60 minutes or more. Reported cache lifetimes vary and can be unknown. Only requests in the period count, ' +
       'so a session that started before it loses its first pause. Average cost per priced request; cost is list price, not a ' +
       'bill. "No cache writes": the source writes no cache tokens, so it is left out of the estimate. Estimate (hatched, in its ' +
       'own lane): the priced requests after a pause of 5 minutes or more × the tool\'s average cost per request after a pause ' +
@@ -115,7 +119,7 @@ export default function PauseTax(props: CardProps) {
       'answer; a prompt arrived; the agent made only short or untimed calls; nothing was recorded. A call is placed by its ' +
       'start time. Colour by Repository: requests and cost split into one segment per repository; an average is not split.'}
     table={{
-      label: 'Pause tax by tool and pause',
+      label: 'Cost after idle gaps by tool and pause',
       rows: body => body.tools.flatMap(tool => tool.buckets.map((cell): Row => ({
         id: `${tool.tool}:${cell.bucket}`, tool: label(tool.tool), tool_id: tool.tool, pause: BUCKET_LABELS[cell.bucket], requests: cell.requests,
         cache_hit_share: cell.cache_hit_share ?? undefined, avg_cost_usd: cell.avg_cost_usd ?? undefined,

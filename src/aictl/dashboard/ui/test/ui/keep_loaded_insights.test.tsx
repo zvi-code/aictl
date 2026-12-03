@@ -2,7 +2,7 @@
 // An Insights view that was left and is opened again shows its answer at once, as it was, while it is read
 // again once in the background; a refresh or a new selection drops the answer kept for a view not open.
 import { createRoot, createSignal, flush } from 'solid-js'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 import { parseFilters } from '../../src/data/filters'
 import { createLiveClient } from '../../src/data/live'
 import { IDLE_KEYS } from '../../src/data/resource'
@@ -63,6 +63,8 @@ const loading = (host: Element) => host.textContent?.includes('Loading') || host
 /** The line kept free above the period for the mark of an answer being read again. */
 const markLine = (host: Element) => host.querySelector('[data-period]')?.previousElementSibling
 
+// This suite measures retained data reads, not Vite's first transform of a lazy chart module.
+beforeAll(() => import('../../src/panels/insights/Subagents').then(() => undefined))
 beforeEach(() => installDom())
 afterEach(() => vi.unstubAllGlobals())
 

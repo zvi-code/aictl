@@ -1,5 +1,6 @@
 import { createMemo, Show } from 'solid-js'
 import { Freshness } from '../../ui/PanelState'
+import { keyedRows } from '../kinds/model'
 import type { VisualRowOptions } from '../kinds/Rows'
 import type { PanelProps } from '../types'
 import { cost, tokens } from './aFields'
@@ -8,8 +9,8 @@ import css from './overviewA.module.css'
 
 type Summary = NonNullable<VisualRowOptions['summary']>
 
-export const attentionOptions = ({ ctx, def }: PanelProps): VisualRowOptions => ({
-  result: () => ctx.read(def.sources[0]),
+export const attentionOptions = (props: PanelProps): VisualRowOptions => ({
+  result: () => props.ctx.read(props.def.sources[0]),
   flowColumns: ['title', 'detail', 'since_ts', 'cost_usd'],
   status: read => {
     const message = () => {
@@ -18,16 +19,15 @@ export const attentionOptions = ({ ctx, def }: PanelProps): VisualRowOptions => 
         case 'unavailable': return 'Attention data is not available from this source.'
         case 'error': return 'Could not load attention data.'
         case 'stale': return 'Attention data is stale. Current waits and loops are unknown.'
-        case 'empty': return read().updatedAt ? 'Nothing needs attention.' : 'No attention items reported.'
+        case 'empty': return read().updatedAt ? '✓ All clear — nothing needs attention.' : 'No attention items reported.'
       }
     }
-    return <div class={css.attentionStatus}>
-      <div class={css.attentionStatus} data-warning={read().state === 'stale' || read().state === 'error' ? '' : undefined}>
+    return <div class={css.attentionStatus} data-attention={read().state}
+      data-warning={read().state === 'stale' || read().state === 'error' ? '' : undefined}>
         <span role="status" hidden={!message()}>{message()}</span>
         <Show when={read().state !== 'loading'}><Freshness updatedAt={read().updatedAt} /></Show>
-      </div>
       <Show when={read().state === 'error'}>
-        <button type="button" class={css.button} onClick={ctx.refresh}>Retry attention</button>
+        <button type="button" class={css.button} onClick={props.ctx.refresh}>Retry attention</button>
       </Show>
     </div>
   },
@@ -36,7 +36,7 @@ export const attentionOptions = ({ ctx, def }: PanelProps): VisualRowOptions => 
       id => ({ waiting: 'Waiting', loop: 'Loop' })[id] ?? id,
       id => id === 'waiting' ? 'warning' : id === 'loop' ? 'danger' : 'neutral') : undefined)
     return <Show when={rows()?.length}>
-      <FieldStats label="Attention summary" ctx={ctx} columns={[
+      <FieldStats label="Attention summary" ctx={props.ctx} columns={[
         { path: 'count', label: 'Needs attention' }, tokens('tokens', 'Tokens'), cost('cost_usd', 'Listed cost'),
       ]} value={{ count: rows()?.length, tokens: sum(rows(), 'tokens'), cost_usd: sum(rows(), 'cost_usd') }} />
       <Bars label="Attention by kind" items={kinds()} max={rows()?.length} />
@@ -48,16 +48,15 @@ export const attentionOptions = ({ ctx, def }: PanelProps): VisualRowOptions => 
 export const promptCounts = (value: unknown) =>
   Array.isArray(value) && value.every(item => item === null || typeof item === 'number') ? value as (number | null)[] : undefined
 
-export const promptSummary = ({ ctx }: PanelProps): Summary => rows => <>
-  <FieldStats label="Prompt summary" ctx={ctx} columns={[
-    { path: 'retained', label: 'Listed prompts', datapoint: 'board.prompt.total' },
+export const promptSummary = (props: PanelProps): Summary => rows => <>
+  <FieldStats label="Prompt summary" ctx={props.ctx} columns={[
     { path: 'total', label: 'Total prompts', datapoint: 'board.prompt.total' },
     // Each prompt's figure is the tokens of the turn it started (all its model calls), not the prompt's own size.
     tokens('tokens', "Tokens of the listed prompts' turns"),
-  ]} value={{ retained: rows()?.length, total: measured(ctx.read({ field: 'prompts_total' }).value), tokens: sum(rows(), 'tokens') }} />
+  ]} value={{ total: measured(props.ctx.read({ field: 'prompts_total' }).value), tokens: sum(rows(), 'tokens') }} />
   {/* Every prompt of the range, from the board's prompts series: the list holds only its first page. */}
-  <DailySummary label="Prompts in the selected time" rows={rows()} path="ts" range={ctx.board('range', true) ?? undefined}
-    counts={promptCounts(ctx.read({ field: 'series', path: 'messages.user', wholeRange: true }).value)} />
+  <DailySummary label="Prompts in the selected time" rows={rows()} path="ts" range={props.ctx.board('range', true) ?? undefined}
+    counts={promptCounts(props.ctx.read({ field: 'series', path: 'messages.user', wholeRange: true }).value)} />
 </>
 
 export const workflowSummary: Summary = rows => {
@@ -69,12 +68,15 @@ export const workflowSummary: Summary = rows => {
   </Show>
 }
 
-export const loopOptions = ({ ctx, def }: PanelProps): VisualRowOptions => ({
-  result: () => ctx.read(def.sources[0]),
+export const loopOptions = (props: PanelProps): VisualRowOptions => ({
+  result: () => props.ctx.read(props.def.sources[0]),
+  // Transport keys identify records. Count a detection once per node, agent, call pattern and start.
+  rows: () => keyedRows({ ...props.ctx.read(props.def.sources[0]), rowKeys: undefined },
+    'rowIdentity' in props.def ? props.def.rowIdentity : undefined),
   // With no loop the panel's one empty line says so; zero tiles and an empty day chart add nothing.
   summary: rows => <Show when={rows()?.length}>
-    <FieldStats label="Loop summary" ctx={ctx} columns={[
-      { path: 'count', label: 'Loops' }, ...def.columns.slice(3, 6),
+    <FieldStats label="Loop summary" ctx={props.ctx} columns={[
+      { path: 'count', label: 'Loops' }, ...props.def.columns.slice(3, 6),
     ]} value={{ count: rows()?.length, repeats: sum(rows(), 'repeats'),
       tokens: sum(rows(), 'tokens'), cost_usd: sum(rows(), 'cost_usd') }} />
     <DailySummary label="Listed loops by start day" rows={rows()} path="since_ts" />

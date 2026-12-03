@@ -9,8 +9,8 @@ const inventory = [
   ['BRD-02', 'agents', 'attention', 'Needs you now'], ['BRD-03', 'agents', 'agentsT', 'Agents and subagents'],
   ['BRD-04', 'agents', 'byModel', 'Usage by model'],
   ['BRD-05', 'agents', 'byRole', 'Main agents and subagents'], ['BRD-06', 'sessions', 'sessionsT', 'Find a session'],
-  ['BRD-08', 'usage', 'cacheRate', 'Cache hit rate'], ['BRD-09', 'usage', 'cost', 'Cost'], ['BRD-10', 'usage', 'messages', 'Model requests and messages'],
-  ['BRD-11', 'usage', 'projects', 'Projects'], ['BRD-12', 'prompts', 'promptsL', 'Prompts'],
+  ['BRD-08', 'usage', 'cacheRate', 'Model & cache efficiency'], ['BRD-09/10', 'usage', 'tokens', 'Usage rhythm'],
+  ['BRD-11', 'usage', 'projects', 'Project portfolio'], ['BRD-12', 'prompts', 'promptsL', 'Prompts'],
   ['BRD-14', 'prompts', 'skills', 'Skills used'],
   ['BRD-15', 'prompts', 'workflows', 'Workflows and prompt files'], ['BRD-16', 'context', 'budget', 'Context window budget'],
   ['BRD-17', 'context', 'tokenSplit', 'Tokens by category'], ['BRD-18', 'context', 'ctxMap', 'Context window map'],
@@ -397,17 +397,21 @@ test('BRD-06: debounce, page, retry and follow the Tool filter', async ({ page, 
   await expect(page).not.toHaveURL(/[?&]q=stored/);
 });
 
-for (const [id, panelId, title, legend, summary] of [
-  ['BRD-08', 'cacheRate', 'Cache hit rate', 'Cached share of input', 'Extra cache-write cost is not deducted'],
-  ['BRD-09', 'cost', 'Cost', null, 'Unpriced tokens'],
-  ['BRD-10', 'messages', 'Model requests and messages', 'Assistant', 'Tokens per model request'],
+for (const [id, panelId, mode, title, legend, summary] of [
+  ['BRD-08', 'cacheRate', 'Cache trend', 'Cache trend', null, 'Extra cache-write cost is not deducted'],
+  ['BRD-09', 'tokens', 'Cost', 'Cost', null, 'Unpriced tokens'],
+  ['BRD-10', 'tokens', 'Requests', 'Model requests and messages', 'Assistant', 'Tokens per model request'],
 ]) {
   test(`${id}: switch chart and table, read values and select a bucket`, async ({ page, snapshotReplay, capture }) => {
     await replayBrush(page, snapshotReplay);
     await goToBoard(page, snapshotReplay);
     const panel = await showPanel(page, panelId);
-    await expect(panel.locator('canvas')).toBeVisible();
+    await panel.getByRole('radio', { name: mode, exact: true }).click();
+    const plotSelector = 'canvas';
+    await expect(panel.locator(plotSelector).first()).toBeVisible();
+    await panel.getByLabel('Measure definitions and methodology').focus();
     await expect(panel.getByText(summary, { exact: id !== 'BRD-08' })).toBeVisible();
+    await page.keyboard.press('Escape');
     if (legend) {
       await panel.getByRole('button', { name: legend, exact: true }).press('Enter');
       await expect(panel.getByRole('button', { name: legend, exact: true })).toHaveAttribute('aria-pressed', 'false');
@@ -423,11 +427,13 @@ for (const [id, panelId, title, legend, summary] of [
     await expect(table.locator('[data-row-id]').first()).toBeVisible();
     await expect(table.getByText(id === 'BRD-10' ? '0' : unavailable, { exact: true }).first()).toBeVisible();
     await panel.getByRole('button', { name: `Show ${title} chart` }).press('Space');
-    await expect(panel.locator('canvas')).toBeVisible();
-    const bucket = panel.getByRole('button', { name: `Select ${title} time bucket` });
-    const first = await bucket.textContent();
+    await expect(panel.locator(plotSelector).first()).toBeVisible();
+    const bucket = panel.getByRole('button', { name: `Inspect ${title} buckets` });
+    await bucket.focus();
+    const tip = panel.locator(`[id="${await bucket.getAttribute('aria-describedby')}"]`);
+    const first = await tip.innerText();
     await bucket.press('ArrowRight');
-    await expect(bucket).not.toHaveText(first);
+    await expect(tip).not.toHaveText(first);
     await Promise.all([
       page.waitForResponse(response => {
         const url = new URL(response.url());
@@ -459,6 +465,7 @@ test('BRD-11/12/13/14: filter a project, read prompt files and open prompt and s
   await replayFacet(page, snapshotReplay, 'project', 'projects');
   await goToBoard(page, snapshotReplay);
   const projects = await showPanel(page, 'projects');
+  await projects.getByRole('radio', { name: 'Full table' }).click();
   const project = row(projects, 'anon_8168e8f80c29232501b25c9c');
   await expect(project).toContainText('617,842,280');
   await expect(project).toContainText(unavailable);

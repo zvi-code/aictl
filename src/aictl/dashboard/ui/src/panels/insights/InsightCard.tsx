@@ -53,7 +53,7 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
   /** How the server ranks the sessions it lists ("by cost"), for the line that names them. */
   sessionsBy?: string
 }) {
-  const { ctx } = untrack(() => props)
+  const ctx = untrack(() => props.ctx)
   const title = untrack(() => insightView(props.card).title)
   const path = createMemo(() => {
     const query = new URLSearchParams({ since: String(props.since), until: String(props.until) })
@@ -101,11 +101,11 @@ export function InsightCard<T extends InsightBody>(props: CardProps & {
     <h1 id={`insight-${props.card}-title`} data-insight={props.card}>{title}</h1>
     <States result={result} retry={read.retry} reserveStaleSpace>
       <p class={styles.meta} data-period>{periodText(body())}<span data-read> · read <Freshness updatedAt={readAt()} /></span></p>
-      <Show when={scopeText(ctx.tools(), ctx.filters().model, toolLabel)}>{text => <p class={styles.meta} data-scope>{text()}</p>}</Show>
+      <Show when={scopeText(ctx.tools(), ctx.filters().model, toolLabel, ctx.filters().projects, ctx.filters().repos)}>{text => <p class={styles.meta} data-scope>{text()}</p>}</Show>
+      <OpensContext value={open}>{props.visual(shown()!.body)}</OpensContext>
       <Show when={props.hero?.(shown()!.body)}>{hero => <p class={styles.hero} data-hero>
         <strong>{hero().value}</strong><span>{hero().label}</span></p>}</Show>
       <p class={styles.finding} data-finding>{props.finding(shown()!.body)}</p>
-      <OpensContext value={open}>{props.visual(shown()!.body)}</OpensContext>
       <Show when={shown()!.few.length}>
         <p class={styles.note} data-few>{fewText(shown()!.few, toolLabel)}</p>
       </Show>
@@ -153,12 +153,14 @@ export function sessionsText(body: { sessions: readonly unknown[]; summary?: unk
  * What the coding tool and model filters narrow a view to, for the line under its period: they choose sessions, so a
  * view narrowed to a model still shows the other models those sessions used. '' when neither is set.
  */
-export function scopeText(tools: readonly string[] | null, model: string, label: (tool: string) => string) {
+export function scopeText(tools: readonly string[] | null, model: string, label: (tool: string) => string,
+  projects: readonly string[] = [], repos: readonly string[] = []) {
   const parts = [
     tools == null ? '' : tools.length ? `the sessions of ${tools.map(label).join(', ')}` : 'no coding tool (none is chosen)',
     model && model !== 'all' ? `sessions that made a request with ${model} in the period` : '',
   ].filter(Boolean)
-  return parts.length ? `Narrowed to ${parts.join(', and to ')}.` : ''
+  return [parts.length ? `Narrowed to ${parts.join(', and to ')}.` : '',
+    projects.length ? `Project: ${projects.join(', ')}` : '', repos.length ? `Repository: ${repos.join(', ')}` : ''].filter(Boolean).join(' · ')
 }
 
 /** A numeric table column that shows a value the source does not report as not reported. */

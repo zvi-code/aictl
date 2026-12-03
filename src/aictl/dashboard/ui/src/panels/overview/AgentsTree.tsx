@@ -1,7 +1,11 @@
 import { createEffect, createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { fmtN, fmtUsd } from '../../design/format'
+import { InfoFacts } from '../../ui/InfoCard'
+import { V2HoverCard } from '../v2/V2Visuals'
+import { exact } from '../kinds/Stats'
 import { columnStyles, createColumnControls } from '../../ui/ColumnControls'
+import tableStyles from '../../ui/Table.module.css'
 import { createColumnLayout, tableKey } from '../../ui/columnState'
 import { States } from '../kinds/States'
 import type { KeyedRow, PanelProps } from '../types'
@@ -37,6 +41,7 @@ const dateTime = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'nume
 const full = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' })
 const num = (value: unknown) => typeof value === 'number' && Number.isFinite(value) ? value : undefined
 const text = (value: unknown) => typeof value === 'string' && value ? value : undefined
+const nowText = (row: Row) => text(row.now)?.trim() || (row.pending ? `Waiting for you: ${(row.pending as { name?: string }).name ?? 'a confirmation'}` : undefined)
 const shortModel = (model: string) => model.replace(/^claude-/, '').replace(/-\d{8}$/, '')
 
 function stamp(seconds: number, now: number) {
@@ -50,15 +55,13 @@ function tokensIn(row: Row) {
 }
 
 function Missing(props: { why: string }) {
-  return <span class={css.missing} title={props.why}>N/A<span class={css.hidden}>: {props.why}</span></span>
+  return <span class={css.missing} title={props.why}>—<span class={css.hidden}> {props.why}</span></span>
 }
 
 export default function AgentsTree(props: PanelProps) {
   const panel = untrack(() => props)
-  const { ctx, def } = panel
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const setup = agentRows(panel)
-  const layout = createColumnLayout({ key: () => tableKey(def.id), columns: () => specs })
-  const controls = createColumnControls({ control: layout, label: () => def.title, columns: () => specs })
   const [folds, setFolds] = createSignal<ReadonlyMap<string, boolean>>(new Map())
   const [roots, setRoots] = createSignal(pageRoots)
   const [now, setNow] = createSignal(Date.now() / 1000)
@@ -75,8 +78,23 @@ export default function AgentsTree(props: PanelProps) {
   const entries = createMemo(() => buildTree(rows(), folds()))
   const visible = createMemo(() => {
     let top = 0
-    return entries().filter(entry => entry.depth > 0 || ++top <= roots())
+    return entries().filter(entry => {
+      if (entry.depth === 0) top++
+      return top <= roots()
+    })
   })
+  const hasNow = createMemo(() => visible().some(entry => nowText(entry.row)))
+  const saved = createColumnLayout({ key: () => tableKey(def.id), columns: () => specs })
+  const applicable = (column: Column) => column.id !== 'now' || hasNow()
+  const shown = createMemo(() => saved.visible().filter(applicable))
+  // The current page determines availability; changing another column must not erase saved Now settings.
+  const all = createMemo(() => saved.all().filter(applicable))
+  const layout = { ...saved, visible: shown, all, hiddenCount: () => all().length - shown().length,
+    move: (id: string, delta: -1 | 1) => {
+      const neighbour = shown()[shown().findIndex(column => column.id === id) + delta]
+      return !!neighbour && saved.place(id, neighbour.id, delta > 0 ? 'after' : 'before')
+    } }
+  const controls = createColumnControls({ control: layout, label: () => def.title, columns: all })
   const topCount = () => entries().filter(entry => entry.depth === 0).length
   // A row whose status changed since the last refresh is marked once, so its move is visible.
   let previous = new Map<string, unknown>()
@@ -156,7 +174,7 @@ export default function AgentsTree(props: PanelProps) {
       <dl><For each={columns}>{column => <><dt>{column.label}</dt><dd>{column.help}</dd></>}</For></dl>
     </details>
     <States result={setup.result} empty={def.empty} retry={ctx.refresh}>
-      <div class={columnStyles.frame}>
+      <div class={`${columnStyles.frame} ${tableStyles.pickerFrame}`}>
       <div class={css.frame}>
         <table ref={controls.setTable} class={css.table} role="treegrid" aria-label={def.title}
           data-sized={controls.sized() ? '' : undefined} style={controls.tableStyle()}>
@@ -182,7 +200,7 @@ export default function AgentsTree(props: PanelProps) {
               const model = () => text(row().model_alias) ?? (text(row().resolved_model) ? shortModel(row().resolved_model as string)
                 : text(row().primary_model) ? shortModel(row().primary_model as string) : undefined)
               const plain = () => row().queryable === false || row().no_activity === true
-              const secondary = () => sub() ? text(row().prompt_line)
+              const secondary = () => sub() ? undefined
                 : [subagentText(summary()), text(row().project)?.split(/[\\/]/).filter(Boolean).at(-1),
                   plain() ? text(row().short) : undefined,
                   row().no_activity === true && num(row().started_at) ? `started ${stamp(num(row().started_at)!, now())}` : undefined,
@@ -203,7 +221,6 @@ export default function AgentsTree(props: PanelProps) {
                 }
                 return lines.join('\n')
               }
-              const nowText = () => text(row().now) ?? (row().pending ? `Waiting for you: ${(row().pending as { name?: string }).name ?? 'a confirmation'}` : undefined)
               const spans = createMemo(() => cellSpans(layout.visible().map(column => column.id), noHistory() ? historyColumns : undefined))
               const cells: Record<string, () => JSX.Element> = {
                   name: () => <td data-col="name" class={css.name}>
@@ -222,10 +239,18 @@ export default function AgentsTree(props: PanelProps) {
                           <Show when={!group()}>
                             <span class={css.kind} data-kind={sub() ? 'subagent' : 'main'}>{sub() ? 'Subagent' : text(row().tool) ?? 'Session'}</span>
                           </Show>
-                          <Show when={action()} fallback={<span class={css.title} title={nameHint(row())}>{row().title}</span>}>{run =>
+                          <V2HoverCard tone="agent" title={row().title} detail={<InfoFacts rows={[
+                            { label: 'Name basis', value: nameHint(row()) }, { label: 'Project', value: text(row().project) ?? 'Not reported' },
+                            { label: 'Status evidence', value: text(row().status_evidence) ?? 'Not reported' },
+                            { label: 'Model', value: text(row().resolved_model) ?? text(row().primary_model) ?? model() ?? 'Not reported' },
+                            { label: 'Duration', value: dur() == null ? durationMissing(row()) : elapsed(dur()!) },
+                            { label: 'Tool calls', value: calls() == null ? missingReason(row(), 'tool_calls') : exact(calls()!) },
+                          ]} />}>
+                          <Show when={action()} fallback={<span class={css.title}>{row().title}</span>}>{run =>
                             <button type="button" class={css.titleButton} title={nameHint(row())} tabindex={-1}
                               aria-label={`${row().title}, open its flow`} onClick={() => run()()}>{row().title}</button>
                           }</Show>
+                          </V2HoverCard>
                           <Show when={sub() && text(row().agent_type)}>
                             <span class={css.chip} title={`Agent type: ${row().agent_type}`}>{row().agent_type as string}</span>
                           </Show>
@@ -234,7 +259,7 @@ export default function AgentsTree(props: PanelProps) {
                           </Show>
                         </div>
                         <Show when={!group() && secondary()}>
-                          <div class={css.secondary} title={sub() ? `Prompt, first line: ${secondary()}` : undefined}>{secondary()}</div>
+                          <div class={css.secondary}>{secondary()}</div>
                         </Show>
                       </div>
                     </div>
@@ -242,13 +267,12 @@ export default function AgentsTree(props: PanelProps) {
                   status: () => <td data-col="status" title={text(row().status_evidence) ?? (group() ? undefined : 'No evidence recorded for this status')}>
                     <Show when={!group()}>
                       <span class={css.status} data-status={row().status ?? 'unknown'}>{row().display ?? 'Activity unknown'}</span>
-                      <Show when={text(row().status_evidence)}>{evidence => <div class={css.secondary}>{evidence()}</div>}</Show>
                     </Show>
                   </td>,
-                  now: () => <td data-col="now" class={css.nowCell} title={nowText()}>{nowText()}</td>,
+                  now: () => <td data-col="now" class={css.nowCell} title={nowText(row())}>{nowText(row())}</td>,
                   started: () => <td data-col="started" title={num(row().started_at) ? full.format(new Date(num(row().started_at)! * 1000)) : undefined}>
                     <Show when={!group()}>
-                      <Show when={num(row().started_at)} fallback={<Missing why="No start time recorded" />}>{at => stamp(at(), now())}</Show>
+                      <Show when={num(row().started_at)} fallback={<Missing why="No start time recorded" />}>{at => <>{stamp(at(), now())}</>}</Show>
                     </Show>
                   </td>,
                   duration: () => <td data-col="duration" data-numeric="">
@@ -280,7 +304,7 @@ export default function AgentsTree(props: PanelProps) {
                   tokens: () => <td data-col="tokens" data-numeric="" title={group() ? undefined : tokenHint()}>
                     <Show when={!group()}>
                       <Show when={tin() !== undefined || tout() !== undefined} fallback={<Missing why={missingReason(row(), 'tokens')} />}>
-                        <span class={css.pair}><span>{fmtN(tin())} <small>in</small></span> <span>{fmtN(tout())} <small>out</small></span></span>
+                        <span class={css.pair}><span>{tin() == null ? '—' : fmtN(tin())} <small>in</small></span> <span>{tout() == null ? '—' : fmtN(tout())} <small>out</small></span></span>
                       </Show>
                       <Show when={includes()}><div class={css.secondary}>incl. {includes()} subagents</div></Show>
                     </Show>

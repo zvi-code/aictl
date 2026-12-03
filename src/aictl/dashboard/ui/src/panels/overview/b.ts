@@ -75,7 +75,7 @@ export const overviewB: readonly PanelDef[] = [
   // Confirmations combine outcome totals with separate pending and per-tool rows.
   { ...base, id: 'confirms', title: 'Tool confirmations', kind: 'custom', sources: [{ field: 'confirms' }],
     columns: [field('name', 'Tool'), count('auto', 'Auto approved'), count('approved', 'You approved'), count('denied', 'You denied'),
-      count('blocked', 'Blocked by a rule'), count('not_reported', 'Confirmation not reported'), field('median_wait_s', 'Median wait (s)')],
+      count('blocked', 'Blocked by a rule'), count('pending', 'Pending'), count('other', 'Other'), count('not_reported', 'Confirmation not reported'), field('median_wait_s', 'Median wait (s)')],
     empty: 'No confirmations in this time.', load: () => import('./b/History').then(m => ({ default: m.Confirmations })) },
   // Failure history needs a chart and a separate table of grouped error keys.
   { ...base, id: 'errors', title: 'Failures and errors', kind: 'chart', sources: [failures, { field: 'errors' }, buckets],
@@ -97,8 +97,8 @@ export const overviewB: readonly PanelDef[] = [
     empty: 'No loops in this time.', load: () => loadRows(import('./RowSummaries').then(m => m.loopOptions)) },
   // Changes pair the reported totals with a capped file table and source links.
   { ...base, id: 'changesT', title: 'Changes', kind: 'custom', sources: [{ field: 'changes' }],
-    columns: [filePath('path', 'File'), field('project', 'Project'), metric('lines_added', 'board.project.lines', 'Added'),
-      metric('lines_removed', 'board.project.lines', 'Removed'), count('edits', 'Edits'), field('sessions', 'Sessions'), stamp('last_ts', 'Last')],
+    columns: [filePath('path', 'File'), field('project', 'Project'), count('edits', 'Edits'), metric('lines_added', 'board.project.lines', 'Added'),
+      metric('lines_removed', 'board.project.lines', 'Removed'), field('sessions', 'Sessions'), stamp('last_ts', 'Last')],
     empty: 'No file changes in this time.', load: () => import('./b/History').then(m => ({ default: m.Changes })) },
   // Testing needs a chart, a command table and the pipe status caveat.
   { ...base, id: 'tests', title: 'Testing', kind: 'chart', sources: [tests, { field: 'tests' }, buckets, { field: 'tests_piped' }],

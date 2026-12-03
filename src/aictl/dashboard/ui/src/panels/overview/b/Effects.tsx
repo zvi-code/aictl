@@ -1,14 +1,23 @@
-import FleetSettings from '../../../settings/FleetSettings'
+import { fleetRows, nodeSummaries, type FleetRow } from '../../../settings/FleetSettings'
+import { isFileSource, matches, plainValue, scopeLabel } from '../../../settings/model'
 import { createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js'
-import type { BoardCoverage, DetailContextAudit, DetailEffectiveModels, DetailHooksStatus, DetailOtelStatus } from '../../../data/contract.gen'
+import type { BoardCoverage, DetailBoardSettings, DetailContextAudit, DetailEffectiveModels, DetailHooksStatus, DetailOtelStatus } from '../../../data/contract.gen'
+import { nodeNameCell } from '../../../data/nodeNames'
+import { fmtNum, stamp } from '../../../design/format'
+import { nodePatch, toolPatch } from '../../../shell/links'
+import { InfoCardHead, InfoCardShell, InfoFacts } from '../../../ui/InfoCard'
+import { Table } from '../../../ui/Table'
+import type { Field } from '../../../ui/tableModel'
 import { createResourceCache } from '../../../data/resource'
 import { PanelState } from '../../../ui/PanelState'
 import { isToolSelected } from '../../../data/toolScope'
-import { json } from '../../data'
+import { detailPath, json } from '../../data'
+import { V2HoverCard } from '../../v2/V2Visuals'
 import type { PanelProps, Read, Row } from '../../types'
 import { Bars, bins, severityLabel, severityTone, StatStrip, usable } from '../Summary'
 import { buildFindings, buildSettings } from './findings'
 import { DataTable, detailRead, identity, rowsFrom, styles, text, toolName, useCached, View, type Entry } from './View'
+import system from './system.module.css'
 
 const auditCache = createResourceCache<string, DetailContextAudit>({
   load: (path, signal) => json(path, { signal }),
@@ -137,12 +146,101 @@ export function Findings(props: PanelProps) {
  * last published of its tools' settings (settings_publication.py), every row naming its node.
  */
 export function Settings(props: PanelProps) {
-  const { ctx } = untrack(() => props)
-  return <Show when={ctx.scope() === 'local'} fallback={<FleetSettings ctx={ctx} />}><LocalSettings {...props} /></Show>
+  return <Show when={props.ctx.scope() === 'local'} fallback={<PublishedSettings {...props} />}><LocalSettings {...props} /></Show>
+}
+
+function settingState(row: FleetRow) {
+  const setting = row.setting
+  if (setting?.risky) return { label: 'Risky', tone: 'warning' }
+  if (setting?.state === 'default' || setting?.scope === 'default') return { label: 'Default', tone: 'quiet' }
+  if (setting?.unset || setting?.state === 'not-set') return { label: 'Not set', tone: 'faint' }
+  if (setting?.state === 'detected') return { label: 'Detected', tone: 'quiet' }
+  if (setting?.state === 'app-state') return { label: 'App state', tone: 'quiet' }
+  if (row.env?.set || setting?.set || setting?.state?.startsWith('set-')) return { label: 'Set', tone: 'accent' }
+  return { label: row.state, tone: 'quiet' }
+}
+
+function SummaryCounts(props: { label: string; counts: readonly [string, number][] }) {
+  return <dl class={system.counts} aria-label={props.label}><For each={props.counts} keyed={item => item[0]}>{item =>
+    <div><dt>{item()[0]}</dt><dd>{fmtNum(item()[1])}</dd></div>}</For></dl>
+}
+
+function PublishedSettings(props: PanelProps) {
+  const ctx = untrack(() => props.ctx)
+  const detail = ctx.detail<DetailBoardSettings>(() => detailPath(ctx, '/api/board/settings'))
+  const nodes = () => detail()?.data?.nodes
+  const rows = createMemo(() => fleetRows(nodes(), props.ctx.tools()))
+  const summaries = createMemo(() => nodeSummaries(nodes(), rows()))
+  const [query, setQuery] = createSignal('')
+  const [selected, setSelected] = createSignal<string>()
+  const shown = createMemo(() => rows().filter(row => matches(query(), row.node, row.toolLabel, row.tool, row.label,
+    row.key, row.value, row.where, row.source, row.state)))
+  const choice = createMemo(() => shown().find(row => row.id === selected()))
+  const source = (row: FleetRow) => row.env?.name ?? row.source
+  const facts = (row: FleetRow) => <InfoFacts rows={[
+    { label: 'Key', value: row.key, mono: true }, { label: 'Value', value: row.setting ? plainValue(row.setting.value) : row.value },
+    { label: 'State', value: row.state },
+    { label: 'Set in', value: row.where }, ...(source(row) ? [{ label: 'Source', value: source(row), mono: true }] : []),
+    ...(row.line ? [{ label: 'Line', value: String(row.line) }] : []),
+    ...(row.setting?.note || row.env?.description ? [{ label: 'Note', value: row.setting?.note || row.env?.description }] : []),
+    ...(row.env?.persisted ?? []).map(origin => ({ label: 'Set by', value: origin.origin, mono: true })),
+  ]} />
+  const openFile = (row: FleetRow) => {
+    if (isFileSource(row.source)) props.ctx.openDetail({ type: 'file', path: row.source, line: row.line,
+      record: JSON.stringify([row.node, row.source]) })
+  }
+  const fields: Field<FleetRow>[] = [
+    { id: 'node', label: 'Node', ...nodeNameCell<FleetRow>(row => row.node),
+      action: { label: row => props.ctx.scope() === 'fleet' && row.node !== 'legacy' ? `Show node ${row.node}` : undefined,
+        run: row => props.ctx.navigate(nodePatch(row.node)) } },
+    { id: 'tool', label: 'Tool', read: row => row.toolLabel, action: { label: row => `Show ${row.toolLabel} on the board`,
+      run: row => props.ctx.navigate(toolPatch(row.tool)) } },
+    { id: 'setting', label: 'Setting', read: row => row.label, hint: row => row.key,
+      action: { label: row => `Inspect ${row.label} of node ${row.node}`, run: row => setSelected(id => id === row.id ? undefined : row.id) } },
+    { id: 'value', label: 'Value', read: row => row.value },
+    { id: 'state', label: 'State', read: row => settingState(row).label, hint: row => row.state,
+      render: row => <V2HoverCard class={system.cellHover} title={row.label} label={`${row.label}: ${settingState(row).label}`} detail={facts(row)}>
+        <span class={system.pill} data-tone={settingState(row).tone}>{settingState(row).label}</span>
+      </V2HoverCard> },
+    { id: 'where', label: 'Set in', read: row => row.where, hint: source,
+      render: row => <V2HoverCard class={system.cellHover} title={row.label} label={isFileSource(row.source) ? `Open ${row.source}` : source(row) ?? row.where}
+        detail={facts(row)} onClick={isFileSource(row.source) ? () => openFile(row) : undefined}>
+        <span class={isFileSource(row.source) ? system.fileLink : undefined}>{row.where}</span>
+      </V2HoverCard> },
+  ]
+  return <div class={`${styles.stack} ${system.settingsPanel}`} data-fleet-settings>
+    <div class={styles.actions}><button type="button" onClick={() => props.ctx.navigate({ screen: 'settings' })}>Open the Settings screen</button></div>
+    <View result={() => detailRead(detail(), nodes(), props.ctx.paused())} retry={detail.retry} empty="No node has published settings yet.">
+      <SummaryCounts label="Published settings totals" counts={[['Nodes', summaries().length], ['Tools', new Set(rows().map(r => r.tool)).size],
+        ['Settings', rows().filter(r => r.setting).length], ['Variables', rows().filter(r => r.env).length]]} />
+      <details class={system.publications}><summary>Published settings by node</summary>
+        <For each={summaries()} keyed={row => row.node}>{node => <p>
+          <strong>{node().node}</strong> · {stamp(node().published, true)} · {fmtNum(node().tools)} tools · {fmtNum(node().settings)} settings · {fmtNum(node().variables)} variables
+          <span>{node().folder}</span>
+        </p>}</For>
+      </details>
+      <input class={system.search} type="search" aria-label="Find a node, tool, setting, value or file"
+        placeholder="Find a setting, tool or source" value={query()} onInput={event => setQuery(event.currentTarget.value)} />
+      <Table label="Settings of every node" tableId="overview-published-settings" rows={shown()} rowId={row => row.id} fields={fields} pageSize={6} />
+      <Show when={choice()}>{row => <section aria-label={`Setting ${row().label}`} data-fleet-setting={row().key}>
+        <InfoCardShell><InfoCardHead title={row().label} meta={`${row().toolLabel} · ${row().node}`} />
+          {facts(row())}
+          <Show when={row().setting?.chain.length}><Table label={`Where ${row().label} is set`}
+            rows={row().setting!.chain.map((layer, index) => ({ ...layer, index }))} rowId={layer => String(layer.index)} pageSize={4}
+            fields={[
+              { id: 'scope', label: 'Scope', read: layer => scopeLabel(layer.scope, row().scopes) },
+              { id: 'value', label: 'Value', read: layer => plainValue(layer.value) },
+              { id: 'source', label: 'Source', read: layer => layer.source },
+              { id: 'wins', label: 'In force', read: layer => row().setting?.wins === layer.index ? 'Yes' : 'No' },
+            ]} /></Show>
+        </InfoCardShell>
+      </section>}</Show>
+    </View>
+  </div>
 }
 
 function LocalSettings(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx)
   const scan = useSources(ctx)
   const tools = createMemo(() => [...new Set([...(ctx.board('options')?.tools ?? []).map(tool => tool.id),
     ...(ctx.board('sources') ?? []).map(source => source.tool),
@@ -159,12 +257,17 @@ function LocalSettings(props: PanelProps) {
   })).filter(item => item.value > 0).sort((a, b) => b.value - a.value || a.id.localeCompare(b.id)))
   const [selected, setSelected] = createSignal<string>()
   const active = createMemo(() => settings().rows.find(row => identity(row.label) === selected()))
-  const fields = createMemo(() => tools().map(id => ({
-    id, label: toolName(ctx, id), read: ({ row }: Entry) => {
-      const value = settings().rows.find(item => item.label === row.label)?.values[id]
-      return value ? [value.v, value.sub].filter(Boolean).join(' · ') : undefined
-    },
-  })))
+  const fields = createMemo(() => tools().map(id => {
+    const value = (entry: Entry) => settings().rows.find(item => item.label === entry.row.label)?.values[id]
+    return { id, label: toolName(ctx, id), read: (entry: Entry) => value(entry)?.v,
+      render: (entry: Entry) => <V2HoverCard title={`${entry.row.label} · ${toolName(ctx, id)}`} class={system.cellHover}
+        detail={<InfoFacts rows={[
+          { label: 'Value', value: value(entry)?.v }, ...(value(entry)?.sub ? [{ label: 'Detail', value: value(entry)?.sub }] : []),
+          ...(value(entry)?.path ? [{ label: 'Source', value: value(entry)?.path, mono: true }] : []),
+          ...(value(entry)?.line ? [{ label: 'Line', value: value(entry)?.line }] : []),
+          ...(value(entry)?.title ? [{ label: 'Meaning', value: value(entry)?.title }] : []),
+        ]} />}>{value(entry)?.v}</V2HoverCard> }
+  }))
   return <div class={styles.stack}>
     <StatStrip label="Effective settings summary" items={[
       { label: 'Settings with values', value: reported()?.length },
@@ -173,7 +276,7 @@ function LocalSettings(props: PanelProps) {
     <Bars label="Top tools by reported setting values" items={byTool()} />
     <div class={styles.actions}><button type="button" onClick={() => ctx.navigate({ screen: 'settings' })}>Open the Settings screen</button></div>
     <ScanProgress scan={scan} />
-    <View result={result} retry={ctx.refresh} empty={def.empty} reserveStaleSpace>
+    <View result={result} retry={ctx.refresh} empty={props.def.empty} reserveStaleSpace>
       <Show when={settings().note}><p class={styles.note}>{settings().note}</p></Show>
       <Show when={active()}>{row => <div class={styles.actions} role="group" aria-label="Setting sources">
         <For each={tools().filter(id => row().values[id]?.path)}>{id =>
@@ -184,7 +287,7 @@ function LocalSettings(props: PanelProps) {
         </For>
       </div>}</Show>
       <Show when={rows().length}>
-        <DataTable ctx={ctx} label={def.title} columns={def.columns} fields={fields()} rows={rows()} action={{
+        <DataTable ctx={ctx} label={props.def.title} columns={props.def.columns} fields={fields()} rows={rows()} action={{
           label: ({ row }) => tools().some(id => settings().rows.find(item => item.label === row.label)?.values[id]?.path)
             ? `Sources for ${row.label}` : '',
           run: ({ id }) => setSelected(value => value === id ? undefined : id),
@@ -204,6 +307,9 @@ export const coverageWord = (state: string) => {
   return mark ? `${mark} ${state}` : state
 }
 const isExact = (state: string | undefined) => state?.toLowerCase() === 'exact'
+const coverageTone = (state: string) => ({
+  exact: 'ok', estimate: 'accent', estimated: 'accent', partial: 'warning', 'totals only': 'accent', 'not reported': 'faint',
+})[state.toLowerCase()] ?? 'quiet'
 
 /**
  * Coverage rows for the selected tools: the rows where some tool is not exact stay rows; the rows exact for
@@ -223,11 +329,10 @@ export function coverageView(rows: readonly CoverageRow[], tools: readonly strin
 }
 
 export function Coverage(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
-  const result = () => ctx.read(def.sources[0])
-  const options = () => ctx.board('options')?.tools
-  const tools = createMemo(() => (options() ?? []).filter(tool => isToolSelected(tool.id, ctx.tools())))
-  const coverage = () => ctx.board('coverage')
+  const result = () => props.ctx.read(props.def.sources[0])
+  const options = () => props.ctx.board('options')?.tools
+  const tools = createMemo(() => (options() ?? []).filter(tool => isToolSelected(tool.id, props.ctx.tools())))
+  const coverage = () => props.ctx.board('coverage')
   const view = createMemo(() => coverageView(coverage()?.rows ?? [], tools().map(tool => tool.id)))
   const [unfolded, setUnfolded] = createSignal(false)
   const rows = createMemo(() => rowsFrom(unfolded() ? [...view().differing, ...view().exact] : view().differing, row => identity(row.key)))
@@ -235,9 +340,11 @@ export function Coverage(props: PanelProps) {
   const fields = createMemo(() => tools().map(tool => {
     const cell = ({ row }: Entry) => byKey().get(String(row.key))?.[tool.id]
     return {
-      id: tool.id, label: tool.label ?? toolName(ctx, tool.id),
+      id: tool.id, label: tool.label ?? toolName(props.ctx, tool.id),
       read: (entry: Entry) => { const value = cell(entry); return value?.state ? coverageWord(value.state) : undefined },
       hint: (entry: Entry) => { const value = cell(entry); return value ? `${value.state}: ${value.why}` : undefined },
+      render: (entry: Entry) => <span class={system.pill} data-tone={coverageTone(cell(entry)!.state)}
+        aria-hidden="true">{coverageWord(cell(entry)!.state)}</span>,
     }
   }))
   const state = (): Read => {
@@ -248,14 +355,13 @@ export function Coverage(props: PanelProps) {
   }
   const reported = () => usable(state()) && Array.isArray(coverage()?.rows) && Array.isArray(options())
   const exactCount = () => view().exact.length
-  return <div class={styles.stack}>
-    <StatStrip label="Coverage summary" items={[
-      { label: 'Data types', value: reported() ? coverage()!.rows.length : undefined },
-      { label: 'Exact for every selected tool', value: reported() ? exactCount() : undefined },
-      { label: 'Differ between tools or not exact', value: reported() ? view().differing.length : undefined },
-    ]} />
-    <View result={state} retry={ctx.refresh} empty={def.empty}>
-    <p class={styles.note}>{ctx.scope() === 'local'
+  return <div class={`${styles.stack} ${system.coveragePanel}`}>
+    <Show when={reported()}><SummaryCounts label="Coverage summary" counts={[
+      ['Data types', coverage()!.rows.length], ['Exact for every selected tool', exactCount()],
+      ['Differ between tools or not exact', view().differing.length],
+    ]} /></Show>
+    <View result={state} retry={props.ctx.refresh} empty={props.def.empty}>
+    <p class={styles.note}>{props.ctx.scope() === 'local'
       ? 'What aictl can collect for each tool, and how exact it is.'
       : 'Collection capabilities are global. Records apply to the selected node scope.'} Cost is a list-price estimate.</p>
     <Show when={exactCount()}>
@@ -268,11 +374,11 @@ export function Coverage(props: PanelProps) {
       </div>
     </Show>
     <Show when={rows().length}>
-      <DataTable ctx={ctx} label={def.title} columns={def.columns} fields={fields()} rows={rows()} />
+      <DataTable ctx={props.ctx} label={props.def.title} columns={props.def.columns} fields={fields()} rows={rows()} pageSize={8} />
     </Show>
     <Show when={view().legend.length}>
-      <dl class={styles.legend} aria-label="What each state means">
-        <For each={view().legend}>{item => <div><dt>{item.word}</dt><dd>{item.why}</dd></div>}</For>
+      <dl class={system.coverageLegend} aria-label="What each state means">
+        <For each={view().legend}>{item => <div><dt><span class={system.pill} data-tone={coverageTone(item.state)}>{item.word}</span></dt><dd>{item.why}</dd></div>}</For>
       </dl>
     </Show>
     <For each={coverage()?.notes?.filter(note => tools().some(tool => tool.id === note.tool))}>

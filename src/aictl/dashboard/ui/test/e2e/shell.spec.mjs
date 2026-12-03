@@ -1,9 +1,123 @@
 import { boardUrl, captureFrame, checkAxe, checkConsole, dist, expect, goToBoard, provideCatalog, provideHealthSeries, recordedUrl, test } from './fixtures.mjs';
 import { startReplay } from '../replay/server.mjs';
 import board from '../../src/panels/layouts/board.json' with { type: 'json' };
+import { boardFixture } from '../fixtures/board.fixture.js';
 
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(new Date('2026-11-20T00:21:24Z'));
+});
+
+test('Overview landing bands resize, preserve chart range readings, and collapse offline telemetry', async ({ page, snapshotReplay }, testInfo) => {
+  const f = boardFixture();
+  f.projects = Array.from({ length: 5 }, (_, i) => ({ ...f.projects[i % 2], project: `D:\\work\\sample-${i + 1}` }));
+  f.by_model = Array.from({ length: 8 }, (_, i) => ({ ...f.by_model[i % 2], tokens: (8 - i) * 10000, model: `model-${i + 1}` }));
+  const groups = f.by_model.slice(0, 6).map((row, i) => ({ key: i === 5 ? null : row.model, other: i === 5 ? 3 : undefined,
+    values: f.series.tokens[i % 2 ? 'input' : 'output'] }));
+  f.series.split = { model: { tokens: groups, cost: groups, requests: groups,
+    cached_share: groups.map((r, i) => ({ ...r, key: r.key && `model-${i}-long-reasoning-variant`,
+      values: r.values.map((_, b) => b % 3 === i % 3 ? (i + 1) / 8 : null) })) } };
+  await page.route('**/api/history/board/section?**', r => r.fulfill({ json: { node_scope: { kind: 'fleet', node_id: null },
+    section: new URL(r.request().url()).searchParams.get('section'), generated_at: f.generated_at, fields: f } }));
+  await page.route('**/api/board/nodes?**', r => r.fulfill({ json: { scope: 'fleet', fleet_available: true,
+    view: new URL(r.request().url()).searchParams.get('view'), rows: [] } }));
+  let offline = false;
+  const answers = {
+    overview: [{ ai_credits: 45, active_sessions: 8, cache_hit_pct: 95 }],
+    nodes: [{ node_id: 'sample-1', calls: 10, inflight: 1 }, { node_id: 'sample-2', calls: 0, inflight: 0, stale: true }],
+    reasoning: [{ block_kind: 'visible', blocks: 12, visible_chars: 230 }, { block_kind: 'encrypted_only', blocks: 5, encrypted_bytes: 420 }],
+    latency: [{ row_type: 'summary', model: 'model-a', calls: 12, ttft_n: 8, itl_n: 6, percentile_ttft_ms_50: 400,
+      percentile_ttft_ms_90: 500, percentile_ttft_ms_95: 520, percentile_ttft_ms_99: 600, percentile_inter_token_latency_ms_50: 26,
+      percentile_inter_token_latency_ms_90: 42, percentile_inter_token_latency_ms_95: 45 }],
+    patterns: [{ row_type: 'fleet', family: 'cache_break', affected: 4, top_sessions: [{ node_id: 'sample-1', session_id: 's1' }] }],
+    'repo-activity': [{ row_type: 'event', node_id: 'sample-1', session_id: 's1', path: 'src/model.ts', lines_added: 12, lines_removed: 3 }],
+  };
+  await page.route('**/api/v2/**', r => r.fulfill(offline ? { status: 404, json: { offline: true } } :
+    { json: { rows: answers[new URL(r.request().url()).pathname.split('/').at(-1)] ?? [] } }));
+  await provideCatalog(page);
+  await page.goto(snapshotReplay.url + boardUrl + '&scope=fleet');
+  await page.evaluate(() => { document.documentElement.style.scrollbarGutter = 'stable' });
+  await expect(page.getByText('+1 inactive', { exact: true })).toBeVisible();
+  const rhythm = page.locator('#p-tokens');
+  await expect(rhythm.locator('.u-over')).toBeVisible();
+  const range = await rhythm.locator('figure ul').innerText();
+  await rhythm.locator('.u-over').hover();
+  await expect(rhythm.locator('[data-chart-tip]:popover-open')).toBeVisible();
+  expect(await rhythm.locator('figure ul').innerText()).toBe(range);
+  await rhythm.getByRole('radio', { name: 'Cost', exact: true }).click();
+  await rhythm.getByLabel('Measure definitions and methodology').focus();
+  await expect(rhythm.getByRole('tooltip').filter({ hasText: 'Not a bill' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await rhythm.getByRole('radio', { name: 'Tokens', exact: true }).click();
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(t => document.documentElement.dataset.theme = t, theme);
+    for (const [width, metrics, columns] of [[1280, 6, 2], [1440, 6, 3], [1920, 6, 4], [2560, 6, 4], [900, 3, 2], [390, 2, 1]]) {
+      await page.setViewportSize({ width, height: 980 });
+      await page.locator('#p-kpis').scrollIntoViewIfNeeded();
+      await expect(page.locator('[data-metric]')).toHaveCount(6);
+      expect(await page.locator('[data-metric]').evaluateAll(nodes => new Set(nodes.map(n => n.getBoundingClientRect().left)).size)).toBe(metrics);
+      const viewport = () => page.evaluate(() => {
+        const doc = document.documentElement, button = document.querySelector('[data-edit-layout]').getBoundingClientRect();
+        const available = Math.min(doc.clientWidth, doc.getBoundingClientRect().width);
+        return { overflow: Math.max(0, doc.scrollWidth - available), gutter: available - button.right };
+      });
+      if (width >= 1280) {
+        expect((await viewport()).overflow, `${width}px document overflow`).toBe(0);
+        expect((await viewport()).gutter, `${width}px edit button right gutter`).toBeGreaterThanOrEqual(4);
+      }
+      await rhythm.scrollIntoViewIfNeeded();
+      if (width > 768) await expect(page.locator('#p-activeSignals > section')).toBeAttached();
+      const bounds = await page.evaluate(() => {
+        const rect = id => document.querySelector(`#p-${id} > section`).getBoundingClientRect();
+        const a = rect('tokens'), b = document.querySelector('#p-cacheRate').getBoundingClientRect();
+        return { left: b.left, seam: document.querySelector('#p-activeSignals').getBoundingClientRect().left,
+          height: Math.abs(a.height - b.height), stacked: b.top >= a.bottom, overflow: b.right > innerWidth };
+      });
+      expect(bounds.overflow).toBe(false);
+      if (width > 768) { expect(Math.abs(bounds.left - bounds.seam)).toBeLessThan(2); expect(bounds.height).toBeLessThan(2); }
+      else expect(bounds.stacked).toBe(true);
+      const efficiency = page.locator('#p-cacheRate');
+      const height = (await efficiency.boundingBox()).height, rhythmHeight = (await rhythm.boundingBox()).height;
+      await efficiency.getByRole('radio', { name: 'Cache trend' }).click();
+      await expect(efficiency.locator('figure[data-sampled] .u-over')).toBeVisible();
+      if (width >= 1280) expect((await efficiency.locator('.u-over').boundingBox()).height).toBeGreaterThan(80);
+      await expect(efficiency.locator('figure li')).toHaveCount(7);
+      await expect(efficiency.locator('[data-lane]')).toHaveCount(0);
+      expect(Math.abs((await efficiency.boundingBox()).height - height)).toBeLessThan(1);
+      expect(Math.abs((await rhythm.boundingBox()).height - rhythmHeight)).toBeLessThan(1);
+      const panelBottom = (await efficiency.boundingBox()).y + height;
+      const footer = await efficiency.getByRole('button', { name: 'Inspect Cache trend buckets' }).boundingBox();
+      expect(footer.y + footer.height).toBeLessThanOrEqual(panelBottom);
+      if (width >= 1280) expect((await viewport()).overflow, 'Cache trend must not widen the page').toBe(0);
+      if (width === 1440) {
+        const path = testInfo.outputPath(`cache-trend-${theme}.png`);
+        await efficiency.screenshot({ path }); await testInfo.attach(`cache-trend-${theme}`, { path, contentType: 'image/png' });
+      }
+      await efficiency.getByRole('radio', { name: 'Efficiency', exact: true }).click();
+      await page.locator('#p-projects').scrollIntoViewIfNeeded();
+      await expect(page.locator('[data-project-card]')).toHaveCount(5);
+      expect(await page.locator('[data-project-card]').evaluateAll(nodes => new Set(nodes.map(n => n.getBoundingClientRect().left)).size)).toBe(columns);
+      if (width === 1440) {
+        await page.evaluate(() => scrollTo(0, 0));
+        await page.mouse.move(0, 0);
+        await expect(page.locator('[popover]:popover-open')).toHaveCount(0);
+        const path = testInfo.outputPath(`overview-${theme}.png`);
+        await page.screenshot({ path }); await testInfo.attach(`overview-${theme}`, { path, contentType: 'image/png' });
+      }
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 980 });
+  await page.getByRole('button', { name: 'Edit layout', exact: true }).click();
+  const sash = page.locator('#dock-usage').getByRole('button', { name: 'Resize columns 1 and 2', exact: true }).first();
+  const before = (await rhythm.boundingBox()).width;
+  await sash.press('ArrowRight');
+  await expect.poll(async () => (await rhythm.boundingBox()).width).toBeGreaterThan(before + 5);
+  await page.getByRole('button', { name: 'Done editing' }).click();
+  offline = true;
+  await page.reload();
+  await expect(page.getByText('Live telemetry is offline.')).toBeVisible();
+  await expect(page.locator('#p-kpis [data-metric]')).toHaveCount(6);
+  await expect(page.locator('#p-thinkingMix [data-offline-intelligence]')).toBeAttached();
+  await expect(page.locator('#p-thinkingMix')).not.toBeVisible();
 });
 
 test('SHL-01 and BRD-01/02/07: sections and recorded Overview panels', async ({ page, snapshotReplay, capture }) => {
@@ -12,12 +126,12 @@ test('SHL-01 and BRD-01/02/07: sections and recorded Overview panels', async ({ 
   for (const section of board.tree) {
     await expect(page.locator(`#sec-${section.id} h2`)).toHaveText(section.title);
   }
-  await expect(page.locator('#p-kpis')).toContainText('Sessions live now');
-  await expect(page.locator('#p-kpis')).toContainText('18,065');
+  await expect(page.locator('#p-kpis')).toContainText('Live / active');
+  await expect(page.locator('#p-kpis')).toContainText('18 k msgs');
   await expect(page.locator('#p-kpis')).toContainText('93.8%');
   await expect(page.locator('#p-kpis')).toBeInViewport();
   await expect(page.locator('#p-tokens canvas')).toBeInViewport({ ratio: 0.99 });
-  await expect(page.locator('#p-cacheRate canvas')).toBeInViewport({ ratio: 0.99 });
+  await expect(page.locator('#p-cacheRate').getByRole('radio', { name: 'Efficiency' })).toBeInViewport();
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   await expect(page.locator('#p-attention').getByRole('heading', { name: 'Needs you now' })).toBeVisible();
   await page.goto(page.url().replace(/#.*$/, '') + '#sec-usage');
@@ -26,7 +140,7 @@ test('SHL-01 and BRD-01/02/07: sections and recorded Overview panels', async ({ 
   await page.getByRole('button', { name: 'Cache read', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Cache read', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Show data table' }).click();
-  await expect(page.getByRole('table', { name: 'Tokens, cached and not cached data' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Usage rhythm data' })).toBeVisible();
   const sections = page.getByRole('button', { name: 'Sections', exact: true });
   await sections.click();
   await page.getByRole('navigation', { name: 'Overview sections' }).getByRole('link', { name: 'Agents', exact: true }).press('Enter');
@@ -81,7 +195,7 @@ for (const state of ['pending', 'failed']) {
         return route.continue({ url: snapshotReplay.url + url.pathname + url.search });
       });
       await history.getByRole('button', { name: 'Retry history' }).press('Enter');
-      await expect(page.locator('#p-kpis')).toContainText('18,065');
+      await expect(page.locator('#p-kpis')).toContainText('18 k msgs');
       await expect(page.locator('#p-tokens canvas')).toBeInViewport();
       await expect(history).toHaveCount(0);
     } finally { await page.goto('about:blank'); await cold.close(); }
@@ -194,7 +308,7 @@ test('SHL-03/04: provenance, pause, refresh, time and filter URLs', async ({ pag
   await page.getByRole('button', { name: 'Refresh' }).click();
   await request;
   await page.goto(page.url().replace(/#.*$/, '') + '#sec-usage');
-  const bucket = page.locator('#p-tokens').getByRole('button', { name: 'Select chart bucket' });
+  const bucket = page.locator('#p-tokens').getByRole('button', { name: 'Inspect Usage rhythm buckets' });
   await bucket.press('ArrowRight');
   await bucket.press('Enter');
   await expect(page).toHaveURL(/[?&]sel=\d+-\d+/);

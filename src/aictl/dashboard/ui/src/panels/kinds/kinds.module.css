@@ -1,39 +1,29 @@
 .stats {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(var(--panel-sm), 1fr));
-  gap: var(--space-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-5);
+  font-variant-numeric: tabular-nums;
+  padding-block: var(--space-1);
 }
+.metric { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2); margin: 0; }
+.metric dt, .muted { color: var(--color-muted); font-size: var(--text-sm); }
+.metric dd { margin: 0; font-weight: var(--weight-strong); }
+.stats [role="group"] { min-inline-size: 0; overflow-wrap: anywhere; }
+.metric[data-tone="positive"] dd { color: var(--color-success); }
+.metric[data-tone="warning"] dd { color: var(--color-warning); }
 .stats a { color: var(--color-accent); text-decoration: none; }
 .stats a:focus-visible { outline: var(--focus-size) solid var(--color-focus); }
-/* The ten tiles sit in one row, two rows of five or five rows of two: never one tile alone on a row. */
-.kpiFrame { container-type: inline-size; }
-.kpiStats {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
-  font-size: var(--text-sm);
-  line-height: var(--leading-tight);
-}
-@container (min-width: 36rem) { .kpiStats { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
-@container (min-width: 80rem) { .kpiStats { grid-template-columns: repeat(10, minmax(0, 1fr)); } }
-.kpiStats > * { min-inline-size: 0; padding-inline-start: var(--space-4); border-inline-start: var(--border-size) solid var(--color-border); }
-.kpiStats > :first-child { border-inline-start-color: transparent; padding-inline-start: 0; }
-.kpiStats dl { gap: 0; }
-.kpiStats dd:first-of-type { font-size: var(--text-lg); }
-.kpiDetail { display: grid; gap: var(--space-2); }
-.kpiDetail .spark { order: -1; inline-size: 100%; block-size: var(--space-6); }
-.tileRetry { composes: secondary small from "../../ui/control.module.css"; }
-.spark { display: block; inline-size: calc(var(--space-8) * 2); color: var(--color-chart-1); }
 .chartTools { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-4); align-items: center; }
 .chartTools > div { margin-block: 0; }
 .chartTools > span { flex: 1 1 0; min-inline-size: 0; min-block-size: 1lh; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .button { composes: button focus from "../../ui/control.module.css"; }
 /* The tooltip of a chart: when, each series with its colour, value and share, then one series by another dimension. */
-.tip { display: grid; gap: var(--space-2); min-inline-size: var(--overlay-sm); }
+.tip { display: grid; gap: var(--space-2); min-inline-size: min(var(--overlay-sm), 76vw); }
 .tip p { margin: 0; }
-.tipWhen { color: var(--color-muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--color-border-subtle); padding-bottom: .45rem; }
 .tipRows { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--space-1) var(--space-4); margin: 0; }
 .tipRows > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; }
-.tipRows dt { display: flex; gap: var(--space-2); align-items: center; min-inline-size: 0; overflow: hidden; white-space: nowrap; }
+.tipRows dt { display: flex; gap: var(--space-2); align-items: center; min-inline-size: 0; overflow-wrap: anywhere; }
 .tipRows dd { margin: 0; text-align: end; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .tipRows dd:last-child { color: var(--color-muted); }
 .tipMark { flex: none; inline-size: var(--space-3); block-size: var(--space-3); border-radius: var(--radius-sm); }
@@ -41,11 +31,83 @@
 .tipTotal { border-block-start: var(--border-size) solid var(--color-border-subtle); padding-block-start: var(--space-1); }
 .tipHead { font-weight: var(--weight-strong); border-block-start: var(--border-size) solid var(--color-border); padding-block-start: var(--space-2); }
 .tipNote { color: var(--color-muted); }
-.chartBucket { font-variant-numeric: tabular-nums; min-inline-size: var(--overlay-sm); }
+.chartBucket { font-variant-numeric: tabular-nums; }
 .staleNotice[aria-hidden="true"] { visibility: hidden; }
 .chartTools.compactChart { gap: var(--space-1) var(--space-3); font-size: var(--text-sm); }
 .compactChart .chartBucket { min-inline-size: 0; }
 .compactChart .button { padding-inline: var(--space-3); }
-.compactPlot { block-size: calc(var(--panel-sm) + var(--space-8) * 2); }
+.compactPlot { min-block-size: var(--panel-sm); min-inline-size: 0; }
+.compactPlot figure { min-block-size: clamp(12rem, 17vw, 21rem); }
 .treeCell { display: flex; align-items: center; gap: var(--space-1); min-inline-size: 0; }
 .foldButton { flex: 0 0 var(--space-5); align-self: flex-start; }
+
+.textLink { padding: 0; border: 0; background: none; font: inherit; color: var(--color-accent); text-align: start; white-space: normal; overflow-wrap: anywhere; cursor: pointer; }
+.textLink:hover { text-decoration: underline; }
+.subline { display: block; color: var(--color-muted); font-size: var(--text-xs); margin-block-start: .15rem; }
+.subline, .finderTable td { overflow-wrap: anywhere; }
+.finderTable table:not([data-sized]) { table-layout: fixed; }
+.finderTable table:not([data-sized]) th { min-inline-size: 0; inline-size: auto; }
+.finderTable table:not([data-sized]) col[data-col="title"] { width: 25%; }
+.finderTable table:not([data-sized]) col[data-col="project"] { width: 13%; }
+.finderTable table:not([data-sized]) col[data-col="model"] { width: 16%; }
+.finderTable table:not([data-sized]) col[data-col="last_activity_at"] { width: 14%; }
+.finderTable :is(th,td), .fileTable :is(th,td) { padding-inline: var(--space-2); }
+.finderTable td { white-space: normal; vertical-align: middle; }
+.finderTable [data-line], .fileTable [data-line] { display: block; overflow: visible; }
+.finderTable td[data-col="tokens"], .finderTable td[data-col="cost_usd"] { white-space: nowrap; }
+:global(#p-agentsT) table:not([data-sized]) td[data-col="name"] { inline-size: 32%; min-inline-size: 0; }
+:global(#p-agentsT) table:not([data-sized]) td[data-col="now"] { white-space: normal; overflow-wrap: anywhere; max-inline-size: 14rem; }
+:global(#p-agentsT) table:not([data-sized]) td[data-col="name"] [role="group"] { min-inline-size: 0; overflow-wrap: anywhere; }
+:global(#p-agentsT) table:not([data-sized]) :is(th,td) { padding-inline: var(--space-2); }
+.usageBar { display: inline-grid; justify-items: end; gap: .12rem; }
+.usageBar progress, .statusBars progress { width: 3rem; height: .3rem; accent-color: var(--color-accent); }
+.skillName { display: inline-block; white-space: normal; overflow-wrap: anywhere; }
+:global(#p-skills) table:not([data-sized]) th:first-child { width: 43%; min-inline-size: min(14rem, 40%); }
+:global(#p-skills) :is(td,th), :global(#p-promptsL) :is(td,th) { padding-inline: var(--space-2); }
+.activityGrid { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.3fr) minmax(0, .8fr); gap: var(--space-3); margin-block-start: var(--space-3); }
+.activityGrid > section { display: grid; align-content: start; gap: var(--space-2); min-inline-size: 0; padding: var(--space-3) var(--space-4);
+  border: var(--border-size) solid var(--color-border-subtle); border-radius: var(--radius-md); }
+.activityGrid h4, .modelBars { margin: 0; }
+.activityGrid h4 { font-size: var(--text-md); }
+.modelBars { display: grid; gap: var(--space-2); list-style: none; padding: 0; --meter-track-size: .28rem; }
+.modelBars li { min-width: 0; font-size: var(--text-sm); }
+.outcomeNumber { font-size: var(--text-xl); font-variant-numeric: tabular-nums; }
+.activityGrid > .outcomes { align-content: start; gap: var(--space-3); }
+.failureTrend { min-inline-size: 0; padding-block-start: var(--space-2); color: var(--color-muted); --spark-color: var(--color-warning); }
+.failureTrend svg { block-size: 3rem; margin-block-start: var(--space-2); }
+.messagePlot, .histogram { min-inline-size: 0; block-size: 10rem; }
+.histogram { margin-block: var(--space-2); }
+:global(#p-agentActivity) .messagePlot figure, :global(#p-promptsL) .histogram figure, :global(#p-loops) .histogram figure { min-block-size: 0; }
+@container (max-width: 47rem) { .activityGrid { grid-template-columns: minmax(0, 1fr); } }
+:global(#p-attention) > section:has([data-attention="empty"]) { display: flex; flex-direction: row; flex-wrap: wrap; align-items: baseline; padding-block: var(--space-1); }
+:global(#p-attention) > section:has([data-attention="empty"]) > :is(header,div) { padding-block: var(--space-1); }
+:global(#p-attention) [data-attention="empty"] [role="status"] { color: var(--color-success); }
+.statusBars { display: flex; flex-wrap: wrap; gap: var(--space-5); }
+.confirmationNote { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+details.confirmationDetails:not([open]) { justify-self: start; padding: 0; border: 0; color: var(--color-muted); font-size: var(--text-sm); }
+.statusBars progress { width: 100%; accent-color: var(--color-success); }
+.statusBars progress:is([data-status="blocked"],[data-status="denied"]) { accent-color: var(--color-danger); }
+.diffstat { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+.added, .removed { font-weight: var(--weight-strong); }
+.added { color: var(--color-success); }
+.removed { color: var(--color-danger); }
+.diffBar { display: inline-flex; width: clamp(4rem, 12%, 8rem); height: 10px; overflow: hidden; border-radius: var(--radius-pill); }
+.diffBar i:first-child { background: var(--color-success); }
+.diffBar i:last-child { background: var(--color-danger); }
+.testingChart { display: flex; flex-direction: column; min-inline-size: 0; min-height: 0; gap: var(--space-2); }
+.testingChart [data-chart-tools] { order: 1; }
+.testHeader { width: fit-content; }
+:global(#p-tests) { container-type: inline-size; }
+@container (min-width: 24rem) {
+  :global(#p-tests) > section:has(.testHeader):not(:has(> header button)) { position: relative; }
+  :global(#p-tests) > section:has(.testHeader):not(:has(> header button)) > header { padding-inline-end: 60%; }
+  :global(#p-tests) > section:not(:has(> header button)) .testHeader { position: absolute; inset-block-start: var(--space-3); inset-inline-end: var(--space-5); max-width: 57%; }
+}
+.fileTable { min-width: 0; }
+.fileTable table:not([data-sized]) th:first-child { width: 35%; min-width: 0; }
+/* The dock sets track widths (including user-resized widths). Stretch its panel hosts, not their contents. */
+@media (min-width: 48.01rem) {
+  :global(:is(#sec-agents,#sec-prompts,#sec-context,#sec-tools,#sec-changes) [data-axis="HORIZONTAL"] > div:not([hidden])),
+  :global(:is(#sec-agents,#sec-prompts,#sec-context,#sec-tools,#sec-changes) [data-axis="HORIZONTAL"] [id^="view-"]),
+  :global(:is(#sec-agents,#sec-prompts,#sec-context,#sec-tools,#sec-changes) [data-axis="HORIZONTAL"] [id^="p-"]) { display: grid; min-inline-size: 0; align-items: stretch; }
+}

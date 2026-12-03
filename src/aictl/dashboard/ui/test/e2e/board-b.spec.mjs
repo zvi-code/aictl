@@ -158,12 +158,15 @@ for (const [row, id, title] of inventory.filter(([, id]) => ['errors', 'latency'
     await expect(page).toHaveURL(url => !url.searchParams.has('sel'));
     // The tape has only the starting range. Start a fresh replay for the keyboard path.
     await page.goto(snapshotReplay.url + boardUrl);
-    const bucket = (await openPanel(page, id)).getByRole('button', { name: 'Select chart bucket' });
+    const panelAgain = await openPanel(page, id);
+    const bucket = panelAgain.getByRole('button', { name: `Inspect ${title} buckets` });
     await expect(bucket).toBeVisible();
     await bucket.scrollIntoViewIfNeeded();
-    const start = await bucket.textContent();
+    await bucket.focus();
+    const bucketTip = page.locator(`[id="${await bucket.getAttribute('aria-describedby')}"]`);
+    const start = await bucketTip.innerText();
     await press(bucket, 'ArrowRight');
-    await expect(bucket).not.toHaveText(start);
+    await expect(bucketTip).not.toHaveText(start);
     await press(bucket);
     await expect(page).toHaveURL(url => /^\d+-\d+$/.test(url.searchParams.get('sel') ?? '') && !url.searchParams.has('scope'));
   });

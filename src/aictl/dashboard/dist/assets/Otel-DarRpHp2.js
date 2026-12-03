@@ -1,0 +1,1 @@
+import{K as e}from"./format-DUBPh1qR.js";import{t}from"./OtelSections-Cq4Uk8Gj.js";import{r as n}from"./shared-DfF3bpEG.js";function r(r){return e(n,{get read(){return r.detail},children:n=>e(t,{data:n})})}export{r as default};

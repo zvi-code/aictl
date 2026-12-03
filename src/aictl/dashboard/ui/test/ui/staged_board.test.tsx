@@ -108,10 +108,11 @@ describe('BOARD-STAGED-02 · KPI tiles show their own detail, never a comparison
     const { host, dispose } = mount(() => <Kpis ctx={board.ctx} def={def} params={{}} />)
     const text = host.textContent!
     expect(text).toContain('345')
-    expect(text).toMatch(/p50: \S/)
+    expect(text).toMatch(/p50 900 ms/)
     expect(text).not.toMatch(/vs before|period before|collected since/)
     // No Copilot credits in view: the cost is a list-price estimate and the title says so.
-    expect(text).toContain('Cost (estimate, not a bill)')
+    expect(text).toContain('List est.')
+    expect(text).not.toContain('not a bill')
     dispose()
   })
 })

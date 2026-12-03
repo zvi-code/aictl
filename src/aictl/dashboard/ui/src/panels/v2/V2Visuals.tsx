@@ -143,7 +143,7 @@ export function V2SegmentedBar(props: { segments: readonly V2Segment[]; total?: 
 
 export function V2Sparkline(props: {
   values: readonly (number | null)[]; color?: string; width?: number; height?: number
-  anomalyFlags?: readonly number[]; labels?: readonly string[]; label?: string
+  anomalyFlags?: readonly number[]; labels?: readonly string[]; label?: string; connectSamples?: boolean
 }) {
   const fill = createUniqueId()
   const w = () => Math.max(12, props.width ?? 156), h = () => Math.max(12, props.height ?? 40)
@@ -159,19 +159,21 @@ export function V2Sparkline(props: {
     })
     const y = (v: number) => h() - 4 - (v - low) / (high - low || 1) * (h() - 8)
     let line = '', area = '', run = '', first = 0, last = 0
-    const markers: number[] = []
+    const markers: number[] = [], points: string[] = []
     const finish = () => {
       if (run) { line += run; area += `${run}L${last},${y(0)}L${first},${y(0)}Z`; run = '' }
     }
     props.values.forEach((v, i) => {
-      if (!finite(v)) { finish(); return }
+      if (!finite(v)) { if (!props.connectSamples) finish(); return }
       last = x(i)
       if (!run) first = last
-      run += `${run ? 'L' : 'M'}${last.toFixed(2)},${y(v).toFixed(2)}`
+      const point = `${last.toFixed(2)},${y(v).toFixed(2)}`
+      run += `${run ? 'L' : 'M'}${point}`
+      if (props.connectSamples) points.push(point)
       if (populated <= 10 || i === peak || props.anomalyFlags?.[i] || (!finite(props.values[i - 1]) && !finite(props.values[i + 1]))) markers.push(i)
     })
     finish()
-    return { line, area, y, markers }
+    return { line, area, points: points.join(' '), y, markers }
   })
   const [active, setActive] = createSignal<number | null>(null)
   const index = () => clamp(active() ?? 0, 0, Math.max(0, n() - 1))
@@ -192,11 +194,12 @@ export function V2Sparkline(props: {
           const next = { ArrowLeft: index() - 1, ArrowRight: index() + 1, Home: 0, End: n() - 1 }[e.key]
           if (next != null) { e.preventDefault(); setActive(clamp(next, 0, n() - 1)) }
         }}>
-        <defs><linearGradient id={fill} x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".38" />
+        <defs><linearGradient id={fill} x2="0" y2="1"><stop stop-color="currentColor" stop-opacity={props.connectSamples ? '.24' : '.38'} />
           <stop offset="1" stop-color="currentColor" stop-opacity=".04" /></linearGradient></defs>
         <path d={trend().area} fill={`url(#${fill})`} />
-        <path d={trend().line} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" />
-        <For each={trend().markers}>{i => <circle cx={x(i)} cy={trend().y(props.values[i]!)} r={props.anomalyFlags?.[i] ? 3.4 : 2.8}
+        <Show when={props.connectSamples} fallback={<path d={trend().line} fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />}>
+          <polyline points={trend().points} fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></Show>
+        <For each={trend().markers}>{i => <circle cx={x(i)} cy={trend().y(props.values[i]!)} r={props.anomalyFlags?.[i] ? 3.4 : props.connectSamples ? 1.8 : 2.8}
           fill={props.anomalyFlags?.[i] ? 'var(--color-danger)' : 'currentColor'} stroke="var(--color-surface)" stroke-width=".8" />}</For>
         <Show when={active() != null}>
           <line x1={x(index())} x2={x(index())} y1="1" y2={h() - 1} stroke="currentColor" stroke-dasharray="2 2" />
@@ -267,7 +270,7 @@ function components(rows: readonly V2LineageRow[]) {
     (b.summary?.vertices ?? b.vertices.length) - (a.summary?.vertices ?? a.vertices.length) || a.key.localeCompare(b.key))
 }
 
-const CARD_W = 220, CARD_H = 98, COL = CARD_W + 80, SUB_COL = CARD_W + 36, LANE = CARD_H + 32, PAD = 32
+const CARD_W = 220, CARD_H = 98, COL = CARD_W + 80, SUB_COL = CARD_W + 36, LANE = CARD_H + 32, PAD = 32, PAD_X = 48
 const MAX_COL_ROWS = 8, FANOUT_PREVIEW = 12
 const pluralKind: Record<string, string> = { agent: 'agents', alias: 'aliases', session: 'sessions', workflow: 'workflows' }
 const vertexName = (r: V2LineageRow) => r.title || r.alias_id || r.session_id || r.id
@@ -374,7 +377,7 @@ function layout(sets: readonly Component[], expanded: boolean, focused: (r: V2Li
     return []
   })
   const bounds = ordered.length
-    ? { x: minX - PAD, y: minY - PAD, width: maxX - minX + 2 * PAD, height: maxY - minY + 2 * PAD }
+    ? { x: minX - PAD_X, y: minY - PAD, width: maxX - minX + 2 * PAD_X, height: maxY - minY + 2 * PAD }
     : { x: 0, y: 0, width: 1, height: 1 }
   return { vertices: ordered.filter(v => !hidden.has(v)), links, folds, foldPaths: [...foldPaths.values()],
     vertexCount: ordered.length, edgeCount: edges.length, ...bounds }
@@ -522,9 +525,9 @@ export function V2LineageGraph(props: {
   const arrow = createUniqueId()
   const [zoom, setZoom] = createSignal<number | null>(null)
   const [frame, setFrame] = createSignal({ w: 800, h: 400 })
-  const fit = () => clamp(Math.min(frame().w / graph().width, frame().h / graph().height), .55, 1.15)
+  const fit = () => clamp(Math.min(frame().w / graph().width, frame().h / graph().height), props.mode === 'fleet' ? 0 : .55, 1.15)
   const scale = () => zoom() ?? fit()
-  const magnify = (factor: number) => setZoom(clamp(scale() * factor, .25, 3))
+  const magnify = (factor: number) => setZoom(clamp(scale() * factor, Math.min(.25, fit()), 3))
   const [inspection, inspect] = createSignal<Inspection | null>(null)
   const [pinned, pin] = createSignal(false)
   const [inspectorLeft, setInspectorLeft] = createSignal(false)
@@ -548,7 +551,8 @@ export function V2LineageGraph(props: {
   let drag: { id: number; x: number; y: number; left: number; top: number } | null = null
   const observe = (el: HTMLDivElement) => {
     canvas = el
-    const size = () => setFrame({ w: el.clientWidth, h: el.clientHeight })
+    const size = () => { if (el.clientWidth && el.clientHeight) setFrame({ w: el.clientWidth, h: el.clientHeight }) }
+    size()
     const ro = new ResizeObserver(size)
     ro.observe(el); onCleanup(() => ro.disconnect())
   }
@@ -569,7 +573,7 @@ export function V2LineageGraph(props: {
           onClick={() => pick(g.key)}>
           <strong>Component {i() + 1}</strong>
           <span>{g.summary?.vertices ?? g.vertices.length} vertices · {g.summary?.edges ?? g.edges.length} edges</span>
-          <small>{[...g.machines].join(', ') || 'No machine'} · {fmtCredits(g.credits)} · {[...g.surfaces].join(', ') || 'No surface'}</small>
+          <small>{g.credits != null && g.credits >= 1000 ? `${fmtN(g.credits).replace(' ', '')} AIU` : fmtCredits(g.credits)} · {[...g.machines].join(', ') || 'No machine'} · {[...g.surfaces].join(', ') || 'No surface'}</small>
         </button>}</For>
       </div>
     </Show>

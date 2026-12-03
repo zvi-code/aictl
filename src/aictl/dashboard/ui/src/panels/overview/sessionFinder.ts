@@ -210,8 +210,8 @@ export function emptyReason(state: FinderState, page: Pick<FinderPage, 'total' |
 }
 
 const LIVE_LABELS: Record<string, string> = {
-  running: '● Running', waiting: '● Waiting', looping: '● Looping', idle: '● Idle', unknown: '● Activity unknown',
-  failed: 'Failed',
+  running: 'Running', waiting: 'Waiting', looping: 'Looping', idle: 'Idle', unknown: 'Unknown',
+  inferred: 'Ended', failed: 'Failed',
 }
 
 export type RowState = { status: string; label: string; history: string; opens: boolean; reason?: string }

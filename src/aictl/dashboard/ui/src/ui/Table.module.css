@@ -1,3 +1,9 @@
+.pickerFrame { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: var(--space-1); }
+/* Keep the picker outside the scrollport, even when a user widens or reorders a column. */
+.pickerFrame > button[data-columns] { position: relative; align-self: start; grid-column: 2; grid-row: 1; }
+.pickerFrame thead th:last-child > [role="separator"] { inset-inline-end: 0; }
+.pickerFrame thead th:last-child > [data-hide] { inset-inline-end: var(--space-3); }
+.pickerFrame :is(.table, .paged) thead th:last-child { padding-inline-end: var(--space-4); }
 .viewport {
   composes: focus from "./control.module.css";
   position: relative;
@@ -113,6 +119,11 @@
 .paged .action:has(.line) { display: inline-block; max-inline-size: 100%; vertical-align: top; }
 .paged [data-numeric] { text-align: end; }
 .paged td[data-numeric] { white-space: nowrap; }
+.paged[data-table-id="promptsL"] td:is([data-col="project"], [data-col="node_id"]) {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+.paged[data-table-id="promptsL"] td[data-col="node_id"] { min-inline-size: 13ch; }
 .paged .sort, .paged .action {
   display: inline;
   overflow: visible;

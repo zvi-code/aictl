@@ -73,16 +73,22 @@ export const overviewA: readonly PanelDef[] = [
   },
   {
     id: 'kpis', title: 'Overview summary', kind: 'custom',
-    sources: [{ field: 'kpis' }, { field: 'by_model' }, { topic: 'runtime.agent' }],
+    sources: [{ field: 'kpis' }, { field: 'credits' }, { field: 'unpriced' }, { field: 'saved_usd' }, { topic: 'runtime.agent' }],
     columns: [], actions: [], defaultSize: 'medium', requiredCapabilities: [],
     load: () => import('./Kpis'),
   },
   {
-    id: 'v2Telemetry', title: 'Credits, reasoning & fusion (v2)', kind: 'custom',
-    sources: [{ route: '/api/v2/overview' }],
+    id: 'v2Telemetry', title: 'Fleet pulse', kind: 'custom',
+    sources: [{ route: '/api/v2/overview' }, { field: 'range' }],
     columns: [], actions: [], defaultSize: 'small', requiredCapabilities: [],
     load: () => import('./V2OverviewStrip'),
   },
+  ...([
+    ['thinkingMix', 'Thinking mix'], ['latencyPulse', 'TTFT / ITL pulse'], ['activeSignals', 'Active signals & live repo churn'],
+  ] as const).map(([id, title]): PanelDef => ({
+    id, title, kind: 'custom', sources: [{ field: 'range' }],
+    columns: [], actions: [], defaultSize: 'small', requiredCapabilities: [], load: () => import('./V2OverviewStrip'),
+  })),
   {
     id: 'attention', title: 'Needs you now', kind: 'table', sources: [{ field: 'attention' }],
     columns: [
@@ -97,9 +103,10 @@ export const overviewA: readonly PanelDef[] = [
     load: () => loadRows(import('./RowSummaries').then(m => m.attentionOptions)),
   },
   {
-    id: 'tokens', title: 'Tokens, cached and not cached', kind: 'chart',
+    id: 'tokens', title: 'Usage rhythm', kind: 'chart',
     // The token kinds are the last choice of the split (usageSplit.tsx); the groups come from series.split.
-    sources: [{ field: 'series', path: 'tokens', wholeRange: true }, { field: 'series', path: 'split', wholeRange: true }, { field: 'tool_labels' }],
+    sources: [{ field: 'series', path: 'tokens', wholeRange: true }, { field: 'series', path: 'split', wholeRange: true },
+      { field: 'series', path: 'messages', wholeRange: true }, { field: 'series', path: 'cost', wholeRange: true }, { field: 'tool_labels' }],
     columns: [
       { path: 'cache_read', label: 'Cache read', datapoint: 'board.kpi.tokens' },
       { path: 'input', label: 'Input', datapoint: 'board.kpi.tokens' },
@@ -107,19 +114,20 @@ export const overviewA: readonly PanelDef[] = [
       { path: 'output', label: 'Output', datapoint: 'board.kpi.tokens' },
     ],
     actions: [], defaultSize: 'large', requiredCapabilities: [], empty: 'No token samples.',
-    load: () => loadSeries(import('./usageOptions').then(m => m.tokenOptions)),
+    load: () => import('./usageOptions').then(m => ({ default: m.Rhythm })),
     chart: { x: { field: 'range', path: 'bucket_starts', wholeRange: true },
-      description: 'Tokens per time bucket by model, vendor, project, tool or kind. Gaps indicate unreported data.',
+      description: 'Tokens per bucket · gaps indicate unreported data.',
       time: true, stack: true, select: true },
   },
   {
-    id: 'cacheRate', title: 'Cache hit rate', kind: 'chart', defaultSize: 'large', requiredCapabilities: [],
+    id: 'cacheRate', title: 'Model & cache efficiency', kind: 'chart', defaultSize: 'large', requiredCapabilities: [],
     sources: [{ field: 'series', path: 'cached_share', wholeRange: true }, { field: 'series', path: 'split', wholeRange: true }, { field: 'kpis' }, { field: 'saved_usd' },
-      { field: 'tool_labels' }],
-    columns: [field('', 'Cached share of input', 'board.series.cache_rate')], actions: [],
-    empty: 'No cache rate samples.', load: () => loadSeries(import('./cacheOptions').then(m => m.cacheOptions)),
-    chart: { x: bucketAxis, description: 'Share of input served from cache: all input, then a row per group.',
-      time: true, select: true, namedControls: true, lanes: true },
+      { field: 'tool_labels' }, { field: 'by_model' }, { field: 'usage_by' }],
+    columns: [field('', 'Cached share of input', 'board.series.cache_rate')],
+    actions: [{ kind: 'filter', field: 'model', filter: 'model', label: 'Toggle model filter' }],
+    empty: 'No cache rate samples.', load: () => import('./ModelEfficiency'),
+    chart: { x: bucketAxis, description: 'Cache hit · 0–100%. Dots are measured buckets; lines connect observations.',
+      time: true, select: true, namedControls: true },
   },
   {
     id: 'cost', title: 'Cost', kind: 'chart', defaultSize: 'large', requiredCapabilities: [],
@@ -139,8 +147,8 @@ export const overviewA: readonly PanelDef[] = [
     chart: { x: bucketAxis, description: 'Model requests per time bucket by model, vendor, project or tool, or messages by role.', time: true, stack: true, select: true, namedControls: true },
   },
   {
-    id: 'projects', title: 'Projects', kind: 'table', defaultSize: 'medium', requiredCapabilities: [],
-    sources: [{ field: 'projects' }], rowIdentity: ['project'],
+    id: 'projects', title: 'Project portfolio', kind: 'table', defaultSize: 'medium', requiredCapabilities: [],
+    sources: [{ field: 'projects' }, { field: 'agents' }], rowIdentity: ['project'],
     columns: [
       field('project', 'Project'), count('agents', 'Agents', 'board.project.agents'), count('prompts', 'Prompts', 'board.project.prompts'),
       field('prompt_tokens', 'Prompt tokens', 'board.project.prompt_tokens'),
@@ -156,6 +164,7 @@ export const overviewA: readonly PanelDef[] = [
       { ...field('p95_ms', 'p95 reply', 'board.project.p95'), scale: 0.001 },
     ],
     actions: [{ kind: 'filter', field: 'project', filter: 'project', label: 'Toggle project filter' }], empty: 'No projects match these filters.',
+    load: () => import('./ProjectsPortfolio'),
   },
   {
     id: 'promptsL', title: 'Prompts', kind: 'list', defaultSize: 'medium', requiredCapabilities: [],

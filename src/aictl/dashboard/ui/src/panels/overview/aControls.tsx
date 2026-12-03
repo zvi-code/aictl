@@ -1,5 +1,7 @@
 import { For, Show, type Accessor } from 'solid-js'
 import { Segmented } from '../../ui/Segmented'
+import { InfoBadge } from '../../ui/InfoCard'
+import { V2HoverCard } from '../v2/V2Visuals'
 import { presentation, scalar } from '../kinds/model'
 import type { FieldRef, PanelContext } from '../types'
 import { missing } from './aFields'
@@ -13,10 +15,10 @@ export function Choice<T extends string>(props: {
 }
 
 export function Measures(props: { ctx: PanelContext; items: readonly { field: FieldRef; value: unknown; detail?: string }[] }) {
-  return <dl class={css.measures}><For each={props.items} keyed={item => item.field.path}>{item => {
+  return <V2HoverCard title="Methodology" label="Measure definitions and methodology" detail={<dl class={css.measures}><For each={props.items} keyed={item => item.field.path}>{item => {
     const meta = () => presentation(props.ctx, item().field)
     const value = () => scalar(item().value)
     return <div><dt>{meta().label}</dt><dd>{value() === undefined ? missing : meta().format(value()!)}
       <Show when={item().detail}> · {item().detail}</Show></dd></div>
-  }}</For></dl>
+  }}</For></dl>}><InfoBadge>ⓘ Methodology</InfoBadge></V2HoverCard>
 }

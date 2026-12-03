@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest'
+import { createSignal, flush } from 'solid-js'
 import AgentsTree from '../../src/panels/overview/AgentsTree'
 import { cellSpans } from '../../src/panels/overview/agentTree'
 import { tableKey } from '../../src/ui/columnState'
@@ -9,7 +10,7 @@ import { bodyRows, headerTexts, installDom, key, layoutHeaders, mount } from './
 const now = Math.floor(Date.now() / 1000)
 const agents = [
   { id: 'one', title: 'First session', kind: 'main', tool: 'claude-code', status: 'ended', queryable: true, started_at: now - 600,
-    last_activity_at: now - 60, tool_calls: 4, msgs: { assistant: 3, user: 1 }, input: 100, output: 20, cost_usd: 0.5 },
+    last_activity_at: now - 60, tool_calls: 4, msgs: { assistant: 3, user: 1 }, input: 100, output: 20, cost_usd: 0.5, now: 'Reviewing files' },
   { id: 'two', title: 'Second session', kind: 'main', tool: 'claude-code', status: 'ended', queryable: true, started_at: now - 900,
     last_activity_at: now - 300, tool_calls: 1, msgs: { assistant: 1, user: 1 }, input: 10, output: 2, no_history: 'No transcript on this machine' },
 ]
@@ -31,6 +32,24 @@ function panel(): PanelProps {
 beforeEach(() => { installDom(); layoutHeaders() })
 
 describe('TBL-COL-20 · agents tree columns', () => {
+  it('only shows Now when an expanded row has activity or a pending confirmation', () => {
+    const [pending, setPending] = createSignal(false)
+    const props = panel()
+    const { host, dispose } = mount(() => <AgentsTree {...props} ctx={{ ...props.ctx, read: source => source === props.def.sources[0] ?
+      { state: 'ready', rowKeys: ['one', 'child'], value: [
+        { ...agents[0], now: ' ' },
+        { ...agents[1], id: 'child', parent_id: 'one', kind: 'subagent', pending: pending() ? { name: 'review' } : undefined },
+      ] } : props.ctx.read(source) }} />)
+    expect(host.querySelector('th[data-col="now"]')).toBeNull()
+    setPending(true); flush()
+    expect(host.querySelector('th[data-col="now"]')).toBeNull()
+    host.querySelector<HTMLButtonElement>('[aria-label="Expand First session"]')!.click(); flush()
+    expect(host.querySelector('tbody tr[data-row-id="child"] td[data-col="now"]')?.textContent).toBe('Waiting for you: review')
+    host.querySelector<HTMLButtonElement>('[aria-label="Collapse First session"]')!.click(); flush()
+    expect(host.querySelector('th[data-col="now"]')).toBeNull()
+    dispose()
+  })
+
   it('joins adjacent history columns into one cell, wherever they sit', () => {
     const joined = new Set(['last', 'cost'])
     expect(cellSpans(['name', 'last', 'cost', 'status'], joined)).toEqual([

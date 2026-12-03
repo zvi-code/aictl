@@ -1,16 +1,22 @@
-import { createMemo, Show, untrack } from 'solid-js'
+import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import type { BoardConfirms, BoardErrors, BoardRange, BoardTools, ToolDetailRow } from '../../../data/contract.gen'
 import { Table } from '../../../ui/Table'
+import type { Field } from '../../../ui/tableModel'
+import { InfoBadge, InfoFacts } from '../../../ui/InfoCard'
+import { V2HoverCard } from '../../v2/V2Visuals'
+import { compactCount, exact, MetricRail } from '../../kinds/Stats'
+import rail from '../../kinds/kinds.module.css'
 import { Spark, sparkPoints } from '../../../ui/Spark'
 import { at } from '../../data'
 import Series from '../../kinds/Series'
 import type { FieldRef, KeyedRow, PanelContext, PanelDef, PanelProps, ToolGroup } from '../../types'
 import FoldTable from '../../kinds/FoldTable'
 import { breakdown, field, metric, stamp } from '../b'
-import { Bars, FieldStats, fileName, measured, StatStrip, topRows, usable } from '../Summary'
+import { Bars, fileName, StatStrip, topRows, usable } from '../Summary'
 import { boardFields, displayField, entries, type Entry, identity, number, rowsFrom, styles, text, View } from './View'
-import { detailText, fmtN, fmtNum, toolDetailLabel, toolDisplayName } from '../../../design/format'
+import { detailText, fmtN, fmtNum, projectName, tailPath, toolDetailLabel, toolDisplayName } from '../../../design/format'
+import { completeSum } from './resources'
 
 export const OUTSIDE_PROJECTS = 'Outside any project'
 export const OUTSIDE_HINT = 'not under a known project folder, so in no row of Projects'
@@ -25,19 +31,22 @@ export function LinkTable(props: {
   ctx: PanelContext; label: string; columns: readonly FieldRef[]; rows: readonly Entry[]; action?: RowAction
   hints?: Record<string, (entry: Entry) => string | undefined>
   render?: Record<string, (entry: Entry) => JSX.Element>
+  format?: Record<string, NonNullable<Field<Entry>['format']>>
+  defaultHidden?: readonly string[]
 }) {
   const fields = createMemo(() => boardFields(props.ctx, props.columns, props.rows, column => ({
     ...column.path === props.columns[0]?.path && props.action ? { action: props.action } : {},
     ...props.hints?.[column.path] ? { hint: props.hints[column.path] } : {},
-    ...props.render?.[column.path] ? { render: props.render[column.path], sortable: false } : {},
+    ...props.format?.[column.path] ? { format: props.format[column.path] } : {},
+    ...props.render?.[column.path] ? { render: props.render[column.path] } : {},
   })))
   // A board panel is not a scroll box: its table pages in the page's flow, so the panel takes the rows' height.
   return <Table label={props.label} fields={fields()} rows={props.rows} rowId={entry => entry.id} pageSize={PAGE}
-    legacyKeys={{ hidden: `aictl-panel-columns-${props.label}` }} />
+    defaultHidden={props.defaultHidden} legacyKeys={{ hidden: `aictl-panel-columns-${props.label}` }} />
 }
 
 export function ToolCalls(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const result = () => ctx.read(def.sources[0])
   const total = () => number(ctx.read(def.sources[1]).value)
   const range = () => ctx.read(def.sources[2]).value as BoardRange | undefined
@@ -74,10 +83,16 @@ export function ToolCalls(props: PanelProps) {
     return Math.max(0, calls - tools.reduce((sum, tool) => sum + tool.calls, 0))
   }
   const state = () => result().state === 'empty' && (unnamed() ?? 0) > 0 ? { state: 'ready' } as const : result()
+  const top = createMemo(() => (Array.isArray(result().value) ? result().value as BoardTools : []).reduce<BoardTools[number] | undefined>(
+    (best, item) => !best || item.calls > best.calls ? item : best, undefined))
+  const rate = () => number(ctx.board('kpis')?.fail_rate)
   return <View result={state} retry={ctx.refresh} empty={def.empty}>
-    <FieldStats label="Tool call totals" ctx={ctx} columns={[
-      metric('total', 'board.kpi.tool_calls', 'Total calls'), metric('unnamed', 'board.kpi.tool_calls', 'Calls without a tool name'),
-    ]} value={{ total: total(), unnamed: unnamed() }} />
+    <MetricRail label="Tool call totals" items={[
+      { label: 'Total calls', value: total() },
+      ...(rate() == null ? [] : [{ label: 'Failed', value: `${(rate()! * 100).toFixed(1)}%`, description: 'Share of all tool calls in this window that failed.' }]),
+      ...(top() ? [{ label: 'Top tool', value: top()!.name, description: `${exact(top()!.calls)} calls` }] : []),
+      ...(unnamed() ? [{ label: 'Calls without a tool name', value: unnamed() }] : []),
+    ]} />
     <Show when={rows().length} fallback={<p>No named tool calls in this time.</p>}>
       <FoldTable label={def.title} rows={rows()} pageSize={PAGE} legacyKeys={{ hidden: `aictl-panel-columns-${def.title}` }}
         fields={boardFields(ctx, def.columns, rows(), column => ({
@@ -129,29 +144,65 @@ export function reportedTotals(columns: readonly FieldRef[], value: unknown) {
 }
 
 export function Confirmations(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const result = () => ctx.read(def.sources[0])
   const data = () => result().value as BoardConfirms | undefined
   const pending = createMemo(() => rowsFrom((data()?.pending ?? []).filter(item => !ctx.stopped(item.agent_id)),
     row => identity(row.agent_id, row.name, row.since_ts, row.target)))
   const tools = createMemo(() => rowsFrom(data()?.by_tool ?? [], row => identity(row.name)))
   const totals = createMemo(() => reportedTotals(confirmTotals, data()))
-  return <View result={result} retry={ctx.refresh} empty={def.empty}>
-    <Show when={totals().shown.length}>
-      <FieldStats label="Confirmation outcomes" ctx={ctx} columns={totals().shown} value={data()} />
+  const outcomes = [...confirmTotals.filter(f => ['auto', 'approved', 'denied', 'blocked'].includes(f.path)), field('other', 'Other')]
+  const [expanded, setExpanded] = createSignal(false)
+  const bars = createMemo(() => outcomes.flatMap(f => {
+    const n = number(at(data(), f.path))
+    return n && n > 0 ? [{ key: f.path, label: f.label!, n }] : []
+  }))
+  const reported = createMemo(() => tools().filter(({ row }) => [...outcomes.map(f => f.path), 'pending', 'asked']
+    .some(k => (number(at(row, k)) ?? 0) > 0)))
+  const unreported = createMemo(() => tools().filter(({ row }) => (number(row.not_reported) ?? 0) > 0))
+  const active = () => bars().length || reported().length || pending().length || (data()?.asked ?? 0) > 0
+  const n = () => number(data()?.not_reported)
+  const recorded = () => (n() ?? 0) > 0 || ['asked', 'auto', 'approved', 'denied', 'blocked'].some(k => at(data(), k) === 0)
+  const barTotal = () => bars().reduce((sum, item) => sum + item.n, 0)
+  const unreportedCount = () => <V2HoverCard title="Confirmation not reported"
+    detail={<InfoFacts rows={[{ label: 'Calls without a recorded decision', value: exact(n()!) }]} />}>
+    <span class={rail.muted}>{compactCount(n()!)} calls did not report confirmation status</span>
+  </V2HoverCard>
+  return <View result={result} retry={ctx.refresh} empty={def.empty} reserveStaleSpace={false}>
+    <Show when={active()} fallback={<div class={rail.confirmationNote}><strong>{recorded() ? 'No confirmation prompts recorded in this window' :
+      'No confirmation decisions reported in this window'}</strong>
+      <Show when={(n() ?? 0) > 0}><span aria-hidden="true">·</span>{unreportedCount()}</Show></div>}>
+      <div class={rail.statusBars} role="group" aria-label="Confirmation outcomes">
+        <For each={bars()}>{item => <V2HoverCard title={item.label} detail={<InfoFacts rows={[
+          { label: 'Calls', value: exact(item.n) }, { label: 'Reported decisions', value: exact(barTotal()) },
+        ]} />}>
+          <dl class={rail.metric}><dt>{item.label}</dt><dd>{compactCount(item.n)}</dd></dl>
+          <progress aria-label={item.label} value={item.n} max={barTotal()} data-status={item.key} />
+        </V2HoverCard>}</For>
+      </div>
+      <MetricRail label="Confirmation requests" items={[
+        ...(data()?.asked ? [{ label: 'Asked you', value: data()!.asked! }] : []),
+        ...(data()?.p95_wait_s != null ? [{ label: 'p95 wait (s)', value: data()!.p95_wait_s! }] : []),
+      ]} />
+      <p class={styles.note}>A rule or hook can block a call without asking you.</p>
     </Show>
-    <Show when={totals().missing.length}>
-      <p class={styles.note}>Not reported by this source: {totals().missing.join(', ')}.</p>
-    </Show>
-    <p class={styles.note}>A rule or hook can block a call without asking you.</p>
-    <Show when={pending().length} fallback={<p>{data()?.pending ? 'No pending confirmations.' : 'Pending confirmations are not available from this source.'}</p>}>
+    <Show when={active() && (n() ?? 0) > 0}>{unreportedCount()}</Show>
+    <Show when={active() && totals().missing.length}><p class={styles.note}>Not reported by this source: {totals().missing.join(', ')}.</p></Show>
+    <Show when={pending().length}>
       <LinkTable ctx={ctx} label="Pending confirmations" columns={pendingColumns} rows={pending()} action={{
         label: ({ row }) => `Open waiting agent for ${row.name}`,
         run: ({ row }) => { const id = text(row.agent_id); if (id) ctx.openAgent(id, 'tools') },
       }} />
     </Show>
-    <Show when={tools().length} fallback={<p>{data()?.by_tool ? def.empty : 'Per-tool confirmations are not available from this source.'}</p>}>
-      <LinkTable ctx={ctx} label={def.title} columns={def.columns} rows={tools()} action={toolAction(ctx)} />
+    <Show when={reported().length}>
+      <LinkTable ctx={ctx} label={def.title} columns={def.columns.filter(f => f.path === 'name' ||
+        reported().some(({ row }) => (number(at(row, f.path)) ?? 0) > 0))} rows={reported()} action={toolAction(ctx)} />
+    </Show>
+    <Show when={unreported().length}><details class={rail.confirmationDetails} onToggle={e => setExpanded(e.currentTarget.open)}><summary>Unreported counts by tool</summary>
+      <Show when={expanded()}>
+      <LinkTable ctx={ctx} label="Unreported confirmations by tool" columns={[field('name', 'Tool'), field('not_reported', 'Unreported calls')]}
+        rows={unreported()} action={toolAction(ctx)} />
+      </Show></details>
     </Show>
   </View>
 }
@@ -196,7 +247,7 @@ export function errorView(row: { key: string; kind?: string; sample?: string | n
 }
 
 export function HistoryBreakdown(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const id = def.id as keyof typeof breakdown
   const chartDef: PanelDef = { ...def, columns: breakdown[id] }
   const result = () => ctx.read(def.sources[1])
@@ -209,8 +260,19 @@ export function HistoryBreakdown(props: PanelProps) {
   })
   const piped = () => id === 'tests' ? number(ctx.read(def.sources[3]).value) : undefined
   const openError = (row: BoardErrors[number]) => ctx.openDetail({ type: 'error', key: row.key })
+  const ratio = createMemo(() => {
+    if (id !== 'tests') return
+    const value = ctx.read(def.sources[0]).value
+    const passed = at(value, 'passed'), failed = at(value, 'failed')
+    if (!Array.isArray(passed) || !Array.isArray(failed) || passed.length !== failed.length) return
+    const p = completeSum(passed), f = completeSum(failed)
+    if (p == null || f == null) return
+    const total = p + f
+    if (total) return `${exact(p)} / ${exact(total)} passed · ${(p / total * 100).toFixed(1)}%`
+  })
   return <div class={styles.stack}>
-    <Series {...props} def={chartDef} />
+    <Show when={ratio()}>{badge => <header class={rail.testHeader} aria-label="Test outcomes"><InfoBadge tone="accent">{badge()}</InfoBadge></header>}</Show>
+    <div class={id === 'tests' ? rail.testingChart : undefined}><Series {...props} def={chartDef} /></div>
     <Show when={(piped() ?? 0) > 0}>
       <p class={styles.note}>{fmtNum(piped())} passed runs use a pipe without pipefail. A failed test can count as passed.</p>
     </Show>
@@ -239,7 +301,7 @@ const fileAction = (ctx: PanelProps['ctx']): RowAction => ({
 })
 
 export function Changes(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const result = () => ctx.read(def.sources[0])
   const files = () => ctx.board('changes')?.files
   // A file under no known project is said to be so; the board never guesses its project from the session.
@@ -247,34 +309,44 @@ export function Changes(props: PanelProps) {
     row => identity(row.node_id, row.record ?? row.path, row.project)))
   const totals = () => at(result().value, 'totals')
   const outside = () => at(totals(), 'outside_projects') as { files?: number; lines_added?: number | null; lines_removed?: number | null } | undefined
-  const counts = createMemo(() => {
-    const items = ['lines_added', 'lines_removed'].flatMap((id, i) => {
-      const value = measured(at(totals(), id))
-      return value == null ? [] : [{ id, label: i ? 'Removed' : 'Added', value, tone: i ? 'warning' as const : 'positive' as const }]
-    })
-    return items.length ? items : undefined
-  })
-  return <div class={styles.stack}>
-    <FieldStats label="Change summary" ctx={ctx} columns={[metric('files', 'board.change.file', 'Files'), ...def.columns.slice(2, 5)]}
-      value={totals()} />
-    <Bars label="Reported line changes" items={counts()} />
+  const total = (key: string) => number(at(totals(), key))
+  const signed = (value: number | undefined, minus: boolean) => value == null ? '—' : `${minus ? '−' : '+'}${compactCount(value)}`
+  const diff = (key: string, minus: boolean) => (entry: Entry) => <InfoBadge tone={minus ? 'bad' : 'ok'}>{signed(number(entry.row[key]), minus)}</InfoBadge>
+  const action = fileAction(ctx)
+  return <View result={result} retry={ctx.refresh} empty={def.empty} reserveStaleSpace={false}>
+    <Show when={totals()}><V2HoverCard title="Change summary" tone="change" class={rail.diffstat} detail={<InfoFacts rows={
+      [['Files', 'files'], ['Edits', 'edits'], ['Lines added', 'lines_added'], ['Lines removed', 'lines_removed']].map(([label, key]) =>
+        ({ label, value: total(key) == null ? 'Not reported' : exact(total(key)!) }))} />}>
+      <span><strong>{total('files') == null ? '—' : compactCount(total('files')!)}</strong> files</span> ·
+      <span><strong>{total('edits') == null ? '—' : compactCount(total('edits')!)}</strong> edits</span> ·
+      <span class={rail.added}>{signed(total('lines_added'), false)}</span> / <span class={rail.removed}>{signed(total('lines_removed'), true)}</span>
+      <Show when={total('lines_added') != null && total('lines_removed') != null && (total('lines_added')! + total('lines_removed')!) > 0}>
+        <span class={rail.diffBar} aria-hidden="true"><i style={{ flex: total('lines_added') }} /><i style={{ flex: total('lines_removed') }} /></span>
+      </Show>
+    </V2HoverCard></Show>
     <Show when={outside()?.files}>{n => <p class={styles.note}>
       {OUTSIDE_PROJECTS}: {fmtN(n())} files
       {outside()?.lines_added != null ? `, +${fmtN(outside()!.lines_added!)}` : ''}
       {outside()?.lines_removed != null ? ` −${fmtN(outside()!.lines_removed!)}` : ''}
       {' '}({OUTSIDE_HINT})</p>}</Show>
-    <View result={result} retry={ctx.refresh} empty={def.empty}>
       <Show when={(files()?.length ?? 0) > 40}><p class={styles.note}>Showing the first 40 reported files.</p></Show>
       <Show when={rows().length} fallback={<p>{files() ? def.empty : 'Files are not available from this source.'}</p>}>
-        <LinkTable ctx={ctx} label="Changed files" columns={def.columns} rows={rows()} action={fileAction(ctx)}
-          hints={{ project: ({ row }) => row.project === OUTSIDE_PROJECTS ? `${OUTSIDE_PROJECTS}: ${OUTSIDE_HINT}.` : undefined }} />
+        <div class={rail.fileTable}><LinkTable ctx={ctx} label="Changed files" columns={def.columns} rows={rows()}
+          defaultHidden={['sessions', 'last_ts']}
+          format={{ project: projectName }}
+          hints={{ project: ({ row }) => row.project === OUTSIDE_PROJECTS ? `${OUTSIDE_PROJECTS}: ${OUTSIDE_HINT}.` : text(row.project) }}
+          render={{ path: entry => <V2HoverCard title="Changed file" tone="change" tabIndex={-1}
+            detail={<InfoFacts rows={[{ label: 'Full path', value: String(entry.row.path) }, { label: 'Project', value: String(entry.row.project) },
+              { label: 'Lines added', value: entry.row.lines_added == null ? 'Not reported' : exact(Number(entry.row.lines_added)) },
+              { label: 'Lines removed', value: entry.row.lines_removed == null ? 'Not reported' : exact(Number(entry.row.lines_removed)) }]} />}>
+            <button type="button" class={rail.textLink} aria-label={action.label(entry)} onClick={() => action.run(entry)}>{tailPath(entry.row.path, 2)}</button>
+          </V2HoverCard>, lines_added: diff('lines_added', false), lines_removed: diff('lines_removed', true) }} /></div>
       </Show>
-    </View>
-  </div>
+  </View>
 }
 
 export function MemoryFiles(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const result = () => ctx.read(def.sources[0])
   const agents = createMemo(() => new Map((ctx.board('agents') ?? []).map(agent => [agent.id, agent.title])))
   const rows = createMemo(() => entries(result(), ['path', 'declared_for']).map(entry => {

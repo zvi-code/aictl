@@ -5,10 +5,20 @@ import type { CardId } from './insightsModel'
 
 /** The analyses of the Insights screen: each is a view of its own, opened from the list at the left
     (`screen=insights&view=<id>`). The title is written once here; the list and the view's heading read it. */
-export type InsightView = { id: CardId; title: string; group: string; subtitle?: string }
+export const lenses = ['pulse', 'frontier', 'cache', 'friction', 'orchestration', 'delivery'] as const
+export type LensId = typeof lenses[number]
+export type InsightView = { id: CardId | LensId; title: string; group: string; subtitle?: string }
+export const isLens = (id: InsightView['id']): id is LensId => lenses.some(lens => id === lens)
+const studio = 'Correlation lenses'
 
 export const INSIGHT_VIEWS: readonly InsightView[] = [
-  { id: 'pause', title: 'Pause tax', group: 'Cost and context' },
+  { id: 'pulse', title: 'Pulse & Patterns', group: studio },
+  { id: 'frontier', title: 'Models & Effort Frontier', group: studio },
+  { id: 'cache', title: 'Cache, Context & Compaction', group: studio },
+  { id: 'friction', title: 'Tools, Hooks & Permissions', group: studio },
+  { id: 'orchestration', title: 'Agents, Workflows & Lineage', group: studio },
+  { id: 'delivery', title: 'Projects & Delivery Rhythm', group: studio },
+  { id: 'pause', title: 'Cost after idle gaps', group: 'Cost and context' },
   { id: 'carry', title: 'Context carry', group: 'Cost and context' },
   { id: 'context', title: 'Context weight', group: 'Cost and context' },
   { id: 'fixed', title: 'Fixed context overhead', group: 'Cost and context' },
@@ -34,12 +44,13 @@ export const INSIGHT_VIEWS: readonly InsightView[] = [
 
 /** The view an address names; the first one when it names none or one that does not exist. */
 export const insightView = (id: string | null | undefined): InsightView =>
-  INSIGHT_VIEWS.find(view => view.id === id) ?? INSIGHT_VIEWS[0]
+  INSIGHT_VIEWS.find(view => view.id === (id === 'v2' ? 'pulse' : id)) ?? INSIGHT_VIEWS[0]
 
 /** The views in list order, under their group names. */
 export function insightGroups(): { group: string; views: InsightView[] }[] {
   const groups: { group: string; views: InsightView[] }[] = []
   for (const view of INSIGHT_VIEWS) {
+    if (view.id === 'v2') continue // Historical bookmark; Pulse is its landing lens.
     const last = groups.at(-1)
     if (last?.group === view.group) last.views.push(view)
     else groups.push({ group: view.group, views: [view] })

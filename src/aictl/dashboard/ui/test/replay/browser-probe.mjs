@@ -60,8 +60,7 @@ export function installProbe({ measureBoard = false, statFrames = {}, shiftSourc
   if (!measureBoard) return;
 
   const board = new MutationObserver(() => {
-    const message = [...document.querySelectorAll('#p-kpis dt')]
-      .find(node => node.textContent === 'Messages')?.nextElementSibling?.textContent;
+    const message = document.querySelector('#p-kpis [data-metric="tokens"] dd')?.textContent;
     if (!message || !/\d/.test(message)) return;
     board.disconnect();
     afterFrame(now => {

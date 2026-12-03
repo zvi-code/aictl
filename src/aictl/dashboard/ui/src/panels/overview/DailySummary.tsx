@@ -5,6 +5,7 @@ import { at } from '../data'
 import type { KeyedRow } from '../types'
 import { measured } from './Summary'
 import styles from './Summary.module.css'
+import rail from '../kinds/kinds.module.css'
 
 const day = 86400
 const days = 7
@@ -66,12 +67,13 @@ export default function DailySummary(props: { label: string; rows?: readonly Key
     return { bins, total }
   })
   const points = createMemo(() => countPoints(histogram().bins, props.range?.bucket_starts.length ? props.range.bucket_s : day))
-  return <div class={styles.timeline}>
+  return <div class={rail.histogram}>
     <Show when={points().length} fallback={<span class={styles.caption}>
       {props.rows?.length === 0 ? 'No dated records' : 'Dates are not available from this source'}
     </span>}>
       <BarPlot label={props.label} description={props.range?.bucket_starts.length ? 'Count per bucket of the selected time' : 'Count per UTC day, up to 7 days ending at the latest dated row'}
-        points={points()} seriesLabel="Count" xAxis="time" />
+        points={points()} seriesLabel="Count" xAxis="time"
+        yRange={[0, Math.max(1, Math.ceil(Math.max(...histogram().bins.map(bin => bin.count)) * 1.15))]} />
       <ul class={styles.accessibleValues} aria-label={`${props.label}, ${props.range?.bucket_starts.length ? "counts per bucket" : "daily counts"}`}>
         <For each={histogram().bins} keyed={row => row.x}>{row =>
           <li>{props.range?.bucket_starts.length ? stamp(row().x, true) : dayLabel(row().x)}: {row().count}</li>

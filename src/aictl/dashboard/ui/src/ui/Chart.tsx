@@ -3,12 +3,14 @@ import type { JSX } from '@solidjs/web'
 import type uPlot from 'uplot'
 import { alignChartData, bucketAt, categoryLabels, flatRange, isolatedIndices, nearestSeries, segmentAt, stepOf, tickLabels, type ChartPoint } from './chartData'
 import { Icon } from './Icon'
+import { InfoCardShell } from './InfoCard'
+import { dayLabel, hourLabel } from '../design/format'
 import { PanelState } from './PanelState'
 import { seriesToken, type SeriesColour } from './seriesColours'
 import styles from './Chart.module.css'
 
 // uPlot's default value-axis width in CSS pixels.
-const AXIS_SIZE = 50
+const AXIS_SIZE = 42
 // A bar takes this part of its bucket and is never wider than this many pixels.
 const BAR_SHARE = 0.84, BAR_MAX_PX = 96
 // A line is under the pointer when it is within this part of the value axis of it.
@@ -22,6 +24,25 @@ type YRange = readonly [number, number]
 /** What is under the pointer: the bucket, the series (null between or above them) and where the pointer is on the page. */
 type Hit = { index: number; series: number | null; x: number; y: number }
 
+function barRange(min: number, max: number): [number, number] {
+  const low = Math.min(0, min), high = Math.max(0, max)
+  if (!(high > low)) return [0, 1]
+  const rough = (high - low) / 5, power = 10 ** Math.floor(Math.log10(rough))
+  const step = ([1, 2, 5].find(n => n * power >= rough) ?? 10) * power
+  const topStep = Math.floor(Number((high / step).toPrecision(14))) + 1
+  return [Math.floor(low / step) * step, high === 0 ? 0 : Number((topStep * step).toPrecision(14))]
+}
+
+// Keep uPlot's size-dependent ticks, except where a label would crowd a scale endpoint.
+function endpointTicks(_chart: uPlot, _axis: number, min: number, max: number, step: number) {
+  const ticks = [min]
+  if (step > 0) for (let i = Math.ceil(min / step + .5); i * step <= max - step / 2; i++) {
+    ticks.push(Number((i * step).toPrecision(14)))
+  }
+  ticks.push(max)
+  return ticks
+}
+
 const Plot = lazy(() => Promise.all([import('uplot'), import('uplot/dist/uPlot.min.css')]).then(([{ default: UPlot }]) => ({
   default: (props: PlotProps) => PlotCanvas(props, UPlot),
 })))
@@ -29,7 +50,7 @@ const Plot = lazy(() => Promise.all([import('uplot'), import('uplot/dist/uPlot.m
 type PlotProps = {
   series: readonly ChartSeries[]; points: readonly ChartPoint[]; time: boolean; unit?: string; axisLabel?: string; yRange?: YRange; categories?: readonly string[]
   ticks?: (values: readonly number[]) => string[]
-  stack?: boolean; bars?: boolean; step?: number; sync?: string
+  stack?: boolean; bars?: boolean; sampledLine?: boolean; step?: number; sync?: string
   onBrush?: (start: number, end: number) => void; onHover?: (index: number) => void; onPoint?: (hit: Hit | null) => void
 }
 
@@ -53,9 +74,9 @@ function scheduleColdPlot() {
 // Callers often rebuild equal series arrays on each live update. Rebuilding
 // the uPlot instance for them clears the canvas, so compare the plot shape by
 // value and apply series visibility in place.
-type Shape = { series: readonly ChartSeries[]; time: boolean; categorical: boolean; unit?: string; axisLabel?: string; yRange?: YRange; stack?: boolean; bars?: boolean }
+type Shape = { series: readonly ChartSeries[]; time: boolean; categorical: boolean; unit?: string; axisLabel?: string; yRange?: YRange; stack?: boolean; bars?: boolean; sampledLine?: boolean }
 const sameShape = (a: Shape, b: Shape) => a.time === b.time && a.categorical === b.categorical && a.unit === b.unit && a.axisLabel === b.axisLabel && a.stack === b.stack &&
-  a.bars === b.bars &&
+  a.bars === b.bars && a.sampledLine === b.sampledLine &&
   a.yRange?.[0] === b.yRange?.[0] && a.yRange?.[1] === b.yRange?.[1] && a.series.length === b.series.length &&
   a.series.every((item, i) => item.label === b.series[i].label && item.color === b.series[i].color && item.paths === b.series[i].paths)
 
@@ -76,11 +97,11 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
   })
   const shape = createMemo<Shape>(() => ({
     series: props.series, time: props.time, categorical: props.categories != null, unit: props.unit, axisLabel: props.axisLabel, yRange: props.yRange, stack: props.stack,
-    bars: props.bars,
+    bars: props.bars, sampledLine: props.sampledLine,
   }), { equals: sameShape })
   const shown = createMemo(() => props.series.map(item => item.visible !== false),
     { equals: (a, b) => a.length === b.length && a.every((value, i) => value === b[i]) })
-  createEffect(shape, ({ series, time, categorical, unit, axisLabel, yRange, stack, bars }) => {
+  createEffect(shape, ({ series, time, categorical, unit, axisLabel, yRange, stack, bars, sampledLine }) => {
     let frame = 0
     let width = 0, height = 0
     let nextWidth = 0, nextHeight = 0
@@ -114,7 +135,8 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
       ...(stack && index === 0 ? { fill: () => `${tone(0)}55` } : {}),
       ...(item.paths ? { paths: item.paths } : {}),
       // A value with no neighbour draws no line, so it is drawn as a filled point.
-      points: { fill: () => tone(index),
+      spanGaps: sampledLine,
+      points: sampledLine ? { show: true, size: 4, width: 0, fill: () => tone(index) } : { fill: () => tone(index),
         filter: (chart: uPlot, seriesIndex: number, show: boolean) =>
           show ? null : isolatedIndices(chart.data[seriesIndex] as (number | null)[]) },
     }
@@ -127,13 +149,13 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
         height = nextHeight
         if (plot) plot.setSize({ width, height })
         else plot = new UPlot({
-          width, height,
+          width, height, padding: [8, 12, 0, 0],
           scales: { x: categorical ? { time, range: (_chart: uPlot, min: number, max: number) => [min - 0.5, max + 0.5] }
             // A bar runs from the start of its bucket to the start of the next: the axis ends one bucket after the last start.
             : bars ? { time, range: (chart: uPlot, min: number, max: number) =>
               [min, max + (stepOf((chart.data?.[0] ?? []) as number[]) ?? untrack(() => props.step) ?? 3600)] } : { time },
-          y: { range: yRange ? [...yRange] : (_chart: uPlot, min: number, max: number) =>
-            flatRange(min, max) ?? UPlot.rangeNum(bars ? Math.min(0, min) : min, max, 0.1, true) } },
+          y: { range: yRange ? [...yRange] : (_chart: uPlot, min: number, max: number) => bars ? barRange(min, max) :
+            flatRange(min, max) ?? UPlot.rangeNum(min, max, 0.1, true) } },
           series: [{}, ...ordered.map(({ item, index }) => build(item, index))],
           axes: [0, 1].map(index => ({
             // uPlot needs the computed pixel size to scale text for the device.
@@ -142,13 +164,48 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
             // A bar chart has no lines across time: the bars are the buckets.
             grid: { show: !(bars && index === 0), stroke: () => color('--chart-grid-color'), width: parseFloat(color('--chart-grid-width')) || 1 },
             ticks: { stroke: () => color('--color-border') },
+            ...(index === 0 && !categorical ? {
+              size: 24, ticks: { size: 4, stroke: () => color('--color-border') },
+              // uPlot recomputes space from the plot width on every resize, including a dock sash drag.
+              space: (chart: uPlot, _axis: number, _min: number, _max: number, pixels: number) => {
+                chart.ctx.save()
+                chart.ctx.font = `${style.fontSize} ${style.fontFamily}`
+                const needed = Math.ceil(chart.ctx.measureText(time ? 'Sep 30 23:59' : '−1,000.00').width) + 12
+                chart.ctx.restore()
+                return pixels / Math.max(1, Math.floor(pixels / needed))
+              },
+              ...(time ? { values: (chart: uPlot, values: number[]) => {
+                const step = stepOf(values) ?? untrack(() => props.step) ?? 0
+                let lastRight = 0
+                chart.ctx.save()
+                chart.ctx.font = `${style.fontSize} ${style.fontFamily}`
+                const labels = values.map((x, i) => {
+                  if (!Number.isFinite(x)) return ''
+                  const date = new Date(x * 1000)
+                  const clock = hourLabel(x) + (step > 0 && step < 60 ? `:${String(date.getSeconds()).padStart(2, '0')}` : '')
+                  const label = step >= 365 * 86400 ? String(date.getFullYear()) : step >= 86400 ? dayLabel(x) :
+                    !i || dayLabel(values[i - 1]) !== dayLabel(x) ? `${dayLabel(x)} ${clock}` : clock
+                  const center = chart.valToPos(x, 'x', true) / devicePixelRatio
+                  const half = chart.ctx.measureText(label).width / 2
+                  if (center - half < lastRight || center + half > width) return ''
+                  lastRight = center + half + 6
+                  return label
+                })
+                chart.ctx.restore()
+                return labels
+              } } : {}),
+            } : {}),
             ...(index === 0 && categorical ? {
               // One tick per category, named; the width of a category's slot sets how much of the name shows.
-              splits: (chart: uPlot) => chart.data[0] as number[],
+              splits: (chart: uPlot) => {
+                const xs = chart.data[0] as number[], capacity = Math.max(1, Math.floor(chart.bbox.width / devicePixelRatio / 48))
+                return xs.filter((_, i) => i % Math.max(1, Math.ceil(xs.length / capacity)) === 0)
+              },
               values: (chart: uPlot, splits: number[]) => categoryLabels(untrack(() => props.categories) ?? [], splits,
                 chart.bbox.width / devicePixelRatio / Math.max(splits.length, 1), parseFloat(style.fontSize) * 0.6 || 7),
             } : {}),
             ...(index === 1 ? {
+              ...((bars && !yRange) || (sampledLine && yRange) ? { splits: endpointTicks } : {}),
               ...(axisLabel ? { label: axisLabel, labelFont: `${Math.round(parseFloat(style.fontSize))}px ${style.fontFamily}` } : {}),
               values: (_plot: uPlot, ticks: number[]) => untrack(() => props.ticks)?.(ticks) ?? tickLabels(ticks, unit),
               // Widen the value axis for long labels such as "30 GiB"; uPlot's fixed default clips them.
@@ -158,7 +215,7 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
                 const longest = (values ?? []).reduce((wide, value) => value.length > wide.length ? value : wide, '')
                 chart.ctx.font = (current.font as unknown as string[])[0]
                 const gap = (current.ticks?.size ?? 10) + (current.gap ?? 5)
-                return Math.max(AXIS_SIZE, Math.ceil(gap + chart.ctx.measureText(longest).width / devicePixelRatio))
+                return Math.max(AXIS_SIZE, Math.ceil(gap + 8 + chart.ctx.measureText(longest).width / devicePixelRatio))
               },
             } : {}),
           })),
@@ -171,6 +228,26 @@ function PlotCanvas(props: PlotProps, UPlot: typeof uPlot) {
             ...(bars ? { x: false, y: false, points: { show: false } } : {}),
             ...(props.sync ? { sync: { key: props.sync, setSeries: false } } : {}) },
           hooks: {
+            // A downward triangle locates a measured sample below a zoomed axis without changing its value.
+            drawSeries: sampledLine && yRange && yRange[0] > 0 ? [(chart, index) => {
+              const { ctx, bbox } = chart, radius = 4 * devicePixelRatio, bottom = bbox.top + bbox.height
+              ctx.save()
+              ctx.beginPath()
+              ctx.rect(bbox.left, bbox.top, bbox.width, bbox.height)
+              ctx.clip()
+              ctx.fillStyle = tone(index - 1)
+              ctx.beginPath()
+              chart.data[index].forEach((value, i) => {
+                if (value == null || value >= yRange[0]) return
+                const x = chart.valToPos(chart.data[0][i], 'x', true)
+                ctx.moveTo(x, bottom)
+                ctx.lineTo(x - radius, bottom - 2 * radius)
+                ctx.lineTo(x + radius, bottom - 2 * radius)
+                ctx.closePath()
+              })
+              ctx.fill()
+              ctx.restore()
+            }] : [],
             setSelect: [chart => untrack(() => {
               const { left, width } = chart.select
               if (!width || !props.onBrush) return
@@ -257,6 +334,8 @@ export function Chart(props: {
   stack?: boolean
   // Draws the stack as one bar per x value, from that x to the next: for sums per time bucket.
   bars?: boolean
+  /** Mark measured samples and connect them, without manufacturing values for missing buckets. */
+  sampledLine?: boolean
   // The width of one bucket in x units, for a chart of bars with a single bucket.
   step?: number
   // What the tooltip at the pointer shows for the bucket and the series under the pointer (null: none); it follows the pointer.
@@ -277,28 +356,32 @@ export function Chart(props: {
   const under = createMemo(() => { const at = hit(); return at ? { index: at.index, series: at.series } : null },
     { equals: (a, b) => a?.index === b?.index && a?.series === b?.series })
   let tip: HTMLDivElement | undefined
+  const [tipSize, setTipSize] = createSignal({ width: 0, height: 0 })
   // The tooltip is in the top layer: no panel cuts it.
   createEffect(() => Boolean(props.tooltip && hit()), open => {
     if (!tip?.showPopover) return
-    if (open && !tip.matches(':popover-open')) tip.showPopover()
-    else if (!open && tip.matches(':popover-open')) tip.hidePopover()
+    if (!open) { if (tip.matches(':popover-open')) tip.hidePopover(); return }
+    if (!tip.matches(':popover-open')) tip.showPopover()
+    const observer = new ResizeObserver(([entry]) => setTipSize({ width: entry.contentRect.width, height: entry.contentRect.height }))
+    observer.observe(tip)
+    return () => observer.disconnect()
   })
   // The tooltip opens away from the nearer edge of the window, so it is never cut.
-  const place = (at: Hit): JSX.CSSProperties => ({
-    ...(at.x > innerWidth / 2 ? { right: `${innerWidth - at.x + TIP_GAP}px` } : { left: `${at.x + TIP_GAP}px` }),
-    ...(at.y > innerHeight / 2 ? { bottom: `${innerHeight - at.y + TIP_GAP}px` } : { top: `${at.y + TIP_GAP}px` }),
-  })
+  const offset = (cursor: number, size: number, viewport: number) => Math.max(4, Math.min(viewport - size - 4,
+    cursor + TIP_GAP + size <= viewport ? cursor + TIP_GAP : cursor - size - TIP_GAP))
+  const place = (at: Hit): JSX.CSSProperties => ({ left: `${offset(at.x, tipSize().width, innerWidth)}px`,
+    top: `${offset(at.y, tipSize().height, innerHeight)}px` })
   return <Show when={props.points.length && props.series.length} fallback={<PanelState state="empty" />}>
-    <figure class={styles.figure} aria-labelledby={caption}>
+    <figure class={styles.figure} data-sampled={props.sampledLine ? '' : undefined} aria-labelledby={caption}>
       <figcaption class={styles.caption} id={caption}><span class={styles.srOnly}>{props.label} — </span>{props.description}</figcaption>
       <Loading fallback={<div class={styles.plot} aria-hidden="true" />}>
         <Plot series={props.series} points={props.points} time={props.xAxis === 'time'} unit={props.unit} axisLabel={props.axisLabel} categories={props.categories} ticks={props.ticks} yRange={props.yRange}
-          stack={props.stack} bars={props.bars} step={props.step} sync={props.sync} onBrush={props.onBrush} onHover={props.onHover}
+          stack={props.stack} bars={props.bars} sampledLine={props.sampledLine} step={props.step} sync={props.sync} onBrush={props.onBrush} onHover={props.onHover}
           onPoint={props.tooltip ? setHit : undefined} />
       </Loading>
       <Show when={props.tooltip}>
         <div ref={tip} popover="manual" class={styles.tip} style={hit() ? place(hit()!) : undefined} data-chart-tip>
-          <Show when={under()}>{at => props.tooltip!(at)}</Show>
+          <Show when={under()}>{at => <InfoCardShell>{props.tooltip!(at)}</InfoCardShell>}</Show>
         </div>
       </Show>
       <ul class={styles.legend} aria-label="Chart series">
@@ -307,7 +390,7 @@ export function Chart(props: {
           <li><span class={props.bars ? `${styles.mark} ${styles.block}` : styles.mark} aria-hidden="true"
             style={{ background: `var(${seriesToken(item.color, index())})` }} />
             <Show when={props.onToggleSeries} fallback={item.label}>
-              <button type="button" class={styles.toggle} aria-pressed={item.visible === false ? 'false' : 'true'}
+              <button type="button" class={styles.toggle} title={item.label} aria-pressed={item.visible === false ? 'false' : 'true'}
                 onClick={() => props.onToggleSeries?.(index())}>{item.label}</button>
             </Show>
             <Show when={props.readout}>{readout => <strong class={styles.reading}>{readout()[index()] ?? 'n/a'}</strong>}</Show>

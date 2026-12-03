@@ -1,6 +1,8 @@
 import { createMemo, createSignal, For, lazy, Loading, Show, untrack, type Accessor } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Chart } from '../../ui/Chart'
+import { InfoCardHead } from '../../ui/InfoCard'
+import { V2HoverCard } from '../v2/V2Visuals'
 import { laneDomain, Lanes } from '../../ui/Lanes'
 import { stepOf } from '../../ui/chartData'
 import { PanelState } from '../../ui/PanelState'
@@ -22,7 +24,8 @@ const LEGEND_FULL_BELOW = 10_000
 const Table = lazy(() => import('../../ui/Table').then(module => ({ default: module.Table<SeriesRow> })))
 
 export default function Series(props: PanelProps & { setup?: ChartOptions['setup'] }) {
-  const { ctx, def } = untrack(() => props as PanelProps & { def: Extract<PanelProps['def'], { kind: 'chart' }> })
+  const ctx = untrack(() => props.ctx)
+  const def = untrack(() => props.def) as Extract<PanelProps['def'], { kind: 'chart' }>
   const setup = untrack(() => (props.setup ?? def.chart.setup)?.(props))
   return <SeriesView panel={props} columns={setup?.columns ?? (() => def.columns)}
     source={setup?.read ?? (() => ctx.read(def.sources[0]))} axis={setup?.axis ?? (() => ctx.read(def.chart.x))}
@@ -35,14 +38,15 @@ export default function Series(props: PanelProps & { setup?: ChartOptions['setup
 export function SeriesView(props: {
   panel: PanelProps; columns: Accessor<readonly FieldRef[]>; source: Accessor<Read>; axis: Accessor<Read>
   description: string; label?: string; time?: boolean; stack?: boolean; select?: boolean; lanes?: boolean
+  sampledLine?: boolean; yRange?: readonly [number, number]
   controls?: JSX.Element; summary?: JSX.Element; table?: () => JSX.Element
   retry?: () => void; empty?: string; namedControls?: boolean; compact?: boolean
   colours?: Accessor<readonly SeriesColour[] | undefined>; breakdown?: (bucket: number, column: number | null) => Breakdown | undefined
 }) {
-  const { ctx, def } = untrack(() => props.panel)
+  const ctx = untrack(() => props.panel.ctx)
+  const def = untrack(() => props.panel.def)
   const [table, setTable] = createSignal(false)
-  // The bucket the user picked by hover or arrow keys; null shows the whole range.
-  const [index, setIndex] = createSignal<number | null>(null)
+  const [index, setIndex] = createSignal(0)
   const [hidden, setHidden] = createSignal(new Set<string>())
   const source = createMemo(() => props.source())
   const axis = createMemo(() => props.axis())
@@ -90,7 +94,7 @@ export function SeriesView(props: {
   // The board's one time format: "14:20" today, "Nov 4 14:20" before.
   const formatX = (value: number) => props.time ? stamp(value) : String(value)
   const label = () => props.label ?? def.title
-  const active = () => index() == null ? null : Math.min(index()!, Math.max(rows().length - 1, 0))
+  const active = () => Math.min(index(), Math.max(rows().length - 1, 0))
   const bucketSeconds = () => ctx.board('range', true)?.bucket_s ?? 0
   const apply = (start: number, end: number) => {
     const data = rows(), since = data[Math.min(start, end)]?.x
@@ -106,38 +110,26 @@ export function SeriesView(props: {
     else next.add(key)
     return next
   })
-  const picked = () => active() == null ? undefined : rows()[active()!]
-  const rangeText = () => {
-    const first = rows()[0], last = rows().at(-1)
-    return first && last ? `${formatX(first.x)} – ${formatX(last.x + bucketSeconds())}` : ''
-  }
-  const bucketText = createMemo(() => picked() ? formatX(picked()!.x) : rangeText())
   const brief = (i: number, value: number) => {
     const unit = display()[i].unit
     return (unit === undefined || unit === 'count' || unit === 'tokens') && Math.abs(value) >= LEGEND_FULL_BELOW ? fmtN(value) : display()[i].format(value)
   }
-  // Until a bucket is picked the readout is the range: totals, or averages for shares and gauges.
+  // The legend always describes the range. Pointer and keyboard inspection use a separate bucket model.
   const reading = createMemo(() => {
-    const row = picked()
-    const values = row ? row.values : rangeValues(rows(), display().map(field => field.aggregate))
+    const values = rangeValues(rows(), display().map(field => field.aggregate))
     const shown = values.map((_, i) => visible(i))
     const total = adds() ? values.reduce<number>((sum, value, i) => sum + (shown[i] ? value ?? 0 : 0), 0) : 0
     return { total: adds() ? total : null, items: values.map((value, i) => !visible(i) ? '' : value == null ? '–' : [
-      `${brief(i, value)}${row || display()[i].aggregate === 'sum' ? '' : ' avg'}`,
+      `${brief(i, value)}${display()[i].aggregate === 'sum' ? '' : ' avg'}`,
       adds() ? share(value, total) : '',
     ].filter(Boolean).join(' · ')) }
   })
-  // The numbers are in the legend, beside the colour they belong to; this line says what they are of.
-  const scopeText = () => {
-    const total = reading().total
-    return [picked() ? '' : 'Range', total == null ? '' : `Total ${display()[0].format(total)}`].filter(Boolean).join(' · ')
-  }
   /** What the tooltip says about a bucket and the series under the pointer, as plain text: built again each time the pointer
    * moves to another bucket or segment. */
   const tipModel = (index: number, under: number | null) => {
     const row = rows()[index]
     if (!row) return undefined
-    const listed = columns().map((_, i) => i).filter(i => visible(i) && row.values[i] != null && (!props.stack || row.values[i]! > 0))
+    const listed = columns().map((_, i) => i).filter(i => visible(i) && row.values[i] != null && row.values[i] !== 0)
     // A stacked bar is read from its top down, as it is drawn.
     if (props.stack) listed.reverse()
     const total = adds() ? listed.reduce((sum, i) => sum + row.values[i]!, 0) : null
@@ -150,7 +142,7 @@ export function SeriesView(props: {
       when: `${formatX(row.x)}${props.time && step() ? ` – ${formatX(row.x + step())}` : ''}`,
       items: listed.map(i => ({ key: display()[i].label, under: i === under, mark: `var(${seriesToken(colour(i), i)})`,
         value: display()[i].format(row.values[i]!), share: total == null ? '' : share(row.values[i]!, total) })),
-      total: total != null && listed.length > 1 ? format(total) : null,
+      total: total != null && row.values.some((v, i) => visible(i) && v != null) ? format(total) : null,
       split: split?.rows.length ? {
         title: split.title,
         rows: [...split.rows.slice(0, BREAKDOWN_ROWS).map(item => ({ key: item.label, value: format(item.value), share: share(item.value, splitTotal) })),
@@ -161,14 +153,14 @@ export function SeriesView(props: {
   const tip = (at: Accessor<{ index: number; series: number | null }>) => {
     const model = createMemo(() => tipModel(at().index, at().series))
     return <Show when={model()}>{shown => <div class={styles.tip}>
-      <p class={styles.tipWhen}>{shown().when}</p>
+      <InfoCardHead title={shown().when} />
       <dl class={styles.tipRows}>
         <For each={shown().items}>{item => <div class={item.under ? styles.tipUnder : undefined} data-tip-series={item.key}>
           <dt><span class={styles.tipMark} style={{ background: item.mark }} />{item.key}</dt><dd>{item.value}</dd><dd>{item.share}</dd>
         </div>}</For>
         <Show when={shown().total}>{total => <div class={styles.tipTotal}><dt>Total</dt><dd>{total()}</dd><dd /></div>}</Show>
       </dl>
-      <Show when={!shown().items.length}><p class={styles.tipNote}>Nothing reported in this bucket</p></Show>
+      <Show when={!shown().items.length}><p class={styles.tipNote}>No non-zero values in this bucket</p></Show>
       <Show when={shown().split}>{split => <>
         <p class={styles.tipHead}>{split().title}</p>
         <dl class={styles.tipRows} data-tip-breakdown>
@@ -185,29 +177,33 @@ export function SeriesView(props: {
   const axisValue = (value: number) => unit() === '%' ? `${Number(value.toPrecision(3))}%` : display()[0]?.format(value) ?? String(value)
   const lanePlot = () => <Lanes label={label()} description={props.description} lanes={lanes()} xs={rows().map(row => row.x)}
     domain={domain()} domainText={`One scale: ${axisValue(domain()[0])} at the foot of a row, ${axisValue(domain()[1])} at its top. A gap: too little input in that bucket.`}
-    tick={tick} tooltip={at => tip(() => ({ index: at(), series: null }))} onHover={props.select ? setIndex : undefined} />
+    tick={tick} tooltip={at => tip(() => ({ index: at(), series: null }))} />
   const plot = () => props.lanes ? lanePlot() : <Chart label={label()} description={props.description} series={series()} points={points()}
-    xAxis={props.time ? 'time' : 'number'} stack={props.stack} bars={props.stack} step={step()} unit={unit()} axisLabel={naming().label}
+    sampledLine={props.sampledLine} yRange={props.yRange}
+    xAxis={props.time ? 'time' : 'number'} stack={props.stack} bars={props.stack} step={step()} unit={unit()} axisLabel={props.compact ? undefined : naming().label}
     ticks={naming().formatTicks ? values => values.map(display()[0].format) : undefined} readout={reading().items} tooltip={tip}
-    onToggleSeries={toggle} onHover={props.select ? setIndex : undefined} onBrush={props.select ? apply : undefined} />
-  return <><Show when={props.compact}>{props.controls}</Show><States result={result} empty={props.empty ?? def.empty} retry={props.retry ?? ctx.refresh} reserveStaleSpace>
+    onToggleSeries={toggle} onBrush={props.select ? apply : undefined} />
+  return <><Show when={props.compact}>{props.controls}</Show><States result={result} empty={props.empty ?? def.empty} retry={props.retry ?? ctx.refresh}>
     <Show when={props.compact && !table()}><div class={styles.compactPlot}>{plot()}</div></Show>
-    <div class={props.compact ? `${styles.chartTools} ${styles.compactChart}` : styles.chartTools}>
+    <div data-chart-tools class={props.compact ? `${styles.chartTools} ${styles.compactChart}` : styles.chartTools}>
       <Show when={!props.compact}>{props.controls}</Show>
-      <button class={styles.button} type="button" onClick={() => setTable(!table())}>{props.namedControls ?
+      <button class={styles.button} type="button" aria-label={props.sampledLine ? `Show ${label()} ${table() ? 'chart' : 'table'}` : undefined}
+        onClick={() => setTable(!table())}>{props.sampledLine ? table() ? 'Chart' : 'Table' : props.namedControls ?
         `Show ${label()} ${table() ? 'chart' : 'table'}` : table() ? 'Show chart' : 'Show data table'}</button>
       <Show when={props.select}>
-        <button class={`${styles.button} ${styles.chartBucket}`} type="button"
-          aria-label={`${props.namedControls ? `Select ${label()} time bucket` : 'Select chart bucket'}: ${bucketText()}`}
-          onClick={() => { const at = active(); if (at != null) apply(at, at) }} onKeyDown={event => {
+        <div class={styles.chartBucket} onKeyDown={event => {
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
               event.preventDefault()
               const step = event.key === 'ArrowLeft' ? -1 : 1
-              setIndex(Math.max(0, Math.min(rows().length - 1, (active() ?? (step < 0 ? rows().length : -1)) + step)))
-            } else if (event.key === 'Escape') { event.preventDefault(); setIndex(null); ctx.select(null) }
-          }}>{bucketText()}</button>
-        <span>{scopeText()}</span>
+              setIndex(Math.max(0, Math.min(rows().length - 1, active() + step)))
+            } else if (event.key === 'Escape') { setIndex(0); ctx.select(null) }
+          }}><V2HoverCard class={styles.button} label={`Inspect ${label()} buckets`} onClick={() => apply(active(), active())}
+            detail={<>{tip(() => ({ index: active(), series: null }))}<small>← → to inspect · Enter to select</small></>}>
+            {props.sampledLine ? 'Buckets' : 'Inspect buckets'}
+          </V2HoverCard></div>
+        <Show when={!props.sampledLine}><span>{reading().total == null ? 'Range' : `Range · Total ${brief(0, reading().total!)}`}</span></Show>
       </Show>
+      {props.summary}
     </div>
     <Show when={!table()} fallback={
       <Loading fallback={<PanelState state="loading" inline />}>
@@ -220,5 +216,5 @@ export function SeriesView(props: {
       </Loading>}>
       <Show when={!props.compact}>{plot()}</Show>
     </Show>
-  </States><Show when={source().value != null || result().state !== 'loading'}>{props.summary}</Show></>
+  </States><Show when={result().state !== 'ready' && result().state !== 'stale' && result().state !== 'loading'}>{props.summary}</Show></>
 }

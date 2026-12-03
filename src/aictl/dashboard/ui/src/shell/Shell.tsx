@@ -10,7 +10,7 @@ import { drawerStack } from '../drawer/navigation'
 import { at, detailPath, json, panelData, statuses, topic } from '../panels/data'
 import { FIND_EVENT, rowState } from '../panels/overview/sessionFinder'
 import type { DetailSessions } from '../data/contract.gen'
-import { insightGroups, insightView } from '../panels/insights/views'
+import { insightGroups, insightView, type InsightView } from '../panels/insights/views'
 import { sections } from '../panels/layout'
 import type { Command, NodeScope, PanelContext } from '../panels/types'
 import { AppShell } from '../ui/AppShell'
@@ -60,6 +60,16 @@ const screenGlyphs: Record<Screen, Glyph> = { board: 'top', health: 'health', in
 const sectionGlyphs: Record<string, Glyph> = {
   top: 'top', usage: 'usage', agents: 'agents', sessions: 'clock', prompts: 'prompts', context: 'context', tools: 'tools',
   changes: 'changes', resources: 'resources', effect: 'effect', sources: 'sources',
+}
+const overviewGroup: Record<string, string> = {
+  top: 'Pulse', usage: 'Pulse',
+  agents: 'Workload', sessions: 'Workload', prompts: 'Workload', context: 'Workload',
+  tools: 'Delivery', changes: 'Delivery',
+  resources: 'System', effect: 'System', sources: 'System',
+}
+const metricKey: Record<string, string> = {
+  top: 'Tokens · messages', usage: 'Estimated cost · cached share', tools: 'Tool calls · error rate',
+  changes: 'Lines added and removed · tests passed / runs', context: 'Memory files · instruction files',
 }
 const posted = (value: object): RequestInit => ({
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value),
@@ -368,8 +378,13 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   document.addEventListener('keydown', onKey)
   document.addEventListener('aictl:select-session', onSession)
   // The node numbers of the page ([0], [1], ...): read at the start and every five minutes, so a new node gets one.
-  const readNodes = () => void json<{ local_node?: { node_id?: string }; rows?: { node_id?: string }[] }>('/api/board/nodes?view=nodes&scope=fleet')
-    .then(value => setNodes(value.local_node?.node_id, (value.rows ?? []).flatMap(row => row.node_id ?? [])))
+  const [fleetNodeCount, setFleetNodeCount] = createSignal<number>()
+  const readNodes = () => void json<{ local_node?: { node_id?: string }; rows?: { node_id?: string }[]; truncated?: boolean }>('/api/board/nodes?view=nodes&scope=fleet')
+    .then(value => {
+      const ids = (value.rows ?? []).flatMap(row => row.node_id ?? [])
+      setNodes(value.local_node?.node_id, ids)
+      setFleetNodeCount(value.rows && !value.truncated ? new Set(ids).size : undefined)
+    })
     .catch(() => { /* Node ids are shown as they are until the list answers. */ })
   readNodes()
   const nodesTimer = setInterval(readNodes, 300000)
@@ -437,6 +452,12 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
   // Overview, the analyses of Insights.
   const listed = () => screen() === 'board' ? rail() : screen() === 'insights' ? viewList() : false
   const shownView = createMemo(() => insightView(query().searchParams.get('view')).id)
+  const [flagship, ...deepDives] = insightGroups()
+  const insightLink = (view: InsightView) => <a href={mergeSearch(search(), { view: view.id, insight_section: null })}
+    aria-current={shownView() === view.id ? 'location' : undefined} onClick={event => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      event.preventDefault(); leave(); navigate({ view: view.id, insight_section: null }); arrive()
+    }}>{view.title}</a>
   const lead = <Show when={screen() === 'board' || screen() === 'insights'}>
     <button class={styles.iconButton} type="button" aria-label={screen() === 'board' ? 'Sections' : 'Analyses'}
       title={`${listed() ? 'Hide' : 'Show'} the list of ${screen() === 'board' ? 'sections' : 'analyses'}`}
@@ -452,27 +473,33 @@ function Shell(props: { client: LiveClient; startedAt: number; notice?: string }
         <Icon glyph={screenGlyphs[place.id]} />{screenNames[place.id]}</button>}</For></nav>}>
     <div class={styles.work} data-rail={listed() ? '' : undefined}>
         <Show when={screen() === 'board'}>
-          <nav class={styles.sections} id="overview-sections" aria-label="Overview sections" hidden={!rail()}>
-            <For each={sectionList()} keyed={section => section.id}>{section => {
-              const stat = createMemo(() => sectionSummary(section().id, field => ctx.board(field)))
-              return <a href={`#sec-${section().id}`} aria-current={(query().hash || '#sec-top') === `#sec-${section().id}` ? 'location' : undefined}
-                title={stat() ? `${section().title}: ${stat()}` : section().title}
+          <nav class={`${styles.sections} ${styles.overviewRail}`} id="overview-sections" aria-label="Overview sections" hidden={!rail()}>
+            <For each={sectionList()} keyed={section => section.id}>{(section, index) => {
+              const group = () => overviewGroup[section().id]
+              const stat = createMemo(() => sectionSummary(section().id, field => ctx.board(field),
+                section().id === 'resources' ? (scope() === 'node' ? 1 : scope() === 'fleet' ? fleetNodeCount() : undefined) : undefined))
+              return <><Show when={index() === 0 || overviewGroup[order()[index() - 1]] !== group()}>
+                <span class={styles.sectionGroup}>{group()}</span>
+              </Show><a href={`#sec-${section().id}`} aria-current={(query().hash || '#sec-top') === `#sec-${section().id}` ? 'location' : undefined}
+                title={stat() ? `${metricKey[section().id] ?? section().title}: ${stat()}` : section().title}
                 aria-describedby={stat() ? `rail-stat-${section().id}` : undefined}
                 onClick={event => { event.preventDefault(); jump(section().id) }}><Icon glyph={sectionGlyphs[section().id] ?? 'detail'} />
                 <span class={styles.sectionText}><span>{section().title}</span>
-                  <Show when={stat()}><span class={styles.sectionStat} id={`rail-stat-${section().id}`} aria-hidden="true">{stat()}</span></Show></span></a>
+                  <Show when={stat()}><span class={styles.sectionStat} id={`rail-stat-${section().id}`} aria-hidden="true">{stat()}</span></Show></span></a></>
             }}</For>
           </nav>
         </Show>
         <Show when={screen() === 'insights'}>
           <nav class={styles.sections} id="insight-views" aria-label="Analyses" hidden={!viewList()}>
-            <For each={insightGroups()}>{group => <>
-              <span class={styles.sectionGroup}>{group.group}</span>
-              <For each={group.views}>{view =>
-                <a href={mergeSearch(search(), { view: view.id })} aria-current={shownView() === view.id ? 'location' : undefined}
-                  title={view.title} onClick={event => { event.preventDefault(); leave(); navigate({ view: view.id }); arrive() }}>
-                  <span class={styles.sectionText}><span>{view.title}</span></span></a>}</For>
-            </>}</For>
+            <span class={styles.sectionGroup}>{flagship.group}</span>
+            <For each={flagship.views}>{insightLink}</For>
+            <details open={deepDives.some(group => group.views.some(view => view.id === shownView()))}>
+              <summary class={styles.sectionGroup}>Deep dives</summary>
+              <For each={deepDives}>{group => <div>
+                <div class={styles.sectionGroup}>{group.group}</div>
+                <For each={group.views}>{insightLink}</For>
+              </div>}</For>
+            </details>
           </nav>
         </Show>
         <div class={styles.canvas}>

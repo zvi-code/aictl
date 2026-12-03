@@ -93,13 +93,15 @@ type Action = { label: (entry: Entry) => string; run: (entry: Entry) => void }
 export function DataTable(props: {
   ctx: PanelContext; label: string; columns: readonly FieldRef[]; rows: readonly Entry[]
   action?: Action; fields?: readonly Field<Entry>[]
+  column?: (column: FieldRef) => Partial<Field<Entry>>
+  defaultHidden?: readonly string[]; pageSize?: number
 }) {
   // Fields the caller names itself (one column per tool) keep their names: the rule that drops a first word three
   // headers share would turn "Copilot CLI", "Copilot Desktop" into "CLI", "Desktop".
-  const fields = createMemo(() => [...boardFields(props.ctx, props.columns, props.rows), ...props.fields ?? []])
+  const fields = createMemo(() => [...boardFields(props.ctx, props.columns, props.rows, props.column), ...props.fields ?? []])
   // Hidden columns from the earlier per-panel menu carry over once.
   return <Table label={props.label} fields={fields()} rows={props.rows} rowId={entry => entry.id} action={props.action}
-    legacyKeys={{ hidden: `aictl-panel-columns-${props.label}` }} />
+    pageSize={props.pageSize} defaultHidden={props.defaultHidden} legacyKeys={{ hidden: `aictl-panel-columns-${props.label}` }} />
 }
 
 export function rowsFrom<T extends Row>(values: readonly T[], key: (value: T) => string) {

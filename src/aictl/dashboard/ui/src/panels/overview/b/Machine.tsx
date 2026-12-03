@@ -1,7 +1,12 @@
 import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
+import type { JSX } from '@solidjs/web'
 import type { BoardSeries, DetailMachine, DetailNodes, MachineLocal, MachinePipeline, TopicRuntimeAgent, TopicRuntimeProcess } from '../../../data/contract.gen'
-import { fmtBytes } from '../../../design/format'
-import { nodeTag } from '../../../data/nodeNames'
+import { fmtBps, fmtBytes, fmtDur, fmtN, fmtNum, fmtPct, stamp as reportTime, stampSec } from '../../../design/format'
+import { nodeName, nodeTag } from '../../../data/nodeNames'
+import { Icon } from '../../../ui/Icon'
+import { InfoBadge, InfoFacts, type InfoFact } from '../../../ui/InfoCard'
+import { Meter } from '../../../ui/Meter'
+import { V2HoverCard } from '../../v2/V2Visuals'
 import { Segmented } from '../../../ui/Segmented'
 import { isStoredToolSelected } from '../../../data/toolScope'
 import { SeriesView } from '../../kinds/Series'
@@ -11,6 +16,7 @@ import { Bars, bins, Comparisons, severityLabel, severityTone, StatStrip, topRow
 import { healthNodePath } from '../../health/scopedHealth'
 import { completeSum, coreBars, daemonReports, latestTotal, procTree, runningSessions, UNLISTED_SESSION } from './resources'
 import { DataTable, detailRead, displayField, identity, join, Metrics, number, rowsFrom, scopedPath, scopeMatches, styles, text, toolName, View, withRows, type Entry } from './View'
+import system from './system.module.css'
 
 type ReportedMachine = Extract<DetailMachine, { hosts: unknown }>
 const inScope = (ctx: PanelProps['ctx'], row: { node_id: string }) =>
@@ -162,7 +168,7 @@ const sessionColumns = [field('title', 'Session'), field('tool_label', 'Tool'), 
 
 /** In node and fleet scope: the sessions each node runs now, what they hold, and their recorded process ids. */
 function FleetProcesses(props: PanelProps) {
-  const { ctx } = untrack(() => props)
+  const ctx = untrack(() => props.ctx)
   const response = ctx.detail<DetailNodes>(() => runtimeNodesPath(ctx))
   const recorded = useMachine(ctx, true)
   const view = () => {
@@ -172,11 +178,24 @@ function FleetProcesses(props: PanelProps) {
   }
   const model = createMemo(() => runningSessions(view()?.rows ?? [], recorded.data()?.recorded_processes ?? [],
     ctx.board('agents') ?? [], tool => isStoredToolSelected(tool, ctx.tools())))
-  const rows = createMemo(() => rowsFrom(model().rows.map(row => ({ ...row, tool_label: toolName(ctx, row.tool),
-    pid_list: row.pid_list ?? (recorded.data() ? 'None recorded' : undefined) })), row => row.open_id))
+  const [includeBackground, setIncludeBackground] = createSignal(false)
+  const rows = createMemo(() => {
+    const sessions = model().rows
+    const backgroundIds = sessions.filter(row => row.title === UNLISTED_SESSION).map(row => row.open_id).sort()
+    const ordinal = new Map(backgroundIds.map((id, i) => [id, i + 1]))
+    return rowsFrom(sessions.map(row => ({
+      ...row, background: ordinal.has(row.open_id), tool_label: toolName(ctx, row.tool),
+      title: ordinal.has(row.open_id) ? (row.pid_list ? `Background session · PID ${row.pid_list.split(',')[0]}` :
+        `Background session ${ordinal.get(row.open_id)}`) : row.title,
+      status: !row.status || row.status.toLowerCase() === 'unknown' ? '—' : row.status,
+      pid_list: row.pid_list ?? (recorded.data() ? 'None recorded' : undefined),
+    })), row => row.open_id)
+  })
+  const background = createMemo(() => rows().filter(entry => entry.row.background))
+  const shown = createMemo(() => [...rows().filter(entry => !entry.row.background), ...(includeBackground() ? background() : [])])
   const result = () => withRows(detailRead(response(), view()?.rows, ctx.paused()), rows())
   const cpuField = sessionColumns[4], ramField = sessionColumns[5]
-  const label = ({ row }: Entry) => `${row.title === UNLISTED_SESSION ? toolName(ctx, String(row.tool)) : row.title} · ${nodeTag(String(row.node_id ?? ''))}`
+  const label = ({ row }: Entry) => `${row.title} · ${nodeTag(String(row.node_id ?? ''))}`
   const cpu = createMemo(() => topRows(rows(), 'cpu_percent', label))
   const memory = createMemo(() => topRows(rows(), 'mem_mb', label))
   const held = (path: string, column: typeof cpuField) => {
@@ -184,7 +203,7 @@ function FleetProcesses(props: PanelProps) {
     return total == null ? undefined : displayField(ctx, column).format(total)
   }
   const reporting = () => view()?.rows.length
-  return <div class={styles.stack}>
+  return <div class={`${styles.stack} ${system.sessionsPanel}`}>
     <Show when={view()}><StatStrip label="Running sessions summary" items={[
       { label: 'Running sessions', value: rows().length },
       ...(reporting() ? [{ label: 'Nodes reporting now', value: `${reporting()! - model().silent.length} of ${reporting()}` }] : []),
@@ -200,12 +219,20 @@ function FleetProcesses(props: PanelProps) {
     </Show>
     <View result={result} retry={ctx.refresh}
       empty={model().silent.length ? 'No node reports its running sessions.' : 'No node reports a running session for the selected tools.'}>
-      <p class={styles.note}>Sessions running now, as each node last reported them in the past five minutes. The time range does not apply.
-        A session not on this board has no activity among the board’s sessions; open it to see its record.</p>
-      <DataTable ctx={ctx} label="Running sessions" columns={sessionColumns} rows={rows()} action={{
-        label: ({ row }) => row.title === UNLISTED_SESSION ? 'Open session' : `Open ${row.title}`,
+      <p class={styles.note}>Sessions reported running in the last five minutes, regardless of the selected time range.</p>
+      <Show when={background().length > 0}><button class={system.disclosure} type="button" aria-expanded={includeBackground() ? 'true' : 'false'}
+        onClick={() => setIncludeBackground(value => !value)}>
+        {includeBackground() ? 'Hide' : 'Show'} {fmtNum(background().length)} background {background().length === 1 ? 'session' : 'sessions'}
+        <span> · no matching board activity</span>
+      </button></Show>
+      <Show when={shown().length}><DataTable ctx={ctx} label="Running sessions" columns={sessionColumns} rows={shown()} pageSize={6}
+        column={column => column.path === 'status' ? {
+          render: entry => <span class={entry.row.status === '—' ? system.quiet : undefined} aria-hidden="true">{String(entry.row.status)}</span>,
+          hint: ({ row }) => row.status === '—' ? 'Activity not reported' : undefined,
+        } : {}} action={{
+        label: ({ row }) => `Open ${row.title}`,
         run: ({ row }) => ctx.openAgent(String(row.open_id)),
-      }} />
+      }} /></Show>
     </View>
     <Show when={model().silent.length}>
       <p class={styles.note}>Not reported by {model().silent.join(', ')}: that daemon sends no list of its running sessions.</p>
@@ -312,38 +339,82 @@ function LocalProcesses(props: PanelProps) {
 }
 
 export function Traffic(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
-  const local = () => ctx.scope() === 'local'
-  const remote = useMachine(ctx)
-  const live = () => ctx.read(def.sources[0])
-  const rows = createMemo(() => local()
-    ? rowsFrom(((live().value ?? []) as MachineLocal['monitor']['per_tool']).map(row => ({
-      ...row, label: toolName(ctx, row.tool), workspace_list: join(row.workspaces),
-    })), row => identity(row.tool))
-    : rowsFrom((remote.data()?.hosts ?? []).map(hostRow), row => identity(row.node_id)))
-  const estimates = () => rows().some(({ row }) => number(row.est_tokens) != null)
-  return <View result={() => local() ? live() : remote.result(remote.data()?.hosts)} retry={ctx.refresh} empty={def.empty}>
-    <p class={styles.note}>{local() ? 'Live network and file measurements.' : 'Each node’s last report of its whole machine. The Tool filter and time range do not apply.'}
+  const local = () => props.ctx.scope() === 'local'
+  const remote = useMachine(untrack(() => props.ctx))
+  const live = () => props.ctx.read(props.def.sources[0])
+  const rows = createMemo(() => local() ? rowsFrom(((live().value ?? []) as MachineLocal['monitor']['per_tool']).map(row => ({
+    ...row, label: toolName(props.ctx, row.tool), workspace_list: join(row.workspaces),
+  })), row => identity(row.tool)) : [])
+  const hosts = () => remote.data()?.hosts
+  const estimates = () => local() ? rows().some(({ row }) => number(row.est_tokens) != null) : hosts()?.some(host => host.ai_token_rate != null)
+  return <View result={() => local() ? live() : remote.result(hosts())} retry={props.ctx.refresh} empty={props.def.empty}>
+    <p class={styles.note}>{local() ? 'Live network and file measurements.' : 'Each node’s last whole-machine report, independent of the Tool filter and time range.'}
       {estimates() ? ' Token values are network estimates, not tool-reported counts.' : ''}</p>
-    <DataTable ctx={ctx} label={def.title} columns={local() ? def.columns : hostColumns} rows={rows()} />
+    <Show when={local()} fallback={<div class={system.nodeGrid} aria-label="Machine reports" role="group">
+      <For each={hosts()} keyed={host => host.node_id}>{host => <HostCard host={host()} />}</For>
+    </div>}>
+      <DataTable ctx={props.ctx} label={props.def.title} columns={props.def.columns} rows={rows()} />
+    </Show>
   </View>
 }
 
-/** One node's last machine report: the columns that mean something for a whole host. */
-export const hostColumns = [stamp('ts', 'Last report'), field('report', 'Report'),
-  metric('sessions', 'procs.tool.live.session_count', 'Live sessions'), metric('pids', 'procs.tool.live.pid_count', 'Processes'),
-  metric('inbound_bps', 'events.tool.live.inbound_rate_bps', 'Received'), metric('outbound_bps', 'events.tool.live.outbound_rate_bps', 'Sent'),
-  metric('est_tokens', 'procs.tool.live.tokens', 'Tokens per second (estimate)'), metric('cpu_pct', 'procs.tool.live.cpu', 'Machine CPU'),
-  field('memory', 'Machine memory used')]
+function NodeCard(props: {
+  node: string; kind: 'Machine' | 'Daemon'; status: string; at?: number | null; facts: InfoFact[]; children: JSX.Element
+}) {
+  const state = () => props.status === 'reported' ? 'Current' : props.status === 'stale' ? 'Stale' : 'No current report'
+  return <V2HoverCard class={system.nodeCard} title={`${props.kind} · ${nodeName(props.node)}`}
+    time={props.at != null ? stampSec(props.at) : undefined} detail={<InfoFacts rows={[
+      { label: 'Report', value: props.status === 'stale' ? 'Stale · older than five minutes' : state() }, ...props.facts,
+    ]} />}>
+    <header class={system.nodeHead}>
+      <span class={system.nodeIcon}><Icon glyph={props.kind === 'Machine' ? 'resources' : 'health'} /></span>
+      <strong>{nodeName(props.node)}</strong>
+      <InfoBadge tone={props.status === 'reported' ? 'ok' : props.status === 'stale' ? 'warn' : 'neutral'}>{state()}</InfoBadge>
+    </header>
+    <Show when={props.at != null}><time class={system.reportTime} datetime={new Date(props.at! * 1000).toISOString()}>
+      Last report · {reportTime(props.at, true)}</time></Show>
+    {props.children}
+  </V2HoverCard>
+}
 
-export function hostRow(host: ReportedMachine['hosts'][number]) {
-  const used = number(host.host_memory_used_mb), total = number(host.host_memory_total_mb)
-  return {
-    node_id: host.node_id, ts: host.ts, report: host.status === 'reported' ? 'Current' : host.status === 'stale' ? 'Older than 5 minutes' : 'Unknown',
-    sessions: host.live_sessions, pids: host.active_processes, inbound_bps: host.live_in_rate, outbound_bps: host.live_out_rate,
-    est_tokens: host.ai_token_rate, cpu_pct: host.host_cpu_percent,
-    memory: used == null ? undefined : total == null ? fmtBytes(used * 1048576) : `${fmtBytes(used * 1048576)} of ${fmtBytes(total * 1048576)}`,
+const fact = (label: string, value: number | string | null | undefined, unit = ''): InfoFact[] =>
+  value == null ? [] : [{ label, value: `${typeof value === 'number' ? value.toLocaleString('en-US', { maximumSignificantDigits: 21 }) : value}${unit}`, mono: true }]
+
+function HostCard(props: { host: ReportedMachine['hosts'][number] }) {
+  const h = () => props.host
+  const memory = () => {
+    const used = fmtBytes(h().host_memory_used_mb! * 1048576)
+    if (h().host_memory_total_mb == null) return used
+    const total = fmtBytes(h().host_memory_total_mb! * 1048576)
+    const [amount, unit] = used.split(' ')
+    return `${total.endsWith(` ${unit}`) ? amount : used} / ${total}`
   }
+  const net = () => [
+    h().live_in_rate != null && `${fmtBps(h().live_in_rate)} ↓`,
+    h().live_out_rate != null && `${fmtBps(h().live_out_rate)} ↑`,
+  ].filter(Boolean).join(' · ')
+  return <NodeCard kind="Machine" node={h().node_id} status={h().status} at={h().ts} facts={[
+    ...fact('Machine CPU', h().host_cpu_percent, '%'), ...fact('Memory used', h().host_memory_used_mb, ' MiB'),
+    ...fact('Memory capacity', h().host_memory_total_mb, ' MiB'), ...fact('Live sessions', h().live_sessions),
+    ...fact('Active processes', h().active_processes), ...fact('Received', h().live_in_rate, ' B/s'),
+    ...fact('Sent', h().live_out_rate, ' B/s'), ...fact('Estimated tokens per second', h().ai_token_rate),
+    ...fact('Files', h().files),
+  ]}>
+    <div class={system.gauges}>
+      <Show when={h().host_cpu_percent != null}><Meter compact label="CPU" max={100} value={h().host_cpu_percent} display={fmtPct(h().host_cpu_percent)} /></Show>
+      <Show when={h().host_memory_used_mb != null}>
+        <Show when={(h().host_memory_total_mb ?? 0) > 0} fallback={<span class={system.quiet}>Memory used · {memory()}</span>}>
+          <Meter compact label="Memory" value={h().host_memory_used_mb} max={h().host_memory_total_mb!} display={memory()} />
+        </Show>
+      </Show>
+    </div>
+    <div class={system.badges}>
+      <Show when={h().live_sessions != null}><InfoBadge>{fmtN(h().live_sessions)} live</InfoBadge></Show>
+      <Show when={h().active_processes != null}><InfoBadge>{fmtN(h().active_processes)} procs</InfoBadge></Show>
+      <Show when={net()}>{rate => <InfoBadge label={`Network: ${rate()}`}>{rate()}</InfoBadge>}</Show>
+      <Show when={h().ai_token_rate != null}><InfoBadge>≈ {fmtN(h().ai_token_rate)} tokens/s</InfoBadge></Show>
+    </div>
+  </NodeCard>
 }
 
 const historyFields = [
@@ -352,25 +423,41 @@ const historyFields = [
 ]
 const streamFields = [field('connected_clients', 'Stream clients'), metric('snapshot_age_s', 'board.self.stream', 'Snapshot age')]
 
-const daemonColumns = [field('reporting', 'Reporting now'), stamp('captured_at', 'Last report'),
-  metric('cpu', 'self.cpu_percent', 'Daemon CPU'), metric('rss', 'self.memory_rss', 'Daemon RAM'), metric('threads', 'self.threads', 'Threads'),
-  metric('uptime_s', 'self.uptime', 'Running for'), field('writer', 'Store writer'),
-  metric('rows_sent', 'self.db_rows', 'Rows written since start'), metric('rows_dropped', 'self.db_rows', 'Rows dropped'),
-  metric('ingest_failures', 'board.kpi.failures', 'Ingest failures')]
-
 /** In node and fleet scope: each node's aictl daemon as its last health report states it. */
 function FleetDaemons(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx)
   const response = ctx.detail<DetailNodes>(() => healthNodePath(ctx.scope(), ctx.nodeId()))
   const view = () => {
     const value = response()?.data
-    return value && value.view === 'health' && value.scope === ctx.scope() &&
-      (ctx.scope() !== 'node' || value.rows.every(row => row.node_id === ctx.nodeId())) ? value : undefined
+    return value && value.view === 'health' && value.scope === props.ctx.scope() &&
+      (props.ctx.scope() !== 'node' || value.rows.every(row => row.node_id === props.ctx.nodeId())) ? value : undefined
   }
-  const rows = createMemo(() => rowsFrom(daemonReports(view()?.rows ?? []), row => identity(row.node_id)))
-  return <View result={() => withRows(detailRead(response(), view()?.rows, ctx.paused()), rows())} retry={ctx.refresh} empty={def.empty}>
-    <p class={styles.note}>The last health report of each node’s aictl daemon. The time range does not apply.</p>
-    <DataTable ctx={ctx} label="aictl on each node" columns={daemonColumns} rows={rows()} />
+  const rows = createMemo(() => (view()?.rows ?? []).flatMap(node => daemonReports([node]).map(row => ({ ...row, status: node.status }))))
+  return <View result={() => withRows(detailRead(response(), view()?.rows, props.ctx.paused()), rows())} retry={props.ctx.refresh} empty={props.def.empty}>
+    <p class={styles.note}>Each daemon’s last health report. Store counts are cumulative since start.</p>
+    <div class={system.nodeGrid} role="group" aria-label="aictl on each node">
+      <For each={rows()} keyed={row => row.node_id}>{row =>
+        <NodeCard kind="Daemon" node={row().node_id} status={row().status} at={row().captured_at} facts={[
+          ...fact('Daemon CPU', row().cpu, '%'), ...fact('Daemon RAM', row().rss, ' B'), ...fact('Threads', row().threads),
+          ...fact('Running for', row().uptime_s, ' s'), ...fact('Store writer', row().writer), ...fact('Rows written', row().rows_sent),
+          ...fact('Rows dropped', row().rows_dropped), ...fact('Ingest failures', row().ingest_failures),
+        ]}>
+          <div class={system.daemonMetrics}>
+            <Show when={row().cpu != null}><span><small>CPU</small><strong>{fmtPct(row().cpu)}</strong></span></Show>
+            <Show when={row().rss != null}><span><small>RAM</small><strong>{fmtBytes(row().rss)}</strong></span></Show>
+            <Show when={row().threads != null}><span><small>Threads</small><strong>{fmtNum(row().threads)}</strong></span></Show>
+            <Show when={row().uptime_s != null}><span><small>Running for</small><strong>{fmtDur(row().uptime_s)}</strong></span></Show>
+          </div>
+          <div class={system.badges}>
+            <Show when={row().writer}>{writer => <InfoBadge tone={['ok', 'active'].includes(writer()) ? 'ok' :
+              writer() === 'degraded' ? 'warn' : 'neutral'}>Store {writer()}</InfoBadge>}</Show>
+            <Show when={row().rows_sent != null}><InfoBadge>{fmtN(row().rows_sent)} rows</InfoBadge></Show>
+            <Show when={(row().rows_dropped ?? 0) > 0}><InfoBadge tone="warn">{fmtN(row().rows_dropped)} dropped</InfoBadge></Show>
+            <Show when={(row().ingest_failures ?? 0) > 0}><InfoBadge tone="bad">{fmtN(row().ingest_failures)} ingest failures</InfoBadge></Show>
+          </div>
+        </NodeCard>}
+      </For>
+    </div>
   </View>
 }
 

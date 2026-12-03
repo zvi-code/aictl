@@ -126,7 +126,70 @@ export type V2MvHealthRow = {
   EffectiveDateTime?: string | number | null
 }
 
-export type V2QueryParams = Record<string, string | number | boolean | undefined | null>
+export type V2QueryParams = Record<string, string | number | boolean | readonly string[] | undefined | null>
+
+type Measurement = number | null
+export type InsightIdentity = { node_id: string; session_id: string }
+type Hit = InsightIdentity & { calls: number }
+type CreditHit = Hit & { credits: Measurement }
+type ErrorHit = Hit & { errors: number }
+type Usage = { nano_aiu: Measurement; ai_credits: Measurement; list_usd: Measurement }
+
+export type RhythmRow = Usage & {
+  dow: number; hour: number; calls: number; sessions: number; errors: number; error_pct: Measurement
+  input_tokens: Measurement; output_tokens: Measurement; cache_hit_pct: Measurement; ttft_p50_ms: Measurement
+  top_model: string; top_sessions: CreditHit[]
+}
+export type FrontierRow = Usage & {
+  model: string; effort: string; tool: string; calls: number; sessions: number; errors: number; error_pct: Measurement
+  ttft_p50_ms: Measurement; ttft_p90_ms: Measurement; ttft_p95_ms: Measurement; ttft_n: number
+  itl_p50_ms: Measurement; itl_p95_ms: Measurement; itl_n: number
+  duration_p50_ms: Measurement; duration_p95_ms: Measurement; duration_n: number
+  input_tokens: Measurement; output_tokens: Measurement; cache_read_tokens: Measurement; cache_creation_tokens: Measurement
+  thinking_tokens: Measurement; cache_hit_pct: Measurement; thinking_share_pct: Measurement; usd_per_1k_out: Measurement
+  thinking_dropped_calls: number; ws_fallbacks: number; top_sessions: CreditHit[]
+}
+export type CacheExpiryRow = {
+  ttl_group: string; requests: number; sessions: number; same_model_pct: Measurement; cache_hit_pct: Measurement
+  avg_cache_creation: Measurement; avg_cache_read: Measurement; avg_input: Measurement; list_usd: Measurement; top_sessions: CreditHit[]
+} & ({ row_type: 'by_gap'; gap_bucket: string; bucket_order: number } |
+  { row_type: 'by_ratio'; ttl_ratio_bucket: string; ratio_order: number })
+export type CompactionRow =
+  | { row_type: 'summary'; kind: string; tool: string; events: number; sessions: number; avg_before_tokens: Measurement
+    avg_after_tokens: Measurement; avg_drop_pct: Measurement; p50_before_tokens: Measurement; p90_before_tokens: Measurement
+    total_dropped_tokens: Measurement; top_sessions: Hit[] }
+  | (InsightIdentity & { row_type: 'event'; ts: Measurement; kind: string; trigger: string; tool: string; before_tokens: Measurement
+    after_tokens: Measurement; dropped_tokens: Measurement; dropped_messages: Measurement; preserved_messages: Measurement; title: string; repository: string })
+  | { row_type: 'prefix_split'; kind: string; tool: string; events: number; sessions: number; p50_prefix_bytes: Measurement
+    p50_suffix_bytes: Measurement; p50_cumulative_credits: Measurement; top_sessions: Hit[] }
+export type ToolQuadrantRow =
+  | { row_type: 'tool'; tool_name: string; category: string; mcp_server: string; calls: number; sessions: number; errors: number
+    error_pct: Measurement; p50_duration_ms: Measurement; p95_duration_ms: Measurement; p50_output_bytes: Measurement
+    p95_output_bytes: Measurement; total_output_bytes: Measurement; tests: number; test_failures: number; edits: number; denied: number
+    confirm_wait_p50_ms: Measurement; confirm_wait_total_ms: Measurement; top_sessions: ErrorHit[] }
+  | { row_type: 'hook'; hook_type: string; tool: string; runs: number; failures: number; failure_pct: Measurement
+    p50_ms: Measurement; p95_ms: Measurement; total_ms: Measurement; sessions: number; top_sessions: ErrorHit[] }
+  | { row_type: 'permission'; decision: string; tool_name: string; events: number; sessions: number; sandbox_bypasses: number
+    assisted: number; p50_wait_ms: Measurement; total_wait_ms: Measurement; top_sessions: Hit[] }
+export type OrchestrationRow =
+  | { row_type: 'delegation'; bucket: '0 (solo)' | '1-2' | '3-5' | '6-15' | '16+'; bucket_order: number; sessions: number
+    p50_credits: Measurement; p90_credits: Measurement; p50_calls: Measurement; p50_tools: Measurement
+    child_credit_share_pct: Measurement; top_sessions: (CreditHit & { title: string; subagents: number })[] }
+  | (InsightIdentity & { row_type: 'fusion_run'; title: string; fusion_id: string
+    phases: { phase_kind: string; model: string; duration_ms: Measurement; status: string }[]; outcome: string
+    primary_model: string; final_model: string; total_duration_ms: Measurement; nano_aiu: Measurement; ai_credits: Measurement; ts: Measurement })
+  | (InsightIdentity & { row_type: 'autopilot'; title: string; objective_id: string; status: string; updated_at: Measurement })
+export type DeliveryRow = Usage & {
+  repository: string; sessions: number; active_sessions: number; calls: number; cache_hit_pct: Measurement
+  tool_calls: number; tool_error_pct: Measurement; edits: number; lines_added: Measurement; lines_removed: Measurement
+  test_runs: number; test_failures: number; test_pass_pct: Measurement; commits: number; head_moves: number
+  credits_per_commit: Measurement; last_ts: Measurement; tools: string[]; top_models: string[]
+  top_sessions: (InsightIdentity & { title: string; credits: Measurement; commits: number })[]
+}
+export interface InsightEndpoints {
+  rhythm: RhythmRow; frontier: FrontierRow; 'cache-expiry': CacheExpiryRow; compaction: CompactionRow
+  'tool-quadrant': ToolQuadrantRow; orchestration: OrchestrationRow; delivery: DeliveryRow
+}
 
 export interface V2NodeOverviewRow {
   node_id: string
@@ -365,7 +428,9 @@ export function v2Url(route: string, params?: V2QueryParams): string {
   const qs = new URLSearchParams()
   for (const [k, v] of Object.entries(params)) {
     if (v === undefined || v === null || v === '') continue
-    qs.set(k, String(v))
+    if (Array.isArray(v)) {
+      for (const value of v) if (value !== '') qs.append(k, value)
+    } else qs.set(k, String(v))
   }
   const encoded = qs.toString()
   return encoded ? `${route}?${encoded}` : route

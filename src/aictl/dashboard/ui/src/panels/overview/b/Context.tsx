@@ -1,13 +1,17 @@
 import { createMemo, createSignal, Show, untrack } from 'solid-js'
 import type { ContextLocal, DetailContext } from '../../../data/contract.gen'
-import { fmtNum, stamp as fmtStamp } from '../../../design/format'
+import { fmtNum, fmtUsd, stamp as fmtStamp } from '../../../design/format'
 import { isToolSelected } from '../../../data/toolScope'
 import { PanelState } from '../../../ui/PanelState'
-import type { PanelProps, Row } from '../../types'
+import { InfoFacts } from '../../../ui/InfoCard'
+import { V2HoverCard } from '../../v2/V2Visuals'
+import { compactCount, exact } from '../../kinds/Stats'
+import type { FieldRef, PanelProps, Row } from '../../types'
 import { StatStrip, usable } from '../Summary'
+import { instructionLabels } from '../Memory'
 import { field, metric } from '../b'
 import { excludedSummary, loadLabel, openFile, truncationNote } from '../contextData'
-import { DataTable, detailRead, displayField, identity, rowsFrom, scopedPath, scopeMatches, styles, toolName, View } from './View'
+import { DataTable, detailRead, identity, rowsFrom, scopedPath, scopeMatches, styles, toolName, View, type Entry } from './View'
 
 function useContext(ctx: PanelProps['ctx'], field: 'files' | 'telemetry') {
   const resource = ctx.detail<DetailContext>(() => {
@@ -41,27 +45,33 @@ function useContext(ctx: PanelProps['ctx'], field: 'files' | 'telemetry') {
 }
 
 export function Inventory(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const { bundles, result } = useContext(ctx, 'files')
   const inventories = createMemo(() => (bundles() ?? []).flatMap(({ node, node_id }) => (node.files ?? [])
     .filter(tool => isToolSelected(tool.tool, ctx.tools())).map(tool => ({ ...tool, node_id }))))
   const categories = createMemo(() => (bundles() ?? []).flatMap(({ node }) => (node.categories ?? [])
     .filter(tool => isToolSelected(tool.tool, ctx.tools()))))
-  const rows = createMemo(() => rowsFrom(inventories().flatMap(tool => (tool.files ?? []).map(file => ({
-    ...file, tool: toolName(ctx, String(file.tool ?? tool.tool)), node_id: file.node_id ?? tool.node_id, load: loadLabel(file.load),
-    session_count: Array.isArray(file.sessions) ? file.sessions.length : undefined,
-  } as Row))), row => identity(row.node_id, row.tool, row.path)))
+  const rows = createMemo(() => {
+    const files = inventories().flatMap(tool => (tool.files ?? []).map(file => ({
+      ...file, tool: toolName(ctx, String(file.tool ?? tool.tool)), node_id: file.node_id ?? tool.node_id, load: loadLabel(file.load),
+      session_count: Array.isArray(file.sessions) ? file.sessions.length : undefined,
+    } as Row)))
+    const labels = instructionLabels(files.flatMap(file => typeof file.path === 'string' ? [file.path] : []))
+    return rowsFrom(files.map(file => ({ ...file, name: labels.get(String(file.path)) ?? file.name } as Row)),
+      row => identity(row.node_id, row.tool, row.path))
+  })
   const excluded = createMemo(() => excludedSummary(inventories()))
-  const tokens = (value: number | undefined) => value == null ? undefined : displayField(ctx, metric('tokens', 'files.item.tokens')).format(value)
-  const total = (key: 'tokens' | 'always') => usable(result()) && bundles()
+  const total = (key: 'tokens' | 'always') => usable(result()) && bundles()?.every(({ node }) => Array.isArray(node.categories)) &&
+    categories().every(tool => Number.isFinite(tool[key]))
     ? categories().reduce((sum, tool) => sum + tool[key], 0) : undefined
   return <div class={styles.stack}>
-    <StatStrip label="Context file summary" items={[
-      { label: 'Files tools can load into the model', value: usable(result()) && bundles()
+    <Show when={result().state !== 'loading'}><StatStrip label="Context file summary" items={[
+      { label: 'Files tools can load into the model', value: usable(result()) && bundles()?.every(({ node }) => Array.isArray(node.files))
+        && inventories().every(tool => Number.isFinite(tool.count))
         ? inventories().reduce((sum, tool) => sum + tool.count, 0) : undefined },
-      { label: 'Their estimated tokens', value: tokens(total('tokens')) },
-      { label: 'Loaded with every call', value: tokens(total('always')) },
-    ]} />
+      { label: 'Their estimated tokens', value: total('tokens') },
+      { label: 'Loaded with every call', value: total('always') },
+    ]} /></Show>
     <View result={() => result().state === 'ready' && !rows().length ? { state: 'empty' } : result()} retry={ctx.refresh} empty={def.empty}>
       <Show when={truncationNote(inventories(), tool => toolName(ctx, tool))}>{note => <p class={styles.note}>{note()}</p>}</Show>
       <DataTable ctx={ctx} label={def.title} columns={def.columns} rows={rows()} action={{
@@ -84,6 +94,11 @@ const modelFields = [field('model', 'Model'), ...(['input', 'output', 'cache_rea
   metric(name, `procs.tool.telemetry.${name === 'input' || name === 'output' ? `${name}_tokens` : name}`, short[name])),
 field('requests', 'Requests'), metric('cost_usd', 'procs.tool.telemetry.cost_usd', 'Cost')]
 const errorFields = [field('ts', 'Time'), field('type', 'Type'), field('message', 'Message'), field('model', 'Model')]
+const lifetimeCounts = new Set(['input', 'output', 'cache_read', 'cache_write', 'sessions', 'messages', 'premium_requests', 'requests', 'cost_usd'])
+const compactColumn = (col: FieldRef) => lifetimeCounts.has(col.path) ? { render: (entry: Entry) =>
+  <V2HoverCard title={col.label} detail={<InfoFacts rows={[{ label: col.path === 'cost_usd' ? 'USD' : 'Exact count', value: exact(Number(entry.row[col.path])) }]} />}>
+    {col.path === 'cost_usd' ? fmtUsd(Number(entry.row[col.path])) : compactCount(Number(entry.row[col.path]))}
+  </V2HoverCard> } : {}
 
 /** A date the tool or the server wrote as text ("2026-11-23T21:11:52+00:00"), in the board's date format; text that is no date is not known. */
 export const dated = (value: unknown) => {
@@ -100,7 +115,7 @@ export function lifetimeRow<T extends { as_of?: string | null; cost_quality?: st
 }
 
 export function Lifetime(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx), def = untrack(() => props.def)
   const { bundles, result } = useContext(ctx, 'telemetry')
   const [selected, setSelected] = createSignal<string>()
   const data = createMemo(() => rowsFrom((bundles() ?? []).flatMap(({ node, node_id }) => (node.telemetry ?? [])
@@ -111,14 +126,17 @@ export function Lifetime(props: PanelProps) {
     <p class={styles.note}>{data().some(({ row }) => row.as_of != null)
       ? 'Tool-reported totals since installation, as of the time in each row; later usage is not included. The board time range does not apply.'
       : 'Tool-reported totals since installation. The board time range does not apply.'}</p>
-    <DataTable ctx={ctx} label={def.title} columns={def.columns} rows={data()} action={{
-      label: ({ row }) => `Breakdown for ${row.label}`,
-      run: ({ id }) => setSelected(value => value === id ? undefined : id),
-    }} />
+    <DataTable ctx={ctx} label={def.title} columns={def.columns} rows={data()} pageSize={10}
+      defaultHidden={['source', 'premium_requests', 'quota.api_duration_ms', 'cost_quality', 'token_quality']}
+      column={col => col.path === 'label' ? { action: {
+        label: ({ row }) => `Breakdown for ${row.label}`,
+        run: ({ id }) => setSelected(value => value === id ? undefined : id),
+      } } : compactColumn(col)} />
     <Show when={active()}>{total => <>
       <details><summary>Models for {total().label}</summary>
         <Show when={Array.isArray(total().by_model)} fallback={<PanelState state="unavailable" />}>
-          <DataTable ctx={ctx} label="Lifetime models" columns={modelFields} rows={rowsFrom(total().by_model, row => identity(row.model))} />
+          <DataTable ctx={ctx} label="Lifetime models" columns={modelFields} column={compactColumn} pageSize={10}
+            rows={rowsFrom(total().by_model, row => identity(row.model))} />
         </Show>
       </details>
       <details><summary>Errors for {total().label}</summary>

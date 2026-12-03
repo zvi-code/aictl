@@ -30,7 +30,7 @@ test('SHL-05: edit mode is lazy and keeps visible panel roots mounted', async ({
   expect(requests.filter(assets)).toEqual([]);
   await expect(page.getByRole('tablist', { name: 'Panels' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Resize columns/ })).toHaveCount(0);
-  const pin = await page.locator('#p-kpis').getByText('Messages', { exact: true }).elementHandle();
+  const pin = await page.locator('#p-kpis').getByText('Activity', { exact: true }).elementHandle();
   await edit(page);
   await expect(page.getByRole('button', { name: 'Done editing' })).toBeFocused();
   expect(requests.some(url => /\/assets\/dockview-.*\.js$/.test(url))).toBe(true);
@@ -119,7 +119,7 @@ test('SHL-05: resize and stack by pointer, restore tabs and keyboard navigation'
   await page.mouse.move(onto.x + onto.width / 2, onto.y + onto.height / 2, { steps: 10 });
   await page.mouse.move(onto.x + onto.width / 2 + 1, onto.y + onto.height / 2);
   await page.mouse.up();
-  await expect(usage.getByRole('tab', { name: 'Tokens, cached and not cached' })).toBeVisible();
+  await expect(usage.getByRole('tab', { name: 'Usage rhythm' })).toBeVisible();
   await page.reload();
   await boardReady(page);
   const group = usage.getByRole('tablist').filter({ has: page.locator('[data-dock-tab="tokens"]') });

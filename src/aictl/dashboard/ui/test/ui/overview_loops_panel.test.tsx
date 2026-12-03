@@ -9,6 +9,14 @@ import { pairs, panel } from './overviewPanel'
 beforeEach(() => { installDom(); layoutHeaders() })
 
 describe('Loops', () => {
+  it('counts duplicate transport records once without merging different windows, nodes or targets', () => {
+    const loop = { agent_id: 'agent', node_id: 'first', pattern: 'view file fails', since_ts: 12 }
+    const value = [loop, { ...loop }, { ...loop, since_ts: 13 }, { ...loop, pattern: 'edit fails' }, { ...loop, node_id: 'second' }]
+    const { props } = panel('loops', { reads: [{ state: 'ready', value, rowKeys: ['a','b','c','d','e'] }] })
+    const rows = loopOptions(props).rows!()
+    expect(rows.map(r => r.row)).toEqual([value[0], ...value.slice(2)])
+    expect(new Set(rows.map(r => r.id)).size).toBe(4)
+  })
   it('draws no zero tiles and no empty day chart when there is no loop', async () => {
     const { props } = panel('loops', {})
     const [rows, setRows] = createSignal<{ id: string; row: Record<string, unknown> }[]>([

@@ -1,18 +1,22 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from 'solid-js'
 import type { DetailSessions } from '../../data/contract.gen'
 import { writeUrl } from '../../data/urlState'
-import { fmtN } from '../../design/format'
+import { fmtDur, fmtN, fmtUsd, projectName, stamp } from '../../design/format'
 import { detailPath, detailRead, scopeConfirmed } from '../data'
-import { keyedRows } from '../kinds/model'
-import { RowTable } from '../kinds/Rows'
+import { nodeName } from '../../data/nodeNames'
+import { InfoBadge, InfoFacts } from '../../ui/InfoCard'
+import { Table } from '../../ui/Table'
+import type { Field } from '../../ui/tableModel'
+import { V2HoverCard } from '../v2/V2Visuals'
+import { exact } from '../kinds/Stats'
+import rail from '../kinds/kinds.module.css'
 import { States } from '../kinds/States'
 import { Freshness } from '../../ui/PanelState'
-import type { FieldRef, PanelProps, Read } from '../types'
-import { field, stamp } from './aFields'
+import type { PanelProps, Read } from '../types'
 import {
   clearAll, emptyReason, FIND_EVENT, finderChips, finderRequest, finderToParams, NAME_LABELS, parseFinder, RANGE_LABELS, readAtOf, rowState,
   SORT_COLUMNS, SORT_LABELS, sortByColumn, STATUS_LABELS, summaryItems,
-  type FinderRange, type FinderSort, type FinderState, type FinderStatus, type NameSource,
+  type FinderRange, type FinderRow, type FinderSort, type FinderState, type FinderStatus, type NameSource,
 } from './sessionFinder'
 import css from './overviewA.module.css'
 import styles from './sessionFinder.module.css'
@@ -29,9 +33,48 @@ const columnOf = Object.fromEntries(Object.entries(SORT_COLUMNS).map(([column, s
 /** The first characters of a session id, enough to tell two sessions of one name apart. */
 export const shortId = (id: string) => id.length > 12 ? id.slice(0, 8) : id
 const counted = (value: number | undefined) => typeof value === 'number' ? value.toLocaleString() : '…'
+const fullTime = (ts: number | null) => ts == null ? 'Not reported' : new Date(ts * 1000).toISOString()
+const titleOf = (row: FinderRow) => row.title || row.session_id || row.id
+const activity = (row: FinderRow) => `${row.prompts == null ? '—' : fmtN(row.prompts)}p · ${row.tool_calls == null ? '—' : fmtN(row.tool_calls)}t`
+const when = (row: FinderRow) => row.last_activity_at ?? row.ended_at ?? row.started_at
+const match = (row: FinderRow) => row.match && row.match_text ? `${matchLabels[row.match] ?? row.match}: ${row.match_text}` : undefined
+const moreFields: Field<FinderRow>[] = [
+  { id: 'named_by', label: 'Named by', read: r => namedBy[r.title_source] ?? r.title_source },
+  { id: 'session_id', label: 'Session ID', read: r => r.session_id || r.id },
+  { id: 'history', label: 'History', read: r => rowState(r).history },
+  { id: 'source', label: 'Source file', read: r => r.import?.source_file },
+  { id: 'node_id', label: 'Node', read: r => r.node_id ? nodeName(r.node_id) : undefined },
+  { id: 'started_at', label: 'Started', read: r => r.started_at, format: v => stamp(Number(v), true) },
+  { id: 'ended_at', label: 'Ended', read: r => r.ended_at, format: v => stamp(Number(v), true) },
+  { id: 'duration', label: 'Duration', read: r => r.duration, format: v => fmtDur(Number(v)) },
+  ...(['prompts', 'artifacts', 'commits', 'errors'] as const).map(key =>
+    ({ id: key, label: key[0].toUpperCase() + key.slice(1), read: (r: FinderRow) => r[key] })),
+]
+
+function SessionCell(props: { row: FinderRow; open: (id: string) => void; searching: boolean }) {
+  const r = () => props.row
+  return <V2HoverCard title={titleOf(r())} tone="agent" tabIndex={r().openable === false ? 0 : -1}
+    detail={<InfoFacts rows={[
+      { label: 'Session ID', value: r().session_id || r().id }, { label: 'Title basis', value: namedBy[r().title_source] ?? r().title_source },
+      { label: 'Project', value: r().project || 'Not reported' }, { label: 'Model', value: r().model || 'Not reported' },
+      { label: 'Source', value: r().import?.source_file || r().import_evidence || 'Not reported' },
+      { label: 'History', value: rowState(r()).history }, { label: 'Status evidence', value: r().status_evidence || r().status_basis || r().status },
+      ...(r().status === 'inferred' ? [{ label: 'End status', value: 'Inferred, not a recorded end' }] : []),
+      { label: 'Started', value: fullTime(r().started_at) }, { label: 'Ended', value: fullTime(r().ended_at) },
+      { label: 'Last active', value: fullTime(r().last_activity_at) },
+      { label: 'Tokens', value: r().tokens == null ? 'Not reported' : exact(r().tokens!) },
+      ...(r().closed_reason ? [{ label: 'Cannot open', value: r().closed_reason }] : []),
+    ]} />}>
+    <Show when={r().openable !== false} fallback={titleOf(r())}>
+      <button type="button" class={rail.textLink} aria-label={`Open ${titleOf(r())}`} onClick={() => props.open(r().id)}>{titleOf(r())}</button>
+    </Show>
+    <small class={rail.subline}>{shortId(r().session_id || r().id)}{r().node_id ? ` · ${nodeName(r().node_id!)}` : ''}</small>
+    <Show when={props.searching && match(r())}>{found => <small class={rail.subline}>{found()}</small>}</Show>
+  </V2HoverCard>
+}
 
 export default function Sessions(props: PanelProps) {
-  const { ctx, def } = untrack(() => props)
+  const ctx = untrack(() => props.ctx)
   const fromUrl = () => parseFinder(location.search, { filters: untrack(ctx.filters), tools: untrack(ctx.tools) })
   const [state, setState] = createSignal<FinderState>(fromUrl())
   const [text, setText] = createSignal(untrack(state).q)
@@ -84,29 +127,25 @@ export default function Sessions(props: PanelProps) {
     ...(Array.isArray(initial()?.rows) ? initial()!.rows : []), ...(appended()?.rows ?? []),
   ])
   const toolLabel = (id: string) => ctx.board('tool_labels')?.[id] ?? id
-  const rows = createMemo(() => keyedRows({ state: 'ready', value: loaded().map(row => {
-    const view = rowState(row)
-    return {
-      ...row, title: row.title || row.session_id || row.id,
-      named_by: namedBy[row.title_source ?? ''],
-      short_id: shortId(row.session_id || row.id),
-      tool: toolLabel(row.tool),
-      status_label: view.label,
-      history: view.history,
-      history_hint: [row.import_evidence, row.import?.source_file].filter(Boolean).join(' · '),
-      title_hint: view.reason ?? row.import?.source_file ?? undefined,
-      matched: row.match && row.match_text != null ? `${matchLabels[row.match] ?? row.match}: ${row.match_text}` : undefined,
-    }
-  }) }, ['id']))
-  const columns = createMemo((): FieldRef[] => [
-    { ...def.columns[0], hint: 'title_hint' },
-    { path: 'status_label', label: 'Status', hint: 'status_evidence' },
-    { path: 'history', label: 'History', hint: 'history_hint' },
-    stamp('last_activity_at', 'Last active'),
-    ...def.columns.slice(1),
-    field('errors', 'Errors'),
-    ...(state().q ? [field('matched', 'Matched in')] : []),
-  ])
+  const rows = createMemo(() => [...new Map(loaded().map(row => [row.id, row])).values()])
+  const fields = ([
+    { id: 'title', label: 'Session', read: titleOf, render: row => <SessionCell row={row}
+      searching={Boolean(state().q)} open={id => ctx.openAgent(id, 'flow')} /> },
+    { id: 'status', label: 'Status', read: row => rowState(row).label, hint: row => row.status_evidence,
+      render: row => <InfoBadge tone={row.status === 'failed' ? 'bad' : row.status === 'running' ? 'ok'
+        : row.status === 'waiting' || row.status === 'looping' ? 'warn' : row.status === 'idle' ? 'accent' : 'neutral'}>{rowState(row).label}</InfoBadge> },
+    { id: 'project', label: 'Project', read: row => row.project || undefined, format: projectName,
+      render: row => <V2HoverCard title="Project" detail={<InfoFacts rows={[{ label: 'Full path', value: row.project }]} />}>{projectName(row.project)}</V2HoverCard> },
+    { id: 'model', label: 'Model & tool', read: row => row.model || row.tool || undefined,
+      render: row => <><span>{row.model || '—'}</span><Show when={row.tool}><small class={rail.subline}><InfoBadge>{toolLabel(row.tool)}</InfoBadge></small></Show></> },
+    { id: 'tokens', label: 'Tokens', read: row => row.tokens, format: v => fmtN(Number(v)),
+      render: row => <V2HoverCard title="Tokens" detail={<InfoFacts rows={[{ label: 'Exact count', value: exact(row.tokens!) }]} />}>{fmtN(row.tokens)}</V2HoverCard> },
+    { id: 'cost_usd', label: 'Cost', read: row => row.cost_usd, format: v => fmtUsd(Number(v)) },
+    { id: 'tool_calls', label: 'Activity', read: activity, hint: row => `Prompts: ${row.prompts ?? 'not reported'} · Tool calls: ${row.tool_calls ?? 'not reported'}` },
+    { id: 'last_activity_at', label: 'When / duration', read: row => when(row) ?? row.duration,
+      render: row => <>{when(row) != null ? stamp(when(row)!) : '—'}<small class={rail.subline}>{fmtDur(row.duration)}</small></> },
+    ...moreFields,
+  ] satisfies Field<FinderRow>[]).map(f => ({ ...f, sortable: sortable.has(f.id) }))
   const total = () => appended()?.total ?? initial()?.total
   const busy = () => request() && (!next() || next()?.status === 'loading' || next()?.status === 'refreshing')
   const pageError = () => request() && (next()?.status === 'error' || next()?.status === 'stale' ||
@@ -229,11 +268,9 @@ export default function Sessions(props: PanelProps) {
         <Show when={readAt()}>{at => <> · read <Freshness updatedAt={at()} /></>}</Show>
       </p>
       <Show when={rows().length}>
-        <RowTable panel={props} rows={rows()} columns={columns()}
-          action={entry => entry.row.openable === false ? undefined
-            : { label: `Open ${String(entry.row.title)}`, run: () => ctx.openAgent(String(entry.row.id), 'flow') }}
-          sorted={{ sort: { id: columnOf[state().sort], desc: state().order === 'desc' }, onSort, columns: sortable }}
-          minWidth={`${Math.max(40, columns().length * 7)}rem`} />
+        <div class={rail.finderTable}><Table label={props.def.title} rows={rows()} rowId={row => row.id}
+          fields={fields} pageSize={10} tableId="overview-session-finder" defaultHidden={moreFields.map(f => f.id)}
+          sorted={{ sort: { id: columnOf[state().sort], desc: state().order === 'desc' }, onSort: f => onSort(f.id) }} /></div>
       </Show>
       <Show when={pageError()}><p role="alert">Could not load more sessions: {next()?.error instanceof Error
         ? (next()?.error as Error).message : 'The response did not contain a session page.'}</p></Show>

@@ -1,4 +1,13 @@
 .screen { display: grid; gap: var(--space-6); padding: var(--space-6); min-inline-size: 0; }
+:global(#insight-views) a { white-space: normal; overflow-wrap: anywhere; }
+:global(#insight-views) summary { cursor: pointer; }
+@media (min-width: 64rem) {
+  :global(#insight-views) { max-block-size: calc(100dvh - var(--app-header-height) - 1rem); overflow-y: auto; }
+}
+@media (max-width: 720px) {
+  .screen { padding: 0; }
+  body:has(.screen) nav[aria-label="Screens"] { max-inline-size: 100%; flex-wrap: wrap; }
+}
 .view {
   display: grid; gap: var(--space-4); min-inline-size: 0; max-inline-size: 80rem;
 }
@@ -8,10 +17,10 @@
 .view > h1 + [aria-hidden="true"] { display: none; }
 .meta { margin: 0; color: var(--color-muted); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
 .hero { margin: 0; display: flex; align-items: baseline; gap: var(--space-4); }
-.hero strong { font-size: var(--text-3xl); font-weight: var(--weight-medium); line-height: 1; font-variant-numeric: tabular-nums; }
+.hero strong { font-size: var(--text-md); font-weight: var(--weight-medium); line-height: 1; font-variant-numeric: tabular-nums; }
 .hero span { color: var(--color-muted); font-size: var(--text-sm); line-height: var(--leading-normal); }
 /* The one line under the title: what the view measures. A description, so it is quiet. */
-.finding { margin: 0; max-inline-size: 60rem; color: var(--color-muted); font-size: var(--text-sm); line-height: var(--leading-normal); }
+.finding { margin: 0; max-inline-size: 72ch; border-inline-start: 2px solid var(--color-border); padding-inline-start: var(--space-3); color: var(--color-muted); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .note { margin: 0; color: var(--color-muted); font-size: var(--text-xs); line-height: var(--leading-normal); }
 .more { min-inline-size: 0; }
 .more > summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-muted); }

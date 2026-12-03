@@ -104,11 +104,11 @@ describe('row states', () => {
   }) as Parameters<typeof rowState>[0]
 
   it('reads running, ended, inferred and not imported rows', () => {
-    expect(rowState(row({ status: 'running' }))).toEqual({ status: 'running', label: '● Running', history: 'Complete', opens: true })
+    expect(rowState(row({ status: 'running' }))).toEqual({ status: 'running', label: 'Running', history: 'Complete', opens: true })
     expect(rowState(row({})).label).toBe('Ended')
-    expect(rowState(row({ status: 'idle' })).label).toBe('● Idle')
-    expect(rowState(row({ status: 'unknown' })).label).toBe('● Activity unknown')
-    expect(rowState(row({ status: 'inferred' })).label).toBe('Ended (inferred)')
+    expect(rowState(row({ status: 'idle' })).label).toBe('Idle')
+    expect(rowState(row({ status: 'unknown' })).label).toBe('Unknown')
+    expect(rowState(row({ status: 'inferred' }))).toMatchObject({ status: 'inferred', label: 'Ended' })
     expect(rowState(row({ status: 'not_imported', import_state: 'waiting', openable: false, closed_reason: 'Not imported yet: why' })))
       .toEqual({ status: 'not_imported', label: 'Not imported yet', history: 'Not imported yet', opens: false, reason: 'Not imported yet: why' })
   })

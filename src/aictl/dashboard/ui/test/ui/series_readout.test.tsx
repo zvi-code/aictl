@@ -37,15 +37,19 @@ describe('SERIES-READOUT · the values a chart shows in its legend', () => {
     dispose()
   })
 
-  it('shows the picked bucket and returns to the range on Escape', () => {
+  it('keeps range values stable while the floating inspector follows the keyboard and hides zero series', () => {
     const { host, dispose } = view()
-    const bucket = host.querySelector<HTMLButtonElement>('[class*="chartBucket"]')!
+    const bucket = host.querySelector<HTMLElement>('[aria-label="Inspect Failures buckets"]')!
+    bucket.focus(); flush()
+    const tip = () => host.querySelector(`[id="${bucket.getAttribute('aria-describedby')}"]`)!
+    expect(tip().querySelector('[data-tip-series="Tool failures"]')!.textContent).toContain('2')
     key(bucket, 'ArrowRight'); flush()
-    expect(readout(host)).toBe('')
-    expect(legend(host)).toEqual(['Tool failures2', 'Share50%'])
+    expect(readout(host)).toBe('Range')
+    expect(tip().querySelector('[data-tip-series="Tool failures"]')!.textContent).toContain('215')
     key(bucket, 'ArrowRight'); flush()
-    expect(legend(host)).toEqual(['Tool failures215', 'Share70%'])
+    expect(tip().querySelectorAll('[data-tip-series]')).toHaveLength(0)
     key(bucket, 'Escape'); flush()
+    expect(tip().hasAttribute('data-open')).toBe(false)
     expect(legend(host)).toEqual(['Tool failures217', 'Share60% avg'])
     dispose()
   })
