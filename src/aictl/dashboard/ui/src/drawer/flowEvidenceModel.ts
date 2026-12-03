@@ -1,5 +1,6 @@
 import type { FlowEvent } from '../data/contract.gen'
 import { fmtBytes, fmtN } from '../design/format'
+import { formatDropReasons } from '../panels/v2/V2Visuals'
 import { failedEvent } from './flowModel'
 import { blockVisibility, reportsThinking } from './thinkingModel'
 
@@ -16,8 +17,11 @@ export const failureText = (event: FlowEvent) => [event.error_type, event.error_
 export const hasDrops = (call: FlowEvent) => !!(call.thinking_dropped_blocks || call.thinking_dropped_reasons?.length)
 export const showThinking = (call: FlowEvent | undefined, mode?: string) =>
   !!call && (mode == null ? reportsThinking(call) || hasDrops(call) : mode !== 'off')
-export const droppedText = (call: FlowEvent) => [call.thinking_dropped_blocks ? `${call.thinking_dropped_blocks} dropped` : 'Dropped blocks',
-  ...call.thinking_dropped_reasons ?? []].join(' · ')
+export const droppedText = (call: FlowEvent) => {
+  const lead = call.thinking_dropped_blocks ? `${call.thinking_dropped_blocks} dropped` : 'Dropped blocks'
+  const summary = formatDropReasons(call.thinking_dropped_reasons)
+  return summary ? `${lead} · ${summary}` : lead
+}
 export const signature = (block: Preview) => block.has_signature == null ? 'signature not reported' : block.has_signature ? 'signed' : 'unsigned'
 
 export function thinkingSummary(call: FlowEvent) {

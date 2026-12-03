@@ -115,20 +115,14 @@
 .v2LegendPill i { height: .55rem; width: .55rem; border-radius: 2px; }
 .v2HoverWrap[role="button"] { cursor: pointer; }
 .v2LegendPill:hover { background: var(--color-hover); }
-.v2HoverCard, .v2GraphInspector {
-  color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border);
-  border-top: 2px solid var(--color-accent); border-radius: var(--radius-md);
-  padding: .7rem .85rem; box-shadow: var(--elevation-2); overflow-wrap: anywhere;
-  font: var(--text-sm)/var(--leading-normal) var(--font-ui); text-align: start;
-}
+.v2GraphInspector { composes: frame from "../../ui/infoCard.module.css"; }
 .v2HoverCard {
+  composes: shell from "../../ui/infoCard.module.css";
   position: fixed; inset: auto; margin: 0; box-sizing: border-box; z-index: calc(var(--z-drawer) + 2);
-  max-width: min(22rem, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto;
+  width: max-content; max-width: min(25rem, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto;
 }
-.v2HoverCard:popover-open { display: grid; gap: var(--space-3); }
-.v2Facts { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: .2rem .85rem; margin: 0; }
-.v2Facts dt { color: var(--color-muted); }
-.v2Facts dd { margin: 0; text-align: end; overflow-wrap: anywhere; }
+.v2Facts { composes: facts from "../../ui/infoCard.module.css"; }
+.v2DropAlert .v2HoverWrap { display: inline; }
 .v2PatternGrid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); }
 .v2PatternCard { --severity: var(--color-accent); padding-inline-start: 1.1rem; }
 .v2PatternCard::before {

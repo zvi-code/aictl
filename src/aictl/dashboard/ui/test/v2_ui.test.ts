@@ -138,7 +138,8 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
 
   it('counts waterfall diagnostics once per request and combines reasoning chips across models', async () => {
     installDom()
-    const call = { ts: 12, request_key: 'r', websocket_fallback_reason: 'timeout', thinking_dropped_blocks: 3, thinking_dropped_reasons: ['budget'] }
+    const call = { ts: 12, model: 'test-model', duration_ms: 5485.49054507939, request_key: 'r',
+      websocket_fallback_reason: 'timeout', thinking_dropped_blocks: 3, thinking_dropped_reasons: ['budget', 'budget', 'budget'] }
     const routes: Record<string, unknown[]> = {
       waterfall: [call, call, { ...call, request_key: 'other', websocket_fallback_reason: '', thinking_dropped_blocks: 0, thinking_dropped_reasons: [] }],
       reasoning: ['m1', 'm2'].map(model => ({ provider: 'flat', block_kind: 'visible', model, tool: 'cli', blocks: 12 })),
@@ -151,6 +152,13 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
       expect(host.textContent).toContain('WS fallbacks · 1')
       expect(host.textContent).toContain('flat / visible · 24')
       expect(fetch.mock.calls.some(([url]) => url.includes('/session/thinking'))).toBe(false)
+      const bar = host.querySelector<HTMLElement>('[role="button"][aria-label^="test-model ·"]')!
+      bar.focus(); flush()
+      const tip = document.getElementById(bar.getAttribute('aria-describedby')!)!
+      expect(tip.textContent).toContain('Duration5.5 s')
+      expect(tip.textContent).toContain('Thinking Dropped Reasonsbudget ×3')
+      expect(tip.textContent).not.toContain('ttft_ms')
+      expect([...tip.querySelectorAll('dt')].map(dt => dt.textContent)).not.toContain('TTFT')
     } finally { dispose(); vi.unstubAllGlobals() }
   })
 

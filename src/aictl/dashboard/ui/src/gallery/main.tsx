@@ -8,6 +8,7 @@ import { CodeView } from '../ui/CodeView'
 import { Dialog } from '../ui/Dialog'
 import { Drawer } from '../ui/Drawer'
 import { Icon } from '../ui/Icon'
+import { InfoBadge, InfoCardHead, InfoCardShell, InfoCode, InfoMetricGrid, InfoSection } from '../ui/InfoCard'
 import { Markdown } from '../ui/Markdown'
 import { Menu } from '../ui/Menu'
 import { Meter } from '../ui/Meter'
@@ -269,6 +270,14 @@ function Gallery() {
       <GallerySection name="FutureSeam">
         <State name="enabled"><Seam capabilities={fixture.quiet.topics} /></State>
         <State name="unavailable"><Seam capabilities={[]} /></State>
+      </GallerySection>
+      <GallerySection name="InfoCard">
+        <For each={windows}>{w => <State name={w.id} wide><InfoCardShell>
+          <InfoCardHead icon={<Icon glyph="detail" small />} title={w.label} meta={<InfoBadge>Recording</InfoBadge>} />
+          <InfoMetricGrid items={[{ label: 'Agents', value: String(fixture[w.id].agents.length) },
+            { label: 'Topics', value: String(fixture[w.id].topics.length) }]} />
+          <InfoSection title="Recording excerpt"><InfoCode>{fixture[w.id].excerpt[0].text}</InfoCode></InfoSection>
+        </InfoCardShell></State>}</For>
       </GallerySection>
     </div>
   </AppShell>

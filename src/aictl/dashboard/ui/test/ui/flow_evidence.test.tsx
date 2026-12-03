@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { flush } from 'solid-js'
-import { beforeEach, expect, it } from 'vitest'
+import { beforeEach, expect, it, vi } from 'vitest'
 import type { FlowEvent } from '../../src/data/contract.gen'
 import Flow from '../../src/drawer/tabs/Flow'
 import { causalGraph, causalTurns } from '../../src/drawer/flowCausalModel'
 import { flowModel } from '../../src/drawer/flowModel'
 import { stepsOf } from '../../src/drawer/flowSteps'
+import { droppedText } from '../../src/drawer/flowEvidenceModel'
+import { StepPreview } from '../../src/drawer/FlowParts'
 import { selectEvents } from '../../src/offline/derive'
 import { installDom, mount } from './dom'
 import { harness } from './drawer_harness'
@@ -26,11 +28,11 @@ const events = [
   event('tool_use', 5, 3, { to: 'Edit', target: change.path, tool_call_id: 'edit', success: true, observed_changes: [change] }),
 ]
 const full = 'Complete retained text\n'.repeat(30) + 'END OF BLOCK'
-const render = (reference?: string) => {
+const render = (reference?: string, captureMode = 'full') => {
   const tools = harness({
     '/api/board/agent/flow': q => {
       const { visible, scope } = selectEvents(events, q)
-      return { session_id: 'sess-1', turns: visible, scope, capture_mode: 'full', summary: { total_turns: 1, session_turns: 1,
+      return { session_id: 'sess-1', turns: visible, scope, capture_mode: captureMode, summary: { total_turns: 1, session_turns: 1,
         total_api_calls: 2, matched_events: visible.length, total_tokens: 0, offset: 0, turn_marks: [] } }
     },
     '/api/board/agent': () => ({}), '/api/session-mcp-usage': () => ({}),
@@ -45,6 +47,54 @@ const press = (el: Element, label: string) => {
   expect(b, label).toBeDefined(); b!.click(); flush()
 }
 beforeEach(installDom)
+
+it('honors capture mode when the shared row popover opens outside the step list', () => {
+  vi.useFakeTimers()
+  const { host, dispose } = render(undefined, 'metadata')
+  try {
+    const row = host.querySelector('[data-row-id="step:3"] [data-step-row]')!
+    row.dispatchEvent(new PointerEvent('pointerover', { bubbles: true }))
+    vi.advanceTimersByTime(350); flush()
+    const card = document.getElementById(row.getAttribute('aria-describedby')!)!
+    expect(card.textContent).toContain('Select to inspect')
+    expect(card.textContent).not.toContain('Find the needle')
+  } finally { dispose(); vi.useRealTimers() }
+})
+
+it('counts repeated drop reasons and limits a mixed summary to its two most frequent reasons', () => {
+  const reason = 'prefix_binding_mismatch', reasons = Array<string>(67).fill(reason)
+  const call = event('api_call', 10, 1, { thinking_dropped_blocks: 67, thinking_dropped_reasons: reasons })
+  expect(droppedText(call)).toBe(`67 dropped · ${reason} ×67`)
+  expect(droppedText({ ...call, thinking_dropped_blocks: 71, thinking_dropped_reasons: [...reasons, 'budget', 'limit', 'budget', 'model'] }))
+    .toBe(`71 dropped · ${reason} ×67 · budget ×2 · +2 more`)
+})
+
+it.each([0, 1])('shows labeled metrics and a single command with exit %i in the tool card', exit => {
+  const command = 'cd C:\\project; Get-Location'
+  const steps = stepsOf(flowModel([
+    event('api_call', 10, 16, { model: 'test-model', finish_reason: 'tool_calls', request_n: 22,
+      tokens: { input: 2, output: 233, cache_read: 116000, cache_creation: 544 }, duration_ms: 3800, ttft_ms: 2100, cost_usd: .03,
+      thinking_preview: [encrypted, visible] }),
+    event('tool_use', 11, 16, { to: 'powershell', target: command, duration_ms: 5700, exit_code: exit,
+      input_bytes: 324, output_bytes: 556, success: !exit, observed_changes: [change] }),
+  ]).events)
+  const { host, dispose } = mount(() => <StepPreview step={steps[0]} />)
+  try {
+    expect(host.querySelector('header')?.textContent).toContain('Step #16 · Model request')
+    expect(host.querySelector('header')?.textContent).not.toContain(command)
+    expect(host.querySelector('code')?.textContent).toBe(command)
+    expect(host.textContent!.split(command)).toHaveLength(2)
+    expect(host.querySelector('[aria-label="Stop: Tool calls"]')?.textContent).toBe('Tool calls')
+    expect(Object.fromEntries([...host.querySelectorAll('dt')].map(dt => [dt.textContent, dt.nextElementSibling?.textContent])))
+      .toMatchObject({ Input: '2', Output: '233', 'Cache read': '116 k', 'Cache write': '544', Duration: '3.8 s', TTFT: '2.1 s', Cost: '$0.03' })
+    const tools = host.querySelector('[aria-label="Tools (1)"]')!
+    expect(tools.querySelector(`[data-tone="${exit ? 'bad' : 'ok'}"]`)?.textContent).toBe(`exit ${exit}`)
+    expect(tools.textContent?.includes('+8 −2 · needle.ts')).toBe(!exit)
+    expect(host.textContent).toContain('Find the needle')
+    expect(host.textContent).not.toContain('must never render')
+    expect(host.querySelector('footer')?.textContent).toBe('Select to inspect')
+  } finally { dispose() }
+})
 
 it('opens on previews, distinguishes missing and encrypted evidence, and expands only the requested key', () => {
   const { host, asked, dispose } = render()
@@ -85,6 +135,11 @@ it('finds exact request keys on arrival and connects graph selection to the diag
     press(host, 'Causal Graph')
     const graph = host.querySelector('[aria-label="Turn causal graph"]')!
     expect(graph.querySelector('[data-keyed="true"]')).not.toBeNull()
+    const edit = graph.querySelector<HTMLElement>('[role="button"][aria-label^="Edit:"]')!
+    edit.focus(); flush()
+    const tip = document.getElementById(edit.getAttribute('aria-describedby')!)!
+    expect(tip.querySelector('code')?.textContent).toBe(change.path)
+    expect(tip.textContent).toContain('Tool calledit')
     const failed = graph.querySelector<HTMLElement>('[role="button"][aria-label^="Tool failed"]')!
     failed.click(); flush()
     expect(host.querySelector('[aria-label="Step inspector"] h3')?.textContent).toBe('Step #2')

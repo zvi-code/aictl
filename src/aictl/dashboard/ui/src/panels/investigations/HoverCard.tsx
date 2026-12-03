@@ -1,6 +1,7 @@
 import type { JSX } from '@solidjs/web'
 import { createContext, createEffect, createSignal, For, onCleanup, Show, useContext } from 'solid-js'
 import { fmtMoney, fmtMs, fmtNum, stampSec, toolDisplayName } from '../../design/format'
+import { InfoBadge, InfoCardHead, InfoFacts } from '../../ui/InfoCard'
 import { json } from '../data'
 import { num, shortAgent, str, type Fields } from './model'
 import styles from './investigations.module.css'
@@ -32,6 +33,14 @@ const CardContext = createContext<Cards>()
 
 const ROWS_SHOWN = 3
 const clip = (text: string, length: number) => text.length > length ? `${text.slice(0, length - 1)}…` : text
+function ExitStatus(p: { row: Fields }) {
+  const exit = () => num(p.row.exit_code) ?? (str(p.row.exit_code) || undefined)
+  const failed = () => p.row.failed === true || !!num(p.row.failed) || (exit() != null && Number(exit()) !== 0)
+  const known = () => exit() != null || p.row.failed != null
+  return <InfoBadge tone={failed() ? 'bad' : known() ? 'ok' : 'neutral'}>
+    {exit() != null ? `exit ${exit()}` : failed() ? 'failed' : known() ? 'ok' : 'Not reported'}
+  </InfoBadge>
+}
 
 function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
   const [rows, setRows] = createSignal<Fields[]>()
@@ -52,9 +61,9 @@ function RowsBehind(props: { query: RowsQuery; cards: Cards }) {
           <ol class={styles.cardList}><For each={list()}>{row => <li>
             <span>{stampSec(num(row.ts))}</span>
             <Show when={str(row.agent_id)} fallback={<span>main</span>}>{agent =>
-              <button type="button" class={styles.link} title={`Open subagent ${props.cards.agentName(agent()) ?? ''} ${agent()}`.trim()} onClick={() => props.cards.openAgent(agent())}>{clip(props.cards.agentName(agent()) ?? shortAgent(agent()), 28)}</button>}</Show>
+              <button type="button" class={styles.link} aria-label={`Open subagent ${props.cards.agentName(agent()) ?? ''} ${agent()}`.trim()} onClick={() => props.cards.openAgent(agent())}>{clip(props.cards.agentName(agent()) ?? shortAgent(agent()), 28)}</button>}</Show>
             <span>{requests() ? str(row.model) : [toolDisplayName(str(row.tool_name)), str(row.detail)].filter(Boolean).join(' › ')}</span>
-            <span class={styles.numeric}>{requests() ? `${fmtNum(num(row.tokens))} tokens` : (str(row.exit_code) ? `exit ${str(row.exit_code)}` : num(row.failed) ? 'failed' : 'ok')}</span>
+            <span class={styles.numeric}>{requests() ? `${fmtNum(num(row.tokens))} tokens` : <ExitStatus row={row} />}</span>
             <span class={styles.numeric}>{requests() ? fmtMoney(num(row.cost_usd)) : fmtMs(num(row.duration_ms))}</span>
           </li>}</For></ol>
           <Show when={next()}>{after => <button type="button" class={styles.link} onClick={() => load(after())}>Next {ROWS_SHOWN} rows</button>}</Show>
@@ -111,12 +120,10 @@ export function HoverCards(props: { rowsPath: Cards['rowsPath']; openAgent: Card
     <div ref={element} popover="manual" class={styles.card} role="tooltip" data-hover-card
       onPointerEnter={() => clearTimeout(timer)} onPointerLeave={() => cards.hide()}>
       <Show when={card()}>{shown => <>
-        <p class={styles.cardTitle}>{shown().title}</p>
+        <InfoCardHead title={shown().title} />
         <p class={styles.cardDefinition}>{shown().definition}</p>
-        <dl class={styles.cardFacts}>
-          <div><dt>Exact value</dt><dd>{shown().value}</dd></div>
-          <For each={shown().facts ?? []}>{([label, value]) => <div><dt>{label}</dt><dd>{value}</dd></div>}</For>
-        </dl>
+        <InfoFacts rows={[{ label: 'Exact value', value: shown().value, mono: true },
+          ...(shown().facts ?? []).map(([label, value]) => ({ label, value, mono: true }))]} />
         <Show when={shown().rows}>{query => <RowsBehind query={query()} cards={cards} />}</Show>
         <Show when={shown().open || shown().also?.length}>
           <div class={styles.cardActions}>

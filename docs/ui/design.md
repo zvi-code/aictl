@@ -30,6 +30,7 @@ Use the [Solid primitives](/src/aictl/dashboard/ui/src/ui). Each has a TSX compo
 | `Menu` | Use a `label` for the trigger and `items` with `onSelect` for commands. Mark unavailable commands `disabled`. |
 | `Popover` | Show supplementary `children` without blocking the page. Use `label` for the trigger and `title` for the surface. |
 | `Tooltip` | Give an action button a `label`, an `onClick` handler and short `text` shown on hover or focus. Escape dismisses the hint. |
+| `InfoCard` | Use `InfoCardShell` and `InfoCardHead` for event previews. Put measurements in `InfoMetricGrid`, identifiers in `InfoFacts`, statuses in `InfoBadge`, and commands or paths in `InfoCode`. Use `InfoSection` to group evidence and `InfoFooter` for the selection hint. An existing popover can compose the same `shell` CSS class without adding another frame. Do not put a native `title` on a trigger that already shows a rich preview. |
 | `Drawer` | Show non-modal detail. Supply `title`, `open` and `onClose`; use `id` to associate the opener with the drawer. |
 | `Dialog` | Use a modal for a decision. Supply `title`, `open` and `onClose`; put decision buttons in `actions`. |
 | `Icon` | Pass Lucide icon `data`. Omit `label` for decoration; supply it when the icon itself conveys meaning. |

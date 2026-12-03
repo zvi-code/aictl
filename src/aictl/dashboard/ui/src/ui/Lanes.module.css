@@ -34,16 +34,10 @@
 .ticks { position: absolute; inset-inline: 0; inset-block-end: 0; block-size: 1lh; color: var(--color-muted); }
 .ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tip {
+  composes: frame from "./infoCard.module.css";
   position: fixed;
   inset: auto;
   margin: 0;
-  max-inline-size: var(--overlay-md);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-size) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--elevation-2);
-  color: var(--color-text);
-  font-size: var(--text-sm);
+  max-inline-size: min(var(--overlay-md), 90vw);
   pointer-events: none;
 }

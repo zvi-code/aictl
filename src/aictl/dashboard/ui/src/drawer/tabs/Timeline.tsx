@@ -2,13 +2,16 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { FlowEvent } from '../../data/contract.gen'
 import { fmtDur, fmtMs, fmtN, stamp, toolDisplayName } from '../../design/format'
 import { Icon } from '../../ui/Icon'
+import { humanizeStopReason, InfoBadge, InfoCardHead, InfoCode, InfoFooter, InfoMetricGrid } from '../../ui/InfoCard'
 import { BoardLink } from '../NameLink'
 import { modelPatch } from '../../shell/links'
 import { PanelState } from '../../ui/PanelState'
 import { Segmented } from '../../ui/Segmented'
 import { Tooltip } from '../../ui/Tooltip'
-import { describe, flowModel } from '../flowModel'
-import { DroppedNotice, loadProgressText, OlderButtons } from '../FlowParts'
+import { describe, flowModel, fullTime, kindLabels, kindOf } from '../flowModel'
+import { DroppedNotice, loadProgressText, OlderButtons, previewMetrics, previewTones, ToolPreview } from '../FlowParts'
+import { callMetrics } from '../flowSteps'
+import { promptPreview } from '../promptText'
 import { FLOW_PAGE, flowPages } from '../flowPages'
 import { watchedDetail } from '../liveAgent'
 import { sessionSpan, spanLabel } from '../sessionSpan'
@@ -16,6 +19,22 @@ import { agentPath, useFirstAnswer, openAgent, Resource, Section, Stats, type Ta
 import { chipGroups, chipKey, measureOf, rowLabel, scales, slotsOf, tokensFor, type Measure, type TokenMode } from '../timelineModel'
 import { VirtualList } from '../VirtualList'
 import styles from '../drawer.module.css'
+
+function EventPreview(p: { event: FlowEvent }) {
+  const e = () => p.event, kind = () => kindOf(e())
+  const model = () => e().type === 'api_call', tool = () => e().type === 'tool_use'
+  const text = () => e().redacted ? 'Text not retained' : e().type === 'task_prompt' || e().type === 'user_message'
+    ? promptPreview(e().preview || e().message) || 'Prompt text not recorded' : describe(e())
+  return <><InfoCardHead title={model() ? 'Model request' : tool() ? 'Tool call' : rowLabel(e())} time={fullTime(e().ts)} />
+    <Show when={model()}><Show when={e().model}>{name => <InfoBadge tone="accent">{name()}</InfoBadge>}</Show>
+      <Show when={e().finish_reason}>{raw => <InfoBadge>{humanizeStopReason(raw())}</InfoBadge>}</Show>
+      <InfoMetricGrid items={previewMetrics(callMetrics(e()))} />
+    </Show>
+    <Show when={tool()}><ToolPreview tool={e()} /></Show>
+    <Show when={!model() && !tool() && kind() !== 'error' && text() !== rowLabel(e())}><span>{text()}</span></Show>
+    <Show when={kind() === 'error' && !e().redacted}><InfoCode>{e().error_message || e().error_type || kindLabels.error}</InfoCode></Show>
+    <InfoFooter>Select to open in Flow</InfoFooter></>
+}
 
 /**
  * The session's events by time. A long session is read as Flow reads it: the newest events first, then older ones on
@@ -105,7 +124,7 @@ export default function Timeline(props: TabProps) {
             const measure = () => measureOf(event(), mode())
             const cached = () => mode() === 'all' && measure()?.unit === 'tokens' ? tokensFor(event(), 'cached') : undefined
             const label = () => `${rowLabel(event())} at ${stamp(event().ts, true)}`
-            return <div class={styles.timeRow}><Tooltip text={describe(event())} class={styles.timeBar}
+            return <div class={styles.timeRow}><Tooltip detail={() => <EventPreview event={event()} />} tone={previewTones[kindOf(event())]} class={styles.timeBar}
               label={`${label()}, ${measure() == null ? 'not measured' : measure()!.unit === 'ms' ? `took ${show(measure())}` : `${show(measure())} tokens`}`}
               onClick={() => openAgent(props, props.entry.id, 'flow', event().step_key
                 ? { flowRef: { field: 'step_key', id: event().step_key! } } : undefined)}>

@@ -1,8 +1,9 @@
 import { createContext, createMemo, createSignal, For, Show, untrack, useContext } from 'solid-js'
 import type { FlowEvent } from '../data/contract.gen'
 import type { PanelContext } from '../panels/types'
-import { formatBytes, formatMs, V2ThinkingBadge } from '../panels/v2/V2Visuals'
+import { dropReasonExplain, formatBytes, formatMs, summarizeDropReasons, V2HoverCard, V2ThinkingBadge } from '../panels/v2/V2Visuals'
 import { CodeView } from '../ui/CodeView'
+import { InfoFacts } from '../ui/InfoCard'
 import { basename, changesOf, diffText, droppedText, failureText, hasDrops, matchExcerpt, showThinking, signature, thinkingSummary, type Preview } from './flowEvidenceModel'
 import { failedEvent } from './flowModel'
 import { toolName, type Step } from './flowSteps'
@@ -100,7 +101,17 @@ export function ThinkingStripe(props: { step: Step; compact?: boolean; inspector
         <Show when={!blocks().length && !hasDrops(call()!)}>
           <span class={styles.noPreview}>{thinkingSummary(call()!)}{call()!.thinking_chars || call()!.reasoning_tokens || call()!.thinking_tokens ? ' · No block preview' : ''}</span>
         </Show>
-        <Show when={hasDrops(call()!)}><span class={styles.statusChip} data-tone="warning">⚠ <Highlight text={droppedText(call()!)} /></span></Show>
+        <Show when={hasDrops(call()!)}>{(() => {
+          const groups = () => summarizeDropReasons(call()!.thinking_dropped_reasons)
+          const explain = () => groups().length ? dropReasonExplain(groups()[0].reason) : 'Earlier thinking blocks were omitted from the outgoing request.'
+          return <V2HoverCard class={styles.dropPill} label={droppedText(call()!)} title="Dropped prior thinking blocks" tone="warning"
+            detail={<>
+              <p class={styles.graphDetail}>{explain()}</p>
+              <InfoFacts rows={groups().map(g => ({ label: g.reason, value: `×${g.count}`, mono: true }))} />
+            </>}>
+            <span class={styles.statusChip} data-tone="warning">⚠ <Highlight text={droppedText(call()!)} /></span>
+          </V2HoverCard>
+        })()}</Show>
         <Show when={more()}><button class={styles.stripeButton} type="button" onClick={() => reading?.inspect(props.step.id)}>
           + {more()} more blocks</button></Show>
       </Show>

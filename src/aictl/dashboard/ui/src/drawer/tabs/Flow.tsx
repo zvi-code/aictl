@@ -357,7 +357,7 @@ export default function Flow(props: TabProps) {
     if (start) { uncover(start.id); select(start.id); setReveal({ id: start.id }) }
   }
 
-  return <div class={styles.flow}>
+  return <FlowReading value={reading}><div class={styles.flow}>
     <header class={styles.header}>
       <div class={styles.title}>
         <h3>{agentScope() ? 'Subagent flow' : 'Session flow'}</h3>
@@ -560,7 +560,6 @@ export default function Flow(props: TabProps) {
         <Resizable id="flow-steps" label="Steps" target={`.${styles.list}, .${styles.chartList}`}
           disabled={boxes.is('expand', 'chart') || boxes.full('chart')} block={{ min: 160, max: () => Math.max(640, innerHeight * 4) }}>
         <FlowContextPane summaryFirst shell={props.shell} agentId={props.entry.id} session={props.session()} events={model().events} ready={read()?.data != null}>
-        <FlowReading value={reading}>
         <div class={styles.body} data-inspecting={picked() ? 'true' : 'false'}>
           <Show when={mode() !== 'causal'} fallback={
             <FlowCausalGraph steps={steps()} selected={selected()} reveal={reveal()} pick={select}
@@ -588,12 +587,11 @@ export default function Flow(props: TabProps) {
               </Show>} />
           }</Show>
         </div>
-        </FlowReading>
         </FlowContextPane>
         </Resizable>
         </Box>
       </>}</Resource>
     </div>
     <HoverCard hover={hover} />
-  </div>
+  </div></FlowReading>
 }

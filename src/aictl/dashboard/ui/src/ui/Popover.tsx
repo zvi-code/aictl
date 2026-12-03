@@ -1,6 +1,7 @@
 import { createSignal, createUniqueId } from 'solid-js'
 import type { JSX } from '@solidjs/web'
 import { Icon, type Glyph } from './Icon'
+import { InfoCardHead } from './InfoCard'
 import styles from './Popover.module.css'
 
 export function Popover(props: { label: string; title: string; children: JSX.Element; disabled?: boolean; glyph?: Glyph; text?: string }) {
@@ -12,7 +13,7 @@ export function Popover(props: { label: string; title: string; children: JSX.Ele
       aria-controls={id} aria-expanded={open() ? 'true' : 'false'}>{props.glyph ? <><Icon glyph={props.glyph} />{props.text ?? <span class={styles.srOnly}>{props.label}</span>}</> : props.label}</button>
     <section id={id} popover="auto" class={styles.surface} aria-labelledby={`${id}-title`}
       onToggle={event => setOpen(event.newState === 'open')}>
-      <strong id={`${id}-title`}>{props.title}</strong>
+      <InfoCardHead title={<span id={`${id}-title`}>{props.title}</span>} />
       <div class={styles.content}>{props.children}</div>
       <button type="button" class={styles.close} popovertarget={id} popovertargetaction="hide">Close {props.title}</button>
     </section>

@@ -4,6 +4,7 @@ import { ago, fmtBytes, fmtMs, fmtN, fmtNum, fmtPct, stampSec } from '../../desi
 import { fmtCredits, parseDrawerSessionIdentity, parseDynamic, type V2LineageRow, type V2ThinkingTraceRow } from '../../data/v2'
 import { CodeView } from '../../ui/CodeView'
 import { Icon, type Glyph } from '../../ui/Icon'
+import { InfoBadge, InfoCardHead, InfoFacts, InfoMetricGrid, type CardTone } from '../../ui/InfoCard'
 import { seriesToken } from '../../ui/seriesColours'
 import s from './v2Panels.module.css'
 
@@ -29,7 +30,7 @@ export function formatElapsedAxis(seconds: number): string {
 
 export function V2HoverCard(props: {
   children: JSX.Element; detail: JSX.Element; title?: string; label?: string; class?: string
-  style?: JSX.CSSProperties; onClick?: () => void; tabIndex?: number
+  style?: JSX.CSSProperties; onClick?: () => void; tabIndex?: number; tone?: CardTone; time?: string
 }) {
   const id = createUniqueId()
   let anchor!: HTMLDivElement, tip!: HTMLDivElement
@@ -55,7 +56,11 @@ export function V2HoverCard(props: {
       if (event.key === 'Escape') { event.stopPropagation(); dismiss(true) }
     }
     place()
-    const observer = new ResizeObserver(place)
+    let frame = 0
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(place)
+    })
     observer.observe(tip)
     observer.observe(anchor)
     window.addEventListener('resize', place)
@@ -63,6 +68,7 @@ export function V2HoverCard(props: {
     document.addEventListener('keydown', escape, true)
     return () => {
       observer.disconnect()
+      if (frame) cancelAnimationFrame(frame)
       window.removeEventListener('resize', place)
       document.removeEventListener('scroll', place, true)
       document.removeEventListener('keydown', escape, true)
@@ -81,10 +87,9 @@ export function V2HoverCard(props: {
           event.preventDefault(); props.onClick()
         }
       }}>{props.children}</div>
-    <div ref={tip} id={id} role="tooltip" popover="manual" class={s.v2HoverCard}
+    <div ref={tip} id={id} role="tooltip" popover="manual" class={s.v2HoverCard} data-tone={props.tone ?? 'neutral'}
       onPointerEnter={enter} onPointerLeave={leave}>
-      <Show when={props.title}><strong>{props.title}</strong></Show>
-      <Show when={open()}>{props.detail}</Show>
+      <Show when={open()}><Show when={props.title}><InfoCardHead title={props.title} time={props.time} /></Show>{props.detail}</Show>
     </div>
   </>
 }
@@ -111,8 +116,8 @@ export function V2SegmentedBar(props: { segments: readonly V2Segment[]; total?: 
   const total = createMemo(() => Math.max(size(props.total ?? 0), props.segments.reduce((sum, seg) => sum + size(seg.value), 0)))
   const percent = (seg: V2Segment) => total() > 0 ? 100 * size(seg.value) / total() : null
   const info = (seg: V2Segment) => <>
-    <span class={s.v2Mono}>{fmtNum(seg.value)} · {fmtPct(percent(seg))}</span>
-    <Show when={seg.badge}><span class={s.pill}>{seg.badge}</span></Show>
+    <InfoMetricGrid items={[{ label: 'Value', value: fmtNum(seg.value) }, { label: 'Share', value: fmtPct(percent(seg)) }]} />
+    <Show when={seg.badge}><InfoBadge>{seg.badge}</InfoBadge></Show>
     <Show when={seg.detail}><div>{seg.detail}</div></Show>
   </>
   return <div class={s.v2SegBar}>
@@ -692,12 +697,55 @@ export function V2ThinkingBadge(props: { visibility_class: string }) {
 type ThinkingFields = Pick<V2ThinkingTraceRow, 'visibility_class'> & Partial<V2ThinkingTraceRow>
 export const hasThinkingText = (b: ThinkingFields) => b.row_type !== 'dropped_request' && b.visibility_class === 'visible' &&
   !['withheld', 'redacted', 'encrypted', 'empty'].includes(b.text_state ?? '') && !!b.text
-function reasonText(raw: unknown): string {
-  const value = typeof raw === 'string' ? parseDynamic<unknown>(raw) ?? raw : raw
-  if (value == null || value === 'null') return ''
-  if (typeof value !== 'object') return String(value)
-  if (Array.isArray(value)) return value.map(reasonText).filter(Boolean).join(' · ')
-  return Object.entries(value).map(([k, v]) => `${k}: ${reasonText(v)}`).join(' · ')
+
+export type DropReasonGroup = { reason: string; count: number }
+export function summarizeDropReasons(raw: unknown): DropReasonGroup[] {
+  const counts = new Map<string, number>()
+  const add = (label: string, n = 1) => {
+    const clean = label.trim()
+    if (!clean || clean === 'null') return
+    counts.set(clean, (counts.get(clean) ?? 0) + n)
+  }
+  const walk = (v: unknown): void => {
+    const parsed = typeof v === 'string' ? parseDynamic<unknown>(v) ?? v : v
+    if (parsed == null || parsed === 'null') return
+    if (Array.isArray(parsed)) { for (const item of parsed) walk(item); return }
+    if (typeof parsed === 'object') {
+      for (const [k, val] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) add(k, val)
+        else if (typeof val === 'string' && val.trim()) add(`${k}: ${val.trim()}`)
+        else walk(val)
+      }
+      return
+    }
+    add(String(parsed))
+  }
+  walk(raw)
+  return [...counts.entries()]
+    .map(([reason, count]) => ({ reason, count }))
+    .sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason))
+}
+export function formatDropReasons(raw: unknown, maxDistinct = 2): string {
+  return formatDropReasonGroups(summarizeDropReasons(raw), maxDistinct)
+}
+function formatDropReasonGroups(groups: DropReasonGroup[], maxDistinct = 2): string {
+  if (!groups.length) return ''
+  const shown = groups.slice(0, maxDistinct).map(g => g.count > 1 ? `${g.reason} ×${g.count}` : g.reason)
+  if (groups.length > maxDistinct) shown.push(`+${groups.length - maxDistinct} more`)
+  return shown.join(' · ')
+}
+export function dropReasonExplain(reason: string): string {
+  const low = reason.toLowerCase()
+  if (low.includes('prefix')) {
+    return 'Earlier signed thinking blocks were stripped before sending this request because the outgoing prompt prefix changed (for example after a model switch, resume, compaction, or context rewrite).'
+  }
+  if (low.includes('budget') || low.includes('limit') || low.includes('token')) {
+    return 'Earlier thinking blocks were omitted to fit within the outgoing request token budget.'
+  }
+  if (low.includes('model') || low.includes('provider') || low.includes('unsupported')) {
+    return 'Earlier thinking blocks were omitted because the target model or provider does not accept them.'
+  }
+  return 'Earlier thinking blocks from conversation history were omitted before sending this request.'
 }
 
 export function V2ThinkingBlockCard(props: (ThinkingFields | { block: ThinkingFields }) & {
@@ -707,7 +755,8 @@ export function V2ThinkingBlockCard(props: (ThinkingFields | { block: ThinkingFi
   const b = () => 'block' in props ? props.block : props
   const id = createUniqueId(), [localExpanded, setExpanded] = createSignal(false)
   const expanded = () => props.expanded ?? localExpanded()
-  const reasons = createMemo(() => reasonText(props.droppedReasons ?? b().thinking_dropped_reasons))
+  const dropGroups = createMemo(() => summarizeDropReasons(props.droppedReasons ?? b().thinking_dropped_reasons))
+  const reasons = createMemo(() => formatDropReasonGroups(dropGroups()))
   const dropped = () => b().row_type === 'dropped_request'
   const visible = () => hasThinkingText(b())
   return <article class={s.v2ThinkingCard} data-visibility={b().visibility_class}>
@@ -728,7 +777,13 @@ export function V2ThinkingBlockCard(props: (ThinkingFields | { block: ThinkingFi
     <Show when={dropped() || reasons() || (b().thinking_dropped_blocks ?? 0) > 0}><div class={s.v2DropAlert}>
       <Icon glyph="warn" /><div><strong>Reasoning blocks dropped</strong>
         <Show when={finite(b().thinking_dropped_blocks)}> · {fmtNum(b().thinking_dropped_blocks)} blocks</Show>
-        <Show when={reasons()}><p>{reasons()}</p></Show></div>
+        <Show when={reasons()}>
+          {' · '}<V2HoverCard title="Dropped prior thinking blocks" tone="warning" label={reasons()}
+            detail={<InfoFacts rows={dropGroups().map(g => ({ label: g.reason, value: `×${g.count}`, mono: true }))} />}>{reasons()}</V2HoverCard>
+          <Show when={dropGroups().length > 0}><small class={s.muted} style={{ display: 'block', 'margin-top': '.15rem' }}>
+            {dropReasonExplain(dropGroups()[0].reason)}
+          </small></Show>
+        </Show></div>
     </div></Show>
     <Show when={!dropped()}><Switch fallback={<p>Reasoning visibility was not reported.</p>}>
       <Match when={b().visibility_class === 'encrypted'}><p>Provider-encrypted reasoning

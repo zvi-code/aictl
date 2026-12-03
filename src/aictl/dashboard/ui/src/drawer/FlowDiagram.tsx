@@ -5,7 +5,7 @@ import { Icon } from '../ui/Icon'
 import { Menu } from '../ui/Menu'
 import { barLength, barShare, timingOf, type Scales } from './chartModel'
 import {
-  arrowSide, diagramOf, edgeSpan, hiddenNodes, keepModelNames, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort, roomFrom,
+  arrowSide, diagramOf, edgeSpan, hiddenNodes, keepModelNames, laneColumns, laneText, laneToolsText, LANE_WEIGHT, modelShort,
   type DiagramNode, type LaneId, type Lanes,
 } from './diagramModel'
 import type { Step } from './flowSteps'
@@ -136,7 +136,7 @@ function contextTitle(context: NonNullable<DiagramNode['context']>) {
 
 const replyTitle = (reply: string) => reply ? `Reply: ${reply}` : 'The model answered here; the text of its reply is not stored.'
 
-function Box(props: { node: DiagramNode; side?: 'start' | 'end'; room?: number }) {
+function Box(props: { node: DiagramNode; side?: 'start' | 'end'; wide: boolean }) {
   const exact = () => props.node.ms != null ? fmtMs(props.node.ms) : ''
   // The model's box is its time and its context; a call's box is what it did, and its time when that is worth reading.
   const took = () => props.node.ms != null && (props.node.role === 'actor' || props.node.ms >= TIME_WRITTEN_MS) ? exact() : ''
@@ -145,8 +145,9 @@ function Box(props: { node: DiagramNode; side?: 'start' | 'end'; room?: number }
   const title = () => [laneText[props.node.lane].name, props.node.model && `model ${props.node.model}`, props.node.text, exact() && `took ${exact()}`,
     context() && contextTitle(context()!), props.node.failed ? 'failed' : '', props.node.reply != null ? replyTitle(props.node.reply) : ''].filter(Boolean).join(' · ')
   return <span class={styles.dNode} data-node={props.node.lane} data-work={props.node.lane} data-role={props.node.role}
-    data-arrow={props.side} data-failed={props.node.failed ? 'true' : undefined} title={title()}
-    data-wide={props.room ? 'true' : undefined} style={props.room ? { '--room': `${props.room}` } : undefined}>
+    data-arrow={props.side} data-failed={props.node.failed ? 'true' : undefined} aria-label={title()}
+    title={props.node.lane === 'read' || (props.node.lane === 'model' && props.node.role === 'actor') ? title() : undefined}
+    data-wide={props.wide || undefined}>
     <Show when={props.node.failed}><Icon glyph="warn" small /></Show>
     <Show when={props.node.lane === 'skill'}><i class={styles.diamond} /></Show>
     <Show when={props.node.model}>{model => <span class={styles.dModel} data-model title={`Model ${model()}`}>{modelShort(model())}</span>}</Show>
@@ -185,14 +186,13 @@ export function DiagramStep(props: { step: Step; lanes: Lanes; scopeAgent: strin
   return <>
     <span class={styles.dLanes} style={{ 'grid-template-columns': laneColumns(props.lanes) }}>
       <For each={props.lanes.ids}>{(lane, index) =>
-        <span class={styles.dCell} style={{ 'grid-column': index() + 1 }}>
+        <span class={styles.dCell} style={{ 'grid-column': index() === lastLane() ? `${index() + 1} / -1` : index() + 1 }}>
           <Show when={modelOn(lane)}>{on =>
             <span class={styles.dModel} data-edge-model data-side={on().side}
               title={`Model ${on().model}: the model that made this call`}>{modelShort(on().model)}</span>}</Show>
           <For each={drawn().nodes.filter(node => node.lane === lane)}>{node =>
             <Show when={!empty(node)} fallback={<i class={styles.dDot} data-arrow={arrowSide(node, drawn().edges, props.lanes.ids)} />}>
-              <Box node={node} side={arrowSide(node, drawn().edges, props.lanes.ids)}
-                room={index() === lastLane() ? roomFrom(props.lanes, index()) : undefined} /></Show>}</For>
+              <Box node={node} side={arrowSide(node, drawn().edges, props.lanes.ids)} wide={index() === lastLane()} /></Show>}</For>
         </span>
       }</For>
       <Show when={span()}>{line =>

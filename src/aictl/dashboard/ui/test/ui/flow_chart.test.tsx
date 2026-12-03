@@ -192,6 +192,9 @@ describe('DRW-FL-21 · The Flow diagram rows', () => {
     // The model's box is its time and its context; a command over a second writes its time; the arrow reaches it
     // from the model, before it in the row.
     expect(drawn(rows[1])).toEqual([['model', 'actor', '6 s226 k', ''], ['run', 'target', 'python3 check.py1.3 s', 'start']])
+    const command = rows[1].querySelector('[data-node=run]')!
+    expect(command.hasAttribute('title')).toBe(false)
+    expect(command.getAttribute('aria-label')).toContain('python3 check.py')
     // A read of 20 ms says what was read, and its time only on hover.
     expect(drawn(rows[2])).toEqual([['model', 'actor', '5 s226 k', ''], ['read', 'target', 'Read a.ts', 'start']])
     expect(rows[2].querySelector('[data-node=read]')?.getAttribute('title')).toBe('Read and search · Read a.ts · took 20 ms')

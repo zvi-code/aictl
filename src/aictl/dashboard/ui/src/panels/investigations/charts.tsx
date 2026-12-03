@@ -61,7 +61,7 @@ export function HBars<T>(props: { rows: readonly T[]; value: (row: T) => number;
   return <ol class={styles.hbars}>
     <For each={props.rows}>{row => <li>
       <Mark class={styles.hbarRow} card={props.card(row)} label={`${props.label(row)}: ${fmtNum(props.value(row))}`}>
-        <span class={styles.hbarName} title={props.label(row)}>{props.label(row)}</span>
+        <span class={styles.hbarName}>{props.label(row)}</span>
         <span class={styles.hbarTrack}><span class={styles[`hbar_${props.tone}`]} style={{ 'inline-size': `${100 * props.value(row) / top()}%` }} /></span>
         <span class={styles.hbarValue}>{fmtNum(props.value(row))}</span>
         <Show when={props.note?.(row)}>{note => <span class={styles.hbarNote}>{note()}</span>}</Show>

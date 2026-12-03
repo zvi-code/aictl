@@ -20,17 +20,11 @@
 /* The bucket under the pointer. */
 .bucket { position: absolute; background: color-mix(in srgb, var(--color-text) 9%, transparent); pointer-events: none; }
 .tip {
+  composes: frame from "./infoCard.module.css";
   position: fixed;
   inset: auto;
   margin: 0;
-  max-inline-size: var(--overlay-md);
-  padding: var(--space-3) var(--space-4);
-  border: var(--border-size) solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  box-shadow: var(--elevation-2);
-  color: var(--color-text);
-  font-size: var(--text-sm);
+  max-inline-size: min(var(--overlay-md), 90vw);
   pointer-events: none;
 }
 .toggle { composes: button small focus from "./control.module.css"; padding-inline: var(--space-2); font-size: inherit; font-weight: inherit; }

@@ -1,12 +1,15 @@
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js'
 import { V2HoverCard } from '../panels/v2/V2Visuals'
+import { factLabel, InfoBadge, InfoCode, InfoFacts, InfoFooter, type CardTone } from '../ui/InfoCard'
 import { causalGraph, causalTurns, type CausalEdge, type CausalTurn } from './flowCausalModel'
-import { Highlight } from './FlowEvidence'
+import { Highlight, useFlowReading } from './FlowEvidence'
 import type { Step } from './flowSteps'
 import styles from './flow.module.css'
 
 const TURNS = 8, LANES = 24, PITCH = 206, WIDTH = 170, HEIGHT = 45, GAP = 59, CANVAS = PITCH * 4
 const x = (col: number) => 12 + col * PITCH
+const tones: Record<string, CardTone> = { model: 'model', reply: 'model', prompt: 'prompt', tool: 'tool', thinking: 'thinking',
+  failure: 'error', change: 'change', spawn: 'agent', agent: 'agent', agent_end: 'agent' }
 
 function arrow(edge: CausalEdge, start: number) {
   const a = edge.from, b = edge.to, ax = x(a.col) + WIDTH, bx = x(b.col)
@@ -17,7 +20,8 @@ function arrow(edge: CausalEdge, start: number) {
 }
 
 function TurnGraph(props: { turn: CausalTurn; zoom: number; selected?: string; pick: (id: string) => void; reveal?: { id: string } }) {
-  const graph = createMemo(() => causalGraph(props.turn))
+  const reading = useFlowReading()
+  const graph = createMemo(() => causalGraph(props.turn, reading?.keepText !== false))
   const marker = `arrow-${createUniqueId()}`
   const [offset, setOffset] = createSignal(0)
   const max = () => Math.max(0, Math.ceil(graph().rows / LANES) - 1)
@@ -47,7 +51,13 @@ function TurnGraph(props: { turn: CausalTurn; zoom: number; selected?: string; p
         marker-end={`url(#${marker})`}><title>{edge.why}</title></path>}</For>
       <For each={nodes()}>{n => <foreignObject x={x(n.col)} y={9 + (n.row - start()) * GAP} width={WIDTH} height={HEIGHT}>
         <V2HoverCard class={styles.causalNode} label={`${n.title}: ${n.sub}`} title={n.title} onClick={() => props.pick(n.step)}
-          detail={<span class={styles.graphDetail}><Highlight text={n.detail} /></span>}>
+          tone={tones[n.kind] ?? 'neutral'} time={n.detail.time}
+          detail={<><div class={styles.hoverBadges}><InfoBadge tone="accent">{factLabel(n.kind)}</InfoBadge>
+            <Show when={n.detail.status}>{status => <InfoBadge tone={n.detail.failed ? 'bad' : 'ok'}>{status()}</InfoBadge>}</Show></div>
+            <Show when={n.detail.code}>{code => <InfoCode><Highlight text={code()} /></InfoCode>}</Show>
+            <Show when={n.detail.text}>{text => <p class={styles.graphDetail}><Highlight text={text()} /></p>}</Show>
+            <InfoFacts rows={(n.detail.facts ?? []).map(f => ({ ...f, mono: true }))} />
+            <InfoFooter>Select to inspect</InfoFooter></>}>
           <span class={styles.nodeFace} data-kind={n.kind} data-selected={props.selected === n.step ? 'true' : undefined}>
             <strong><Highlight text={n.title} /></strong><small><Highlight text={n.sub} limit={120} /></small>
           </span>

@@ -42,6 +42,10 @@ describe('DRW-TM-01 · Timeline rows have a measure', () => {
     expect((bash.querySelector('[data-unit] > span') as HTMLElement).style.width).toBe('100%')
     const model = bars.find(bar => bar.textContent?.startsWith('gpt-6'))!
     expect([model.lastElementChild?.textContent, (model.querySelector('[data-unit="tokens"] > span') as HTMLElement).style.width]).toEqual(['10 k', '100%'])
+    ;(model as HTMLButtonElement).focus(); flush()
+    const tip = document.getElementById(model.getAttribute('aria-describedby')!)!
+    expect(tip.querySelector('header')?.textContent).toContain('Model request')
+    expect(tip.querySelector('dt')?.textContent).toBe('Input')
     const legend = host.querySelector('[data-legend]')!
     expect(legend.querySelector('[data-unit="tokens"]')?.textContent).toBe('Tokens: 1 rows, largest 10 k')
     expect(legend.querySelector('[data-unit="ms"]')?.textContent).toMatch(/: 3 rows, longest 4\.2 s$/)

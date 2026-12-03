@@ -2,11 +2,12 @@ import { createEffect, createMemo, createSignal, For, Show, type Accessor } from
 import type { JSX } from '@solidjs/web'
 import { fetchV2, fmtCredits, parseDrawerSessionIdentity, parseJsonMaybe, qualifySessionId, V2ReadError,
   type V2LineageRow, type V2QueryParams, type V2SessionPart } from '../../data/v2'
-import { fmtMoney, fmtNum, fmtPct, stampSec } from '../../design/format'
+import { fmtMoney, fmtMs, fmtNum, fmtPct, stampSec } from '../../design/format'
 import { offlineCopy } from '../../offline/mode'
-import { formatElapsedAxis, V2HoverCard, V2LineageGraph, V2SegmentedBar, V2StateBanner } from '../../panels/v2/V2Visuals'
+import { formatDropReasons, formatElapsedAxis, V2HoverCard, V2LineageGraph, V2SegmentedBar, V2StateBanner } from '../../panels/v2/V2Visuals'
 import s from '../../panels/v2/v2Panels.module.css'
 import { Stat } from '../../ui/Stat'
+import { factLabel, InfoFacts, InfoMetricGrid, InfoSection, type InfoMetric } from '../../ui/InfoCard'
 import { NoSession, openAgent, type TabProps } from '../shared'
 
 type Row = Record<string, unknown>
@@ -60,9 +61,18 @@ function Module(p: { seq: string; title: string; subtitle: string; children: JSX
     <small class={s.muted}>{p.subtitle}</small>{p.children}
   </section>
 }
+function factValue(key: string, value: unknown): string {
+  if (key === 'thinking_dropped_reasons') return formatDropReasons(value) || '—'
+  if (num(value) != null && key.endsWith('_ms')) return fmtMs(num(value))
+  if (num(value) != null && key.endsWith('_tokens')) return fmtNum(num(value))
+  if (key === 'ts' && time(value) != null) return stampSec(time(value))
+  const text = value && typeof value === 'object'
+    ? JSON.stringify(value, (k, v) => k === 'thinking_dropped_reasons' ? formatDropReasons(v) : v) : str(value)
+  return text.length > 260 ? `${text.slice(0, 257)}…` : text || '—'
+}
 function Facts(p: { row: Row; fields?: readonly string[]; all?: boolean }) {
   const entries = () => (p.fields ?? Object.keys(p.row)).filter(k => p.all || nonempty(p.row[k]))
-  return <dl class={s.v2Facts}><For each={entries()}>{k => <><dt>{k.replaceAll('_', ' ')}</dt><dd>{str(p.row[k]) || '—'}</dd></>}</For></dl>
+  return <InfoFacts rows={entries().map(k => ({ label: factLabel(k.replace(/_ms$/, '')), value: factValue(k, p.row[k]), mono: true }))} />
 }
 const laneNames = { waterfall: 'Model Calls', fusion: 'Fusion Phases', hooks: 'Hooks', permissions: 'Permissions', compactions: 'Compactions' } as const
 type Lane = keyof typeof laneNames
@@ -104,7 +114,37 @@ const tipFields = ['request_key', 'api_call_id', 'phase_id', 'fusion_id', 'hook_
   'is_error', 'http_status', 'status', 'outcome', 'success', 'decision', 'request_sandbox_bypass', 'sandbox_bypass_reason',
   'assisted_approval_status', 'assisted_approval_reason', 'reason', 'intention', 'hook_type', 'exit_code', 'error_message', 'error', 'before_tokens', 'after_tokens', 'break_state']
 function StepTip(p: { step: Step }) {
-  return <><span>{stampSec(p.step.ts)}{p.step.anchor && ` · ${p.step.anchor}`}</span><Facts row={p.step.row} fields={tipFields} /></>
+  const content = createMemo(() => {
+    const r = p.step.row, items: InfoMetric[] = [], shown = new Set(['ts'])
+    const add = (key: string, label: string, value: string, tone?: InfoMetric['tone']) => {
+      if (nonempty(r[key])) { shown.add(key); items.push({ label, value, tone }) }
+    }
+    add('model', 'Model', str(r.model), 'accent')
+    add('duration_ms', 'Duration', fmtMs(num(r.duration_ms)))
+    add('ttft_ms', 'TTFT', fmtMs(num(r.ttft_ms)))
+    const total = ['total_tokens', 'tokens'].find(k => num(r[k]) != null)
+    if (total) add(total, 'Tokens', fmtNum(num(r[total])))
+    else {
+      const io = [['input_tokens', 'in'], ['output_tokens', 'out']].flatMap(([k, unit]) => {
+        if (num(r[k]) == null) return []
+        shown.add(k)
+        return [`${fmtNum(num(r[k]))} ${unit}`]
+      })
+      if (io.length) items.push({ label: 'Tokens', value: io.join(' · ') })
+    }
+    const statusKey = ['status', 'outcome', 'decision', 'success', 'is_error', 'http_status'].find(k => nonempty(r[k]))
+    if (statusKey) {
+      const raw = r[statusKey], status = statusKey === 'success' ? raw === true ? 'Succeeded' : 'Failed'
+        : statusKey === 'is_error' ? raw === true ? 'Failed' : 'No error' : statusKey === 'http_status' ? `HTTP ${raw}` : factLabel(str(raw))
+      const bad = r.is_error === true || r.success === false || (num(r.http_status) ?? 0) >= 400 ||
+        (status !== 'No error' && /fail|error|denied|reject/i.test(status))
+      add(statusKey, 'Status', status, bad ? 'bad' : /success|approved|completed|no error/i.test(status) ? 'ok' : undefined)
+    }
+    return { items, fields: tipFields.filter(k => !shown.has(k) && nonempty(r[k])) }
+  })
+  return <><Show when={p.step.anchor}><small>{p.step.anchor}</small></Show>
+    <InfoMetricGrid items={content().items} />
+    <Show when={content().fields.length > 0}><InfoSection title="Metadata"><Facts row={p.step.row} fields={content().fields} /></InfoSection></Show></>
 }
 function Inspector(p: { selection: Selection | null; source: Selection['source']; open: (s: Step) => void; clear: () => void }) {
   const step = () => p.selection?.source === p.source ? p.selection.step : null
@@ -153,7 +193,8 @@ function WaterfallLane(p: { lane: Lane; steps: Step[]; origin: number; width: nu
       const l = Math.max(start, p.origin), h = Math.min(end, p.origin + p.width)
       const ttft = mark.step.lane === 'waterfall' && lead != null && h > l ? Math.max(0, Math.min(100, (start + lead / 1000 - l) / (h - l) * 100)) : 0
       const chosen = () => [p.interactions.selected?.step.key, p.interactions.selectedCall].includes(mark.step.key)
-      return <V2HoverCard title={`${mark.step.label}${alert ? ` · ${alert}` : ''}`} class={s.v2WfBar} detail={<StepTip step={mark.step} />}
+      return <V2HoverCard title={`${mark.step.label}${alert ? ` · ${alert}` : ''}`} time={mark.step.ts != null ? stampSec(mark.step.ts) : undefined}
+        tone={r.is_error === true ? 'error' : alert ? 'warning' : p.lane === 'waterfall' ? 'model' : 'neutral'} class={s.v2WfBar} detail={<StepTip step={mark.step} />}
         onClick={() => p.interactions.pin(mark.step, 'waterfall')} style={{
           left: `${mark.left}%`, width: `${mark.width}%`, top: `${mark.track * 1.65 + .22}rem`, '--wf': laneColor[p.lane],
           background: `linear-gradient(90deg, ${color.write} ${ttft}%, ${laneColor[p.lane]} ${ttft}%)`,
@@ -295,18 +336,18 @@ function Cache(p: { cache: Part; calls: Step[]; requestsPart: Part; compactions:
           const r = item.step.row, a = cacheAmounts(r), compaction = item.step.lane === 'compactions'
           const marker = compaction ? 'Compaction' : 'Cache break', pigment = compaction ? color.purple : color.fail
           const title = item.marker ? marker : `${str(r.model) || 'Request'} · ${fmtPct(a.hit)} hit`
-          return <V2HoverCard title={title} label={`${title}, ${stampSec(item.step.ts)}`}
+          return <V2HoverCard title={title} time={item.step.ts != null ? stampSec(item.step.ts) : undefined} label={`${title}, ${stampSec(item.step.ts)}`}
             onClick={() => p.interactions.pin(item.step, 'cache')}
             style={{ position: 'relative', flex: '1 0 7px', 'min-width': '7px', 'max-width': '2.5rem', display: 'flex',
               'flex-direction': 'column-reverse', outline: selected(item) ? '2px solid var(--color-focus)' : undefined }}
-            detail={item.marker ? <StepTip step={item.step} /> : <><span>{stampSec(item.step.ts)}</span>
+            detail={item.marker ? <StepTip step={item.step} /> : <>
               <dl class={s.v2Facts}><For each={inputLabels}>{(label, i) => <><dt>{label}</dt><dd>{fmtNum(a.amounts[i()])}</dd></>}</For>
                 <dt>Token hit rate</dt><dd>{fmtPct(a.hit)}</dd></dl>
               <Show when={!a.complete}><small>Some token counts were not reported.</small></Show>
               <span>{str(item.call?.row.request_key)}</span></>}>
             <Show when={item.marker} fallback={<>
               <For each={a.amounts}>{(count, i) => <i style={{ height: `${100 * (count ?? 0) / max()}%`, background: inputColors[i()] }} />}</For>
-              <Show when={a.sum === 0}><span class={s.muted} title={a.complete ? 'Zero input tokens' : 'Input not fully reported'}>{a.complete ? '0' : '?'}</span></Show>
+              <Show when={a.sum === 0}><span class={s.muted} aria-label={a.complete ? 'Zero input tokens' : 'Input not fully reported'}>{a.complete ? '0' : '?'}</span></Show>
             </>}><i style={{ position: 'absolute', inset: '0 50%', 'border-left': `1px dashed ${pigment}` }} />
               <i class={s.v2CacheMarker} style={{ left: '50%', top: '.2rem', background: pigment }} /></Show>
           </V2HoverCard>
@@ -353,7 +394,8 @@ function Heatstrip(p: { name: string; events: Step[]; part: Part; hooks?: boolea
     <div class={s.v2Heatstrip} style={{ 'flex-wrap': 'wrap' }}><For each={ordered()}>{step => {
       const ms = num(step.row.duration_ms)
       const intensity = p.hooks ? 40 + (peak() && ms != null ? 60 * ms / peak() : 0) : 90
-      return <V2HoverCard class={s.v2HeatCell} title={step.label} detail={<StepTip step={step} />} onClick={() => p.interactions.pin(step, 'controls')}
+      return <V2HoverCard class={s.v2HeatCell} title={step.label} time={step.ts != null ? stampSec(step.ts) : undefined}
+        detail={<StepTip step={step} />} onClick={() => p.interactions.pin(step, 'controls')}
         style={{ flex: '1 0 .75rem', 'max-width': '2rem', height: '1.45rem',
           outline: p.interactions.selected?.step.key === step.key ? '2px solid var(--color-focus)' : undefined,
           background: `color-mix(in srgb, ${eventColor(step)} ${intensity}%, var(--color-raised))` }}><span class={s.v2SrOnly}>{step.label}</span></V2HoverCard>

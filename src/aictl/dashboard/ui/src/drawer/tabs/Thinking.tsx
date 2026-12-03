@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
-import { fetchV2, parseDrawerSessionIdentity, parseJsonMaybe, qualifySessionId, V2ReadError, type V2ThinkingTraceRow } from '../../data/v2'
+import { fetchV2, parseDrawerSessionIdentity, qualifySessionId, V2ReadError, type V2ThinkingTraceRow } from '../../data/v2'
 import { fmtNum, stampSec } from '../../design/format'
 import { offlineCopy } from '../../offline/mode'
 import { flowTarget } from '../../panels/thinking/thinkingSearchModel'
-import { formatBytes, formatMs, hasThinkingText, V2SegmentedBar, V2StateBanner, V2ThinkingBlockCard } from '../../panels/v2/V2Visuals'
+import { formatBytes, formatMs, hasThinkingText, summarizeDropReasons, V2SegmentedBar, V2StateBanner, V2ThinkingBlockCard } from '../../panels/v2/V2Visuals'
 import s from '../../panels/v2/v2Panels.module.css'
 import { NoSession, openAgent, type TabProps } from '../shared'
 
@@ -17,17 +17,12 @@ type Block = V2ThinkingTraceRow
 type Class = typeof classes[number][0]
 type Filter = Class | 'all'
 const category = (r: Block) => r.row_type === 'dropped_request' ? r.row_type : r.visibility_class
-const printable = (v: unknown) => typeof v === 'string' ? v : JSON.stringify(v)
 function reasonChips(raw: unknown): string[] {
-  const v = parseJsonMaybe(raw)
-  if (Array.isArray(v)) return v.map(printable)
-  if (v && typeof v === 'object') return Object.entries(v).map(([k, value]) => `${k}: ${printable(value)}`)
-  return v && v !== 'null' ? [String(v)] : []
+  return summarizeDropReasons(raw).map(g => g.count > 1 ? `${g.reason} ×${g.count}` : g.reason)
 }
 
 function TraceCard(props: { row: Block; expanded: boolean; toggle: (expanded: boolean) => void; open: () => void }) {
   const row = () => props.row
-  const chips = createMemo(() => reasonChips(row().thinking_dropped_reasons))
   return <div class={s.section} style={{ gap: '.35rem' }}>
     <div class={s.pills}>
       <strong class={s.v2Eyebrow}>{row().row_type === 'block' ? `Turn ${row().turn_index ?? '—'} / Block ${row().block_index ?? '—'}` : 'Dropped request'}</strong>
@@ -44,7 +39,6 @@ function TraceCard(props: { row: Block; expanded: boolean; toggle: (expanded: bo
     </div>
     <V2ThinkingBlockCard block={row()} expanded={props.expanded} onToggle={props.toggle} />
     <div class={s.pills}>
-      <Show when={row().row_type === 'dropped_request'}><For each={chips()}>{chip => <span class={`${s.v2KeyChip} ${s.warn}`}>{chip}</span>}</For></Show>
       <button type="button" class={s.v2TextButton} onClick={() => props.open()}>
         {row().row_type === 'dropped_request' ? 'Jump to call in Flow' : 'Open in Flow'} →
       </button>

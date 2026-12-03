@@ -439,7 +439,7 @@ export function totalsOf(steps: readonly Step[]): Totals {
  * One number on a step: its value as text, and a definition shown on hover. `icon` and `label` say
  * what the value is when an icon stands in for a word; the label is the icon's accessible name.
  */
-export interface Metric { key: string; text: string; title: string; tone?: 'danger' | 'muted'; icon?: Glyph; label?: string }
+export interface Metric { key: string; text: string; title: string; tone?: 'danger' | 'muted'; icon?: Glyph; label?: string; value?: string }
 
 export const definitions = {
   request: 'The number of this model request among the requests of this flow, counted from the first.',
@@ -472,15 +472,17 @@ export const approvalOf = (event: FlowEvent) => approvals[(event.confirm || even
  */
 export function callMetrics(call: FlowEvent): Metric[] {
   const t = call.tokens
+  const stat = (key: 'input' | 'output' | 'cacheRead' | 'cacheWrite' | 'thinking' | 'ttft', label: string, prefix: string, value: string): Metric =>
+    ({ key, label, value, text: `${prefix} ${value}`, title: definitions[key] })
   const metrics: (Metric | undefined)[] = [
-    t?.input != null ? { key: 'input', text: `in ${fmtN(t.input)}`, title: definitions.input } : undefined,
-    t?.output != null ? { key: 'output', text: `out ${fmtN(t.output)}`, title: definitions.output } : undefined,
-    t?.cache_read != null ? { key: 'cacheRead', text: `cache r ${fmtN(t.cache_read)}`, title: definitions.cacheRead } : undefined,
-    t?.cache_creation != null ? { key: 'cacheWrite', text: `cache w ${fmtN(t.cache_creation)}`, title: definitions.cacheWrite } : undefined,
-    call.reasoning_tokens ? { key: 'thinking', text: `think ${fmtN(call.reasoning_tokens)} tok`, title: definitions.thinking }
-      : call.thinking_chars ? { key: 'thinking', text: `think ${fmtN(call.thinking_chars)} chars`, title: definitions.thinking } : undefined,
-    call.duration_ms ? { key: 'duration', text: fmtMs(call.duration_ms), title: definitions.duration } : undefined,
-    call.ttft_ms ? { key: 'ttft', text: `TTFT ${fmtMs(call.ttft_ms)}`, title: definitions.ttft } : undefined,
+    t?.input != null ? stat('input', 'Input', 'in', fmtN(t.input)) : undefined,
+    t?.output != null ? stat('output', 'Output', 'out', fmtN(t.output)) : undefined,
+    t?.cache_read != null ? stat('cacheRead', 'Cache read', 'cache r', fmtN(t.cache_read)) : undefined,
+    t?.cache_creation != null ? stat('cacheWrite', 'Cache write', 'cache w', fmtN(t.cache_creation)) : undefined,
+    call.reasoning_tokens ? stat('thinking', 'Thinking', 'think', `${fmtN(call.reasoning_tokens)} tok`)
+      : call.thinking_chars ? stat('thinking', 'Thinking', 'think', `${fmtN(call.thinking_chars)} chars`) : undefined,
+    call.duration_ms != null ? { key: 'duration', text: fmtMs(call.duration_ms), title: definitions.duration } : undefined,
+    call.ttft_ms != null ? stat('ttft', 'TTFT', 'TTFT', fmtMs(call.ttft_ms)) : undefined,
     call.cost_usd != null ? { key: 'cost', text: call.cost_usd < 0.01 ? '<$0.01' : fmtUsd(call.cost_usd), title: definitions.cost } : undefined,
     call.finish_reason ? { key: 'stop', text: call.finish_reason, title: definitions.stop, tone: 'muted', icon: 'stop', label: 'Stop reason' } : undefined,
     call.is_error ? { key: 'error', text: [call.error_type || 'failed', call.http_status ? `HTTP ${call.http_status}` : ''].filter(Boolean).join(' · '),
@@ -506,7 +508,7 @@ export function toolMetrics(tool: FlowEvent): Metric[] {
     tool.input_bytes != null ? payloadOut(tool.input_bytes) : undefined,
     tool.output_bytes != null ? payloadIn(tool.output_bytes) : undefined,
     tokens ? { key: 'resultTokens', text: `≈${fmtN(tokens)} tok est.`, title: definitions.resultTokens } : undefined,
-    tool.duration_ms ? { key: 'duration', text: fmtMs(tool.duration_ms), title: definitions.toolDuration } : undefined,
+    tool.duration_ms != null ? { key: 'duration', text: fmtMs(tool.duration_ms), title: definitions.toolDuration } : undefined,
     tool.exit_code != null ? { key: 'exit', text: `exit ${tool.exit_code}`, title: definitions.exit, tone: tool.exit_code ? 'danger' : undefined } : undefined,
     tool.success === false ? { key: 'error', text: 'failed', title: 'The tool call returned an error.', tone: 'danger', icon: 'warn', label: 'Failed' } : undefined,
     approval && approval !== 'auto' ? { key: 'approval', text: approval, title: definitions.approval, tone: approval === 'denied' ? 'danger' : undefined, icon: 'keys', label: 'Approval' } : undefined,
@@ -521,6 +523,9 @@ export const shortAgent = (id: string) => id.slice(0, 8)
 /** The tool and what it worked on: a file path, a command or an MCP server and tool. */
 export function toolTarget(tool: FlowEvent) {
   return tool.target || ''
+}
+export function toolSnippet(tool: FlowEvent) {
+  return (isShellTool(toolKey(tool)) ? commandText(tool.params, tool.target) : toolTarget(tool)) || tool.input_preview || ''
 }
 export const toolName = (tool: FlowEvent) => toolDisplayName(tool.to || tool.name || NO_TOOL)
 /** The tool of a call by the name the store keeps (the key of its detail); '' when the call names none. */

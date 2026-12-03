@@ -30,11 +30,11 @@
 /* The tooltip of a chart: when, each series with its colour, value and share, then one series by another dimension. */
 .tip { display: grid; gap: var(--space-2); min-inline-size: var(--overlay-sm); }
 .tip p { margin: 0; }
-.tipWhen { color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.tipWhen { color: var(--color-muted); font-family: var(--font-mono); font-variant-numeric: tabular-nums; border-bottom: 1px solid var(--color-border-subtle); padding-bottom: .45rem; }
 .tipRows { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: var(--space-1) var(--space-4); margin: 0; }
 .tipRows > div { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline; }
 .tipRows dt { display: flex; gap: var(--space-2); align-items: center; min-inline-size: 0; overflow: hidden; white-space: nowrap; }
-.tipRows dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.tipRows dd { margin: 0; text-align: end; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .tipRows dd:last-child { color: var(--color-muted); }
 .tipMark { flex: none; inline-size: var(--space-3); block-size: var(--space-3); border-radius: var(--radius-sm); }
 .tipUnder { font-weight: var(--weight-strong); }

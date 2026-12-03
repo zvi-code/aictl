@@ -1,22 +1,25 @@
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js'
+import { createEffect, createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import type { TurnMark } from '../data/contract.gen'
+import type { FlowEvent, TurnMark } from '../data/contract.gen'
 import { fmtBytes, fmtMs, fmtN, fmtUsd, stamp, toolDetailLabel } from '../design/format'
 import { CodeView } from '../ui/CodeView'
 import { Icon, type Glyph } from '../ui/Icon'
+import { factLabel, humanizeStopReason, InfoBadge, InfoCardHead, InfoCardShell, InfoCode, InfoFacts,
+  InfoFooter, InfoMetricGrid, InfoSection, type CardTone } from '../ui/InfoCard'
 import { moveFocus } from '../ui/keyboard'
-import { clockTime, durationOf, fullTime, rowTime, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
+import { durationOf, fullTime, oneDayOf, rowTime, eventTokens, failedEvent, inputOf, outputOf, type EventKind, type PlacedEvent } from './flowModel'
 import type { LoadProgress } from './flowPages'
 import {
-  approvalOf, callGroup, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolTarget, turnName, waitLabel,
+  approvalOf, callGroup, callTitle, definitions, isPromptTurn, spanSummary, stepMetrics, stepTitle, skillOfCall, toolKey, toolMetrics, toolName, toolSnippet, toolTarget, turnName, waitLabel,
   type FlowRow, type Metric, type Step, type StepKind,
 } from './flowSteps'
-import { changeTitle, linesText, memoryFiles, type MemoryMark } from './memoryMarks'
+import { byTimeNote, changeTitle, linesText, memoryDetails, memoryFiles, type MemoryMark } from './memoryMarks'
 import { promptPreview } from './promptText'
 import { clip } from './shared'
 import { VirtualList } from './VirtualList'
 import { ChangeChips, Highlight, Outcomes, ThinkingStripe, useFlowReading } from './FlowEvidence'
-import { failureText } from './flowEvidenceModel'
+import { basename, changesOf, diffText, droppedText, failureText, hasDrops } from './flowEvidenceModel'
+import { blockVisibility } from './thinkingModel'
 import styles from './flow.module.css'
 
 type HoverState = { source: HTMLElement; content: () => JSX.Element }
@@ -35,14 +38,24 @@ export function createHover(delay = 300) {
     cancel()
     opening = setTimeout(() => setCurrent({ source, content }), current() ? 0 : delay)
   }
+  onCleanup(cancel)
+  const id = createUniqueId()
+  // Some chart marks retain a more specific native explanation (e.g. exact context or hidden calls).
+  // Give that mark exclusive ownership while it is under the pointer.
+  const titled = (target: EventTarget | null, row: HTMLElement) => target instanceof Element && row.contains(target) && !!target.closest('[title]:not([title=""])')
   const bind = (content: () => JSX.Element) => ({
-    onPointerEnter: (event: PointerEvent) => {
-      if (event.pointerType !== 'touch') show(event.currentTarget as HTMLElement, content)
+    onPointerOver: (event: PointerEvent) => {
+      if (event.pointerType === 'touch') return
+      const row = event.currentTarget as HTMLElement
+      if (titled(event.target, row)) hide()
+      else if (!(event.relatedTarget instanceof Node && row.contains(event.relatedTarget)) || titled(event.relatedTarget, row)) show(row, content)
     },
     onPointerLeave: leave,
     onPointerDown: hide,
+    onFocusIn: (e: FocusEvent) => { const row = e.currentTarget as HTMLElement; if (row.matches(':focus-visible')) show(row, content) },
+    onFocusOut: hide,
   })
-  return { current, show, hide, bind }
+  return { id, current, show, hide, bind, stay: cancel, leave }
 }
 
 export function HoverCard(props: { hover: Hover }) {
@@ -51,11 +64,19 @@ export function HoverCard(props: { hover: Hover }) {
     if (card.matches(':popover-open')) card.hidePopover()
     if (!value?.source.isConnected) return
     card.showPopover({ source: value.source })
-    const close = () => props.hover.hide()
+    value.source.setAttribute('aria-describedby', props.hover.id)
+    const close = (e: Event) => { if (!(e.target instanceof Node && card.contains(e.target))) props.hover.hide() }
+    const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); props.hover.hide() } }
     document.addEventListener('scroll', close, true)
-    return () => document.removeEventListener('scroll', close, true)
+    document.addEventListener('keydown', escape, true)
+    return () => {
+      value.source.removeAttribute('aria-describedby')
+      document.removeEventListener('scroll', close, true)
+      document.removeEventListener('keydown', escape, true)
+    }
   })
-  return <div ref={card} popover="manual" aria-hidden="true" class={styles.hover}>
+  return <div ref={card} id={props.hover.id} popover="manual" role="tooltip" class={styles.hover}
+    onPointerEnter={() => props.hover.stay()} onPointerLeave={() => props.hover.leave()}>
     {props.hover.current()?.content()}
   </div>
 }
@@ -91,12 +112,15 @@ export function TurnScrubber(props: {
           style={{ '--grow': Math.max(1, mark().events), '--level': mark().tokens / largest() }}
           data-loaded={mark().offset + mark().events > props.loadedFrom ? 'true' : 'false'}
           data-visible={shown(mark()) ? 'true' : 'false'} data-errors={mark().errors ? 'true' : 'false'}
-          {...props.hover.bind(() => <>
-            <div class={styles.hoverHead}><strong>{turnName(mark())}</strong><time>{fullTime(mark().ts)}</time></div>
+          {...props.hover.bind(() => <InfoCardShell tone="prompt">
+            <InfoCardHead icon={<Icon glyph="prompts" small />} title={turnName(mark())} time={fullTime(mark().ts)} />
             <Show when={mark().prompt}><p class={styles.hoverTitle}>{promptPreview(mark().prompt)}</p></Show>
-            <span class={styles.hoverHint}>{label(mark()).split(' · ').slice(1).join(' · ')}</span>
-            <span class={styles.hoverHint}>Select to show this turn</span>
-          </>)}
+            <InfoMetricGrid items={[
+              { label: 'Events', value: fmtN(mark().events) }, { label: 'Tokens', value: fmtN(mark().tokens) },
+              { label: 'Tools', value: fmtN(mark().tools) }, { label: 'Errors', value: fmtN(mark().errors), tone: mark().errors ? 'bad' : undefined },
+            ]} />
+            <InfoFooter>Select to show this turn</InfoFooter>
+          </InfoCardShell>)}
           onFocus={() => setFocus(index())} onClick={() => props.pick(mark())} />
       }</For>
     </div>
@@ -168,7 +192,7 @@ export function Metrics(props: { items: readonly Metric[]; class?: string }) {
   return <span class={props.class ?? styles.metrics}><For each={props.items}>{metric =>
     <span class={styles.metric} data-key={metric.key} data-tone={metric.tone} title={metric.title}>
       <Show when={metric.icon}>{glyph => <Sign glyph={glyph()} label={metric.label ?? metric.key} title={metric.title} />}</Show>
-      {metric.text}
+      {metric.key === 'stop' ? humanizeStopReason(metric.text) : metric.text}
     </span>
   }</For></span>
 }
@@ -218,26 +242,80 @@ export function stepKeys(event: KeyboardEvent) {
 }
 
 const TOOL_LINES = 5
+const PREVIEW_TOOLS = 4
+export const previewTones: Record<EventKind, CardTone> = {
+  prompt: 'prompt', reply: 'model', model: 'model', tool: 'tool', agent: 'agent', error: 'error',
+  hook: 'neutral', skill: 'tool', context: 'neutral', other: 'neutral',
+}
+
+export function ToolPreview(p: { tool: FlowEvent }) {
+  const metrics = createMemo(() => toolMetrics(p.tool))
+  const bytes = () => metrics().filter(m => m.key === 'payloadIn' || m.key === 'payloadOut')
+    .map(m => `${m.key === 'payloadOut' ? '↑' : '↓'} ${m.text}`).join(' · ')
+  return <div class={styles.hoverTool}>
+    <div class={styles.hoverBadges}>
+      <strong><InfoBadge tone="accent">{toolName(p.tool)}</InfoBadge></strong>
+      <Show when={p.tool.duration_ms != null}><InfoBadge label={`Duration ${fmtMs(p.tool.duration_ms)}`}>{fmtMs(p.tool.duration_ms)}</InfoBadge></Show>
+      <Show when={p.tool.exit_code != null}><InfoBadge tone={p.tool.exit_code === 0 ? 'ok' : 'bad'}>exit {p.tool.exit_code}</InfoBadge></Show>
+      <Show when={bytes()}>{text => <InfoBadge>{text()}</InfoBadge>}</Show>
+    </div>
+    <Show when={toolSnippet(p.tool)}>{text => <InfoCode lines={2}>{clip(text(), 600)}</InfoCode>}</Show>
+    <div class={styles.hoverBadges}>
+      <For each={metrics().filter(m => !['duration', 'exit', 'payloadOut', 'payloadIn'].includes(m.key))}>{m =>
+        <InfoBadge tone={m.tone === 'danger' ? 'bad' : 'neutral'} label={m.title}>{m.text}</InfoBadge>}</For>
+      <For each={changesOf(p.tool)}>{change =>
+        <InfoBadge tone="ok" label={`Recorded change: ${change.path}`}>{[diffText(change), basename(change.path)].filter(Boolean).join(' · ')}</InfoBadge>}</For>
+    </div>
+  </div>
+}
+
+export const previewMetrics = (metrics: readonly Metric[]) => metrics.filter(m => m.key !== 'stop').map(m =>
+  ({ label: m.label ?? factLabel(m.key), value: m.value ?? m.text, title: m.title,
+    tone: m.tone === 'danger' ? 'bad' as const : m.key === 'cost' ? 'accent' as const : undefined }))
 
 export function StepPreview(props: { step: Step; memory?: readonly MemoryMark[] }) {
   const step = () => props.step
-  return <>
-    <div class={styles.hoverHead} data-kind={stepColor(step())}>
-      <span class={styles.kindLabel}><Icon glyph={stepGlyph(step())} small />Step {stepLabel(step())}{step().call?.request_n != null ? ` · request #${step().call!.request_n}` : ''} · {stepKindLabels[step().kind]}</span>
-      <time>{fullTime(step().start)}{step().end > step().start ? `–${new Date(step().end * 1000).toDateString() === new Date(step().start * 1000).toDateString() ? clockTime(step().end) : fullTime(step().end)}` : ''}</time>
+  const reading = useFlowReading(), call = () => step().call
+  const timeRange = () => fullTime(step().start) + (step().end > step().start
+    ? `–${rowTime(step().end, oneDayOf([step().start, step().end]))}` : '')
+  const thinking = () => reading?.mode !== 'off' && reading?.keepText !== false &&
+    call()?.thinking_preview?.find(b => blockVisibility(b) === 'visible' && b.excerpt)?.excerpt
+  const drop = () => call() && hasDrops(call()!) && droppedText(call()!)
+  const prose = () => {
+    const s = step(), e = s.lead
+    if (s.kind === 'error') return ''
+    if ((s.kind === 'task' || s.kind === 'prompt') && !e.redacted) return promptPreview(e.message || e.preview) || stepTitle(s)
+    if (s.reply || s.kind === 'reply') return (s.reply ?? e).response_preview || (s.reply ?? e).response || 'Reply text not recorded'
+    return s.tools.length ? '' : stepTitle(s)
+  }
+  const metrics = createMemo(() => step().kind === 'tool' ? [] : previewMetrics(stepMetrics(step())))
+  return <InfoCardShell tone={previewTones[stepColor(step())]}>
+    <InfoCardHead icon={<Icon glyph={stepGlyph(step())} small />} title={`Step ${stepLabel(step())} · ${stepKindLabels[step().kind]}`}
+      meta={<Show when={call()?.request_n != null}><InfoBadge label={`Request #${call()!.request_n}`}>#{call()!.request_n}</InfoBadge></Show>} time={timeRange()} />
+    <div class={styles.hoverBadges}>
+      <Show when={step().model}>{name => <InfoBadge tone="accent">{name()}</InfoBadge>}</Show>
+      <Show when={step().agent}>{agent => <InfoBadge tone="purple">Subagent {agent()}</InfoBadge>}</Show>
+      <Show when={call()?.finish_reason}>{raw => <InfoBadge label={`Stop: ${humanizeStopReason(raw())}`}>{humanizeStopReason(raw())}</InfoBadge>}</Show>
     </div>
-    <p class={styles.hoverTitle}>{stepTitle(step())}</p>
-    <Show when={step().model || step().agent}><span class={styles.hoverHint}>{[step().model && `Model ${step().model}`, step().agent && `subagent ${step().agent}`].filter(Boolean).join(' · ')}</span></Show>
-    <Metrics items={stepMetrics(step())} />
-    <For each={step().tools.slice(0, TOOL_LINES)}>{tool =>
-      <span class={styles.hoverTool}><strong>{callTitle(tool)}</strong>{callTitle(tool) !== toolName(tool) ? ` (${toolName(tool)})` : ''} {clip(toolTarget(tool), 80)} <Metrics items={toolMetrics(tool)} /></span>
-    }</For>
-    <Show when={step().tools.length > TOOL_LINES}><span class={styles.hoverHint}>{TOOL_LINES} of {step().tools.length} tool calls shown</span></Show>
-    <Show when={props.memory?.length}>
-      <For each={props.memory}>{mark => <span class={styles.hoverMemory} data-memory>{changeTitle(mark.change, mark.byTime, mark.turn)}</span>}</For>
-    </Show>
-    <span class={styles.hoverHint}>Select to inspect</span>
-  </>
+    <Show when={prose()}>{text => <p class={styles.hoverTitle}>{text()}</p>}</Show>
+    <Show when={step().kind === 'error' || call()?.is_error}><InfoCode>{failureText(call() ?? step().lead) || 'Error details not recorded'}</InfoCode></Show>
+    <InfoMetricGrid items={metrics()} />
+    <Show when={thinking() || drop()}><InfoSection title="Thinking">
+      <Show when={thinking()}>{text => <p class={styles.thinkingLine}>{text()}</p>}</Show>
+      <Show when={drop()}>{text => <InfoBadge tone="warn">⚠ {text()}</InfoBadge>}</Show>
+    </InfoSection></Show>
+    <Show when={step().tools.length > 0}><InfoSection title={`Tools (${step().tools.length})`}>
+      <For each={step().tools.slice(0, PREVIEW_TOOLS)}>{tool => <ToolPreview tool={tool} />}</For>
+      <Show when={step().tools.length > PREVIEW_TOOLS}><small>+{step().tools.length - PREVIEW_TOOLS} more</small></Show>
+    </InfoSection></Show>
+    <Show when={props.memory?.length}><InfoSection title="Memory updates"><For each={props.memory}>{mark => {
+      const facts = memoryDetails(mark.change, mark.turn)
+      return <div class={styles.hoverMemory} data-memory><InfoCode lines={2}>{mark.change.path}</InfoCode>
+        <InfoFacts rows={Object.entries(facts).filter(([, value]) => value).map(([label, value]) => ({ label, value, mono: label === 'lines' || label === 'size' }))} />
+        <Show when={mark.byTime}><small>{byTimeNote}</small></Show></div>
+    }}</For></InfoSection></Show>
+    <InfoFooter>Select to inspect</InfoFooter>
+  </InfoCardShell>
 }
 
 /** The steps in time order: one row per step, with its numbers; subagent steps inside their span. */
@@ -265,19 +343,19 @@ export function StepList(props: {
           data-span={item().span?.place} data-step-row aria-pressed={props.selected === step().id ? 'true' : 'false'} onKeyDown={stepKeys}
           aria-label={`Step ${step().n ?? ''} at ${fullTime(step().ts)}: ${stepKindLabels[step().kind]}${item().span ? `, subagent ${item().span!.agent}` : ''}, ${stepTitle(step())}${memoryAria(memory())}`}
           {...props.hover.bind(() => <StepPreview step={step()} memory={memory()} />)} onClick={() => props.select(step().id)}>
-          <span class={styles.stepGutter}><strong>{stepLabel(step())}</strong><time title={fullTime(step().ts)}>{rowTime(step().ts, props.day)}</time></span>
-          <span class={styles.chip} title={stepKindLabels[step().kind]}><Icon glyph={stepGlyph(step())} small label={stepKindLabels[step().kind]} /></span>
+          <span class={styles.stepGutter}><strong>{stepLabel(step())}</strong><time>{rowTime(step().ts, props.day)}</time></span>
+          <span class={styles.chip}><Icon glyph={stepGlyph(step())} small label={stepKindLabels[step().kind]} /></span>
           <span class={styles.stepMain}>
             <span class={styles.stepTitle}>
               <Show when={item().span}>{span => <AgentTag agent={span().agent} />}</Show>
               <Show when={step().modelShown}><ModelLabel step={step()} /></Show>
               <Show when={step().modelShown && step().tools.length}><span class={styles.edge} aria-hidden="true">→</span></Show>
-              <strong title={stepTitle(step())}><Highlight text={searchPrompt(step())} limit={200} /></strong>
+              <strong><Highlight text={searchPrompt(step())} limit={200} /></strong>
               <Show when={memory()}>{marks => <MemoryChip marks={marks()} />}</Show></span>
             <Metrics items={stepMetrics(step())} />
             <For each={tools()}>{tool =>
               <span class={styles.toolLine} data-failed={failedEvent(tool) ? 'true' : 'false'}>
-                <strong title={toolName(tool)}>{callTitle(tool)}</strong><span class={styles.target} title={toolTarget(tool)}><Highlight text={toolTarget(tool)} /></span>
+                <strong>{callTitle(tool)}</strong><span class={styles.target}><Highlight text={toolTarget(tool)} /></span>
                 <Metrics items={toolMetrics(tool)} />
               </span>
             }</For>
@@ -296,7 +374,7 @@ type Fact = readonly [label: string, value: string | undefined, definition?: str
 
 function Facts(props: { items: readonly Fact[] }) {
   const shown = () => props.items.filter(fact => fact[1] != null && fact[1] !== '')
-  return <dl class={styles.facts}><For each={shown()}>{fact => <><dt title={fact[2]}>{fact[0]}</dt><dd>{fact[1]}</dd></>}</For></dl>
+  return <InfoFacts rows={shown().map(([label, value, definition]) => ({ label, value: <span aria-description={definition}>{value}</span>, mono: true }))} />
 }
 
 const TOOLS_SHOWN = 12
@@ -317,7 +395,7 @@ function requestFacts(request: PlacedEvent): Fact[] {
     ['Duration', request.duration_ms ? fmtMs(request.duration_ms) : undefined, definitions.duration],
     ['First token', request.ttft_ms ? fmtMs(request.ttft_ms) : undefined, definitions.ttft],
     ['Cost', request.cost_usd != null ? fmtUsd(request.cost_usd) : undefined, definitions.cost],
-    ['Stop reason', request.finish_reason || undefined, definitions.stop],
+    ['Stop reason', request.finish_reason ? humanizeStopReason(request.finish_reason) : undefined, definitions.stop],
     ['Result', request.is_error ? ['Failed', request.error_type, request.http_status ? `HTTP ${request.http_status}` : ''].filter(Boolean).join(' · ') : 'Succeeded'],
     ['Tokens so far', count(request.cum_tokens), 'Input and output tokens of this flow up to and including this request.'],
     ['Source', request.source],

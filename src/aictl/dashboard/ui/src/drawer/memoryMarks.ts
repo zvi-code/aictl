@@ -137,19 +137,24 @@ const sizeText = (change: MemoryChange) =>
   `${change.before_source === 'absent' ? 'no file' : change.before_bytes == null ? NOT_REPORTED : fmtBytes(change.before_bytes)} → ${
     change.after_bytes == null ? NOT_REPORTED : fmtBytes(change.after_bytes)}`
 
+export const byTimeNote = 'No tool call of this flow made it: shown on the step running at its time, in its turn.'
+export function memoryDetails(change: MemoryChange, turn?: number | null) {
+  return {
+    operation: `${mechanismLabel(change.mechanism)} · ${change.operation || NOT_REPORTED}${change.tool_name ? ` with ${change.tool_name}` : ''}`,
+    actor: `${actorLabel(change.actor).toLowerCase()}${change.agent_id ? ` (${change.agent_id})` : ''}${turn != null ? ` in turn ${fmtN(turn)}` : ''}`,
+    size: sizeText(change), lines: linesText(change.lines_added, change.lines_removed),
+  }
+}
+
 /**
  * What a change is, for a hover: its full path, memory, operation, who made it, its size before and after, its lines.
  * `turn`: the turn the view shows it in (a Turns row's number, a Flow step's turn). The change's own turn_index is never
  * printed: the ingester numbers it, not as the drawer counts turns.
  */
 export function changeTitle(change: MemoryChange, byTime = false, turn?: number | null) {
-  const lines = linesText(change.lines_added, change.lines_removed)
+  const { operation, actor, size, lines } = memoryDetails(change, turn)
   return [
-    change.path,
-    `${mechanismLabel(change.mechanism)} · ${change.operation || NOT_REPORTED}${change.tool_name ? ` with ${change.tool_name}` : ''}`,
-    `By ${actorLabel(change.actor).toLowerCase()}${change.agent_id ? ` (${change.agent_id})` : ''}${turn != null ? ` in turn ${fmtN(turn)}` : ''}`,
-    `Size ${sizeText(change)}${lines ? ` · lines ${lines}` : ''}`,
-    ...byTime ? ['No tool call of this flow made it: shown on the step running at its time, in its turn.'] : [],
+    change.path, operation, `By ${actor}`, `Size ${size}${lines ? ` · lines ${lines}` : ''}`, ...byTime ? [byTimeNote] : [],
   ].join('\n')
 }
 

@@ -118,31 +118,20 @@
 .toolDetail summary { cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-sm); }
 .kindLabel { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--kind); font-size: var(--text-xs); font-weight: var(--weight-medium); }
 .summary { margin: 0; font-weight: var(--weight-medium); overflow-wrap: anywhere; }
-.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-5); margin: 0; font-size: var(--text-sm); }
-.facts dt { color: var(--color-muted); }
-.facts dt[title] { cursor: help; text-decoration: underline dotted; text-underline-offset: var(--space-1); }
-.facts dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 /* Hover card shown beside an event under the pointer. */
 .hover {
   position-area: block-start span-inline-end;
-  position-try-fallbacks: flip-block, block-end span-inline-end;
+  position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   inset: auto; margin: var(--space-2) 0; box-sizing: border-box;
-  inline-size: max-content; max-inline-size: min(var(--overlay-md), 90vw); padding: var(--space-4) var(--space-5);
-  border: var(--border-size) solid var(--color-border); border-radius: var(--radius-md);
+  inline-size: min(26rem, 90vw); padding: 0; border: 0; border-radius: var(--radius-md);
+  max-block-size: calc(100dvh - 1rem); overflow: auto; overscroll-behavior: contain;
   background: var(--color-surface); color: var(--color-text); box-shadow: var(--elevation-2);
-  font: var(--text-sm)/var(--leading-normal) var(--font-ui); pointer-events: none;
 }
-.hover:popover-open { display: grid; gap: var(--space-2); }
-.hoverHead { display: flex; align-items: center; gap: var(--space-4); }
-.hoverHead time { margin-inline-start: auto; color: var(--color-muted); font: var(--text-xs) var(--font-mono); }
-.hoverTitle { margin: 0; font-weight: var(--weight-medium); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-.hoverText {
-  margin: 0; padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); background: var(--color-raised);
-  font: var(--text-xs)/var(--leading-normal) var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden;
-}
-.hoverHint { color: var(--color-muted); font-size: var(--text-xs); }
+.hoverTitle { margin: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.thinkingLine { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hoverBadges { min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-2); }
+.hoverBadges:empty { display: none; }
 
 
 /* The numbers of the loaded steps, when they are not the whole flow. */
@@ -172,7 +161,8 @@
 .edge { color: var(--color-muted); }
 .target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); font: var(--text-xs) var(--font-mono); }
 .moreNote { margin: 0; color: var(--color-muted); font-size: var(--text-xs); }
-.hoverTool { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); align-items: baseline; font-size: var(--text-xs); }
+.hoverTool { display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-3); border: 1px solid var(--color-border-subtle); border-radius: var(--radius-md); }
+.hoverTool > .hoverBadges > strong { margin-inline-end: auto; }
 
 /* Pause between two steps. */
 .gap {
@@ -564,9 +554,11 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .dRow:focus-visible { outline: var(--focus-size) solid var(--color-focus); outline-offset: calc(var(--focus-size) * -1); }
 .dRow[data-span] > .clock { box-shadow: inset calc(var(--focus-size) * 2) 0 0 var(--work-agent); }
 .dLanes { display: grid; min-inline-size: 0; }
+.dRow > .dLanes { overflow: clip; }
 /* Each lane has a line down it, near its start; a box hangs on the line of its lane and runs toward the end of the row. */
 .dCell {
-  grid-row: 1; position: relative; display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2);
+  grid-row: 1; position: relative; z-index: 2; container: flow-lane / inline-size;
+  display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2);
   min-inline-size: 0; padding-inline: var(--space-4);
 }
 .dCell::before {
@@ -575,20 +567,25 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 }
 .dNode {
   position: relative; z-index: 2; display: inline-flex; align-items: center; gap: var(--space-2); box-sizing: border-box;
-  max-inline-size: 100%; block-size: 19px; padding: 0 var(--space-3);
+  min-inline-size: 0; max-inline-size: 100%; block-size: 19px; padding: 0 var(--space-3);
   border: var(--border-size) solid var(--color-border); border-inline-start: 3px solid var(--work, var(--color-border));
   border-radius: var(--radius-sm); background: var(--color-surface); font-size: var(--text-xs); white-space: nowrap;
 }
 .dRow:hover .dNode { background: var(--color-surface); }
 .dNode[data-role="actor"] { background: color-mix(in srgb, var(--work, var(--color-muted)) 12%, var(--color-surface)); }
-/* The last box of a row may run over the lanes after it: --room is how many widths of its own lane it may take. */
-.dNode[data-wide] { flex: none; max-inline-size: calc(var(--room, 1) * 100%); }
+/* The last active cell spans the unused tracks; keep its box above their lane lines. */
+.dCell:has(.dNode[data-wide]) { z-index: 3; }
+@container flow-lane (max-width: 7rem) {
+  /* At this width the command and its duration need the lane. The preview still identifies the model. */
+  .dCell > .dModel { display: none; }
+}
 .dNode[data-role="note"] { border-style: dashed; border-inline-start-style: dashed; color: var(--color-muted); }
 .dNode[data-failed] { border-color: var(--color-danger); color: var(--color-danger); }
 .dText { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 .dTook { flex: none; color: var(--color-muted); font-variant-numeric: tabular-nums; }
 .dNode[data-role="actor"] .dTook { color: var(--color-text); font-weight: var(--weight-medium); }
 .dNode[data-failed] .dTook { color: inherit; }
+.dNode[data-role="target"] .dTook { flex: 0 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
 /* The context the request read, after its time: "11.9 s · 182 k". */
 .dContext { flex: none; color: var(--color-muted); font-variant-numeric: tabular-nums; }
 /* A box narrower than its time and context cuts the context rather than spill its text over the arrow. */
@@ -685,7 +682,8 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .statusChip[data-tone="encrypted"] { --chip: var(--color-chart-5); }
 .statusChip[data-tone="failure"] { --chip: var(--color-danger); }
 .statusChip[data-tone="change"] { --chip: var(--color-success); }
-.statusChip[data-tone="warning"] { --chip: var(--color-warning); }
+.statusChip[data-tone="warning"] { --chip: var(--color-warning); white-space: nowrap; max-inline-size: min(100%, 34rem); overflow: hidden; text-overflow: ellipsis; }
+.dropPill { display: inline-flex; padding: 0; border: 0; background: none; max-inline-size: 100%; cursor: help; }
 .stripeButton[data-tone="warning"] { color: var(--color-warning); }
 .matchCount { --chip: var(--color-accent); }
 .causal { display: grid; min-inline-size: 0; gap: .45rem; }
@@ -714,4 +712,4 @@ button.skillChip:focus-visible, .skillUse:focus-visible { outline: var(--focus-s
 .nodeFace[data-selected="true"], .nodeFace:hover { background: var(--color-selected); border-color: var(--node); }
 .nodeFace strong, .nodeFace small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .nodeFace small { color: var(--color-muted); font-size: 12px; }
-.graphDetail { white-space: pre-wrap; overflow-wrap: anywhere; }
+.graphDetail { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
