@@ -59,6 +59,9 @@ describe('DRW-FL-18 · The session map: one time axis for the loaded steps', () 
     expect(bins.flatMap(bin => bin.parts.map(part => part.work))).not.toContain('first')
     // 1081-1091: a reply and a failed command at once share the column.
     expect(at(8)).toEqual({ model: 0.5, failed: 0.5 })
+    // Both concurrent calls spent the full bin duration here, despite sharing its drawn height.
+    const parallel = bins.find(b => b.x === 8 / 20)!
+    for (const p of parallel.parts) expect(p.seconds).toBeCloseTo(200 / (1 - 0.012) / 20)
     // Almost nothing ran from 1041 to 1050: the column is nearly empty, not filled.
     expect(Object.values(at(4)).reduce((total, share) => total + share, 0)).toBeLessThan(0.2)
     // No share is above the whole column.
@@ -210,8 +213,25 @@ describe('DRW-FL-25 · The session map: cost, tokens in and out, and commits on 
     // One turn of three requests a few seconds apart: each request is a column of its own.
     const turn = steps([0, 20, 40].map((at, n) => event('api_call', 1000 + at, { step: n + 1, model: 'm', duration_ms: 1000, cost_usd: 0.1 })))
     expect(usageBins(turn, axisOf(turn), count).map(bin => bin.requests)).toEqual([1, 1, 1])
-    expect(usageCount(100)).toBe(24)
-    expect(usageCount(5000)).toBe(200)
+    expect(usageCount(100)).toBe(48)
+    expect(count).toBeGreaterThan(760 / 5)
+    expect(usageCount(1400)).toBeGreaterThan(count)
+    expect(usageCount(5000)).toBe(360)
+  })
+
+  it('attributes only reported prices to the request model and scoped agent in each bin', () => {
+    const list = steps([
+      event('api_call', 1010, { agent_id: 'scope', model: 'alpha', cost_usd: 0.125 }),
+      event('api_call', 1010, { agent_id: 'child', model: 'beta', cost_usd: 0.25 }),
+      event('api_call', 1010, { agent_id: 'scope', model: 'beta', cost_usd: 0.5 }),
+      event('api_call', 1010, { agent_id: 'child', model: 'unpriced' }),
+      event('api_call', 1011, { agent_id: 'child', cost_usd: 0.01 }),
+      event('api_call', 1011, { agent_id: 'scope', model: 'free', cost_usd: 0 }),
+    ])
+    const [a, b] = usageBins(list, axisOf(list), 50, 'scope')
+    expect(a).toMatchObject({ requests: 4, priced: 3, cost: 0.875, mainCost: 0.625, subagentCost: 0.25 })
+    expect(a.byModel).toEqual({ alpha: 0.125, beta: 0.75 })
+    expect(b).toMatchObject({ requests: 2, priced: 2, cost: 0.01, mainCost: 0, subagentCost: 0.01, byModel: { 'No model id': 0.01, free: 0 } })
   })
 
   it('places each commit at its time, on the shell call that made it, and leaves out those outside the loaded steps', () => {

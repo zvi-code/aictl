@@ -4,6 +4,7 @@
  * skills came in, how the context grew, and where it failed. Pure, so every rule of the drawing is tested without a browser.
  */
 import { contextOf, timingOf, WORK_ORDER, type Segment, type Work } from './chartModel'
+import { NO_MODEL } from '../design/format'
 import { GAP_S, promptLine, spansOf, type Step } from './flowSteps'
 import { isShellTool } from './shellCommand'
 
@@ -17,6 +18,20 @@ export interface Break { x: number; w: number; seconds: number }
  * narrow break, so a night between two turns does not squeeze the work into a few pixels.
  */
 export interface Axis { pieces: Piece[]; breaks: Break[]; active: number; paused: number; x: (ts: number) => number }
+
+/** Clock time at a plot coordinate, including coordinates inside a compressed pause. */
+export function timeAt(axis: Axis, x: number) {
+  const pieces = axis.pieces
+  if (!pieces.length) return 0
+  let low = 0, high = pieces.length - 1
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (pieces[mid].x + pieces[mid].w >= x) high = mid; else low = mid + 1
+  }
+  const p = pieces[low], prev = pieces[low - 1]
+  if (x < p.x && prev) return prev.to + (p.from - prev.to) * (x - prev.x - prev.w) / (p.x - prev.x - prev.w)
+  return p.from + (p.to - p.from) * Math.max(0, Math.min(1, (x - p.x) / p.w))
+}
 
 /** The width of one break, as a share of the axis; all breaks together take at most BREAKS_MAX. */
 const BREAK_W = 0.012
@@ -74,7 +89,7 @@ export function axisOf(steps: readonly Step[]): Axis {
 /** What had the clock: a kind of work, or a request or call that failed. One colour each. */
 export type Busy = Work | 'failed'
 /** One column of the work band: the share of its time each kind of work had the clock. The rest was idle. */
-export interface Bin { x: number; w: number; parts: { work: Busy; share: number }[] }
+export interface Bin { x: number; w: number; parts: { work: Busy; share: number; seconds: number }[] }
 
 const BUSY_ORDER: readonly Busy[] = [...WORK_ORDER, 'failed']
 
@@ -89,8 +104,10 @@ function partsOf(segment: Segment): { key: Busy; from: number; to: number }[] {
  * were working. A failed request or call takes the colour of failure. Calls that ran at the same time share the
  * column in proportion. A call with no reported duration takes no time, so it is not in the band (it is in the rows).
  */
-export function binsOf(steps: readonly Step[], axis: Axis, count = 240): Bin[] {
-  const sums = Array.from({ length: count }, () => new Map<Busy, number>())
+export const WORK_BINS = 240
+export function binsOf(steps: readonly Step[], axis: Axis, count = WORK_BINS): Bin[] {
+  const sums = Array.from({ length: count }, () => new Map<Busy, { width: number; seconds: number }>())
+  const edges = Array.from({ length: count + 1 }, (_, i) => timeAt(axis, i / count))
   for (const step of steps) {
     for (const segment of timingOf(step).segments) {
       for (const part of partsOf(segment)) {
@@ -98,7 +115,11 @@ export function binsOf(steps: readonly Step[], axis: Axis, count = 240): Bin[] {
         const first = Math.min(count - 1, Math.floor(x0 * count)), last = Math.min(count - 1, Math.floor(x1 * count))
         for (let index = first; index <= last; index++) {
           const overlap = Math.min(x1, (index + 1) / count) - Math.max(x0, index / count)
-          if (overlap > 0) sums[index].set(part.key, (sums[index].get(part.key) ?? 0) + overlap)
+          if (overlap <= 0) continue
+          const sum = sums[index].get(part.key) ?? { width: 0, seconds: 0 }
+          sum.width += overlap
+          sum.seconds += Math.max(0, Math.min(step.start + part.to, edges[index + 1]) - Math.max(step.start + part.from, edges[index]))
+          sums[index].set(part.key, sum)
         }
       }
     }
@@ -106,9 +127,10 @@ export function binsOf(steps: readonly Step[], axis: Axis, count = 240): Bin[] {
   const bins: Bin[] = []
   sums.forEach((sum, index) => {
     if (!sum.size) return
-    const total = [...sum.values()].reduce((all, value) => all + value, 0)
+    const total = [...sum.values()].reduce((all, value) => all + value.width, 0)
     const full = Math.max(1 / count, total)
-    bins.push({ x: index / count, w: 1 / count, parts: BUSY_ORDER.filter(work => sum.has(work)).map(work => ({ work, share: sum.get(work)! / full })) })
+    bins.push({ x: index / count, w: 1 / count, parts: BUSY_ORDER.filter(work => sum.has(work)).map(work =>
+      ({ work, share: sum.get(work)!.width / full, seconds: sum.get(work)!.seconds })) })
   })
   return bins
 }
@@ -120,7 +142,7 @@ export interface ToolTotal { name: string; count: number; seconds: number }
  * The time of each kind of work, summed over its requests or calls, how many there were, and the tools of the kind
  * (most calls first), so a key can say which tools a colour holds.
  */
-export interface WorkTotal { work: Work; seconds: number; count: number; failed: number; tools: ToolTotal[] }
+export interface WorkTotal { work: Work; seconds: number; count: number; failed: number; failedSeconds: number; tools: ToolTotal[] }
 
 export function workTotals(steps: readonly Step[]): WorkTotal[] {
   const totals = new Map<Work, WorkTotal>()
@@ -129,11 +151,11 @@ export function workTotals(steps: readonly Step[]): WorkTotal[] {
     for (const segment of timingOf(step).segments) {
       // A subagent's whole run, drawn on its end row, is its steps' time counted again: the steps are already here.
       if (segment.event.type !== 'api_call' && segment.event.type !== 'tool_use') continue
-      const total = totals.get(segment.work) ?? { work: segment.work, seconds: 0, count: 0, failed: 0, tools: [] }
+      const total = totals.get(segment.work) ?? { work: segment.work, seconds: 0, count: 0, failed: 0, failedSeconds: 0, tools: [] }
       const took = segment.to == null ? 0 : Math.max(0, segment.to - segment.from)
       total.seconds += took
       total.count += 1
-      total.failed += segment.failed ? 1 : 0
+      if (segment.failed) { total.failed++; total.failedSeconds += took }
       totals.set(segment.work, total)
       if (segment.event.type === 'tool_use') {
         const name = segment.event.to || segment.event.name || 'tool name not reported'
@@ -227,7 +249,7 @@ export function contextPoints(steps: readonly Step[], axis: Axis, scopeAgent = '
     const value = step.call ? contextOf(step.call) : step.kind === 'compaction' ? step.lead.after_tokens ?? undefined : undefined
     if (value != null) points.push({ x: axis.x(step.call?.ts ?? step.ts), value, step: step.id })
   }
-  return points
+  return points.sort((a, b) => a.x - b.x)
 }
 
 /**
@@ -253,6 +275,7 @@ export function contextPath(points: readonly ContextPoint[], max: number, width 
 export interface UsageBin {
   x: number; w: number; from: number; to: number
   requests: number; priced: number; cost: number
+  mainCost: number; subagentCost: number; byModel: Record<string, number>
   /** Requests that report token counts: a request without them adds nothing to the tokens. */
   counted: number; input: number; cacheRead: number; cacheWrite: number; output: number
 }
@@ -260,25 +283,36 @@ export interface UsageBin {
 /** Tokens in of a column or a total: what the requests read, from the cache or not. */
 export const tokensIn = (usage: { input: number; cacheRead: number; cacheWrite: number }) => usage.input + usage.cacheRead + usage.cacheWrite
 
-/** The number of usage columns for a plot `widthPx` wide: about 5 px each, so a column stays a readable bar. */
-export const usageCount = (widthPx: number) => Math.min(200, Math.max(24, Math.round(widthPx / 5)))
+/** About four pixels per column, with a bound on SVG size on ultra-wide displays. */
+export const usageCount = (widthPx: number) => Math.max(48, Math.min(360, Math.floor(widthPx / 4)))
+
+export function emptyUsage(x: number, w: number, from: number, to: number): UsageBin {
+  return { x, w, from, to, requests: 0, priced: 0, cost: 0, mainCost: 0, subagentCost: 0, byModel: Object.create(null),
+    counted: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+}
 
 /**
  * The Cost and Tokens lanes: `count` columns over the axis, each summing the requests whose reply arrived in it. A
  * request is counted at its reply, so a day of work is a few hundred columns, not one mark per request.
  */
-export function usageBins(steps: readonly Step[], axis: Axis, count = 120): UsageBin[] {
+export function usageBins(steps: readonly Step[], axis: Axis, count = 120, scopeAgent = ''): UsageBin[] {
   const bins = new Map<number, UsageBin>()
   for (const step of steps) {
     for (const event of step.events) {
       if (event.type !== 'api_call') continue
       const index = Math.min(count - 1, Math.max(0, Math.floor(axis.x(event.ts) * count)))
-      const bin = bins.get(index) ?? { x: index / count, w: 1 / count, from: event.ts, to: event.ts, requests: 0, priced: 0, cost: 0,
-        counted: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+      const bin = bins.get(index) ?? emptyUsage(index / count, 1 / count, event.ts, event.ts)
       bin.from = Math.min(bin.from, event.ts)
       bin.to = Math.max(bin.to, event.ts)
       bin.requests += 1
-      if (event.cost_usd != null) { bin.priced += 1; bin.cost += event.cost_usd }
+      if (event.cost_usd != null) {
+        bin.priced += 1
+        bin.cost += event.cost_usd
+        if ((event.agent_id || '') === scopeAgent) bin.mainCost += event.cost_usd
+        else bin.subagentCost += event.cost_usd
+        const model = event.model || NO_MODEL
+        bin.byModel[model] = (bin.byModel[model] ?? 0) + event.cost_usd
+      }
       const tokens = event.tokens
       if (tokens && [tokens.input, tokens.output, tokens.cache_read, tokens.cache_creation].some(value => value != null)) {
         bin.counted += 1

@@ -35,6 +35,14 @@ function render(list: FlowEvent[] = events, commits?: Record<string, unknown>[])
   return { ...view, picked, opened }
 }
 const all = (host: Element, selector: string) => Array.from(host.querySelectorAll<HTMLElement>(selector))
+function hover(host: Element, target: Element, clientX = 0) {
+  pointer(target, 'pointermove', clientX, { clientY: 100 })
+  const card = host.querySelector<HTMLElement>('[data-map-card][popover="manual"][data-open]')
+  expect(card).not.toBeNull()
+  return card!
+}
+const metrics = (card: Element) => Object.fromEntries(all(card, 'dl dt').map(dt => [dt.textContent, dt.nextElementSibling?.textContent]))
+const keyRows = (host: Element, key: string) => all(host, `${key} li:has(strong)`).map(li => [li.querySelector('span')?.textContent, li.querySelector('strong')?.textContent])
 
 beforeEach(() => { installDom() })
 
@@ -53,7 +61,60 @@ describe('DRW-FL-19 · The session map', () => {
     expect(host.querySelector('[data-axis-break]')?.getAttribute('title')).toBe('Paused 16 m 40 s: no step was recorded')
     expect(host.querySelector('[data-map-break]')?.hasAttribute('title')).toBe(false)
     expect(host.querySelector('[data-map-break]')?.getAttribute('aria-hidden')).toBe('true')
-    expect(host.querySelector('[data-map-readout]')?.textContent).toContain('paused in 1 pause over 30 s')
+    expect(host.querySelector('[data-map-readout]')?.textContent).toContain('paused in 1 pause')
+    dispose()
+  })
+
+  it('keeps 80 crowded turns clickable and names them in the card, not in clipped fragments', () => {
+    const prompts = Array.from({ length: 80 }, (_, i) => event('user_message', 1000 + (i === 0 ? 0 : i === 1 ? 20 : i + 22),
+      { step: i + 1, message: `Prompt ${i + 1}` }))
+    const { host, dispose, picked } = render([...prompts, event('api_call', 1102)])
+    const marks = all(host, '[data-map-turn]')
+    expect(marks.map(m => m.textContent).slice(0, 3)).toEqual(['1Prompt 1', '2', ''])
+    expect(marks[69].getAttribute('aria-label')).toContain('Turn 70')
+    const card = hover(host, marks[69])
+    expect(card.querySelector('header strong')?.textContent).toBe('Turn #70')
+    expect(card.textContent).toContain('Prompt 70')
+    marks[69].click()
+    expect(picked).toEqual(['step:70'])
+    dispose()
+  })
+
+  it('scrubs the work stack without changing the summary and yields the plot card to Skills', () => {
+    const { host, dispose } = render([
+      event('api_call', 1010, { step: 1, model: 'm', duration_ms: 10_000 }),
+      event('tool_use', 1000, { step: 2, to: 'Bash', duration_ms: 10_000, success: false, error_message: 'Command stopped' }),
+      skill(1010, 3, 'review'),
+    ])
+    const summary = host.querySelector('[data-map-readout]')!.textContent
+    const card = hover(host, host.querySelector('[data-map-plot] [data-lane="work"]')!)
+    expect(card.querySelector('header')?.textContent).toContain('Time spent')
+    expect(all(card, 'li').map(li => li.textContent)).toEqual(['Model50% · 46 ms', 'Failed50% · 46 ms'])
+    expect(card.querySelector('footer')?.textContent).toBe('Click to jump to step')
+    expect(host.querySelector('[data-map-readout]')!.textContent).toBe(summary)
+    expect(hover(host, host.querySelector('[data-map-fail]')!).textContent).toContain('Command stopped')
+    const mark = host.querySelector('[data-map-skill]')!
+    pointer(mark, 'pointerenter', 0)
+    expect(all(host, '[popover][data-open]')).toHaveLength(1)
+    expect(host.querySelector('[popover][data-open] [data-jump-skill]')).not.toBeNull()
+    dispose()
+  })
+
+  it('reads the scoped context measurement and the specific subagent under the pointer', () => {
+    const { host, dispose } = render([
+      event('api_call', 1000, { step: 1, tokens: tokens(40), model: 'm' }),
+      event('subagent', 1001, { step: 2, agent_id: 'child-1', prompt: 'Check the measurements' }),
+      event('api_call', 1002, { step: 3, agent_id: 'child-1', tokens: tokens(5000) }),
+      event('subagent_end', 1003, { step: 4, agent_id: 'child-1', outcome: 'completed' }),
+      event('api_call', 1004, { step: 5, tokens: tokens(160), model: 'm' }),
+    ])
+    const context = hover(host, host.querySelector('[data-map-plot] [data-lane="context"]')!)
+    expect(metrics(context)).toEqual({ 'Context tokens': '40', '% of max': '25%' })
+    expect(context.querySelector('time')?.textContent).toBe(fullTime(1000))
+    const agent = hover(host, host.querySelector('[data-lane="agents"] button')!)
+    for (const text of ['child-1', 'completed', 'Check the measurements']) expect(agent.textContent).toContain(text)
+    key(agent, 'Escape')
+    expect(agent.hasAttribute('data-open')).toBe(false)
     dispose()
   })
 
@@ -131,9 +192,9 @@ describe('DRW-FL-19 · The session map', () => {
 
   it('gives the key the time of each kind of work, named as the lanes of the diagram are', () => {
     const { host, dispose } = render()
-    const key = all(host, '[data-work-key] li').map(item => item.textContent?.replace(/\s+/g, ' ').trim())
-    // The key says what its colours are for, and the model is one figure in one colour.
-    expect(key).toEqual(['Time spent, by colour:', 'Model 2 min 20 s· 3', 'Skills 2 s· 2', 'Commands 20 s· 1', 'paused 16 m 40 s'])
+    expect(keyRows(host, '[data-work-key]')).toEqual([
+      ['Model', '2 min 20 s · 3'], ['Skills', '2 s · 2'], ['Commands', '20 s · 1'], ['Failed (included above)', '20 s · 1'], ['Paused', '16 m 40 s · 1']])
+    expect(all(host, '[data-work-key] li > i').map(mark => mark.dataset.work)).toEqual(['model', 'skill', 'run', 'failed', 'pause'])
     dispose()
   })
 
@@ -147,7 +208,8 @@ describe('DRW-FL-19 · The session map', () => {
     ])
     const items = all(host, '[data-work-key] li')
     const other = items.find(item => item.textContent?.startsWith('Other tools'))!
-    expect(other.textContent?.replace(/\s+/g, ' ').trim()).toBe('Other tools: zeta, alpha, beta +1 more 5 s· 5')
+    expect(other.querySelector('span')?.textContent).toBe('Other tools: zeta, alpha, beta +1 more')
+    expect(other.querySelector('strong')?.textContent).toBe('5 s · 5')
     expect(other.getAttribute('title')).toContain('Tools: zeta 2 calls, 2 s; alpha 1 call, 1 s; beta 1 call, 1 s; gamma 1 call, 1 s.')
     const run = items.find(item => item.textContent?.startsWith('Commands'))!
     expect(run.getAttribute('title')).toContain('Tools: powershell 1 call, 2 s; read_powershell 1 call, 1 min.')
@@ -180,8 +242,8 @@ describe('DRW-FL-24 · The session map names the day of its times', () => {
     expect(ticks[0].textContent).toContain(day)
     expect(ticks.at(-1)!.textContent!.split(' ').length).toBe(3)
     for (const tick of ticks) expect(tick.getAttribute('title') ?? '').toMatch(/^[A-Z][a-z]{2} \d{1,2} \d{2}:\d{2}:\d{2}$/)
-    expect(host.querySelector('[data-map-turn]')?.getAttribute('title')).toContain(fullTime(1000))
-    expect(host.querySelector('[data-map-fail]')?.getAttribute('title') ?? '').toMatch(/at [A-Z][a-z]{2} \d{1,2} /)
+    expect(hover(host, host.querySelector('[data-map-turn]')!).querySelector('time')?.textContent).toBe(fullTime(1000))
+    expect(hover(host, host.querySelector('[data-map-fail]')!).querySelector('time')?.textContent).toMatch(/^[A-Z][a-z]{2} \d{1,2} /)
     dispose()
   })
 })
@@ -210,11 +272,34 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
   it('draws cost and tokens per stretch of time by default, each lane in its own colour to its largest stretch', () => {
     try { localStorage.removeItem('aictl-pref-flow-usage-view') } catch { /* none */ }
     const { host, dispose } = render(priced, commits)
-    const cost = all(host, '[data-usage-lane="cost"] [data-usage-bin] title').map(title => title.textContent ?? '')
-    expect(cost[0]).toMatch(/^Cost \$0\.75: the price of 2 priced requests/)
+    const first = (lane: string) => host.querySelector(`[data-usage-lane="${lane}"] [data-usage-bin]`)!
+    expect(metrics(hover(host, first('cost')))).toMatchObject({ 'Stretch cost': '$0.75', Requests: '2', Priced: '2' })
+    const bars = all(first('in'), '[data-stretch="in"]')
+    expect(bars.map(r => r.dataset.series)).toEqual(['cacheRead', 'cacheWrite', 'input'])
+    expect(bars.map(r => Number(r.getAttribute('y')))).toEqual([...bars.map(r => Number(r.getAttribute('y')))].sort((a, b) => b - a))
+    expect(metrics(hover(host, first('in')))).toMatchObject({ Total: '3,130', 'Cache hit %': '95.8%', 'Cache read': '3,000', 'Cache write': '100', Uncached: '30', Requests: '2' })
     expect(host.querySelectorAll('[data-stretch="cost"]').length).toBe(2)
     expect(host.querySelectorAll('[data-running]').length).toBe(0)
     expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('max $0.75')
+    dispose()
+  })
+
+  it.each([
+    ['two priced models', 'other-model', ['m', 'other-model']],
+    ['one priced model, two agents', 'm', ['mainCost', 'subagentCost']],
+  ] as const)('uses the same factual cost split in the stack, key and card: %s', (_, model, split) => {
+    const { host, dispose } = render([...priced.map(e => e.step === 3 && e.type === 'api_call' ? { ...e, model, agent_id: 'child' } : e),
+      event('api_call', 1010, { step: 7, model: 'not priced', agent_id: 'child' })])
+    const bin = host.querySelector('[data-usage-lane="cost"] [data-usage-bin]')!
+    const bars = all(bin, 'rect[data-stretch]')
+    expect(bars.map(bar => bar.dataset.series)).toEqual(split)
+    expect(Number(bars[1].getAttribute('height'))).toBeCloseTo(2 * Number(bars[0].getAttribute('height')))
+    const card = hover(host, bin)
+    expect(all(card, 'dl dd:has(i)').map(dd => dd.textContent)).toEqual(model === 'm' ? ['Main · $0.25', 'Subagents · $0.5'] : ['m · $0.25', 'other-model · $0.5'])
+    expect(metrics(card)).toMatchObject({ Requests: '3', Priced: '2' })
+    const labels = model === 'm' ? ['Main', 'Subagents'] : ['m', 'other-model']
+    expect(keyRows(host, '[data-usage-key]')).toEqual(expect.arrayContaining([[labels[0], '$0.375'], [labels[1], '$0.5']]))
+    expect(host.querySelector('[data-usage-key]')!.textContent).not.toContain('not priced')
     dispose()
   })
 
@@ -226,18 +311,23 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     // Opened again, the map keeps the running totals.
     const { host, dispose } = render(priced, commits)
     expect(host.querySelectorAll('[data-stretch]').length).toBe(0)
-    const titles = (lane: string) => all(host, `[data-usage-lane="${lane}"] [data-usage-bin] title`).map(title => title.textContent ?? '')
-    const cost = titles('cost')
+    const bins = (lane: string) => all(host, `[data-usage-lane="${lane}"] [data-usage-bin]`)
+    const cost = bins('cost')
     // Every column of requests has a hover, the one with no price too: it adds nothing to the total.
     expect(cost).toHaveLength(3)
-    expect(cost[0]).toMatch(/^Cost so far \$0\.75, by .+\nThis column: Cost \$0\.75: the price of 2 priced requests/)
-    expect(cost[0]).toContain('2 requests, replies from')
+    expect(metrics(hover(host, cost[0]))).toMatchObject({ 'Running total': '$0.75', 'Stretch cost': '$0.75', Requests: '2', Priced: '2' })
+    expect(metrics(hover(host, cost[1]))).toMatchObject({ 'Running total': '$0.75', 'Stretch cost': '$0', Requests: '1', Priced: '0' })
     // A cost below a dollar keeps three significant digits: $0.125 is not rounded to $0.13.
-    expect(cost.some(title => title.includes('This column: Cost $0.125: the price of 1 priced request\n1 request, its reply at'))).toBe(true)
-    expect(cost.at(-1)).toContain('Cost so far $0.875')
-    const tokensIn = titles('in')
-    expect(tokensIn[0]).toContain('This column: Tokens in 3,130 = input 30 + cache read 3,000 + cache write 100')
-    expect(titles('out')[0]).toContain('Tokens out 12: output tokens the model wrote, tool calls included')
+    expect(metrics(hover(host, cost[2]))).toMatchObject({ 'Running total': '$0.875', 'Stretch cost': '$0.125', Requests: '1', Priced: '1' })
+    expect(metrics(hover(host, bins('in')[0]))).toMatchObject({ 'Running total': '3,130', 'Cache hit %': '95.8%' })
+    expect(metrics(hover(host, bins('out')[0]))).toMatchObject({ 'Running total': '12', Output: '12' })
+    const plot = host.querySelector<HTMLElement>('[data-map-plot]')!
+    plot.getBoundingClientRect = () => ({ ...new DOMRect(), left: 0, width: 1000 }) as DOMRect
+    // Between replies the area holds, but the inspected stretch has no spend or requests of its own.
+    const gap = hover(host, host.querySelector('[data-usage-lane="cost"]')!, 500)
+    expect(metrics(gap)).toMatchObject({ 'Running total': '$0.75', 'Stretch cost': '$0', Requests: '0' })
+    expect(host.querySelectorAll('[data-usage-lane="in"] path')).toHaveLength(2)
+    expect(host.querySelector('path[data-series="cacheRead"]')!.getAttribute('d')).toMatch(/L1000,4\.3 L1000,100 Z$/)
     // Each lane is drawn to the scale of its own total, written at its end, as one rising area in its own colour.
     expect(host.querySelector('[data-usage-lane="cost"] [class*="mapMax"]')?.textContent).toBe('total $0.875')
     expect(['cost', 'in', 'out'].map(lane => host.querySelectorAll(`[data-running="${lane}"]`).length)).toEqual([1, 1, 1])
@@ -247,11 +337,10 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
 
   it('names each lane in the key with its total over the loaded steps', () => {
     const { host, dispose } = render(priced, commits)
-    const key = all(host, '[data-usage-key] li').map(item => item.textContent?.replace(/\s+/g, ' ').trim())
-    expect(key).toEqual(['Per stretchRunning total', 'Totals of the loaded steps:', 'cost $0.88· 3 of 4 priced', 'tokens in 3.1 k', 'tokens out 14', 'commits 1· 1 outside the loaded steps'])
-    expect(host.querySelector('[data-usage-total="in"]')?.getAttribute('title')).toBe(
-      'Tokens in 3,138 = input 31 + cache read 3,003 + cache write 104, summed over the 4 model requests in the loaded steps, every agent\'s.')
-    expect(host.querySelector('[data-usage-total="cost"]')?.getAttribute('title')).toContain('1 request has no price and is not counted.')
+    expect(keyRows(host, '[data-usage-key]')).toEqual([
+      ['Cost', '$0.875 · 3 of 4 priced'], ['m', '$0.875'], ['Tokens in', '3,138'], ['Cache hit %', '95.7%'],
+      ['Cache read', '3,003'], ['Cache write', '104'], ['Uncached', '31'], ['Tokens out', '14'], ['Commits', '1 · 1 outside the loaded steps']])
+    expect(all(host, '[data-usage-key] li > i')).toHaveLength(9)
     dispose()
   })
 
@@ -259,8 +348,7 @@ describe('DRW-FL-25 · The session map draws cost, tokens in and out, and commit
     const { host, dispose, picked } = render(priced, commits)
     const marks = all(host, '[data-map-commit]')
     expect(marks).toHaveLength(1)
-    expect(marks[0].getAttribute('title')).toContain('abcdef1 · ')
-    expect(marks[0].getAttribute('title')).toContain('· Fix it')
+    expect(hover(host, marks[0]).textContent).toContain('abcdef1234 · Fix it')
     marks[0].click()
     expect(picked).toEqual(['step:3'])
     dispose()

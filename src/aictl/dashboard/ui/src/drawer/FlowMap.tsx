@@ -1,5 +1,5 @@
-import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
-import { fmtDur, fmtMoney, fmtN, fmtNum, fmtUsdEach, stampSec } from '../design/format'
+import { createMemo, createSignal, createUniqueId, For, onCleanup, Show } from 'solid-js'
+import { fmtDur, fmtN, fmtNum, fmtRate, fmtUsdEach, stampSec } from '../design/format'
 import { V2HoverCard } from '../panels/v2/V2Visuals'
 import { Icon } from '../ui/Icon'
 import { InfoBadge, InfoCardHead } from '../ui/InfoCard'
@@ -8,12 +8,15 @@ import { workLabels } from './chartModel'
 import { laneText } from './diagramModel'
 import { useFlowReading } from './FlowEvidence'
 import { stepKindLabels } from './FlowParts'
-import { clockTime } from './flowModel'
+import { clockTime, failedEvent } from './flowModel'
+import { failureText } from './flowEvidenceModel'
+import { MapHoverCard, usageDetail, type MapAnchor, type MapDetail } from './MapHoverCard'
+import { cacheHit, costSeries, costText, inputSeries, outputSeries, stack, totalUsage, usageValue, type UsageLane } from './mapUsage'
 import {
   axisOf, binsOf, COMMIT_MARK_PX, commitMarks, commitsOf, contextPath, contextPoints, FAIL_MARK_PX, failureMarks, labelMarks, placeSteps, skillMarks,
-  spanBars, stepAt, ticksOf, tokensIn, turnsOf, usageBins, usageCount, workTotals, type CommitMark, type UsageBin, type WorkTotal,
+  emptyUsage, spanBars, stepAt, ticksOf, timeAt, tokensIn, turnsOf, usageBins, usageCount, WORK_BINS, workTotals, type UsageBin, type WorkTotal,
 } from './mapModel'
-import { stepTitle, totalsOf, waitLabel, type Step } from './flowSteps'
+import { stepTitle, waitLabel, type Step } from './flowSteps'
 import { path } from './shared'
 import styles from './flow.module.css'
 
@@ -29,6 +32,13 @@ const pct = (share: number) => `${+(Math.min(1, Math.max(0, share)) * 100).toFix
 const CHAR_PX = 6.4
 /** How many tools of the Other kind the key names before "+n more"; its hover names all. */
 const OTHER_NAMED = 3
+
+function LegendRow(p: { label: string; value: string; note?: string; title?: string; work?: string; ink?: string; total?: string; memory?: boolean }) {
+  return <li title={p.title} data-usage-total={p.total} data-memory-key={p.memory || undefined}>
+    <i class={styles.mapLine} aria-hidden="true" data-work={p.work} style={{ background: p.ink }} /><span>{p.label}</span>
+    <strong>{p.value}<Show when={p.note}>{note => <small class={styles.keyCount}> · {note()}</small>}</Show></strong>
+  </li>
+}
 
 // V2HoverCard keeps its anchor and its top-layer popover as siblings. Treat focus moves to
 // the card's action buttons as internal; notify the anchor only when focus leaves both.
@@ -53,30 +63,21 @@ export function tickRoom(labelChars: number, widthPx: number) {
 }
 
 /** The usage lanes: what each column sums, and what its hover says it counted. */
-type UsageLane = 'cost' | 'in' | 'out'
-const usageValue: Record<UsageLane, (bin: UsageBin) => number> = { cost: bin => bin.cost, in: tokensIn, out: bin => bin.output }
 const usageMax: Record<UsageLane, (value: number) => string> = { cost: fmtUsdEach, in: fmtN, out: fmtN }
+type ScrubLane = UsageLane | 'turns' | 'agents' | 'work' | 'context' | 'commits' | 'failed'
+type Hover = MapAnchor & { x: number; kind: ScrubLane; mark?: number }
 
-/** The hover of one column of a usage lane: the running total up to its end, its own exact value, what it counts and
- * the requests it holds. */
-export function usageTitle(lane: UsageLane, bin: UsageBin, time: (ts: number) => string, sofar?: number) {
-  const total = sofar == null ? '' : `${USAGE_NAME[lane]} so far ${usageMax[lane](sofar)}, by ${time(bin.to)}\nThis column: `
-  return total + columnTitle(lane, bin, time)
-}
-
-const USAGE_NAME: Record<UsageLane, string> = { cost: 'Cost', in: 'Tokens in', out: 'Tokens out' }
-
-function columnTitle(lane: UsageLane, bin: UsageBin, time: (ts: number) => string) {
-  const when = bin.requests === 1 ? `1 request, its reply at ${time(bin.from)}` : `${fmtNum(bin.requests)} requests, replies from ${time(bin.from)} to ${time(bin.to)}`
-  if (lane === 'cost') {
-    const unpriced = bin.requests - bin.priced
-    return `Cost ${fmtUsdEach(bin.cost)}: the price of ${fmtNum(bin.priced)} priced ${bin.priced === 1 ? 'request' : 'requests'}${unpriced ? `; ${fmtNum(unpriced)} without a price, not counted` : ''}\n${when}`
+function lastAt<T>(items: readonly T[], x: number, position: (item: T) => number) {
+  let low = 0, high = items.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    if (position(items[mid]) <= x) low = mid + 1; else high = mid
   }
-  const uncounted = bin.requests - bin.counted
-  const missing = uncounted ? `\n${fmtNum(uncounted)} ${uncounted === 1 ? 'request reports' : 'requests report'} no token counts, not counted` : ''
-  return lane === 'in'
-    ? `Tokens in ${fmtNum(tokensIn(bin))} = input ${fmtNum(bin.input)} + cache read ${fmtNum(bin.cacheRead)} + cache write ${fmtNum(bin.cacheWrite)}\n${when}${missing}`
-    : `Tokens out ${fmtNum(bin.output)}: output tokens the model wrote, tool calls included\n${when}${missing}`
+  return low - 1
+}
+const clockMs = (ts: number) => {
+  const ms = Math.round(ts * 1000)
+  return stampSec(ms / 1000) + (ms % 1000 ? `.${String(ms % 1000).padStart(3, '0')}` : '')
 }
 
 /** The running total as a stepped area over the axis: flat until a column adds to it, rising at that column, held to
@@ -85,13 +86,7 @@ export function runningPath(bins: readonly UsageBin[], sofar: readonly number[],
   if (!bins.length || total <= 0) return ''
   const y = (value: number) => +(100 - value / total * 100).toFixed(2), x = (share: number) => +(share * 1000).toFixed(2)
   const points = bins.flatMap((bin, index) => [[x(bin.x), y(index ? sofar[index - 1] : 0)], [x(bin.x + bin.w), y(sofar[index])]])
-  return `M${x(bins[0].x)},100 ${points.map(([px, py]) => `L${px},${py}`).join(' ')} L1000,${y(total)} L1000,100 Z`
-}
-
-/** The hover of a commit mark: each commit's short sha, time and subject. */
-export function commitTitle(mark: CommitMark, time: (ts: number) => string) {
-  const lines = mark.commits.map(commit => `${commit.sha.slice(0, 7)} · ${time(commit.ts)}${commit.subject ? ` · ${commit.subject}` : ''}`)
-  return `${mark.commits.length === 1 ? 'Commit' : `${fmtNum(mark.commits.length)} commits`}\n${lines.join('\n')}\nClick: go to the step that made it`
+  return `M${x(bins[0].x)},100 ${points.map(([px, py]) => `L${px},${py}`).join(' ')} L1000,${y(sofar.at(-1) ?? 0)} L1000,100 Z`
 }
 
 /**
@@ -113,6 +108,8 @@ export function FlowMap(props: {
   const axis = createMemo(() => axisOf(props.steps))
   const bins = createMemo(() => binsOf(props.steps, axis()))
   const totals = createMemo(() => workTotals(props.steps))
+  const failedWork = createMemo(() => totals().reduce((sum, t) =>
+    ({ count: sum.count + t.failed, seconds: sum.seconds + t.failedSeconds }), { count: 0, seconds: 0 }))
   const turns = createMemo(() => turnsOf(props.steps, axis(), props.scopeAgent))
   const [width, setWidth] = createSignal(760)
   const capacity = () => width() / CHAR_PX
@@ -148,8 +145,14 @@ export function FlowMap(props: {
   const context = createMemo(() => contextPoints(props.steps, axis(), props.scopeAgent))
   const contextMax = createMemo(() => Math.max(0, ...context().map(point => point.value)))
   const placed = createMemo(() => placeSteps(props.steps, axis()))
-  const usage = createMemo(() => usageBins(props.steps, axis(), usageCount(width())))
-  const loaded = createMemo(() => totalsOf(props.steps))
+  const count = createMemo(() => usageCount(width()))
+  const usage = createMemo(() => usageBins(props.steps, axis(), count(), props.scopeAgent))
+  const loaded = createMemo(() => totalUsage(usage()))
+  const costs = createMemo(() => costSeries(loaded()))
+  const cacheRunning = createMemo(() => {
+    let sum = 0
+    return usage().map(bin => (sum += bin.cacheRead))
+  })
   const knownCommits = createMemo(() => props.commits == null ? undefined : commitsOf(props.commits))
   const commits = createMemo(() => commitMarks(knownCommits() ?? [], props.steps, axis(), COMMIT_MARK_PX / width()))
   // A usage lane shows when some request reports its figure. It draws either the sum of each stretch of time (where the
@@ -165,7 +168,8 @@ export function FlowMap(props: {
     let sum = 0
     const sofar = usage().map(bin => (sum += usageValue[lane](bin)))
     const max = Math.max(0, ...usage().map(usageValue[lane]))
-    return sum > 0 ? [{ lane, total: sum, sofar, max }] : []
+    return sum > 0 ? [{ lane, total: sum, sofar, max,
+      series: lane === 'in' ? inputSeries : lane === 'out' ? outputSeries : costs() }] : []
   }))
   const usageLane = (lane: UsageLane) => usageLanes().find(item => item.lane === lane)
   const oneDay = () => {
@@ -191,30 +195,111 @@ export function FlowMap(props: {
   let plot!: HTMLDivElement
   let observer: ResizeObserver | undefined
   onCleanup(() => observer?.disconnect())
-  const [hot, setHot] = createSignal<number>()
-  const at = (event: MouseEvent) => {
+  const cardId = createUniqueId()
+  const [hot, setHot] = createSignal<Hover>()
+  const [skillTip, setSkillTip] = createSignal<Element>()
+  const dismiss = () => setHot(undefined)
+  const at = (clientX: number) => {
     const box = plot.getBoundingClientRect()
-    return box.width ? Math.min(1, Math.max(0, (event.clientX - box.left) / box.width)) : 0
+    return box.width ? Math.min(1, Math.max(0, (clientX - box.left) / box.width)) : 0
   }
-  const under = createMemo(() => hot() == null ? undefined : stepAt(placed(), hot()!))
+  const scrub = (target: EventTarget | null, clientX: number, clientY: number, x: number) => {
+    const el = target instanceof Element ? target : undefined
+    const lane = el?.closest<HTMLElement>('[data-lane]')
+    if (!lane || lane.dataset.lane === 'skills') { dismiss(); return }
+    const kind = (lane.dataset.usageLane ?? lane.dataset.lane) as ScrubLane
+    const index = el?.closest('[data-map-index]')?.getAttribute('data-map-index')
+    if (['agents', 'commits', 'failed', 'turns'].includes(kind) && index == null) { dismiss(); return }
+    setHot({ kind, mark: index != null ? Number(index) : undefined, lane, source: el?.closest('button') ?? undefined, clientX, clientY, x })
+  }
+  const stepIndex = createMemo(() => new Map(props.steps.map(s => [s.id, s])))
+  const headline = (step: Step) => stepTitle(step.skills.some(use => aliases().has(use.name))
+    ? { ...step, skills: step.skills.map(use => ({ ...use, name: skillName(use.name) })) } : step)
+  const range = (x: number, w: number) => {
+    const start = clockMs(timeAt(axis(), x)), end = clockMs(timeAt(axis(), x + w))
+    return start === end ? start : `${start} – ${end}`
+  }
+  const kind = createMemo(() => hot()?.kind)
+  const markIndex = createMemo(() => hot()?.mark)
+  const column = createMemo(() => {
+    const n = kind() === 'work' ? WORK_BINS : count()
+    return Math.min(n - 1, Math.floor((hot()?.x ?? 0) * n))
+  })
+  const contextUnder = createMemo(() => kind() === 'context' ? context()[lastAt(context(), hot()!.x, p => p.x)] : undefined)
+  const activeStep = createMemo(() => {
+    if (kind() !== 'work') return
+    const x = hot()!.x, step = stepAt(placed(), x)
+    if (step && x >= axis().x(step.start) && x <= axis().x(step.kind === 'prompt' ? step.ts : step.end)) return step
+  })
+  const detail = createMemo((): MapDetail | undefined => {
+    const lane = kind()
+    if (!lane || skillTip()?.isConnected) return
+    const mark = markIndex() ?? -1
+    switch (lane) {
+      case 'turns': {
+        const t = turns()[mark]
+        if (t) return { title: t.turn == null ? 'Turn (number not known)' : `Turn #${t.turn}`, time: time(t.ts), text: t.text, tone: 'prompt', footer: 'Click to jump to prompt' }
+        break
+      }
+      case 'agents': {
+        const s = spans()[mark]
+        if (s) return { title: 'Subagent', time: time(stepIndex().get(s.step)!.ts), badge: s.outcome, text: s.text, tone: 'agent',
+          facts: [{ label: 'Agent ID', value: s.agent, mono: true }], footer: 'Click to jump to step' }
+        break
+      }
+      case 'commits': {
+        const m = commits().marks[mark]
+        if (m) return { title: m.commits.length === 1 ? 'Commit' : `${m.commits.length} commits`, time: time(m.ts), tone: 'change',
+          facts: m.commits.map(c => ({ label: time(c.ts), value: `${c.sha} · ${c.subject || 'No subject recorded'}` })), footer: 'Click to jump to step' }
+        break
+      }
+      case 'failed': {
+        const m = failures()[mark]
+        if (!m) break
+        const step = stepIndex().get(m.step)!
+        return { title: 'Failed', badge: `${m.count} failed ${m.count === 1 ? 'step' : 'steps'}`, time: time(m.ts), tone: 'error',
+          text: headline(step), facts: [{ label: 'Step error', value: step.events.filter(failedEvent).map(e => e.redacted ? 'Redacted' : failureText(e)).filter(Boolean).join('; ') || 'No error detail reported' }],
+          footer: 'Click to jump to step' }
+      }
+      case 'work': {
+        const col = column()
+        const bin = bins().find(b => Math.round(b.x * WORK_BINS) === col)
+        const active = activeStep()
+        return { title: 'Time spent', time: range(col / WORK_BINS, 1 / WORK_BINS), badge: active && stepKindLabels[active.kind],
+          text: active ? headline(active) : 'No active step here', work: bin?.parts.map(p => ({ key: p.work,
+            name: p.work === 'failed' ? 'Failed' : laneText[p.work].name, value: `${fmtRate(p.share)} · ${fmtDur(p.seconds)}` })),
+          footer: 'Click to jump to step' }
+      }
+      case 'context': {
+        const point = contextUnder()
+        const step = point && stepIndex().get(point.step)
+        return { title: 'Context window', time: step ? time(step.call?.ts ?? step.ts) : '',
+          text: step ? headline(step) : 'No context reported yet', metrics: [
+            { label: 'Context tokens', value: fmtNum(point?.value) }, { label: '% of max', value: fmtRate(point && contextMax() ? point.value / contextMax() : null) }] }
+      }
+      default: {
+        const item = usageLane(lane)
+        if (!item) break
+        const n = count(), col = mark < 0 ? column() : Math.round((usage()[mark]?.x ?? 0) * n)
+        const index = mark < 0 ? lastAt(usage(), col, b => Math.round(b.x * n)) : mark
+        const previous = usage()[index], x = col / n
+        const bin = previous && Math.round(previous.x * n) === col ? previous : emptyUsage(x, 1 / n, 0, 0)
+        return usageDetail(lane, bin, range(x, 1 / n), item.sofar[index] ?? 0, usageView() === 'running', costs())
+      }
+    }
+  })
   const chosen = createMemo(() => placed().find(item => item.step.id === props.selected))
   const shade = createMemo(() => {
     if (!props.visible) return undefined
     const from = axis().x(props.visible[0]), to = axis().x(props.visible[1])
     return { x: from, w: Math.max(0, to - from) }
   })
-  const lanes = createMemo(() => [
-    ...turns().length ? [{ id: 'turns', name: 'Turns', title: 'Each turn from its prompt to the next prompt. Select one to go to its prompt.' }] : [],
-    ...skills().length ? [{ id: 'skills', name: 'Skills', title: 'Where a skill was used: the model called the Skill tool, or the tool recorded the skill as loaded or invoked.' }] : [],
-    ...spans().length ? [{ id: 'agents', name: 'Subagents', title: 'Each subagent from its first loaded step to its last.' }] : [],
-    ...bins().length ? [{ id: 'work', name: 'Time spent', title: 'Who had the clock: the share of each moment spent waiting for the model and inside each kind of tool call. Empty height is time with nothing running.' }] : [],
-    ...context().length ? [{ id: 'context', name: 'Context', title: 'Tokens the model read for each request (input, cache read and cache write). A drop is a compaction.' }] : [],
-    ...usageLane('cost') ? [{ id: 'cost', name: 'Cost', title: 'The price of the model requests, every agent\'s, at the time each reply arrived: per stretch of time, or as the running total, as the switch under the map chooses. Requests without a price are not counted.' }] : [],
-    ...usageLane('in') ? [{ id: 'tokens-in', name: 'Tokens in', title: 'Tokens the model read (input + cache read + cache write), every agent\'s requests, at the time each reply arrived: per stretch of time, or as the running total, as the switch under the map chooses.' }] : [],
-    ...usageLane('out') ? [{ id: 'tokens-out', name: 'Tokens out', title: 'Output tokens the model wrote (tool calls included), every agent\'s requests, at the time each reply arrived: per stretch of time, or as the running total, as the switch under the map chooses.' }] : [],
-    ...commits().marks.length ? [{ id: 'commits', name: 'Commits', title: 'The session\'s commits, each at its time: what each git commit call printed or wrote in the reflog. Select one to go to the step that made it.' }] : [],
-    ...failures().length ? [{ id: 'failed', name: 'Failed', title: 'Failed model requests and tool calls.' }] : [],
-  ])
+  const lanes = createMemo(() => ([
+    ['turns', 'Turns', turns().length], ['skills', 'Skills', skills().length], ['agents', 'Subagents', spans().length],
+    ['work', 'Time spent', bins().length], ['context', 'Context', context().length], ['cost', 'Cost', usageLane('cost')],
+    ['tokens-in', 'Tokens in', usageLane('in')], ['tokens-out', 'Tokens out', usageLane('out')],
+    ['commits', 'Commits', commits().marks.length], ['failed', 'Failed', failures().length],
+  ] as const).filter(([, , visible]) => visible))
   const pauses = () => axis().breaks.length
   // The key names each colour as the diagram names its lane, with the time that kind of work took. What remains in
   // Other is named by its tools, so "other" never hides where the time went.
@@ -226,23 +311,14 @@ export function FlowMap(props: {
     const tools = total.tools.length ? ` Tools: ${total.tools.map(tool => `${tool.name} ${fmtN(tool.count)} ${tool.count === 1 ? 'call' : 'calls'}, ${fmtDur(tool.seconds)}`).join('; ')}.` : ''
     return `${model ? 'Model requests: the time from sending each request to its reply' : `Tool calls: ${workLabels[total.work]}`}, summed over ${fmtN(total.count)} ${model ? 'requests' : 'calls'}${total.failed ? `; ${fmtN(total.failed)} failed` : ''}. Requests and calls that ran at the same time each count in full.${tools}`
   }
-  const readout = () => {
-    const step = under()
-    if (step) {
-      const took = step.end > step.start ? ` · ${fmtDur(step.end - step.start)}` : ''
-      const title = step.skills.some(use => aliases().has(use.name))
-        ? stepTitle({ ...step, skills: step.skills.map(use => ({ ...use, name: skillName(use.name) })) }) : stepTitle(step)
-      return `${time(step.start)} · ${stepKindLabels[step.kind]} · ${title}${took}`
-    }
-    return [`${fmtDur(axis().active)} of activity`,
-      pauses() ? `${waitLabel(axis().paused)} paused in ${fmtN(pauses())} ${pauses() === 1 ? 'pause' : 'pauses'} over 30 s, drawn as narrow breaks` : '',
-      props.partial ? 'the loaded steps only' : ''].filter(Boolean).join(' · ')
-  }
+  const readout = () => [`${fmtDur(axis().active)} of activity`,
+    pauses() ? `${waitLabel(axis().paused)} paused in ${fmtN(pauses())} ${pauses() === 1 ? 'pause' : 'pauses'}` : '',
+    props.partial ? 'loaded steps only' : ''].filter(Boolean).join(' · ')
 
   return <section class={styles.map} aria-label="Session map">
     <div class={styles.mapGrid}>
       <div class={styles.laneNames} aria-hidden="true">
-        <For each={lanes()}>{lane => <span class={styles.laneName} data-lane={lane.id} data-lane-name title={lane.title}>{lane.name}</span>}</For>
+        <For each={lanes()}>{([id, name]) => <span class={styles.laneName} data-lane={id} data-lane-name>{name}</span>}</For>
       </div>
       <div ref={node => {
         plot = node
@@ -251,24 +327,36 @@ export function FlowMap(props: {
           observer.observe(node)
         }
       }} class={styles.mapPlot} role="group" aria-label="Session map lanes" data-map-plot
-        onPointerMove={event => { if (event.pointerType !== 'touch') setHot(at(event)) }} onPointerLeave={() => setHot(undefined)}
+        onPointerMove={event => { if (event.pointerType !== 'touch') scrub(event.target, event.clientX, event.clientY, at(event.clientX)) }}
+        onPointerOver={event => { if (event.pointerType !== 'touch') scrub(event.target, event.clientX, event.clientY, at(event.clientX)) }}
+        onPointerLeave={dismiss} onPointerCancel={dismiss}
+        onFocusIn={event => {
+          const el = event.target as HTMLElement, box = el.getBoundingClientRect()
+          scrub(el, box.left + box.width / 2, box.top, at(box.left + box.width / 2))
+        }} onFocusOut={dismiss}
         onClick={event => {
           if ((event.target as Element).closest('button, [popover]')) return
-          const step = stepAt(placed(), at(event))
+          const step = stepAt(placed(), at(event.clientX))
           if (step) props.pick(step.id)
         }}>
         <Show when={turns().length}>
           <div class={styles.lane} data-lane="turns">
-            <For each={turns()}>{turn =>
-              <button type="button" class={styles.mapTurn} data-map-turn style={{ 'inset-inline-start': pct(turn.x), 'inline-size': pct(turn.w) }}
-                title={`Turn ${turn.turn ?? '(number not known)'} · ${time(turn.ts)}\n${turn.text}\nClick: go to this prompt`}
+            <For each={turns()}>{(turn, i) => {
+              const px = () => turn.w * width(), numText = String(turn.turn ?? '–'), minNumPx = numText.length * 7.5 + 10
+              return <button type="button" class={styles.mapTurn} data-map-turn data-map-index={i()} style={{ 'inset-inline-start': pct(turn.x), 'inline-size': pct(turn.w) }}
                 aria-label={`Turn ${turn.turn ?? '(number not known)'} at ${time(turn.ts)}: ${turn.text}`} onClick={() => props.pick(turn.step)}>
-                <strong>{turn.turn ?? '–'}</strong><span>{turn.text}</span></button>
-            }</For>
+                <Show when={px() >= minNumPx}><strong>{numText}</strong></Show><Show when={px() >= minNumPx + 42}><span>{turn.text}</span></Show></button>
+            }}</For>
           </div>
         </Show>
         <Show when={skills().length}>
-          <div class={styles.lane} data-lane="skills">
+          <div class={styles.lane} data-lane="skills" ref={el => {
+            el.addEventListener('toggle', e => {
+              if (!(e.target instanceof HTMLElement) || !e.target.hasAttribute('popover')) return
+              if ((e as ToggleEvent).newState === 'open') { dismiss(); setSkillTip(e.target) }
+              else if (skillTip() === e.target) setSkillTip(undefined)
+            }, true)
+          }}>
             <For each={skills()}>{(mark, i) => <div data-skill-card ref={skillCardFocus}>
               <V2HoverCard tabIndex={-1} tone="tool" label={mark.names.join(', ')}
                 style={{ position: 'absolute', 'inset-block': '0', 'z-index': 1,
@@ -309,9 +397,8 @@ export function FlowMap(props: {
         </Show>
         <Show when={spans().length}>
           <div class={styles.lane} data-lane="agents">
-            <For each={spans()}>{span =>
-              <button type="button" class={styles.mapSpan} data-outcome={span.outcome} style={{ 'inset-inline-start': pct(span.x), 'inline-size': `max(3px, ${pct(span.w)})` }}
-                title={`Subagent ${span.agent.slice(0, 8)} · ${span.outcome}\n${span.text}\nClick: go to its start`}
+            <For each={spans()}>{(span, i) =>
+              <button type="button" class={styles.mapSpan} data-map-index={i()} data-outcome={span.outcome} style={{ 'inset-inline-start': pct(span.x), 'inline-size': `max(3px, ${pct(span.w)})` }}
                 aria-label={`Subagent ${span.agent.slice(0, 8)}, ${span.outcome}: ${span.text}`} onClick={() => props.pick(span.step)} />
             }</For>
           </div>
@@ -336,7 +423,7 @@ export function FlowMap(props: {
             <svg class={styles.mapSvg} viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
               <path class={styles.mapContext} d={contextPath(context(), contextMax())} />
             </svg>
-            <span class={styles.mapMax} title="The largest context of a request in the loaded steps">max {fmtN(contextMax())}</span>
+            <span class={styles.mapMax}>max {fmtN(contextMax())}</span>
           </div>
         </Show>
         {/* Cost, tokens in and tokens out: a column per stretch of the axis, its hover the exact sum and what it counts. */}
@@ -344,17 +431,18 @@ export function FlowMap(props: {
           <div class={styles.lane} data-lane={item.lane === 'cost' ? 'cost' : `tokens-${item.lane}`} data-usage-lane={item.lane}>
             <svg class={styles.mapSvg} viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
               <Show when={usageView() === 'running'}>
-                <path class={styles.mapRunning} data-running={item.lane} d={runningPath(usage(), item.sofar, item.total)} />
+                <path class={styles.mapRunning} data-running={item.lane} data-series={item.lane === 'in' ? 'nonCached' : undefined} d={runningPath(usage(), item.sofar, item.total)} />
+                <Show when={item.lane === 'in' && loaded().cacheRead > 0}><path class={styles.mapCached} data-series="cacheRead"
+                  d={runningPath(usage(), cacheRunning(), item.total)} /></Show>
               </Show>
               <For each={usage()}>{(bin, index) => {
-                const x = +(bin.x * 1000).toFixed(2), w = +(bin.w * 1000).toFixed(2), value = usageValue[item.lane](bin)
-                // A stretch with a value keeps a visible height however small; its hover gives the value.
-                const height = +Math.max(6, value / Math.max(item.max, 1e-12) * 100).toFixed(2)
-                return <g data-usage-bin><title>{usageTitle(item.lane, bin, time, usageView() === 'running' ? item.sofar[index()] : undefined)}</title>
+                const x = bin.x * 1000, w = bin.w * 1000
+                return <g data-usage-bin data-map-index={index()}>
                   <rect class={styles.mapHit} x={x} y={0} width={w} height={100} />
-                  <Show when={usageView() === 'stretch' && value > 0}>
-                    <rect class={styles.mapStretch} data-stretch={item.lane} x={+(x + 0.15 * w).toFixed(2)} y={+(100 - height).toFixed(2)}
-                      width={+(0.7 * w).toFixed(2)} height={height} />
+                  <Show when={usageView() === 'stretch'}>
+                    <For each={stack(item.series, bin, item.max)}>{part =>
+                      <rect class={styles.mapStretch} data-stretch={item.lane} data-series={part.key} fill={part.ink}
+                        x={x + 0.08 * w} y={part.y} width={0.84 * w} height={part.height} />}</For>
                   </Show></g>
               }}</For>
             </svg>
@@ -363,9 +451,8 @@ export function FlowMap(props: {
         }</For>
         <Show when={commits().marks.length}>
           <div class={styles.lane} data-lane="commits">
-            <For each={commits().marks}>{mark =>
-              <button type="button" class={styles.mapCommit} data-map-commit style={{ 'inset-inline-start': pct(mark.x) }}
-                title={commitTitle(mark, time)}
+            <For each={commits().marks}>{(mark, i) =>
+              <button type="button" class={styles.mapCommit} data-map-index={i()} data-map-commit style={{ 'inset-inline-start': pct(mark.x) }}
                 aria-label={`${mark.commits.length === 1 ? 'Commit' : `${mark.commits.length} commits`} at ${time(mark.ts)}: ${mark.commits.map(commit => commit.sha.slice(0, 7)).join(', ')}`}
                 onClick={() => props.pick(mark.step)}><Icon glyph="commit" small /><Show when={mark.commits.length > 1}><span>{mark.commits.length}</span></Show></button>
             }</For>
@@ -373,9 +460,8 @@ export function FlowMap(props: {
         </Show>
         <Show when={failures().length}>
           <div class={styles.lane} data-lane="failed">
-            <For each={failures()}>{mark =>
-              <button type="button" class={styles.mapFail} data-map-fail style={{ 'inset-inline-start': pct(mark.x) }}
-                title={`${mark.count === 1 ? 'A failed step' : `${mark.count} failed steps`} at ${time(mark.ts)}\nClick: go to the step`}
+            <For each={failures()}>{(mark, i) =>
+              <button type="button" class={styles.mapFail} data-map-index={i()} data-map-fail style={{ 'inset-inline-start': pct(mark.x) }}
                 aria-label={`${mark.count === 1 ? 'A failed step' : `${mark.count} failed steps`} at ${time(mark.ts)}`}
                 onClick={() => props.pick(mark.step)}><Icon glyph="warn" small /><Show when={mark.count > 1}><span>{mark.count}</span></Show></button>
             }</For>
@@ -389,7 +475,7 @@ export function FlowMap(props: {
           <span class={styles.mapBreak} data-map-break aria-hidden="true" style={{ 'inset-inline-start': pct(pause.x), 'inline-size': pct(pause.w) }} />
         }</For>
         <Show when={chosen()}>{item => <span class={styles.mapChosen} aria-hidden="true" style={{ 'inset-inline-start': pct(item().x0) }} />}</Show>
-        <Show when={hot() != null}><span class={styles.mapCursor} aria-hidden="true" style={{ 'inset-inline-start': pct(hot()!) }} /></Show>
+        <Show when={hot() && !skillTip()}><span class={styles.mapCursor} aria-hidden="true" style={{ 'inset-inline-start': pct(hot()!.x) }} /></Show>
       </div>
       <span />
       <div class={styles.mapAxis} aria-hidden="true">
@@ -402,42 +488,46 @@ export function FlowMap(props: {
         <For each={ticks()}>{(tick, index) => <time data-end={tick.end ? 'true' : undefined} title={stampSec(tick.ts)} style={{ 'inset-inline-start': tick.end ? undefined : pct(tick.x) }}>{tickLabel(index())}</time>}</For>
       </div>
     </div>
-    <p class={styles.mapReadout} data-map-readout data-hot={under() ? 'true' : undefined}>{readout()}</p>
+    <MapHoverCard id={cardId} detail={detail()} anchor={hot()} dismiss={dismiss} />
+    <p class={styles.mapReadout} data-map-readout>{readout()}</p>
     <ul class={styles.workKey} aria-label="Where the time went" data-work-key>
       <li class={styles.keyLead}>Time spent, by colour:</li>
       <For each={totals()}>{total =>
-        <li title={keyTitle(total)}>
-          <span class={styles.swatch} data-work={total.work} />{keyLabel(total)} <strong>{fmtDur(total.seconds)}</strong><span class={styles.keyCount}>· {fmtN(total.count)}</span></li>
+        <LegendRow work={total.work} label={keyLabel(total)} value={fmtDur(total.seconds)} note={fmtN(total.count)} title={keyTitle(total)} />
       }</For>
-      <Show when={pauses()}><li title="Time with no step recorded, in pauses longer than 30 s: waiting for a person, or the session was closed.">
-        <span class={styles.swatch} data-work="pause" />paused <strong>{waitLabel(axis().paused)}</strong></li></Show>
-      <Show when={props.memory}><li data-memory-key title="Steps that updated a memory or instruction file (CLAUDE.md, AGENTS.md, Copilot instructions, memory files) carry a mark in this colour with the file name and the lines added and removed. A dashed mark: no tool call of the flow made the change, so it is shown at its time.">
-        <span class={styles.memorySwatch} />memory update <strong>{fmtN(props.memory)}</strong></li></Show>
+      <Show when={failedWork().count}><LegendRow work="failed" label="Failed (included above)" value={fmtDur(failedWork().seconds)}
+        note={fmtNum(failedWork().count)} title="Failed requests and tool calls are also counted in their work categories." /></Show>
+      <Show when={pauses()}><LegendRow work="pause" label="Paused" value={waitLabel(axis().paused)} note={fmtN(pauses())}
+        title="Time with no step recorded, in pauses longer than 30 s: waiting for a person, or the session was closed." /></Show>
+      <Show when={props.memory}><LegendRow memory ink="var(--color-memory)" label="Memory update" value={fmtN(props.memory)}
+        title="Steps that updated a memory or instruction file. A dashed mark means no tool call of the flow made the change." /></Show>
     </ul>
     <Show when={usageLanes().length || knownCommits()}>
       <ul class={styles.workKey} aria-label="Cost, tokens and commits of the loaded steps" data-usage-key>
-        <Show when={usageLanes().length}>
-          <li class={styles.keyLead} data-usage-view-choice>
+        <li class={styles.keyLead} data-usage-view-choice={usageLanes().length ? '' : undefined}>
+          <Show when={usageLanes().length}>
             <Segmented label="How cost and tokens are drawn" value={usageView()} onChange={chooseUsageView}
-              options={[{ id: 'stretch', label: 'Per stretch' }, { id: 'running', label: 'Running total' }]} /></li>
-          <li class={styles.keyLead} title={usageView() === 'running'
-            ? 'Cost, tokens in and tokens out are running totals over the loaded steps, each in its own colour and to the scale of its own total; Context is drawn in grey to the scale of its largest request.'
-            : 'Cost, tokens in and tokens out are summed per stretch of time, at the time each reply arrived, each in its own colour and to the scale of its own largest stretch; Context is drawn in grey to the scale of its largest request.'}>
-            Totals of the loaded steps:</li>
+              options={[{ id: 'stretch', label: 'Per stretch' }, { id: 'running', label: 'Running total' }]} />
+          </Show>
+          <span>Totals of the loaded steps:</span></li>
+        <Show when={usageLane('cost')}>
+          <LegendRow total="cost" ink="var(--color-usage-cost)" label="Cost" value={costText(loaded().cost)}
+            note={`${fmtNum(loaded().priced)} of ${fmtNum(loaded().requests)} priced`} title="Sum of reported cost_usd. Requests without a price do not contribute." />
+          <For each={costs()}>{s => <LegendRow label={s.label} value={costText(s.value(loaded()))} ink={s.ink} />}</For>
         </Show>
-        <Show when={usageLane('cost')}><li data-usage-total="cost"
-          title={`Cost: cost_usd summed over the ${fmtNum(loaded().costCalls)} priced of the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's. ${loaded().requests - loaded().costCalls ? `${fmtNum(loaded().requests - loaded().costCalls)} ${loaded().requests - loaded().costCalls === 1 ? 'request has' : 'requests have'} no price and ${loaded().requests - loaded().costCalls === 1 ? 'is' : 'are'} not counted.` : 'Every request has a price.'}`}>
-          <span class={styles.swatch} data-usage="cost" />cost <strong>{fmtMoney(loaded().cost)}</strong><span class={styles.keyCount}>· {fmtNum(loaded().costCalls)} of {fmtNum(loaded().requests)} priced</span></li></Show>
-        <Show when={usageLane('in')}><li data-usage-total="in"
-          title={`Tokens in ${fmtNum(tokensIn(loaded()))} = input ${fmtNum(loaded().input)} + cache read ${fmtNum(loaded().cacheRead)} + cache write ${fmtNum(loaded().cacheWrite)}, summed over the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's.`}>
-          <span class={styles.swatch} data-usage="in" />tokens in <strong>{fmtN(tokensIn(loaded()))}</strong></li></Show>
-        <Show when={usageLane('out')}><li data-usage-total="out"
-          title={`Tokens out ${fmtNum(loaded().output)}: output tokens the model wrote, tool calls included, summed over the ${fmtNum(loaded().requests)} model requests in the loaded steps, every agent's.`}>
-          <span class={styles.swatch} data-usage="out" />tokens out <strong>{fmtN(loaded().output)}</strong></li></Show>
+        <Show when={usageLane('in')}>
+          <LegendRow total="in" ink="var(--color-usage-in)" label="Tokens in" value={fmtNum(tokensIn(loaded()))}
+            title="Uncached input + cache read + cache write for every loaded request." />
+          <LegendRow label="Cache hit %" ink={inputSeries[0].ink} value={cacheHit(loaded())} title="Cache read divided by all input tokens." />
+          <For each={inputSeries}>{s => <LegendRow label={s.label} ink={s.ink} value={fmtNum(s.value(loaded()))} />}</For>
+          <Show when={usageView() === 'running'}><LegendRow label="Uncached + cache write" ink="var(--color-usage-in)"
+            value={fmtNum(loaded().input + loaded().cacheWrite)} title="Upper band of the running input area; cache reads form the lower band." /></Show>
+        </Show>
+        <Show when={usageLane('out')}><LegendRow total="out" label="Tokens out" ink="var(--color-usage-out)" value={fmtNum(loaded().output)}
+          title="Output tokens the model wrote, including tool calls." /></Show>
         <Show when={knownCommits()}>{list =>
-          <li data-usage-total="commits" title={`The session's commits (the Commits tab's rows), each marked at its time${commits().outside ? `; ${fmtNum(commits().outside)} of them fall outside the time of the loaded steps and are not drawn` : ''}.`}>
-            <span class={styles.commitKey}><Icon glyph="commit" small /></span>commits <strong>{fmtNum(list().length - commits().outside)}</strong>
-            <Show when={commits().outside}><span class={styles.keyCount}>· {fmtNum(commits().outside)} outside the loaded steps</span></Show></li>
+          <LegendRow total="commits" ink="var(--color-text)" label="Commits" value={fmtNum(list().length - commits().outside)}
+            note={commits().outside ? `${fmtNum(commits().outside)} outside the loaded steps` : undefined} />
         }</Show>
       </ul>
     </Show>
