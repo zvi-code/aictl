@@ -2,10 +2,13 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import { fmtBytes, fmtNum, fmtPct, stamp, stampSec } from '../../design/format'
 import { CodeView } from '../../ui/CodeView'
 import { Markdown } from '../../ui/Markdown'
+import { InfoBadge, InfoCardHead, InfoCardShell, InfoFacts } from '../../ui/InfoCard'
+import { Segmented } from '../../ui/Segmented'
 import type { Row } from '../../panels/types'
 import { PanelState } from '../../ui/PanelState'
 import { listPages, MoreRows } from '../listPages'
 import { existence, folderOf, sessionFolders, subagentOfFile, viewable, type FolderGroup } from '../artifactModel'
+import { buildChangesTree, isMarkdown, isTextArtifact, type SessionFields, type WorkspaceItem } from '../changesModel'
 import { sharedValues, varyingColumns } from '../columnModel'
 import { SummaryTable, type SummaryColumn } from '../SummaryTable'
 import { fileDetail, openAgent, path, Resource, Rows, Section, Stats, text, type TabProps } from '../shared'
@@ -14,16 +17,42 @@ import summary from '../summary.module.css'
 
 export { existence } from '../artifactModel'
 
-export function FileText(props: { path: string; text: string }) {
-  const [source, setSource] = createSignal(false)
-  const markdown = () => /\.md(?:own)?$/i.test(props.path)
+export function FileText(props: { path: string; text: string; mode?: string }) {
+  const [mode, setMode] = createSignal('preview')
+  const markdown = () => isMarkdown(props.path)
   return <>
-    <Show when={markdown()}><button type="button" class={styles.button} aria-pressed={source() ? 'true' : 'false'}
-      onClick={() => setSource(value => !value)}>Source</button></Show>
-    <Show when={markdown() && !source()} fallback={<CodeView label="File text" text={props.text} copy wrap />}>
+    <Show when={markdown() && !props.mode}><Segmented label="Markdown view" value={mode()} onChange={setMode}
+      options={[{ id: 'preview', label: 'Preview' }, { id: 'source', label: 'Source' }]} /></Show>
+    <Show when={markdown() && (props.mode ?? mode()) !== 'source'} fallback={<CodeView label="File text" text={props.text} copy wrap />}>
       <Markdown text={props.text} />
     </Show>
   </>
+}
+
+/** Metadata-only files must never start a text read, even when the index calls them viewable. */
+export function ArtifactPreview(p: { tab: TabProps; item: WorkspaceItem; mode?: string }) {
+  const ctx = untrack(() => p.tab.shell.ctx)
+  const local = () => ctx.scope() === 'local'
+  const readable = () => isTextArtifact(p.item)
+  const read = ctx.detail<string>(createMemo(() => local() && readable() ? path(ctx, '/api/file', { path: p.item.path }) : undefined), 'text')
+  const db = () => p.item.fileKind === 'db'
+  return <Show when={readable()} fallback={<InfoCardShell>
+    <InfoCardHead title={db() ? 'Database artifact' : 'File metadata'} />
+    <InfoFacts rows={[{ label: 'path', value: p.item.path, mono: true },
+      ...(p.item.bytes == null ? [] : [{ label: 'size', value: fmtBytes(p.item.bytes) }]),
+      ...(p.item.modified == null ? [] : [{ label: 'last_modified', value: stampSec(p.item.modified) }])]} />
+    <p>{db() ? 'SQLite database. The viewer shows recorded metadata, not binary contents.'
+      : p.item.artifact?.exists === false ? 'The index reports this file is missing.'
+      : (p.item.bytes ?? 0) > 2 * 1024 * 1024 ? 'This file exceeds the 2 MiB inline preview limit.' : 'No text preview for this file.'}</p>
+    <Show when={db() && p.item.tables?.length}><h4>Recorded tables</h4><div class={styles.bar}><For each={p.item.tables}>{t =>
+      <InfoBadge>{t.name}{t.rows != null && ` · ${fmtNum(t.rows)} rows`}</InfoBadge>}</For></div></Show>
+    <Show when={!db()}><button type="button" class={styles.button} onClick={() =>
+      openAgent(p.tab, subagentOfFile(p.item.path, p.tab.entry.id) ?? p.tab.entry.id)}>Inspect in Flow / Source steps</button></Show>
+  </InfoCardShell>}>
+    <Show when={local()} fallback={<PanelState state="unavailable" message="This file is on another node; its text is not served from here." />}>
+      <Resource read={read} part>{value => <FileText path={p.item.path} text={value()} mode={p.mode} />}</Resource>
+    </Show>
+  </Show>
 }
 
 const columns: readonly (readonly [string, string, ('bytes' | 'time' | 'number')?])[] = [['name', 'Name'], ['folder_label', 'Folder'],
@@ -59,10 +88,6 @@ export default function Artifacts(props: TabProps) {
   const [filter, setFilter] = createSignal('')
   const [folder, setFolder] = createSignal<string>()
   const [selected, select] = createSignal<string>()
-  const local = () => props.shell.ctx.scope() === 'local'
-  const ctx = untrack(() => props.shell.ctx)
-  // The index does not say whether every file can be read; this machine's own files are read to find out.
-  const read = ctx.detail<string>(createMemo(() => local() && selected() ? path(ctx, '/api/file', { path: selected() }) : undefined), 'text')
   const open = (file: string) => props.shell.open(fileDetail(props.shell.ctx, file, props.entry.id))
   // The server lists the 200 newest artifacts; the older ones are read page by page.
   const pages = listPages(props, 'artifacts', createMemo(() => props.detail()?.data?.artifacts),
@@ -128,9 +153,10 @@ export default function Artifacts(props: TabProps) {
           <button type="button" class={styles.button} onClick={() => open(file)}>Open as a file</button>
           <button type="button" class={styles.button} onClick={() => select(undefined)}>Close file</button>
         </div>
-        <Show when={local()} fallback={<PanelState state="unavailable" message="This file is on another node; its text is not served from here." />}>
-          <Resource read={read} part>{value => <FileText path={file} text={value()} />}</Resource>
-        </Show>
+        <Show when={buildChangesTree({ session_folder: (data() as SessionFields).session_folder, custom_db_tables: (data() as SessionFields).custom_db_tables,
+          artifacts: pages.rows().filter(row => row.path === file) })[0]?.items[0]}>{item =>
+          <ArtifactPreview tab={props} item={item()} />
+        }</Show>
       </Section>}</Show>
     </Section>
   }}</Resource>

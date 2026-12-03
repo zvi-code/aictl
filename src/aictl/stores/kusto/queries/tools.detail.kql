@@ -13,8 +13,9 @@ let cursor_row = parse_json(after_row);
 let first_page = isempty(after_row);
 // An item cursor (newest first) is followed only by rows at or before its time.
 let cursor_ts = iff(not(first_page) and tostring(cursor_row[0]) == 'item', toreal(cursor_row[1]), real(null));
-let read_until = iff(isnull(cursor_ts), until, iff(isnull(until), cursor_ts, min_of(until, cursor_ts)));
-let calls = materialize(tool_invocations
+// Test runs choose the newest copy before paging: an older replay must not reappear after the cursor.
+let read_until = iff(isnull(cursor_ts) or query_mode == 'tests', until, iff(isnull(until), cursor_ts, min_of(until, cursor_ts)));
+let raw_calls = tool_invocations
     | where all_nodes or node_id == requested_node
     | where isempty(requested_session) or session_id == requested_session
     | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
@@ -39,19 +40,25 @@ let calls = materialize(tool_invocations
         (tostring(requested_detail[0]) == '*' or detail_kind == tostring(requested_detail[0]))
         and detail == tostring(requested_detail[1]))
     | project node_id, session_id, agent_id, tool_call_id, ts, tool, tool_name, target, duration_ms, is_error,
-              confirm, input_bytes, output_bytes, exit_code, detail_kind, detail, failed, error_summary
-);
+              confirm, input_bytes, output_bytes, exit_code, detail_kind, detail, failed, error_summary;
+let calls = materialize(union
+    (raw_calls | where query_mode != 'tests'),
+    (raw_calls | where query_mode == 'tests'
+        | summarize arg_max(ts, *) by node_id, session_id, tool_call_id,
+            fallback_ts=iff(isempty(tool_call_id),ts,real(null)), fallback_command=iff(isempty(tool_call_id),target,'')
+        | project-away fallback_ts, fallback_command));
 let page = materialize(
     calls
-    | extend row_type='item'
+    | extend row_type='item', cursor_command=iff(query_mode == 'tests' and isempty(tool_call_id), target, '')
     | where first_page or case(
         row_type != tostring(cursor_row[0]), strcmp(row_type,tostring(cursor_row[0])) > 0,
         isnull(ts) != isnull(cursor_row[1]), isnull(ts),
         ts != toreal(cursor_row[1]), ts < toreal(cursor_row[1]),
         node_id != tostring(cursor_row[2]), strcmp(node_id,tostring(cursor_row[2])) > 0,
         session_id != tostring(cursor_row[3]), strcmp(session_id,tostring(cursor_row[3])) > 0,
-        strcmp(tool_call_id,tostring(cursor_row[4])) > 0)
-    | order by ts desc nulls last, node_id asc, session_id asc, tool_call_id asc
+        tool_call_id != tostring(cursor_row[4]), strcmp(tool_call_id,tostring(cursor_row[4])) > 0,
+        gettype(cursor_row[5]) == 'string' and strcmp(cursor_command,tostring(cursor_row[5])) > 0)
+    | order by ts desc nulls last, node_id asc, session_id asc, tool_call_id asc, cursor_command asc
     | take row_limit
 );
 let page_first = toscalar(page | summarize min(ts));
@@ -60,7 +67,8 @@ let retained = tool_io_text
     | where all_nodes or node_id == requested_node
     | where session_id in ((page | distinct session_id)) and tool_call_id in ((page | project tool_call_id))
     | invoke rows_around(page_first, page_last)
-    | project node_id, session_id, tool_call_id, result_preview;
+    | where isnotempty(tool_call_id)
+    | summarize take_any(result_preview) by node_id, session_id, tool_call_id;
 let session_paths = sessions_current
     | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
     | where session_id in ((page | distinct session_id))
@@ -74,10 +82,11 @@ union
     (page | join kind=leftouter retained on node_id, session_id, tool_call_id
         | lookup kind=leftouter session_paths on node_id, session_id
         | project row_type, node_id, session_id, agent_id, ts, tool, tool_name, project_path, duration_ms, is_error, confirm,
-                  exit_code, input_bytes, output_bytes, target, detail_kind, detail, tool_call_id,
+                  exit_code, input_bytes, output_bytes, target, detail_kind, detail, tool_call_id, cursor_command,
                   result_summary=coalesce(result_preview, error_summary))
-| order by row_type asc, ts desc nulls last, node_id asc, session_id asc, tool_call_id asc
+| order by row_type asc, ts desc nulls last, node_id asc, session_id asc, tool_call_id asc, cursor_command asc
 | take row_limit
 // The dashboard's tool, test and error lists accept a six-value continuation.
-| extend _page_cursor=tostring(pack_array(row_type, ts, node_id, session_id, tool_call_id, 15))
-| project-away tool_call_id
+| extend _page_cursor=tostring(iff(query_mode == 'tests', pack_array(row_type, ts, node_id, session_id, tool_call_id, cursor_command),
+    pack_array(row_type, ts, node_id, session_id, tool_call_id, 15)))
+| project-away cursor_command

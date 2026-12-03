@@ -32,7 +32,7 @@ from typing import Any
 
 from ...tool_targets import describe_call, split_mcp
 from .. import context_items, loaded_files
-from .._common import decode_file_uri, open_readonly, project_root
+from .._common import decode_file_uri, open_readonly, project_key, project_root
 from ..call_facts import (
     absolute_path,
     apply_patch_files,
@@ -174,6 +174,19 @@ HANDLED_COPILOT_EVENTS = frozenset({
     "system.notification", "session.warning", "session.error", "abort",
     "mcp.oauth_recovery_completed",
 })
+
+
+def _edit_counts(args: Mapping[str, Any], action: str) -> tuple[int | None, int | None]:
+    def text(*keys: str) -> str | None:
+        return next((v for key in keys if isinstance(v := args.get(key), str)), None)
+
+    old = text("old_str", "old_string", "oldString")
+    new = text("new_str", "new_string", "newString", "file_text", "content")
+    if old is not None and new is not None:
+        return edit_line_counts(old, new)
+    if action == "create" and new is not None:
+        return len(new.splitlines()), 0
+    return None, None
 
 
 def _merge_reported(slot: dict[str, Any], fields: dict[str, Any], *, fill_only: bool = False) -> None:
@@ -2248,56 +2261,58 @@ class CopilotEventsReader:
                 )
             return
 
-        # 2. Structured fileEdits on completion
-        emitted_paths: set[str] = set()
-        for edit in d.get("fileEdits") or ():
-            if not isinstance(edit, Mapping):
-                continue
-            epath = clean_str(edit.get("path") or edit.get("filePath"))
-            if not epath:
-                continue
-            full = absolute_path(decode_file_uri(epath), self.cwd or "")
-            emitted_paths.add(full)
+        default_action = "create" if lname in {"create", "create_file"} or args.get("command") == "create" else "edit"
+        target = absolute_path(target_path, self.cwd or "") if target_path else None
+        patch_text = args.get("input") or args.get("patch")
+        patch_files = apply_patch_files(patch_text) if lname == "apply_patch" and isinstance(patch_text, str) else []
+        patches = {}
+        for path, added, removed in patch_files:
+            full = absolute_path(path, self.cwd or "")
+            key = project_key(full)
+            if key in patches:
+                added += patches[key][1]
+                removed += patches[key][2]
+            patches[key] = (full, added, removed)
+
+        # A completion identifies the edited files, but may leave both counts to the tool input.
+        edits = [(edit, absolute_path(decode_file_uri(path), self.cwd or ""))
+                 for edit in d.get("fileEdits") or () if isinstance(edit, Mapping)
+                 if (path := clean_str(edit.get("path") or edit.get("filePath")))]
+        for edit, full in edits:
+            action = clean_str(edit.get("action")) or default_action
+            patch = patches.pop(project_key(full), None)
+            if patch is None and len(edits) == 1 and len(patches) == 1:
+                # With no recorded cwd, the patch may be relative and the completion absolute.
+                _, patch = patches.popitem()
             la = clean_int(edit.get("linesAdded"))
             lr = clean_int(edit.get("linesRemoved"))
-            self._emit_file_event(
-                ts=ts, agent_id=p.agent_id, interaction_id=p.interaction_id, turn_index=p.turn_index,
-                tool_call_id=p.tool_call_id, tool_name=p.tool_name,
-                action=clean_str(edit.get("action")) or "edit",
-                path=full, lines_added=la, lines_removed=lr, source="transcript",
-            )
-
-        # 3. apply_patch arguments
-        patch_text = args.get("input") or args.get("patch")
-        if lname == "apply_patch" and isinstance(patch_text, str) and "*** " in patch_text:
-            for p_file, la, lr in apply_patch_files(patch_text):
-                full = absolute_path(p_file, self.cwd or "")
-                if full not in emitted_paths:
-                    emitted_paths.add(full)
-                    self._emit_file_event(
-                        ts=ts, agent_id=p.agent_id, interaction_id=p.interaction_id, turn_index=p.turn_index,
-                        tool_call_id=p.tool_call_id, tool_name=p.tool_name, action="edit",
-                        path=full, lines_added=la, lines_removed=lr, source="transcript",
-                    )
-
-        # 4. Fallback direct edit/create tools when fileEdits absent
-        if not emitted_paths and target_path and (
-            lname in _WRITE_TOOL_NAMES
-            or (lname == "str_replace_editor" and str(args.get("command") or "") in _EDITOR_WRITE_CMDS)
-        ):
-            full = absolute_path(target_path, self.cwd or "")
-            old_s = args.get("old_str") or args.get("old_string") or args.get("oldString")
-            new_s = args.get("new_str") or args.get("new_string") or args.get("newString") or args.get("file_text") or args.get("content")
-            la = lr = None
-            action = "create" if (lname in ("create", "create_file") or args.get("command") == "create") else "edit"
-            if isinstance(old_s, str) and isinstance(new_s, str):
-                la, lr = edit_line_counts(old_s, new_s)
-            elif action == "create" and isinstance(new_s, str):
-                la, lr = len(new_s.splitlines()), 0
+            if la is None and lr is None:
+                if patch is not None:
+                    _, la, lr = patch
+                elif len(edits) == 1 or project_key(full) == project_key(target):
+                    la, lr = _edit_counts(args, "create" if default_action == "create" else action)
             self._emit_file_event(
                 ts=ts, agent_id=p.agent_id, interaction_id=p.interaction_id, turn_index=p.turn_index,
                 tool_call_id=p.tool_call_id, tool_name=p.tool_name, action=action,
                 path=full, lines_added=la, lines_removed=lr, source="transcript",
+            )
+
+        for full, added, removed in patches.values():
+            self._emit_file_event(
+                ts=ts, agent_id=p.agent_id, interaction_id=p.interaction_id, turn_index=p.turn_index,
+                tool_call_id=p.tool_call_id, tool_name=p.tool_name, action="edit",
+                path=full, lines_added=added, lines_removed=removed, source="transcript",
+            )
+
+        if not edits and not patches and target and (
+            lname in _WRITE_TOOL_NAMES
+            or (lname == "str_replace_editor" and str(args.get("command") or "") in _EDITOR_WRITE_CMDS)
+        ):
+            la, lr = _edit_counts(args, default_action)
+            self._emit_file_event(
+                ts=ts, agent_id=p.agent_id, interaction_id=p.interaction_id, turn_index=p.turn_index,
+                tool_call_id=p.tool_call_id, tool_name=p.tool_name, action=default_action,
+                path=target, lines_added=la, lines_removed=lr, source="transcript",
             )
 
     def _emit_file_event(

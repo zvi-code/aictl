@@ -476,12 +476,16 @@ def file_detail(db: Any, path: str, now: float | None = None, *, since: float | 
                         edit_limit=MAX_DETAIL_ROWS, limit=MAX_DETAIL_ROWS + 2,
                         **{k: v for k, v in (("since", since), ("until", until)) if v is not None})
     writes = [r for r in rows if r["row_type"] == "edit"]
-    titles = _history_titles(history, {(r["session_id"], r["session_id"]) for r in writes if r["session_id"]}, now)
+    titles = _history_titles(history, {(r["session_id"], _agent_key(r["session_id"], r.get("agent_id")))
+                                      for r in writes if r["session_id"]}, now)
     edits = []
     for r in writes:
         sid = r["session_id"]
+        aid = _agent_key(sid, r.get("agent_id"))
         detail = _parse_detail(r["detail"])
-        edits.append({"ts": r["ts"], "agent_id": sid, "title": titles.get((sid, sid), ""),
+        edits.append({"ts": r["ts"], "session_id": sid, "agent_id": aid, "title": titles.get((sid, aid), ""),
+                      "tool_name": r.get("tool_name"), "action": r.get("action"),
+                      "tool_call_id": r.get("tool_call_id") or r.get("source_event_id"), "turn_index": r.get("turn_index"),
                       "lines_added": detail.get("lines_added"), "lines_removed": detail.get("lines_removed")})
     diff, as_of = None, None
     if history.node is not None:
@@ -495,7 +499,9 @@ def file_detail(db: Any, path: str, now: float | None = None, *, since: float | 
                 new, old = texts[0], texts[1] if len(texts) > 1 else ""
                 if new is not None and old is not None:
                     diff, as_of = _diff_lines([(old, new)]), revisions[0]["ts"]
-    return 200, {"path": path, "edits": edits, "diff": diff, "diff_as_of": as_of}
+    return 200, {"path": path, "edits": edits, "diff": diff, "diff_as_of": as_of,
+                 "diff_added": sum(row["kind"] == "add" for row in diff) if diff is not None else None,
+                 "diff_removed": sum(row["kind"] == "del" for row in diff) if diff is not None else None}
 
 
 def prompt_detail(db: Any, ts: float, session_id: str, now: float | None = None, *,

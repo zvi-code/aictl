@@ -19,15 +19,18 @@ let writes = file_events
     | where session_id in (session_ids)
     | where (all_nodes or node_id == requested_node) and strcat(strlen(node_id),':',node_id,session_id) in (session_keys)
     | where action !in~ ('read','rewind_snapshot','editing_snapshot') and actor != 'outside_session'
+    | invoke distinct_file_edits()
     | extend ts=(ts - datetime(1970-01-01)) / 1s
     | summarize writes=count(), first_ts=min(ts), last_ts=max(ts), size=max(after_bytes) by node_id,session_id,path;
 let indexed = index_rows | summarize indexed=count_distinct(path) by node_id,session_id;
 union
     (index_rows | where not(counts_only)
         | project row_type='index',node_id,session_id,path,values=pack_array(path,category,size_bytes,mtime)),
-    (folder_rows | summarize files_total=sum(files_total),bytes_total=sum(bytes_total) by node_id,session_id
+    (folder_rows
         | join kind=leftouter indexed on node_id,session_id
-        | project row_type='folder',node_id,session_id,values=pack_array(files_total,bytes_total,coalesce(indexed,0))),
+        | project row_type='folder',node_id,session_id,values=array_concat(
+            pack_array(coalesce(files_total,0),coalesce(bytes_total,0),coalesce(indexed,0)),
+            iff(counts_only,dynamic([]),pack_array(folder,custom_db_tables)))),
     (writes | join kind=leftouter (index_rows | distinct node_id,session_id,path | extend in_index=true) on node_id,session_id,path
         | project row_type='write',node_id,session_id,path,values=pack_array(path,writes,first_ts,last_ts,size,coalesce(in_index,false)))
 | where isempty(after_row) or case(

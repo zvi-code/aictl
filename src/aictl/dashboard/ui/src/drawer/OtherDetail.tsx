@@ -2,21 +2,24 @@ import { createEffect, createMemo, createSignal, For, lazy, Loading, Match, onCl
 import type { DetailError, DetailExcerpt, DetailFile, DetailPrompt, DetailSkill, DetailTool } from '../data/contract.gen'
 import { boardQuery, windowOf } from '../data/filters'
 import { nodeTag } from '../data/nodeNames'
-import { detailNoun, detailText, fmtNum, projectName, toolDetailLabel, toolDisplayName } from '../design/format'
+import { detailNoun, detailText, fmtNum, projectName, stampSec, toolDetailLabel, toolDisplayName } from '../design/format'
 import type { Detail, PanelContext, ToolGroup } from '../panels/types'
 import type { DrawerProps } from '../shell/drawerTypes'
 import { createBoxes, HiddenBoxes } from '../ui/Box'
 import { CodeView } from '../ui/CodeView'
+import { DiffView } from '../ui/DiffView'
 import { Drawer } from '../ui/Drawer'
 import { InfoBadge } from '../ui/InfoCard'
 import { Markdown } from '../ui/Markdown'
 import { PanelState } from '../ui/PanelState'
 import { Segmented } from '../ui/Segmented'
+import { Table } from '../ui/Table'
 import { NOT_IN_COPY, SESSION_NOTE } from '../offline/derive'
 import { offlineCopy } from '../offline/mode'
 import offlineStyles from '../offline/offline.module.css'
 import { MemoryVersions } from './MemoryViews'
-import { path, Resource, Rows, Section, Stats } from './shared'
+import { path, recordNode, Resource, Rows, Section, Stats, type AgentEntry } from './shared'
+import { editTimeline } from './changesModel'
 import styles from './drawer.module.css'
 
 const FileEditor = lazy(() => import('./FileEditor'))
@@ -69,19 +72,46 @@ export function File(props: Props) {
     <Resource read={read} what="the recorded edits of this file">{data => <>
       <Show when={data().diff || !props.entry.line}>
         <Section title="Diff"><Show when={data().diff} fallback={<PanelState state="unavailable" message={notInCopy(data(), 'diff') ?? 'No diff is stored for this file.'} />}>{diff =>
-          <CodeView label="Recorded diff" text={diff().map(row => `${row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ' '} ${row.text}`).join('\n')} wrap />
+          <DiffView path={props.entry.path} rows={diff()} />
         }</Show></Section>
       </Show>
       <Section title={props.entry.record ? 'Recorded edits' : 'Edits in this time'}>
-        <Stats items={[{ label: 'Edits', value: data().edits?.length }]} />
         <Show when={notInCopy(data(), 'lines_added')}>{text => <p class={styles.muted} data-not-in-copy>Lines added and removed: {text()}</p>}</Show>
-        <Rows label={props.entry.record ? 'Recorded edits' : 'Edits in this time'} rows={data().edits} identity={['agent_id', 'ts']}
-          columns={[[ 'ts', 'Time', 'time' ], 'title', 'lines_added', 'lines_removed']}
-          action={{ label: row => `Open ${row.title}`, run: row => props.shell.open({ type: 'agent', id: row.agent_id, tab: 'changes' }) }} />
+        <EditHistory shell={props.shell} edits={data().edits} record={props.entry.record} />
       </Section>
     </>}</Resource>
     <Show when={props.entry.path}>{file => <MemoryVersions shell={props.shell} boxes={boxes} path={file()} record={props.entry.record} />}</Show>
   </>
+}
+
+export function EditHistory(p: { shell: DrawerProps; edits: DetailFile['edits']; record?: string }) {
+  const groups = createMemo(() => editTimeline(p.edits ?? []))
+  const [picked, pick] = createSignal<string>()
+  const selected = () => groups().find(g => g.id === picked())
+  type Group = ReturnType<typeof editTimeline>[number]
+  const jump = (edit: Group['times'][number]) => {
+    const node = recordNode(p.record)
+    const id = node && !recordNode(edit.agent_id) ? JSON.stringify([node, edit.agent_id]) : edit.agent_id
+    const entry: AgentEntry = { type: 'agent', id, tab: 'flow', ...(edit.tool_call_id
+      ? { flowRef: { field: 'tool_call_id' as const, id: edit.tool_call_id } }
+      : { window: { since: Math.max(0, edit.ts - 1), until: edit.ts + 1 } }) }
+    p.shell.open(entry)
+  }
+  return <Show when={groups().length} fallback={<p class={styles.muted}>No recorded edits.</p>}>
+    <Table label="Edit timeline" rows={groups()} rowId={g => g.id} pageSize={8}
+      fields={[
+        { id: 'activity', label: 'Activity', read: g => g.action, hint: g => g.title || g.agent,
+          render: g => <span class={styles.bar}><InfoBadge tone="accent">{g.action}</InfoBadge>
+            <Show when={g.tool}><InfoBadge>{g.tool}</InfoBadge></Show>{g.title || g.agent}</span> },
+        { id: 'last', label: 'Latest edit', read: g => g.times[0].ts, format: v => stampSec(Number(v)) },
+        { id: 'edits', label: 'History', read: g => `${g.times.length} ${g.times.length === 1 ? 'edit' : 'edits'}`,
+          action: { label: () => 'Show edit timestamps', run: g => pick(previous => previous === g.id ? undefined : g.id) } },
+      ]} action={{ label: () => 'Jump to Flow', run: g => jump(g.times[0]) }} />
+    <Show when={selected()}>{group => <ul><For each={group().times}>{edit =>
+      <li><time>{stampSec(edit.ts)}</time>{edit.lines_added != null && ` · +${edit.lines_added}`}
+        {edit.lines_removed != null && ` −${edit.lines_removed}`} · <button class={styles.nameLink} type="button" onClick={() => jump(edit)}>Jump to Flow</button></li>
+    }</For></ul>}</Show>
+  </Show>
 }
 
 function Prompt(props: Props) {

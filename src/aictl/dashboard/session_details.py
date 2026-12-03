@@ -212,7 +212,8 @@ DETAIL_PARTS: dict[str, frozenset[str]] = {
     "tools": frozenset({"agent", "tool_calls", "tool_totals"}),
     "context": frozenset({"checkpoints", "context", "otel", "tool_calls"}),
     "errors": frozenset({"agent", "errors", "loop", "tool_totals", "totals"}),
-    "changes": frozenset({"files", "memory_changes", "tests", "test_totals", "totals"}),
+    "changes": frozenset({"files", "memory_changes", "tests", "test_totals", "totals", "artifacts",
+                          "artifacts_total", "artifacts_bytes", "artifacts_folders", "session_folder", "custom_db_tables"}),
     # The memory and instruction file changes alone: Flow and Turns mark the step and turn that made each.
     "memory": frozenset({"memory_changes"}),
     # And the context: Instructions shows what each file took of the last request (the same read as the record's).
@@ -416,7 +417,11 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         for a in sorted(board.agents_by_root.get(sid, ()))
         if a != sid and root
     ] if board is not None and wants("subagents") else []
-    if board is None and wants("record") and not (session or {}).get("project_path"):
+    if root and wants("artifacts") and not wants("record"):
+        # files.changes already joined this session's project. Only a session without that row needs a lookup.
+        project = next((r["project_path"] for r in file_page[0] if r.get("project_path")), None)
+        session = {"session_id": sid, "project_path": project} if project else _session_row(history, sid)
+    if board is None and (wants("record") or (root and wants("artifacts"))) and not (session or {}).get("project_path"):
         # The session row has no project: the board row of the agent knows it.
         board = _session_board(db, _CLUSTER_READS, sid, snapshot, now, base,
                                filters=_session_filters(base, sid, now), facts_history=base)
@@ -424,8 +429,8 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
     git, runs, record = _gather(_CLUSTER_READS, [
         (lambda: _agent_git(history, session, sid)) if wants("git") else none,
         (lambda: _agent_runs(history, session, sid, row, now) if root else []) if wants("runs") else list,
-        (lambda: _agent_record(db, conn, session, sid, row, root, history, context_facts=context_facts))
-        if wants("record") else dict,
+        (lambda: _agent_record(db, conn, session, sid, row, root, history, context_facts=context_facts,
+                               artifacts_only=not wants("record"))) if need & {"record", "artifacts"} else dict,
     ])
 
     live = board.live_by_sid.get(sid) if root and board is not None else None
@@ -499,7 +504,7 @@ def agent_detail(db: Any, agent_id: str, snapshot: Any = None, now: float | None
         else _artifacts_count(history, session, sid, row),
     }
     out = {name: make() for name, make in makers.items() if name in need}
-    out = {**out, **record} if "record" in need else out
+    out.update(record)
     if part == "counts":
         return 200, {"counts": detail_counts(out)}
     # The continuation of each list that stops at MAX_DETAIL_ROWS rows (None when it is whole): detail_page reads on.
@@ -537,7 +542,7 @@ def _tool_call(row: dict, call_agent: Any) -> dict:
 
 def _test_run(row: dict) -> dict:
     """One run of the Test runs list: a call the writer flagged as a test run (tool_calls.panel_flags)."""
-    return {"ts": row["ts"], "command": _one_line(row["target"], 200),
+    return {"ts": row["ts"], "command": _one_line(row["target"], 200), "tool_call_id": row.get("tool_call_id"),
             "passed": not _test_failed(row["is_error"], row["exit_code"]), "duration_ms": row["duration_ms"] or None}
 
 
@@ -849,14 +854,16 @@ def _agent_models(history: HistoryScope, sid: str, requested_agent: str, root: b
 
 
 def _agent_record(db: Any, conn: Any, session: dict, sid: str, row: dict, root: bool,
-                  history: HistoryScope, *, context_facts=None) -> dict:
+                  history: HistoryScope, *, context_facts=None, artifacts_only: bool = False) -> dict:
     """Artifacts and commits of a main agent's session. A subagent shares its session's, so it has none here.
 
     Both have ``context_files``: a subagent's ``loaded`` holds the files it loaded itself, else its main agent's.
     """
-    from .session_record import empty_record, record_section
+    from .session_record import artifact_section, empty_artifacts, empty_record, record_section
 
     project = str(session.get("project_path") or row.get("project") or "")
+    if artifacts_only:
+        return artifact_section(session, sid, project, history=history) if root else empty_artifacts()
     agent = "" if root else str(row.get("id") or "")
     # A subagent's row id is its address, "<session>/<agent>"; the store keeps the agent id.
     raw_agent = history.split(agent)[1].rpartition(AGENT_SEPARATOR)[2] if agent else ""

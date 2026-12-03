@@ -34,6 +34,19 @@ FUNCTIONS: dict[str, str] = {
         f"    | where isnull(until) or ts <= {_UNTIL}\n"
         "};"
     ),
+    "distinct_file_edits": (
+        "// One logical edit per file and call time. Replays can include an older copy without line counts.\n"
+        "let distinct_file_edits = (rows:(node_id:string, session_id:string, path:string, tool_call_id:string, ts:datetime,\n"
+        "        lines_added:long, lines_removed:long, detail:dynamic, tool:string, tool_name:string, action:string,\n"
+        "        agent_id:string, turn_index:long, file_event_key:string, after_bytes:long)) {\n"
+        "    rows\n"
+        "    | summarize lines_added=take_any(coalesce(lines_added,tolong(detail.lines_added))),\n"
+        "                lines_removed=take_any(coalesce(lines_removed,tolong(detail.lines_removed))),\n"
+        "                take_any(tool), take_any(tool_name), take_any(action), take_any(agent_id), take_any(turn_index),\n"
+        "                take_any(file_event_key), take_any(after_bytes), take_any(detail)\n"
+        "        by node_id, session_id, path, tool_call_id, ts\n"
+        "};"
+    ),
     "key_sessions": (
         "// Extract session IDs from '<len>:<node><session>' composite keys for indexed filtering.\n"
         "let key_sessions = (keys:dynamic) {\n"

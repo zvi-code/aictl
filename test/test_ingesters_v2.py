@@ -528,6 +528,32 @@ def test_copilot_skill_refs_recover_invocation_metadata(keep_text: bool) -> None
     assert {row["name"] for row in sink.rows("session_timeline")} == {"review"}
 
 
+@pytest.mark.parametrize(("tool", "args", "edits", "expected"), [
+    ("edit", {"path": "a", "old_string": "keep\nold", "new_string": "keep\nx\ny"},
+     [{"path": "b"}, {"path": "a"}], [("b", "edit", None, None), ("a", "edit", 2, 1)]),
+    ("str_replace_editor", {"command": "str_replace", "old_str": "old", "new_str": ""},
+     [{"path": "a"}], [("a", "edit", 0, 1)]),
+    ("edit", {"path": "a", "oldString": "", "newString": "x"}, [], [("a", "edit", 1, 0)]),
+    ("create_file", {"filePath": "a", "content": "first\nsecond\n"},
+     [{"filePath": "a"}], [("a", "create", 2, 0)]),
+    ("str_replace_editor", {"command": "create", "path": "a", "file_text": ""},
+     [{"path": "a"}], [("a", "create", 0, 0)]),
+    ("edit", {"path": "a", "old_str": "x", "new_str": "y"},
+     [{"path": "a", "linesAdded": 0}], [("a", "edit", 0, None)]),
+    ("apply_patch", {"input": "*** Update File: a\n-old\n+one\n+two\n*** Add File: b\n+new\n"},
+     [{"path": "a"}], [("a", "edit", 2, 1), ("b", "edit", 1, 0)]),
+    ("apply_patch", {"patch": "*** Update File: a\n-old\n+new\n"}, [{"path": "/work/a"}], [("/work/a", "edit", 1, 1)]),
+])
+def test_copilot_file_edit_counts(tool: str, args: dict, edits: list, expected: list) -> None:
+    sink = MemoryV2Sink(keep_text=False)
+    reader = CopilotEventsReader("s", sink)
+    reader.feed({"type": "tool.execution_start", "timestamp": T1,
+                 "data": {"toolCallId": "c", "toolName": tool, "arguments": args}})
+    reader.feed({"type": "tool.execution_complete", "timestamp": T2,
+                 "data": {"toolCallId": "c", "success": True, "fileEdits": edits}})
+    assert [(r["path"], r["action"], r["lines_added"], r["lines_removed"]) for r in sink.rows("file_events")] == expected
+
+
 def test_copilot_loaded_files_match_full_prompt_without_retaining_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("COPILOT_CUSTOM_INSTRUCTIONS_DIRS", raising=False)

@@ -499,22 +499,28 @@ test('DRW-CH-01: open a changed file from its path, which keeps the file name vi
   await prepare(page);
   await page.route('**/api/board/agent?*', route => route.fulfill({ json: {
     ...detail, files: [{ path, lines_added: 3, lines_removed: 1, edits: 2 }], tests: [] } }));
-  await page.route('**/api/board/file?**', route => route.fulfill({ json: { path, edits: [] } }));
-  await page.goto(agentUrl(snapshotReplay, id, 'changes'));
-  const table = drawer(page).getByRole('table', { name: 'Changed files' });
-  // The path opens the file, so no Actions column repeats it.
-  await expect(table.getByRole('columnheader')).toHaveText([/^Path/, /^Lines added/, /^Lines removed/, /^Edits/]);
-  const open = table.getByRole('button', { name: `Open ${path}` });
-  expect(await open.evaluate((button, name) => {
-    const clip = button.querySelector('[title]');
-    const node = clip.firstElementChild.firstChild;
-    const range = document.createRange();
-    range.setStart(node, node.length - name.length);
-    range.setEnd(node, node.length);
-    const shown = range.getBoundingClientRect(), box = clip.getBoundingClientRect();
-    return { clipped: clip.scrollWidth > clip.clientWidth, nameShown: shown.left >= box.left && shown.right <= box.right + 1 };
-  }, name)).toEqual({ clipped: true, nameShown: true });
-  await open.click();
+  await page.route('**/api/board/file?**', route => route.fulfill({ json: { path, edits: [], diff: [
+    { kind: 'del', text: 'return old_value', old_line: 8 }, { kind: 'add', text: 'return new_value', new_line: 8 },
+    { kind: 'add', text: `# ${'long line '.repeat(80)}`, new_line: 9 },
+  ] } }));
+  await page.goto(`${agentUrl(snapshotReplay, id, 'changes')}&scope=local`);
+  const tree = drawer(page).getByRole('navigation', { name: 'File locations' });
+  const file = tree.getByRole('button', { name: new RegExp(`Inspect .*${name}$`) });
+  await expect(file).toHaveAttribute('title', new RegExp(`^${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const label = file.getByText(name, { exact: true });
+  await expect(label).toBeVisible();
+  expect(await label.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await file.click();
+  const inspector = drawer(page).getByRole('article', { name: 'File inspector' });
+  await expect(inspector.getByRole('heading', { name })).toBeVisible();
+  await inspector.getByRole('radio', { name: 'Split' }).click();
+  await inspector.getByRole('button', { name: 'Wrap' }).click();
+  const lines = inspector.getByRole('region', { name: 'Diff lines' });
+  await expect.poll(() => lines.evaluate(el => ({
+    columns: getComputedStyle(el.firstElementChild).gridTemplateColumns.split(' ').length,
+    fits: el.scrollWidth <= el.clientWidth + 1,
+  }))).toEqual({ columns: 2, fits: true });
+  await inspector.getByRole('button', { name: 'Open full view' }).click();
   await expect(drawer(page).getByRole('heading', { name: path })).toBeVisible();
 });
 

@@ -30,6 +30,7 @@ let counted_failures = tool_invocations
 let counted_files = file_events
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where action in ('edit', 'create', 'write', 'delete') and actor != 'outside_session'
+    | invoke distinct_file_edits()
     | summarize changed_files=count_distinct(tostring(pack_array(node_id, path))),
                 added=sum(lines_added), removed=sum(lines_removed),
                 added_n=countif(isnotnull(lines_added)), removed_n=countif(isnotnull(lines_removed));

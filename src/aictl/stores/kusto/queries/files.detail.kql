@@ -4,21 +4,22 @@ let edits = materialize(file_events
     | invoke rows_around(since, until)
     | where (all_nodes or node_id == requested_node) and path == requested_path
     | where action !in~ ('read','rewind_snapshot','editing_snapshot')
+    | invoke distinct_file_edits()
     | order by ts desc,node_id asc,file_event_key asc,session_id asc
     | take edit_limit
-    | project node_id,ts,session_id,tool_call_id,file_event_key,
-        detail=tostring(bag_merge(bag_pack('lines_added',coalesce(lines_added,tolong(detail.lines_added)),
-            'lines_removed',coalesce(lines_removed,tolong(detail.lines_removed))), detail)));
+    | project node_id,ts,session_id,agent_id,tool_name,action,tool_call_id,turn_index,file_event_key,
+        detail=tostring(bag_merge(bag_pack('lines_added',lines_added,'lines_removed',lines_removed), detail)));
 let call_keys = materialize(edits | where keep_text and isnotempty(tool_call_id)
     | distinct node_id,session_id,tool_call_id);
 let tool_text = materialize(tool_io_text
     | where keep_text and session_id in (call_keys | distinct session_id)
         and tool_call_id in (call_keys | distinct tool_call_id)
     | join kind=leftsemi call_keys on node_id,session_id,tool_call_id
-    | project node_id,session_id,tool_call_id,input=tostring(input),input_blob_hash);
+    | summarize input=take_any(tostring(input)),take_any(input_blob_hash) by node_id,session_id,tool_call_id);
 let revisions = materialize(workspace_file_versions
     | invoke rows_around(real(null), until)
     | where keep_text and not(all_nodes) and node_id == requested_node and path == requested_path
+    | distinct node_id,ts,blob_hash
     | order by ts desc | take 2
     | project node_id,ts,blob_hash);
 let hashes = toscalar(union (revisions | project blob_hash), (tool_text | project blob_hash=input_blob_hash)
@@ -28,7 +29,8 @@ let inputs = tool_text | join kind=leftouter blobs on $left.input_blob_hash == $
     | project node_id,session_id,tool_call_id,input=coalesce(content,input);
 union
     (edits | join kind=leftouter inputs on node_id,session_id,tool_call_id
-        | project row_type='edit',node_id,ts,session_id,detail,source_event_id=tool_call_id,input,file_event_key),
+        | project row_type='edit',node_id,ts,session_id,agent_id,tool_name,action,tool_call_id,turn_index,
+            detail,source_event_id=tool_call_id,input,file_event_key),
     (revisions | join kind=leftouter blobs on blob_hash
         | project row_type='revision',node_id,ts,content,found_blob=coalesce(found_blob,false))
 | order by row_type asc,ts desc,node_id asc,file_event_key asc,session_id asc

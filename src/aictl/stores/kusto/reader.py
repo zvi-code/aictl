@@ -247,7 +247,7 @@ _VIEWS = {
         f"{_TIME} requested_session requested_agent requested_tool_name query_mode restrict_sessions session_keys real_calls inclusive_end "
         "requested_skill restrict_tools requested_tools requested_detail after_row",
         f"{_BOARD_ID} row_type total failed_total ts tool tool_name target project_path duration_ms is_error confirm input_bytes output_bytes result_summary exit_code "
-        "detail_kind detail",
+        "detail_kind detail tool_call_id",
     ),
     "requests.errors": (
         f"{_TIME} requested_session requested_agent requested_model requested_error restrict_error restrict_sessions session_keys "
@@ -358,7 +358,7 @@ _VIEWS = {
     "files.loaded": (f"{_TIME} requested_paths", "node_id path sessions tools last_ts"),
     "files.detail": (
         f"{_TIME} requested_path keep_text edit_limit",
-        "row_type node_id ts session_id detail source_event_id input content found_blob",
+        "row_type node_id ts session_id agent_id tool_name action tool_call_id turn_index detail source_event_id input content found_blob",
     ),
     "files.recent_writes": (f"{_TIME}", "ts session_id tool tool_name path"),
     "context.daily": (

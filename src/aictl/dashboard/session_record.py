@@ -153,8 +153,11 @@ def _merge_artifacts(
     return entries, stored, total, bytes_total
 
 
-def _artifact_entries(sids: list[str], project: str, *, history: HistoryScope) -> tuple[dict[str, dict], dict[str, int], int, int]:
-    rows = history.read("files.artifacts", session_keys=history.keys(sids))
+def _artifact_rows(sids: list[str], history: HistoryScope) -> list[dict]:
+    return history.read("files.artifacts", session_keys=history.keys(sids))
+
+
+def _artifact_entries(rows: list[dict], project: str) -> tuple[dict[str, dict], dict[str, int], int, int]:
     return _merge_artifacts(
         [(r["session_id"], *r["values"]) for r in rows if r["row_type"] == "index"],
         [(r["session_id"], *r["values"][:2]) for r in rows if r["row_type"] == "folder"],
@@ -195,7 +198,7 @@ def artifact_counts(sessions: dict[str, tuple[list[str], str]], *, history: Hist
 
 def session_artifacts(sids: list[str], project: str, *, history: HistoryScope) -> tuple[list[dict], int, int]:
     """(artifacts newest first and capped, count of all, bytes of the existing ones)."""
-    return _listed_artifacts(*_artifact_entries(sids, project, history=history))
+    return _listed_artifacts(*_artifact_entries(_artifact_rows(sids, history), project))
 
 
 def artifact_folders(entries: dict[str, dict], stored: dict[str, int], total: int, bytes_total: int) -> list[dict]:
@@ -475,27 +478,44 @@ def _artifact_sids(sid: str, session: dict) -> list[str]:
     return sorted(s for s in {sid, str(session.get("session_id") or ""), uuid or ""} if s)
 
 
-def record_section(db: Any, session: dict, sid: str, project: str, *, history: HistoryScope) -> dict:
-    """The artifacts and commits fields of the agent detail."""
-    sids = _artifact_sids(sid, session)
-    found = _artifact_entries(sids, project, history=history)
+def artifact_section(session: dict, sid: str, project: str, *, history: HistoryScope) -> dict:
+    """The same artifact index for Changes and Artifacts, including the scanner's session.db table inventory."""
+    rows = _artifact_rows(_artifact_sids(sid, session), history)
+    found = _artifact_entries(rows, project)
     entries, stored, total, bytes_total = found
     artifacts, more = artifact_page(entries, stored)
     size = _artifacts_size(entries, stored, bytes_total)
-    commits, note = session_commits(db, session, sid, history=history)
+    folders = {r["session_id"]: r["values"] for r in rows if r["row_type"] == "folder" and len(r["values"]) >= 5}
+    folder = folders.get(sid) or folders.get(session.get("session_id")) or next(iter(folders.values()), None)
+    tables = (folder[4] or []) if folder else []
     return {"artifacts": artifacts, "artifacts_total": total, "artifacts_bytes": size,
-            "artifacts_folders": artifact_folders(*found), "commits": commits, "prs_note": note,
+            "artifacts_folders": artifact_folders(*found), "custom_db_tables": tables,
+            "session_folder": {"folder": folder[3], "files_total": folder[0], "bytes_total": folder[1],
+                               "custom_db_tables": tables} if folder else None,
             "pages": {"artifacts": more}}
+
+
+def record_section(db: Any, session: dict, sid: str, project: str, *, history: HistoryScope) -> dict:
+    """The artifacts and commits fields of the agent detail."""
+    artifacts = artifact_section(session, sid, project, history=history)
+    commits, note = session_commits(db, session, sid, history=history)
+    return {**artifacts, "commits": commits, "prs_note": note}
 
 
 def artifacts_after(session: dict, sid: str, project: str, after: str, *, history: HistoryScope,
                     limit: int | None = None) -> tuple[list[dict], str | None]:
     """The next page of a session's artifacts after the continuation *after* (``artifact_page``)."""
-    return artifact_page(*_artifact_entries(_artifact_sids(sid, session), project, history=history)[:2], after, limit)
+    rows = _artifact_rows(_artifact_sids(sid, session), history)
+    return artifact_page(*_artifact_entries(rows, project)[:2], after, limit)
+
+
+def empty_artifacts() -> dict:
+    return {"artifacts": [], "artifacts_total": 0, "artifacts_bytes": 0, "artifacts_folders": [],
+            "session_folder": None, "custom_db_tables": []}
 
 
 def empty_record() -> dict:
-    return {"artifacts": [], "artifacts_total": 0, "artifacts_bytes": 0, "artifacts_folders": [], "commits": [], "prs_note": ""}
+    return {**empty_artifacts(), "commits": [], "prs_note": ""}
 
 
 # ─── Viewing ──────────────────────────────────────────────────────
