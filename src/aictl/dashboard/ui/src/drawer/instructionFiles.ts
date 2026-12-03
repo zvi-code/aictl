@@ -83,9 +83,25 @@ export function placeOf(path: string, root?: string): { scope: FileScope; folder
   const folder = p.slice(0, p.lastIndexOf('/') + 1)
   const base = root ? `${slashes(root).replace(/\/+$/, '')}/` : ''
   if (base && folder.toLowerCase().startsWith(base.toLowerCase())) return { scope: 'repository', folder: folder.slice(base.length) || './' }
+  if (folder.startsWith('~/')) return { scope: folder.startsWith('~/.') ? 'user' : 'elsewhere', folder }
   const home = HOME.exec(folder)
   if (home) return { scope: folder.slice(home[1].length + 1).startsWith('.') ? 'user' : 'elsewhere', folder: `~${folder.slice(home[1].length)}` }
   return { scope: 'elsewhere', folder }
+}
+
+/** Only repeated display names need a qualifier. Two home directories can shorten to the same `~/...`. */
+export function fileSubtitles(files: readonly Pick<InstructionFile, 'name' | 'path' | 'folder'>[]) {
+  const names = new Map<string, number>(), places = new Map<string, number>()
+  const key = (file: typeof files[number]) => `${file.name}\0${file.folder || './'}`
+  for (const file of files) {
+    names.set(file.name, (names.get(file.name) ?? 0) + 1)
+    places.set(key(file), (places.get(key(file)) ?? 0) + 1)
+  }
+  const subtitles = new Map<string, string>()
+  for (const file of files) {
+    if (names.get(file.name)! > 1) subtitles.set(file.path, places.get(key(file)) === 1 ? file.folder || './' : file.path)
+  }
+  return subtitles
 }
 
 const LINES = /(\d+)\s+of\s+(\d+)\s+lines/

@@ -106,6 +106,8 @@ Open a session’s **Flow** tab to read each prompt, model round, and tool resul
 
 Search the session or choose **Thinking**, **Edits**, or **Failed steps**. **Causal Graph** shows the loaded turns: solid arrows mark recorded links, and dashed arrows show sequence or grouping rather than proof of causation. Select a node to inspect its step, then choose **Reveal in Diagram** to read the surrounding rounds.
 
+Expand **Loaded** to filter files, MCP servers, tools, skills, and models without moving the selected step. Files are grouped by kind; skills use their folder names. Tool bars compare call counts with the busiest tool, and `err` badges count failed calls. Hover a row or focus its link for exact values. Links open in a new tab. The context meters compare peak and last-call tokens with the reported window limit.
+
 ### Settings in effect
 
 *Every knob of every tool, set or unset, with the file and line it comes from

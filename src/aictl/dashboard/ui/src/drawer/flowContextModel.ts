@@ -1,5 +1,5 @@
 import type { DetailAgent, FlowEvent, ToolDetailRow } from '../data/contract.gen'
-import { baseName } from '../design/format'
+import { FILE_KINDS, fileSubtitles, kindOf, nameOf, placeOf, type FileKind } from './instructionFiles'
 import { number, records, text } from './shared'
 
 /** Whether the pane of what the session loaded is open, kept per browser. */
@@ -11,7 +11,10 @@ export type McpRead = {
   configured_servers?: readonly string[]
 }
 
-export type LoadedFile = { path: string; name: string; scope: string; tokens?: number; how?: string; ts?: number; observed: boolean }
+export type LoadedFile = {
+  path: string; name: string; kind: FileKind; scope: string; folder: string; subtitle?: string
+  tokens?: number; how?: string; ts?: number; observed: boolean
+}
 export type ServerFact = { name: string; state: string; tools?: number; calls?: number; failed?: number }
 /** A tool the session called; `groups` its calls by program, subagent type, skill or host (they add up to `calls`). */
 export type ToolFact = { name: string; server?: string; calls?: number; failed?: number; loaded: number; listed: boolean; groups?: readonly ToolDetailRow[] }
@@ -42,7 +45,6 @@ const MCP_TOOL = /^mcp__([^_].*?)__(.+)$/
 const LISTED_SERVER = /^(.*) \(MCP\)(?:: (\d+) tools)?$/
 const SKILL_COUNT = /^Skills: (\d+) skills$/
 
-const slashes = (path: string) => path.replaceAll('\\', '/')
 const bump = <K>(map: Map<K, number>, key: K, by = 1) => map.set(key, (map.get(key) ?? 0) + by)
 const byName = <T extends { name: string }>(a: T, b: T) => a.name.localeCompare(b.name)
 
@@ -56,34 +58,39 @@ const partItems = (detail: DetailAgent | undefined, ...keys: string[]) =>
 /** Files of the session's context: those it was seen loading and those its context breakdown counts, with their tokens. */
 function filesOf(detail?: DetailAgent): LoadedFile[] {
   const source = detail?.context_files
-  const root = source?.git_root ? `${slashes(source.git_root).replace(/\/+$/, '')}/` : ''
+  const root = source?.git_root ?? undefined
   const files = new Map<string, LoadedFile>()
-  const scopeOf = (path: string, stated?: string) => stated || (root && slashes(path).startsWith(root) ? 'project' : root ? 'outside the project' : 'not reported')
-  const add = (path: string, row: Record<string, unknown>, observed: boolean) => {
+  const add = (path: string, row: Record<string, unknown>, observed: boolean, sourceHow?: string): LoadedFile => {
     const known = files.get(path)
-    const ts = number(row.ts)
+    const ts = number(row.ts) || undefined, how = text(row.how) || sourceHow
     if (known) {
       known.observed ||= observed
-      known.how ??= text(row.how) || undefined
-      if (ts != null && (known.ts == null || ts < known.ts)) known.ts = ts
-      return
+      if (ts != null && (known.ts == null || ts < known.ts)) { known.ts = ts; known.how = how ?? known.how }
+      known.how ??= how
+      return known
     }
-    files.set(path, { path, name: text(row.name) || baseName(path) || path, scope: scopeOf(path, text(row.scope)),
-      how: text(row.how) || undefined, ts: ts || undefined, observed })
+    const kind = kindOf(path), place = placeOf(path, root)
+    const scope = text(row.scope) || (place.scope === 'repository' ? 'project' : place.scope === 'user' ? 'user' : root ? 'outside' : 'not reported')
+    const file = { path, name: nameOf(path, kind), kind, folder: place.folder, scope, ts, how, observed }
+    files.set(path, file)
+    return file
   }
   for (const row of source?.loaded ?? []) { const path = text(row.path); if (path) add(path, row, true) }
   for (const row of source?.files ?? []) { const path = text(row.path); if (path && row.loaded === true) add(path, row, true) }
   // Instruction files in the context breakdown (Claude Code's memory files, Copilot's system prompt sections).
-  for (const item of partItems(detail, 'memory_files', 'system_prompt')) {
+  for (const part of ['memory_files', 'system_prompt']) for (const item of partItems(detail, part)) {
     const path = text(item.path)
     if (!path) continue
-    add(path, item, false)
-    const file = files.get(path)!
-    file.tokens = (file.tokens ?? 0) + (number(item.tokens) ?? 0)
+    const file = add(path, item, false, part === 'memory_files' ? 'memory' : part)
+    const tokens = number(item.tokens)
+    if (tokens != null) file.tokens = (file.tokens ?? 0) + tokens
   }
-  // The project's own files first, then the rest by scope.
-  const rank = (file: LoadedFile) => file.scope === 'project' ? 0 : 1
-  return [...files.values()].sort((a, b) => rank(a) - rank(b) || a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name))
+  const result = [...files.values()]
+  const subtitles = fileSubtitles(result)
+  for (const file of result) file.subtitle = subtitles.get(file.path)
+  return result.sort((a, b) => FILE_KINDS.indexOf(a.kind) - FILE_KINDS.indexOf(b.kind)
+    || Number(b.scope === 'project') - Number(a.scope === 'project') || (b.tokens ?? -1) - (a.tokens ?? -1)
+    || byName(a, b) || a.path.localeCompare(b.path))
 }
 
 function serversOf(detail: DetailAgent | undefined, tools: readonly ToolFact[], mcp?: McpRead): ServerFact[] {

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import type { DetailAgent, FlowEvent } from '../../src/data/contract.gen'
 import { FlowContextPane, LIST_ROWS } from '../../src/drawer/FlowContextPane'
 import { contextFacts, FLOW_CONTEXT_PREF } from '../../src/drawer/flowContextModel'
-import { installDom, mount } from './dom'
+import { installDom, mount, pointer } from './dom'
 import { harness, type Routes } from './drawer_harness'
 
 const ROOT = '/work/app'
@@ -50,8 +50,8 @@ const counts = (host: Element, kind: string) => list(host, kind).querySelector('
 const toggle = (host: Element) => host.querySelector<HTMLButtonElement>('[data-flow-context] > button')!
 
 /** A stub of the Flow tab: it holds the walk (the selected step) in a signal and counts how often its view is built. */
-function stubParent(options: { ready?: boolean; scope?: string } = {}) {
-  const tools = harness(routes, { scope: options.scope })
+function stubParent(options: { ready?: boolean; scope?: string; data?: DetailAgent } = {}) {
+  const tools = harness({ ...routes, '/api/board/agent': () => options.data ?? detail }, { scope: options.scope })
   const [selected, select] = createSignal('step-7')
   const [ready, setReady] = createSignal(options.ready ?? true)
   let built = 0
@@ -64,41 +64,109 @@ function stubParent(options: { ready?: boolean; scope?: string } = {}) {
 
 beforeEach(() => installDom())
 
+function filter(host: Element, value: string) {
+  const input = host.querySelector<HTMLInputElement>('input[type=search]')!
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true })); flush()
+}
+
 describe('FCP-01 · the pane lists what the session loaded, with counts', () => {
   it('lists instruction files, MCP servers, tools, skills and models with their counts', () => {
     const { host, dispose } = stubParent()
     expect(names(host, 'files')).toEqual(['CLAUDE.md', 'CLAUDE.md'])
     // One of the two loaded files is in the project's folders; the other is the user's own.
-    expect(counts(host, 'files')).toBe("2 loaded · 1 of the 6 found in the project's folders")
+    expect(counts(host, 'files')).toBe('2 loaded · 1 of 6 in scope')
     const files = Array.from(list(host, 'files').querySelectorAll('li')).map(li => li.textContent)
-    expect(files).toContain('CLAUDE.mdproject900 tokens')
-    expect(files).toContain('CLAUDE.mdoutside the project')
+    expect(files).toContain('CLAUDE.md./project900 tok')
+    expect(files).toContain('CLAUDE.md~/.config/tool/user')
 
     expect(names(host, 'mcp')).toEqual(['github', 'linear'])
     expect(counts(host, 'mcp')).toBe('2 · 4 calls')
-    expect(list(host, 'mcp').textContent).toContain('tools listed · 3 tools')
+    expect(list(host, 'mcp').textContent).toContain('tools listed')
     expect(list(host, 'mcp').textContent).toContain('configured')
 
     expect(names(host, 'tools')).toEqual(['Bash', 'Read', 'github › get_issue', 'WebSearch'])
     expect(counts(host, 'tools')).toBe('3 called')
     const bash = list(host, 'tools').querySelector('li')!
-    expect(bash.querySelector('[title]:last-child')!.getAttribute('title')).toBe('5 calls in this session · 2 in the loaded steps')
+    expect(bash.querySelector('[aria-label="5 calls"]')?.textContent).toBe('5')
+    expect(bash.querySelector('[data-tone="bad"]')?.textContent).toBe('1 err')
+    expect(list(host, 'tools').querySelectorAll('[data-tone="bad"]')).toHaveLength(1)
 
     expect(names(host, 'skills')).toEqual(['review', 'deploy'])
     expect(counts(host, 'skills')).toBe('1 used of 2 available')
 
     expect(names(host, 'models')).toEqual(['claude-opus-5-5'])
     expect(host.querySelector('[data-context-window]')!.textContent).toContain('Context window200 k tokens')
-    expect(host.querySelector('[data-summary]')!.textContent).toBe('2 instruction files · 2 MCP servers · 4 tools · 2 skills · 1 model')
+    expect(host.querySelector('[data-summary]')!.textContent).toBe('2 files · 2 MCP servers · 4 tools · 2 skills · 1 model')
     dispose()
   })
 
-  it('shows the full value on hover', () => {
+  it('shows the file path, load evidence, and exact counts on hover or keyboard focus', () => {
     const { host, dispose } = stubParent()
-    const file = list(host, 'files').querySelector('a')!
-    expect(file.title).toContain(`${ROOT}/CLAUDE.md`)
-    expect(file.title).toContain('Loaded by session start')
-    expect(list(host, 'mcp').querySelector('a')!.title).toBe('MCP server github: tools listed, 3 tools, 1 failed call')
+    const hover = (kind: string) => {
+      const row = list(host, kind).querySelector<HTMLElement>('[aria-describedby]')!
+      expect(row.querySelector('[title]')).toBeNull()
+      pointer(row, 'pointerenter', 0)
+      return document.getElementById(row.getAttribute('aria-describedby')!)!
+    }
+    const file = hover('files')
+    expect(file.querySelector('code')?.textContent).toBe(`${ROOT}/CLAUDE.md`)
+    expect(file.textContent).toContain('Loaded bysession start')
+    expect(file.textContent).toContain('Context tokens900')
+    const mcp = hover('mcp')
+    expect(mcp.textContent).toContain('tools listed')
+    expect(mcp.textContent).toContain('Tools3Calls4Failed1')
+    list(host, 'tools').querySelector('a')!.focus(); flush()
+    const tool = list(host, 'tools').querySelector('[role=tooltip]')!
+    expect(tool.textContent).toContain('Calls5Failed1Error rate20%Loaded steps2')
+    dispose()
+  })
+
+  it('groups files by kind, names skills by folder, and searches across kinds without changing Flow', () => {
+    const paths = ['skills/kusto-bond-blobs/SKILL.md', 'skills/rust-perf-agent/SKILL.md', 'direct-bond-tester.agent.md', 'foo.prompt.md']
+    const data = { ...detail, context_files: { ...detail.context_files!, loaded: [...detail.context_files!.loaded!,
+      ...paths.map(path => ({ path: `${ROOT}/${path}`, name: path.split('/').at(-1)! }))] } }
+    const { host, built, dispose } = stubParent({ data })
+    expect(Array.from(list(host, 'files').querySelectorAll('h5'), h => h.textContent))
+      .toEqual(['Instructions (2)', 'Custom agents (1)', 'Skills (2)', 'Prompts (1)'])
+    expect(names(host, 'files')).toEqual(['CLAUDE.md', 'CLAUDE.md', 'direct-bond-tester', 'kusto-bond-blobs', 'rust-perf-agent', 'foo'])
+    filter(host, ' RUST-PERF ')
+    expect(names(host, 'files')).toEqual(['rust-perf-agent'])
+    expect(host.querySelector('[data-context-list="tools"]')).toBeNull()
+    filter(host, 'github')
+    expect(names(host, 'mcp')).toEqual(['github'])
+    expect(names(host, 'tools')).toEqual(['github › get_issue'])
+    filter(host, 'no-such-item')
+    expect(host.querySelector('[role=status]')?.textContent).toContain('No matches')
+    filter(host, '')
+    expect(names(host, 'files')).toHaveLength(6)
+    expect(built()).toBe(1)
+    dispose()
+  })
+
+  it('keeps matching subcommands under their tool with their own calls, failures and detail link', () => {
+    const data = { ...detail, tool_totals: [{ ...detail.tool_totals![0], details: [
+      { kind: 'program', detail: 'git', calls: 2, failed: 1 }, { kind: 'program', detail: 'ls', calls: 3, failed: 0 },
+    ] }] } as DetailAgent
+    const { host, dispose } = stubParent({ data })
+    filter(host, 'git')
+    const git = list(host, 'tools').querySelectorAll('li')[1]
+    expect(git.querySelector('a')?.textContent).toBe('git')
+    expect(git.querySelector('a')?.search).toContain('tool_detail=program%3Agit')
+    expect(git.querySelector('[aria-label="2 calls"]')?.textContent).toBe('2')
+    expect(git.querySelector('[data-tone="bad"]')?.textContent).toBe('1 err')
+    expect(git.querySelector<HTMLElement>('[aria-describedby]')?.style.getPropertyValue('--usage')).toBe('40%')
+    pointer(git.querySelector('[aria-describedby]')!, 'pointerenter', 0)
+    expect(git.querySelector('[role=tooltip]')?.textContent).toContain('Error rate50%Loaded stepsNot itemized')
+    dispose()
+  })
+
+  it('compares peak and last context independently with the reported limit', () => {
+    const data = { ...detail, context: { ...detail.context!, peak: 184000, last: 160000 } }
+    const { host, dispose } = stubParent({ data })
+    const meters = host.querySelectorAll<HTMLMeterElement>('[data-context-window] meter')
+    expect([...meters].map(m => [m.getAttribute('aria-label'), m.max, m.value, m.dataset.tone]))
+      .toEqual([['Peak context', 200000, 184000, 'danger'], ['Last call', 200000, 160000, 'warning']])
     dispose()
   })
 
@@ -192,6 +260,19 @@ describe('FCP-03 · the pane keeps the flow in place', () => {
 })
 
 describe('FCP-04 · contextFacts', () => {
+  it('sorts project files first within kind, then by tokens and name, even when shortened folders collide', () => {
+    const items = [
+      ['/home/a/.agents/CLAUDE.md', 1000], ['/work/app/CLAUDE.md', 30], ['/work/app/AGENTS.md', 30],
+      ['/work/app/model-selection.instructions.md', 45], ['/home/b/.agents/CLAUDE.md', 2000], ['/work/app/helper.agent.md', 3000],
+    ].map(([path, tokens]) => ({ path, tokens }))
+    const data = { ...detail, context_files: { ...detail.context_files!, files: [], loaded: [] },
+      context: { ...detail.context!, breakdown: { parts: [{ key: 'system_prompt', items }] } } } as DetailAgent
+    const files = contextFacts(data, []).files
+    expect(files.map(f => f.name)).toEqual(['model-selection.instructions.md', 'AGENTS.md', 'CLAUDE.md', 'CLAUDE.md', 'CLAUDE.md', 'helper'])
+    expect(files.filter(f => f.name === 'CLAUDE.md').map(f => f.subtitle))
+      .toEqual(['./', '/home/b/.agents/CLAUDE.md', '/home/a/.agents/CLAUDE.md'])
+  })
+
   it('counts a stored tool call by the tool it names in `to`, as the flow does', () => {
     // Stored calls carry their tool in `to` (telemetry in `name`): the pane read only `name` and said
     // "0 called" for a session of 36 k tool calls.

@@ -1,12 +1,14 @@
 import { createMemo, createSignal, createUniqueId, For, Show, untrack } from 'solid-js'
 import type { JSX } from '@solidjs/web'
-import type { DetailAgent, FlowEvent, ToolDetailRow } from '../data/contract.gen'
-import { detailText, fmtN, fmtNum, mcpServerName, stamp, toolDetailLabel, toolDisplayName } from '../design/format'
+import type { DetailAgent, FlowEvent } from '../data/contract.gen'
+import { fmtN, fmtNum, fmtPct, mcpServerName, toolDetailLabel, toolDisplayName } from '../design/format'
 import type { Detail } from '../panels/types'
 import type { DrawerProps } from '../shell/drawerTypes'
 import { clearDrawer, drawerPatch, nextAddress } from '../shell/viewState'
 import { Icon } from '../ui/Icon'
 import { contextFacts, FLOW_CONTEXT_PREF, type ContextFacts, type McpRead } from './flowContextModel'
+import { FileRow, modelCalls, ModelRow, ServerRow, SkillRow, toolCalls, ToolUsageRow, type ToolRow } from './FlowContextRows'
+import { KIND_LABEL } from './instructionFiles'
 import { fileDetail, path } from './shared'
 import styles from './flowContext.module.css'
 
@@ -43,35 +45,66 @@ const plural = (count: number, one: string, many = `${one}s`) => `${fmtNum(count
 const detailHref = (detail: Detail) => nextAddress(drawerPatch(detail))
 const modelHref = (model: string) => nextAddress({ ...clearDrawer, model })
 
-function Name(props: { href: string; title: string; children: JSX.Element; class?: string }) {
-  return <a class={props.class ?? styles.name} href={props.href} target="_blank" rel="noopener" title={props.title}>{props.children}</a>
-}
+const fileGroups = { ...KIND_LABEL, instructions: 'Instructions', prompt: 'Prompts' }
 
-/** A list of one kind of loaded thing: its header carries the counts, the rows past LIST_ROWS fold behind "Show all". */
-function List<T>(props: {
-  title: string; counts: string; rows: readonly T[]; empty: string; kind: string
-  row: (item: T) => JSX.Element
-}) {
+function Rows<T>(props: { rows: readonly T[]; row: (item: T) => JSX.Element }) {
   const [all, setAll] = createSignal(false)
   const shown = () => all() ? props.rows : props.rows.slice(0, LIST_ROWS)
-  return <section class={styles.section} data-context-list={props.kind}>
-    <h4 class={styles.heading}><span>{props.title}</span><span class={styles.counts} data-counts>{props.counts}</span></h4>
+  return <>
+    <ul class={styles.list}><For each={shown()}>{item => <li>{props.row(item)}</li>}</For></ul>
+    <Show when={props.rows.length > LIST_ROWS}>
+      <button type="button" class={styles.more} aria-expanded={all() ? 'true' : 'false'} onClick={() => setAll(value => !value)}>
+        {all() ? `Show the first ${LIST_ROWS}` : `Show all ${fmtN(props.rows.length)}`}</button>
+    </Show>
+  </>
+}
+
+function List<T>(props: {
+  title: string; counts: string; rows: readonly T[]; empty: string; kind: string; filtering: boolean
+  row: (item: T) => JSX.Element; group?: (item: T) => string
+}) {
+  const groups = createMemo(() => {
+    const groups = new Map<string, T[]>()
+    if (props.group) for (const item of props.rows) {
+      const label = props.group(item), items = groups.get(label)
+      if (items) items.push(item)
+      else groups.set(label, [item])
+    }
+    return [...groups]
+  })
+  return <Show when={!props.filtering || props.rows.length}><section class={styles.section} data-context-list={props.kind}>
+    <h4 class={styles.heading}><span>{props.title}</span><span class={styles.counts} data-counts>
+      {props.filtering ? plural(props.rows.length, 'result') : props.counts}</span></h4>
     <Show when={props.rows.length} fallback={<p class={styles.note}>{props.empty}</p>}>
-      <ul class={styles.list}><For each={shown()}>{item => <li class={styles.row}>{props.row(item)}</li>}</For></ul>
-      <Show when={props.rows.length > LIST_ROWS}>
-        <button type="button" class={styles.more} aria-expanded={all() ? 'true' : 'false'} onClick={() => setAll(value => !value)}>
-          {all() ? `Show the first ${LIST_ROWS}` : `Show all ${fmtN(props.rows.length)}`}</button>
+      <Show when={groups().length > 1 || (props.filtering && groups().length)}
+        fallback={<Rows rows={props.rows} row={props.row} />}>
+        <For each={groups()}>{([label, items]) => <div class={styles.group}>
+          <h5>{label} ({fmtNum(items.length)})</h5><Rows rows={items} row={props.row} />
+        </div>}</For>
       </Show>
     </Show>
-  </section>
+  </section></Show>
 }
 
 function summaryOf(facts: ContextFacts) {
   return [
-    plural(facts.files.length, 'instruction file'), plural(facts.servers.length, 'MCP server'),
+    plural(facts.files.length, 'file'), plural(facts.servers.length, 'MCP server'),
     plural(facts.toolsAvailable ?? facts.tools.length, 'tool'), plural(facts.skills.length || facts.skillsAvailable || 0, 'skill'),
     plural(facts.models.length, 'model'),
   ].join(' · ')
+}
+
+function WindowMetric(p: { label: string; value?: number; limit?: number }) {
+  const percent = () => p.value != null && p.limit != null && p.limit > 0 ? 100 * p.value / p.limit : undefined
+  return <Show when={p.value != null}><div class={styles.windowMetric}>
+    <dt>{p.label}</dt><dd><span>{fmtN(p.value)} tokens</span>
+      <Show when={percent() != null}><span class={styles.percent}>{fmtPct(percent())}</span>
+        <meter aria-label={p.label} aria-valuetext={`${fmtNum(p.value)} of ${fmtNum(p.limit)} tokens`}
+          min={0} max={p.limit} value={Math.min(p.value!, p.limit!)}
+          data-tone={percent()! >= 92 ? 'danger' : percent()! >= 80 ? 'warning' : 'normal'} />
+      </Show>
+    </dd>
+  </div></Show>
 }
 
 /**
@@ -95,13 +128,34 @@ export function FlowContextPane(props: FlowContextPaneProps) {
       : path(ctx, '/api/board/session/records', { session_id, part: 'mcp' })
   }))
   const facts = createMemo(() => contextFacts(detail()?.data, props.events, mcp()?.data))
-  const loadedNote = (loaded: number) => loaded ? ` · ${fmtN(loaded)} in the loaded steps` : ''
+  const [filter, setFilter] = createSignal('')
+  const query = createMemo(() => filter().trim().toLowerCase())
+  const maxToolCalls = createMemo(() => facts().tools.reduce((max, t) => Math.max(max, toolCalls(t)), 0))
+  const maxModelCalls = createMemo(() => facts().models.reduce((max, m) => Math.max(max, modelCalls(m)), 0))
+  const hasItems = () => [facts().files, facts().servers, facts().tools, facts().skills, facts().models].some(rows => rows.length)
+  const filtered = createMemo(() => {
+    const f = facts(), q = query()
+    const matches = (...fields: (string | undefined)[]) => fields.some(value => value?.toLowerCase().includes(q))
+    const tools: ToolRow[] = []
+    for (const tool of f.tools) {
+      const parent = !q || matches(tool.name, toolDisplayName(tool.name), tool.server)
+      const groups = (tool.groups ?? []).filter(g => parent || matches(toolDetailLabel(tool.name, g.kind, g.detail), g.detail))
+      if (parent || groups.length) tools.push({ tool }, ...groups.map(group => ({ tool, group })))
+    }
+    return {
+      tools,
+      files: q ? f.files.filter(x => matches(x.name, x.path, x.folder, x.scope, fileGroups[x.kind])) : f.files,
+      servers: q ? f.servers.filter(x => matches(x.name, mcpServerName(x.name), x.state)) : f.servers,
+      skills: q ? f.skills.filter(x => matches(x.name, (x.uses ?? x.loaded) > 0 ? 'used' : 'available')) : f.skills,
+      models: q ? f.models.filter(x => matches(x.model)) : f.models,
+    }
+  })
 
   return <div class={styles.frame}>
     <div class={styles.layout} data-open={open() ? 'true' : 'false'}>
       <aside class={styles.pane} aria-label="Loaded in this session" data-flow-context>
         <button type="button" class={styles.toggle} aria-expanded={open() ? 'true' : 'false'} aria-controls={`${id}-body`}
-          title={open() ? 'Hide what the session loaded' : `Show what the session loaded: ${summaryOf(facts())}`} onClick={toggle}>
+          onClick={toggle}>
           <Icon glyph="context" small />
           <span class={styles.label}>Loaded:</span>
           <span class={styles.summary} data-summary>{props.summaryFirst && !facts().whole
@@ -115,78 +169,45 @@ export function FlowContextPane(props: FlowContextPaneProps) {
               ? 'The session detail could not be read: the counts are from the loaded steps only.'
               : 'Counts from the loaded steps; the session detail is being read.'}</p>
           </Show>
-          <p class={styles.note}>A name opens in a new browser tab, so this walk keeps its place.</p>
+          <header class={styles.toolbar}><div><strong>Session context</strong>
+            <span><Icon glyph="external" small /> Opens in new tab</span></div>
+            <Show when={hasItems() || filter()}><label class={styles.search}><Icon glyph="search" small />
+              <input type="search" aria-label="Filter session context" placeholder="Filter files, tools, skills…"
+                value={filter()} onInput={e => setFilter(e.currentTarget.value)} />
+            </label></Show>
+          </header>
+          <Show when={query() && !Object.values(filtered()).some(rows => rows.length)}>
+            <p class={styles.note} role="status">No matches for “{filter()}”.</p>
+          </Show>
 
-          <List kind="files" title="Instruction files" rows={facts().files}
+          <List kind="files" title="Loaded files" rows={filtered().files} filtering={!!query()} group={file => fileGroups[file.kind]}
             counts={`${fmtN(facts().files.length)} loaded${facts().filesInScope != null
-              ? ` · ${fmtN(facts().filesInScopeLoaded)} of the ${fmtN(facts().filesInScope)} found in the project's folders` : ''}`}
-            empty="No instruction file load is recorded for this session." row={file => <>
-              <Name href={detailHref(fileDetail(ctx, file.path, props.agentId, 1))}
-                title={`${file.path}${file.how ? `\nLoaded by ${file.how}` : ''}${file.ts ? ` at ${stamp(file.ts, true)}` : ''}${file.observed ? '' : '\nCounted in the context breakdown'}`}>
-                {file.name}</Name>
-              <span class={styles.meta}>{file.scope}</span>
-              <span class={styles.value} title={file.tokens != null ? `${fmtNum(file.tokens)} tokens of this file in the context (estimate)` : 'Tokens not measured'}>
-                {file.tokens != null ? `${fmtN(file.tokens)} tokens` : ''}</span>
-            </>} />
+              ? ` · ${fmtN(facts().filesInScopeLoaded)} of ${fmtN(facts().filesInScope)} in scope` : ''}`}
+            empty="No file load is recorded for this session."
+            row={file => <FileRow file={file} href={detailHref(fileDetail(ctx, file.path, props.agentId, 1))} />} />
 
-          <List kind="mcp" title="MCP servers" rows={facts().servers}
+          <List kind="mcp" title="MCP servers" rows={filtered().servers} filtering={!!query()}
             counts={`${fmtN(facts().servers.length)} · ${plural(facts().servers.reduce((sum, server) => sum + (server.calls ?? 0), 0), 'call')}`}
-            empty="No MCP server is recorded for this session." row={server => <>
-              <Name href={detailHref({ type: 'mcp', name: server.name })} title={`MCP server ${server.name}: ${server.state}`
-                + `${server.tools != null ? `, ${plural(server.tools, 'tool')}` : ''}${server.failed ? `, ${plural(server.failed, 'failed call')}` : ''}`}>
-                {mcpServerName(server.name)}</Name>
-              <span class={styles.meta}>{server.state}{server.tools != null ? ` · ${plural(server.tools, 'tool')}` : ''}</span>
-              <span class={styles.value} data-tone={server.failed ? 'danger' : undefined}
-                title={`${plural(server.calls ?? 0, 'call')} in this session${server.failed ? `, ${fmtN(server.failed)} failed` : ''}`}>
-                {fmtN(server.calls ?? 0)}</span>
-            </>} />
+            empty="No MCP server is recorded for this session."
+            row={server => <ServerRow server={server} href={detailHref({ type: 'mcp', name: server.name })} />} />
 
-          {/* Each tool, then its calls by program, subagent type, skill or host ("git 812"), which add up to its calls. */}
-          <List kind="tools" title="Tools" rows={facts().tools.flatMap(tool => [{ tool, group: undefined as ToolDetailRow | undefined }, ...(tool.groups ?? []).map(group => ({ tool, group }))])}
+          <List kind="tools" title="Tools" rows={filtered().tools} filtering={!!query()}
             counts={`${fmtN(facts().tools.filter(tool => (tool.calls ?? tool.loaded) > 0).length)} called${facts().toolsAvailable != null ? ` of ${fmtN(facts().toolsAvailable)} available` : ''}`}
-            empty="No tool call is recorded for this session." row={({ tool, group }) => group ? <>
-              <Name class={styles.subName} href={detailHref({ type: 'tool', name: tool.name, group: { kind: group.kind, detail: group.detail } })}
-                title={`${toolDetailLabel(tool.name, group.kind, group.detail)}: ${plural(group.calls, 'call')} of the ${fmtN(tool.calls)} calls of `
-                  + `${toolDisplayName(tool.name)}${group.failed ? `, ${fmtN(group.failed)} failed` : ''}\nOpens the tool kept to these calls`}>
-                {detailText(group.kind, group.detail)}</Name>
-              <span class={styles.meta} />
-              <span class={styles.value} data-tone={group.failed ? 'danger' : undefined}
-                title={`${plural(group.calls, 'call')}${group.failed ? `, ${fmtN(group.failed)} failed` : ''}`}>{fmtN(group.calls)}</span>
-            </> : <>
-              <Name href={detailHref({ type: 'tool', name: tool.name })}
-                title={`${tool.name}${tool.server ? ` (MCP server ${tool.server})` : ''}: ${tool.calls != null ? plural(tool.calls, 'call') : 'calls not read yet'}`
-                  + `${tool.failed ? `, ${fmtN(tool.failed)} failed` : ''}${loadedNote(tool.loaded)}${tool.listed ? '\nListed in the context' : ''}`}>
-                {toolDisplayName(tool.name)}</Name>
-              <span class={styles.meta}>{tool.listed && !(tool.calls ?? tool.loaded) ? 'listed' : ''}</span>
-              <span class={styles.value} data-tone={tool.failed ? 'danger' : undefined}
-                title={tool.calls != null ? `${plural(tool.calls, 'call')} in this session${loadedNote(tool.loaded)}` : `${plural(tool.loaded, 'call')} in the loaded steps`}>
-                {fmtN(tool.calls ?? tool.loaded)}</span>
-            </>} />
+            empty="No tool call is recorded for this session." row={row => <ToolUsageRow row={row} max={maxToolCalls()}
+              href={detailHref({ type: 'tool', name: row.tool.name, group: row.group && { kind: row.group.kind, detail: row.group.detail } })} />} />
 
-          <List kind="skills" title="Skills" rows={facts().skills}
+          <List kind="skills" title="Skills" rows={filtered().skills} filtering={!!query()}
             counts={`${fmtN(facts().skills.filter(skill => (skill.uses ?? skill.loaded) > 0).length)} used of ${fmtN(Math.max(facts().skills.length, facts().skillsAvailable ?? 0))} available`}
             empty={facts().skillsAvailable ? `${plural(facts().skillsAvailable!, 'skill')} in the context, not named by the tool.` : 'No skill is recorded for this session.'}
-            row={skill => <>
-              <Name href={detailHref({ type: 'skill', name: skill.name })}
-                title={`Skill ${skill.name}: ${skill.uses != null ? plural(skill.uses, 'use') : 'uses not read yet'}${loadedNote(skill.loaded)}`
-                  + `${skill.tokens != null ? `\n${fmtNum(skill.tokens)} tokens in the context (estimate)` : ''}`}>{skill.name}</Name>
-              <span class={styles.meta}>{(skill.uses ?? skill.loaded) > 0 ? 'used' : 'available'}</span>
-              <span class={styles.value} title={`${plural(skill.uses ?? skill.loaded, 'use')}${skill.uses == null ? ' in the loaded steps' : ' in this session'}`}>
-                {fmtN(skill.uses ?? skill.loaded)}</span>
-            </>} />
+            row={skill => <SkillRow skill={skill} href={detailHref({ type: 'skill', name: skill.name })} />} />
 
-          <List kind="models" title="Models" rows={facts().models} counts={fmtN(facts().models.length)}
-            empty="No model is recorded for this session." row={model => <>
-              <Name href={modelHref(model.model)} title={`Opens the board filtered to ${model.model} in a new browser tab`}>{model.model}</Name>
-              <span class={styles.meta}>{model.tokens != null ? `${fmtN(model.tokens)} tokens` : ''}</span>
-              <span class={styles.value} title={`${model.calls != null ? `${plural(model.calls, 'message')} in this session` : `${plural(model.loaded, 'request')} in the loaded steps`}${model.tokens != null ? `, ${fmtNum(model.tokens)} tokens` : ''}`}>
-                {fmtN(model.calls ?? model.loaded)}</span>
-            </>} />
-          <Show when={facts().window != null || facts().peak != null}>
-            <dl class={styles.window} data-context-window>
-              <Show when={facts().window != null}><div title={`The model's context window, as the session reported it: ${fmtNum(facts().window)} tokens`}><dt>Context window</dt><dd>{fmtN(facts().window)} tokens</dd></div></Show>
-              <Show when={facts().peak != null}><div title={`The largest context a model call of this session sent: ${fmtNum(facts().peak)} tokens`}><dt>Peak context</dt><dd>{fmtN(facts().peak)} tokens</dd></div></Show>
-              <Show when={facts().last != null}><div title={`The context the last model call sent: ${fmtNum(facts().last)} tokens`}><dt>Last call</dt><dd>{fmtN(facts().last)} tokens</dd></div></Show>
+          <List kind="models" title="Models" rows={filtered().models} filtering={!!query()} counts={fmtN(facts().models.length)}
+            empty="No model is recorded for this session." row={model => <ModelRow model={model} max={maxModelCalls()} href={modelHref(model.model)} />} />
+          <Show when={!query() && (facts().window != null || facts().peak != null || facts().last != null)}>
+            <dl class={`${styles.section} ${styles.window}`} data-context-window>
+              <WindowMetric label="Context window" value={facts().window} />
+              <WindowMetric label="Peak context" value={facts().peak} limit={facts().window} />
+              <WindowMetric label="Last call" value={facts().last} limit={facts().window} />
             </dl>
           </Show>
           </Show>

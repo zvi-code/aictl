@@ -42,6 +42,7 @@
 }
 .code > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
 .code[data-lines="2"] > span { -webkit-line-clamp: 2; }
+.code[data-lines="all"] > span { display: block; }
 .metrics { margin: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 5.3rem), 1fr)); gap: var(--space-2); }
 .metrics > div { min-width: 0; display: flex; flex-direction: column; justify-content: space-between; padding: .25rem .3rem; border-radius: var(--radius-sm); background: var(--color-raised); }
 .metrics dt, .section h4 {

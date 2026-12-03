@@ -33,7 +33,7 @@ export function InfoCardHead(p: { title: JSX.Element; icon?: JSX.Element; meta?:
 export function InfoBadge(p: { tone?: BadgeTone; children: JSX.Element; label?: string }) {
   return <span class={s.badge} data-tone={p.tone ?? 'neutral'} aria-label={p.label}>{p.children}</span>
 }
-export function InfoCode(p: { children: JSX.Element; lines?: 2 | 3 }) {
+export function InfoCode(p: { children: JSX.Element; lines?: 2 | 3 | 'all' }) {
   return <code class={s.code} data-lines={p.lines}><span>{p.children}</span></code>
 }
 export function InfoMetricGrid(p: { items: readonly InfoMetric[] }) {

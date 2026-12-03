@@ -5,7 +5,7 @@ import type { DetailAgent } from '../../src/data/contract.gen'
 import { modelCalls, TOKENS_IO, TOKENS_WITH_CACHE, tokensInOut, tokensWithCache } from '../../src/drawer/figures'
 import { Rows, type TabProps } from '../../src/drawer/shared'
 import Overview from '../../src/drawer/tabs/Overview'
-import { OutputsCard } from '../../src/drawer/OverviewCards'
+import { InstructionsCard, OutputsCard } from '../../src/drawer/OverviewCards'
 import { harness } from './drawer_harness'
 import type { DrawerProps } from '../../src/shell/drawerTypes'
 import { bodyRows, installDom, layoutHeaders, mount } from './dom'
@@ -53,6 +53,17 @@ describe('DRW-OV-03 · The Overview tab', () => {
   const tab = { shell: { ctx: { copy() {}, scope: () => 'local', nodeId: () => null, detail: () => Object.assign(() => undefined, { retry() {} }) } } as unknown as DrawerProps,
     entry: { type: 'agent', id: 's', tab: 'overview' }, detail: Object.assign(() => ({ data: detail, status: 'ready', error: null }), { retry() {} }),
     agent: () => detail.agent, runtime: () => undefined, session: () => 's' } as unknown as TabProps
+
+  it('shows skill names and distinguishes observed files with the same name', () => {
+    const data: DetailAgent = { ...detail, context_files: { git_root: 'C:\\repo', files: [], total: 0, read: true, source: 'test', loaded: [
+      { path: 'C:\\repo\\skills\\kusto-bond-blobs\\SKILL.md', name: 'SKILL.md' },
+      { path: 'C:\\repo\\CLAUDE.md' }, { path: 'C:\\Users\\u\\.config\\tool\\CLAUDE.md' },
+    ] } }
+    const { host, dispose } = mount(() => <InstructionsCard data={data} tab={tab} />)
+    expect(bodyRows(host).map(row => row.querySelector('[data-col=name]')?.textContent))
+      .toEqual(['kusto-bond-blobs', 'CLAUDE.md · ./', 'CLAUDE.md · ~/.config/tool/'])
+    dispose()
+  })
 
   it('shows the cost of each model in dollars, one scope for the model calls and a name for each token figure', () => {
     const { host, dispose } = mount(() => <Overview {...tab} />)

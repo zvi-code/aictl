@@ -2,6 +2,7 @@ import { createMemo, createSignal, For, Show, untrack } from 'solid-js'
 import type { DetailAgent, DetailSessionCommits } from '../data/contract.gen'
 import { fmtBytes, fmtN } from '../design/format'
 import { Meter } from '../ui/Meter'
+import { fileSubtitles, nameOf, placeOf } from './instructionFiles'
 import { fileDetail, labelOf, number, records, Resource, Rows, Section, sessionPath, Stats, text, type TabProps } from './shared'
 import styles from './drawer.module.css'
 
@@ -109,21 +110,27 @@ export function InstructionsCard(props: Props) {
   const files = createMemo(() => {
     const observed = sources()?.loaded
     if (!observed) return
-    const groups = new Map<string, { path: string; name: string; ts?: number; methods: Set<string> }>()
+    const groups = new Map<string, { path: string; name: string; folder: string; ts?: number; methods: Set<string> }>()
     for (const row of observed) {
       const path = text(row.path)
       if (!path) continue
       const ts = number(row.ts), how = text(row.how)
-      const group = groups.get(path) ?? { path, name: text(row.name) || fileName(path), methods: new Set<string>() }
+      const group = groups.get(path) ?? { path, name: nameOf(path), folder: placeOf(path, sources()?.git_root ?? undefined).folder, methods: new Set<string>() }
       if (ts != null && (group.ts == null || ts < group.ts)) group.ts = ts
       if (how) group.methods.add(labelOf(how))
       groups.set(path, group)
     }
     return [...groups.values()].sort((a, b) => (a.ts ?? Infinity) - (b.ts ?? Infinity))
   })
-  const visible = createMemo(() => files()?.slice(0, preview).map(row => ({
-    path: row.path, name: row.name, ts: row.ts, how: [...row.methods].join(', ') || undefined,
-  })))
+  const visible = createMemo(() => {
+    const all = files()
+    if (!all) return
+    const subtitles = fileSubtitles(all)
+    return all.slice(0, preview).map(row => ({
+      path: row.path, name: subtitles.has(row.path) ? `${row.name} · ${subtitles.get(row.path)}` : row.name,
+      ts: row.ts, how: [...row.methods].join(', ') || undefined,
+    }))
+  })
   return <Section title="Instructions">
     <Stats items={[{ label: 'Observed files', value: files()?.length ?? props.tab.counts?.()?.instructions },
       ...(sources() ? [{ label: 'Applicable files', value: sources()?.read ? sources()?.total : undefined }] : [])]} />
