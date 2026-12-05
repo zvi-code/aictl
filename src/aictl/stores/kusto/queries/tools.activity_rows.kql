@@ -27,6 +27,7 @@ let calls = materialize(
     | where array_length(session_keys) == 0 or session_id in (key_sessions(session_keys))
     | where array_length(session_keys) == 0 or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | invoke rows_around(since, until)
+    | invoke dedup_tools()
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
     | where ts between (since .. until)
     | where case(kind_filter == 'confirms', isnotempty(confirm),
@@ -76,6 +77,7 @@ let text_rows = tool_io_text
     | where all_nodes or node_id == requested_node
     | where session_id in ((text_keys | distinct session_id)) and tool_call_id in ((text_keys | project tool_call_id))
     | invoke rows_around(since, until)
+    | invoke dedup_tool_io()
     | project node_id, session_id, tool_call_id, result_preview,
         input_signature=iff(wants_input and isnotempty(tostring(input)),
                             coalesce(input_blob_hash, hash_sha256(tostring(input))), '');

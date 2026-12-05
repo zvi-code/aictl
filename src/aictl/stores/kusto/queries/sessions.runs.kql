@@ -12,6 +12,7 @@ let runs = materialize(sessions_current
 let request_usage = requests
     | where session_id in (runs | project session_id)
     | where all_nodes or node_id == requested_node
+    | invoke dedup_requests()
     | summarize request_input=sum(input_tokens), request_output=sum(output_tokens),
                 counted=countif(isnotnull(input_tokens) or isnotnull(output_tokens)) by node_id, session_id
     | where counted > 0;

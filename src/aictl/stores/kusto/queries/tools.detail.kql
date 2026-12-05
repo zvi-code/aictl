@@ -23,6 +23,7 @@ let raw_calls = tool_invocations
     | where isempty(requested_tool_name) or tool_name == requested_tool_name
     | invoke session_hours(all_nodes, requested_node, requested_session)
     | invoke rows_around(since, read_until)
+    | invoke dedup_tools()
     | extend failed=coalesce(is_error, false) or coalesce(exit_code, 0) != 0
     | extend ts = (ts - datetime(1970-01-01)) / 1s, is_error = tolong(coalesce(is_error, false))
     | where (isnull(since) or ts >= since) and (isnull(until) or iff(inclusive_end, ts <= until, ts < until))
@@ -68,7 +69,8 @@ let retained = tool_io_text
     | where session_id in ((page | distinct session_id)) and tool_call_id in ((page | project tool_call_id))
     | invoke rows_around(page_first, page_last)
     | where isnotempty(tool_call_id)
-    | summarize take_any(result_preview) by node_id, session_id, tool_call_id;
+    | invoke dedup_tool_io()
+    | project node_id, session_id, tool_call_id, result_preview;
 let session_paths = sessions_current
     | where not(coalesce(_deleted, false)) and (all_nodes or node_id == requested_node)
     | where session_id in ((page | distinct session_id))

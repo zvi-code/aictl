@@ -27,6 +27,7 @@ let agent_rows = agents_current
 let request_rows = requests
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
+    | invoke dedup_requests()
     | extend cost_usd=coalesce(billed_cost_usd, estimated_list_usd)
     // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a request.
     | summarize requests=countif(model != '<synthetic>'), request_errors=countif(coalesce(is_error, false)),
@@ -39,6 +40,7 @@ let request_rows = requests
 let tool_invocations_rows = materialize(tool_invocations
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
     | invoke call_category()
     | project node_id, ts, agent_id, tool_name, category, target, tool_call_id, is_error, duration_ms,
               tool_title, intention_summary, input_bytes, output_bytes);
@@ -62,11 +64,13 @@ let spawn_rows = tool_invocations_rows
 let write_rows = file_events
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id) and actor != 'outside_session' and action != 'read'
+    | invoke dedup_file_events()
     | summarize writes=count(), files_written=count_distinct(path), lines_added=sum(coalesce(lines_added, long(0))),
                 lines_removed=sum(coalesce(lines_removed, long(0))), last_write=max(ts) by node_id, agent_id;
 let prompt_rows = session_messages
     | where session_id == requested_session and role == 'user'
     | where (all_nodes or node_id == requested_node) and isnotempty(agent_id)
+    | invoke dedup_messages()
     | invoke prompt_sizes()
     | summarize prompts=count(), prompt_bytes=sum(prompt_bytes),
                 (first_prompt, first_prompt_bytes, first_text)=arg_min(ts, prompt_bytes, text) by node_id, agent_id

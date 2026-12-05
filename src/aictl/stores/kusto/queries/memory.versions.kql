@@ -8,6 +8,7 @@ union
     (file_events
         | where path == requested_path and (all_nodes or node_id == requested_node)
         | where action !in~ ('read','rewind_snapshot','editing_snapshot')
+        | invoke dedup_file_events()
         | project node_id, ts, row_key=strcat('write:',file_event_key), origin='write_event', session_id, agent_id,
             actor=coalesce(actor,iff(isempty(agent_id),'agent','subagent')), operation=action, content_hash=after_blob_hash,
             size_bytes=after_bytes, before_hash=before_blob_hash, before_source, after_source, lines_added, lines_removed,

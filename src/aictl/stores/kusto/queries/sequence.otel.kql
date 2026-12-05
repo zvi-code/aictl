@@ -4,6 +4,7 @@ let cursor_row = parse_json(after_row);
 let calls = materialize(requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_requests()
     | extend ts=(ts - datetime(1970-01-01)) / 1s
     | where ts >= since and ts < until
     | project node_id, ts, key=request_key, model, output_tokens, source);
@@ -22,15 +23,18 @@ let source_calls = union
     (tool_invocations
         | where session_id == requested_session and (all_nodes or node_id == requested_node) and source == 'transcript'
         | invoke rows_around(since, until)
+        | invoke dedup_tools()
         | project ts=(ts - datetime(1970-01-01)) / 1s),
     (session_messages
         | where session_id == requested_session and (all_nodes or node_id == requested_node) and role == 'user'
         | invoke rows_around(since, until)
+        | invoke dedup_messages()
         | project ts=(ts - datetime(1970-01-01)) / 1s);
 let hooks = hook_executions
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where source == 'hook'
     | invoke rows_around(since, until)
+    | invoke dedup_hooks()
     | project ts=(ts - datetime(1970-01-01)) / 1s
     | where ts >= since and ts < until;
 union

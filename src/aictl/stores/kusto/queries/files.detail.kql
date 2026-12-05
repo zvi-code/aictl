@@ -15,7 +15,8 @@ let tool_text = materialize(tool_io_text
     | where keep_text and session_id in (call_keys | distinct session_id)
         and tool_call_id in (call_keys | distinct tool_call_id)
     | join kind=leftsemi call_keys on node_id,session_id,tool_call_id
-    | summarize input=take_any(tostring(input)),take_any(input_blob_hash) by node_id,session_id,tool_call_id);
+    | invoke dedup_tool_io()
+    | project node_id,session_id,tool_call_id,input=tostring(input),input_blob_hash);
 let revisions = materialize(workspace_file_versions
     | invoke rows_around(real(null), until)
     | where keep_text and not(all_nodes) and node_id == requested_node and path == requested_path

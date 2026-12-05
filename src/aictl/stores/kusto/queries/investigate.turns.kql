@@ -29,6 +29,7 @@ let cursor_row = after_row;
 let requests_rows = requests
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | invoke dedup_requests()
     | project ts, fact='request', key=tostring(pack_array(node_id, request_key)), main=isempty(agent_id), model,
               input_tokens=coalesce(input_tokens, long(0)), output_tokens=coalesce(output_tokens, long(0)),
               cache_read_tokens=coalesce(cache_read_tokens, long(0)), cache_creation_tokens=coalesce(cache_creation_tokens, long(0)),
@@ -37,6 +38,7 @@ let tool_invocations_rows = tool_invocations
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
     | where not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
     | invoke call_category()
     | project ts, fact='tool', key=tostring(pack_array(node_id, tool_call_id)), main=isempty(agent_id), duration_ms, confirm, confirm_wait_ms, category,
               failed=coalesce(is_error, false), interrupted=coalesce(interrupted, false),
@@ -45,6 +47,7 @@ let prompt_rows = session_messages
     | where session_id == requested_session and role == 'user'
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
     | where isempty(agent_id)
+    | invoke dedup_messages()
     | invoke prompt_sizes()
     | project ts, fact='prompt', key=tostring(pack_array(node_id, message_key)), node_id, interaction_id,
               prompt_bytes, whole, prompt_file=tostring(prompt_files[0]),
@@ -53,6 +56,7 @@ let file_rows = file_events
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
     | where actor != 'outside_session' and action != 'read'
+    | invoke dedup_file_events()
     | project ts, fact='write', key=file_event_key, path, lines_added, lines_removed;
 let commit_rows = session_commits
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
@@ -63,6 +67,7 @@ let compaction_rows = compactions_and_rollovers
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where ['kind'] == 'compaction' and coalesce(success, true) and isempty(agent_id)
     | where (isnull(tail_start) or ts >= tail_start) and (isnull(read_end) or ts <= read_end)
+    | invoke dedup_compactions()
     | project ts, fact='compaction', key=event_id;
 let spawn_rows = agents_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)

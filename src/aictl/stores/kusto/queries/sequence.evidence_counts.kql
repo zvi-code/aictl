@@ -1,9 +1,11 @@
 declare query_parameters(all_nodes:bool=true, requested_node:string='', requested_session:string, row_limit:long);
 let messages = materialize(session_messages
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_messages()
     | project node_id, ts, interaction_id, agent_id, message_key, role);
 let timeline_rows = materialize(session_timeline
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_timeline()
     | project node_id, ts, interaction_id, agent_id, entity_table, entity_key, event_type, ['kind'], seq, tool_call_id
     | extend message_role=case(event_type == 'user.message','user',event_type == 'assistant.message','assistant',
         event_type == 'system.message','system',''));

@@ -5,6 +5,7 @@ let cursor_row = parse_json(after_row);
 let calls = materialize(requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_requests()
     | extend ts=(ts - datetime(1970-01-01)) / 1s
     | where ts >= since and ts < until and not(coalesce(is_error, false))
     | extend size=coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0)
@@ -19,6 +20,7 @@ let compactions = materialize(compactions_and_rollovers
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where ['kind'] == 'compaction' and coalesce(success, true)
     | invoke rows_around(since, until)
+    | invoke dedup_compactions()
     | extend ts=(ts - datetime(1970-01-01)) / 1s
     | where ts >= since and ts < until
     | project node_id, ts, key=event_id, agent_id, tool, trigger, before_tokens, after_tokens, duration_ms);
@@ -27,6 +29,7 @@ let splits = union
         | where session_id == requested_session and (all_nodes or node_id == requested_node)
         | where ['kind'] in ('split','context_split')
         | invoke rows_around(since, until)
+        | invoke dedup_config_events()
         | project node_id, ts, key=event_id, current_tokens=tolong(detail.current_tokens),
             system_tokens=tolong(detail.system_tokens), conversation_tokens=tolong(detail.conversation_tokens),
             tool_tokens=tolong(detail.tool_tokens)),
@@ -34,6 +37,7 @@ let splits = union
         | where session_id == requested_session and (all_nodes or node_id == requested_node)
         | where ['kind'] in ('split','context_split','system_prompt_split')
         | invoke rows_around(since, until)
+        | invoke dedup_cache_diagnostics()
         | project node_id, ts, key=event_id, current_tokens=tolong(ext.current_tokens),
             system_tokens=tolong(ext.system_tokens), conversation_tokens=tolong(ext.conversation_tokens),
             tool_tokens=tolong(ext.tool_tokens))
@@ -97,17 +101,20 @@ union
     (tool_invocations | where session_id == requested_session and (all_nodes or node_id == requested_node)
         | where agent_id in (own_agents)
         | invoke rows_around(since, until)
+        | invoke dedup_tools()
         | extend ts=(ts - datetime(1970-01-01)) / 1s
         | where ts >= since and ts < until and ts >= segment_from
         | project row_type='tool',node_id,ts,key=tool_call_id,values=pack_array(agent_id,ts,tool_name,output_bytes)),
     (session_messages | where session_id == requested_session and (all_nodes or node_id == requested_node)
         | where role == 'user' and agent_id in (own_agents)
         | invoke rows_around(since, until)
+        | invoke dedup_messages()
         | extend ts=(ts - datetime(1970-01-01)) / 1s
         | where ts >= since and ts < until and ts >= segment_from
         | project row_type='prompt',node_id,ts,key=message_key,values=pack_array(agent_id,ts,coalesce(text_bytes,string_size(text)))),
     (session_loaded_files | where session_id == requested_session and (all_nodes or node_id == requested_node)
         | invoke rows_around(since, until)
+        | invoke dedup_loaded_files()
         | extend ts=(ts - datetime(1970-01-01)) / 1s
         | where ts >= since and ts < until
         | project row_type='loaded',node_id,ts,key=tostring(pack_array(path,how)),values=pack_array(path,how,detail,ts,agent_id))

@@ -15,6 +15,7 @@ let events = materialize(union
         | where in_scope(node_id,session_id) and ['kind'] in (
             'compaction','rewind','rewind_point','checkpoint','truncation','context_cleared','context_reset',
             'rollover','rollover_checkpoint')
+        | invoke dedup_compactions()
         | project node_id,ts,key=event_id,agent_id,tool,['trigger'],checkpoint_no,summary_blob_hash,
             ['kind']=case(['kind'] == 'rewind','rewind_point',['kind'] == 'context_cleared','context_reset',['kind']),
             message_id=coalesce(tostring(ext.message_id),iff(['kind'] == 'rewind',history_position_event_id,'')),
@@ -27,6 +28,7 @@ let events = materialize(union
             detail=tostring(bag_merge(bag_pack('success',success,'outcome',outcome,'error',error),ext,metrics))),
     (session_config_events
         | where in_scope(node_id,session_id) and ['kind'] == 'rewind_point'
+        | invoke dedup_config_events()
         | project node_id,ts,key=event_id,agent_id,tool,['kind'],['trigger'],
             message_id=coalesce(tostring(detail.event_id),tostring(detail.snapshot_id)),
             files_count=tolong(detail.file_count), prompt_id=interaction_id, turn_index, detail=tostring(detail)));

@@ -24,6 +24,7 @@ let calls = materialize(tool_invocations
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
     | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke dedup_tools()
     | project ts, agent_id, tool_name, target_kind, path=target, edit=coalesce(is_edit, false),
               test=coalesce(is_test_run, false), failed=coalesce(is_error, false),
               output_bytes=coalesce(output_bytes, long(0)));
@@ -33,6 +34,7 @@ let writes = materialize(file_events
     | where (all_nodes or node_id == requested_node) and actor != 'outside_session' and action != 'read' and isnotempty(path)
     | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke dedup_file_events()
     | project ts, agent_id, path, action, mechanism, lines_added=coalesce(lines_added, long(0)),
               lines_removed=coalesce(lines_removed, long(0)));
 // A read repeats when its agent read the file before in the same stretch between two writes of the file.
@@ -46,6 +48,7 @@ let repeat_reads = union (reads | project path, ts, agent_id, written=false), (w
 let compactions = compactions_and_rollovers
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where ['kind'] == 'compaction' and coalesce(success, true)
+    | invoke dedup_compactions()
     | project path='', ts, agent_id, compacted=true;
 let reads_after_compaction = union (reads | project path, ts, agent_id, compacted=false), compactions
     | order by agent_id asc, ts asc, compacted desc

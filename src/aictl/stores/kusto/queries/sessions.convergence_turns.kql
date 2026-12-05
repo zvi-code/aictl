@@ -15,6 +15,7 @@ let EditTools = dynamic(["Edit", "Write", "MultiEdit", "NotebookEdit", "apply_pa
 let R = materialize(requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_requests()
     | project node_id, session_id, stream=tostring(pack_array(node_id, session_id, agent_id)),
               ts=(ts - datetime(1970-01-01)) / 1s, fact_key=request_key,
               tokens=coalesce(input_tokens, 0) + coalesce(output_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0),
@@ -23,12 +24,14 @@ let C = tool_invocations
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where isnotempty(tool_name) and not(tool_name startswith_cs 'permission:')
     | invoke rows_around(since, until)
+    | invoke dedup_tools()
     | project node_id, session_id, stream=tostring(pack_array(node_id, session_id, agent_id)),
               ts=(ts - datetime(1970-01-01)) / 1s, fact_key=tool_call_id, tool_name,
               failed=coalesce(is_error, false), confirm, target, recorded_edit=is_edit;
 let kept = tool_io_text
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since, until)
+    | invoke dedup_tool_io()
     | project node_id, session_id, fact_key=tool_call_id, input=tostring(input);
 let T = materialize(C
     | join kind=leftouter kept on node_id, session_id, fact_key
@@ -72,6 +75,7 @@ let PerRequest = TC | where rn > 0
 // latest request at or before it; one before the first request is in the count only.
 let K = materialize(session_commits
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_commits()
     | extend ts=(ts - datetime(1970-01-01)) / 1s
     | where isnull(ts) or ts between (since .. until)
     | project node_id, ts);
@@ -87,6 +91,7 @@ let NewFiles = TC | where is_edit and isnotempty(file) and rn > 0
 let Compactions = compactions_and_rollovers
     | where session_id == requested_session and (all_nodes or node_id == requested_node) and ['kind'] == 'compaction'
     | invoke rows_around(since, until)
+    | invoke dedup_compactions()
     | project node_id, ts=(ts - datetime(1970-01-01)) / 1s, event_id, before_tokens, after_tokens;
 // Each request with what its calls did; the session's figures are summed from them here, so a session of any
 // number of requests answers in a few hundred rows.

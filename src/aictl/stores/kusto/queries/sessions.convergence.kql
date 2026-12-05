@@ -19,6 +19,7 @@ let wanted = (n:string, s:string) {
 let R = materialize(requests
     | where wanted(node_id, session_id) and (not(restrict_tools) or tool in (requested_tools))
     | invoke rows_around(since, until)
+    | invoke dedup_requests()
     | project node_id, session_id, stream=tostring(pack_array(node_id, session_id, agent_id)),
               ts=(ts - datetime(1970-01-01)) / 1s, fact_key=request_key, tool, model,
               tokens=coalesce(input_tokens, 0) + coalesce(output_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0),
@@ -27,6 +28,7 @@ let C = materialize(tool_invocations
     | where wanted(node_id, session_id) and (not(restrict_tools) or tool in (requested_tools))
     | where isnotempty(tool_name) and not(tool_name startswith_cs 'permission:')
     | invoke rows_around(since, until)
+    | invoke dedup_tools()
     | project node_id, session_id, stream=tostring(pack_array(node_id, session_id, agent_id)),
               ts=(ts - datetime(1970-01-01)) / 1s, fact_key=tool_call_id, tool_name,
               failed=coalesce(is_error, false), confirm, target, recorded_edit=is_edit);
@@ -34,6 +36,7 @@ let kept = tool_io_text
     | where all_nodes or node_id == requested_node
     | where session_id in ((C | distinct session_id))
     | invoke rows_around(since, until)
+    | invoke dedup_tool_io()
     | project node_id, session_id, fact_key=tool_call_id, input=tostring(input);
 let T = materialize(C
     | join kind=leftouter kept on node_id, session_id, fact_key
@@ -69,6 +72,7 @@ let TC = materialize(T
 let K = session_commits
     | where wanted(node_id, session_id)
     | invoke rows_around(since, until)
+    | invoke dedup_commits()
     | project node_id, session_id, ts=(ts - datetime(1970-01-01)) / 1s;
 let CommitsAt = union (RQ | project node_id, session_id, ts, is_req=1), (K | extend is_req=0)
     | order by node_id asc, session_id asc, ts asc, is_req desc
@@ -120,6 +124,7 @@ let NewFiles = TC | where is_edit and isnotempty(file) and rn > 0
 let Compactions = compactions_and_rollovers
     | where ['kind'] == 'compaction' and wanted(node_id, session_id) and (not(restrict_tools) or tool in (requested_tools))
     | invoke rows_around(since, until)
+    | invoke dedup_compactions()
     | summarize compactions=count() by node_id, session_id;
 let session_projects = sessions_current
     | where not(coalesce(_deleted, false)) and wanted(node_id, session_id)

@@ -1,20 +1,24 @@
 """Canonical dashboard fact, scope and reconciliation contracts."""
 
 import os
+import re
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
 
 from aictl.dashboard import insights
 from aictl.dashboard.board_filters import Filters
+from aictl.dashboard.board_projection import _Call, find_loops
 from aictl.dashboard.insights import chosen_sessions, pause_tax
+from aictl.dashboard.live.projection import board_entities
 from aictl.dashboard.projections.history import HistoryScope
 from aictl.dashboard.v2_routes import handle_v2_get
 from aictl.stores.base import ReadResult
 from aictl.stores.kusto.v2.queries import QUERIES_V2
 from aictl.stores.kusto.v2.reader import KustoV2Reader
-from aictl.stores.kusto.view_functions import FUNCTIONS
+from aictl.stores.kusto.view_functions import FACT_FUNCTIONS, FUNCTIONS
 
 
 def test_fleet_cohort_intersects_node_qualified_sessions():
@@ -66,6 +70,89 @@ def test_project_choice_changes_cache_and_scopes_reader(card, monkeypatch):
         insights.insight(card, Filters(0, 10, projects=(path,)), 20, history=HistoryScope(reader, None), answers=cache)
         assert path.rstrip("/") in reader.read.call_args.args[1]["restrict_projects"]
     assert cache.answer.call_args_list[0].args[0] != cache.answer.call_args_list[1].args[0]
+
+
+# Standalone .kql views whose raw fact-table pipelines are intentionally physical/watermark reads
+# (using ingestion_time()) or mathematically idempotent under physical replays (distinct/min/max/take 1).
+_IDEMPOTENT_OR_PHYSICAL_FACT_READS = {
+    "agents.resolve.kql": {"requests"},
+    "board.activity_facts.kql": {"requests", "tool_invocations", "session_messages", "file_events", "skill_uses"},
+    "board.revision.kql": {"requests", "tool_invocations", "session_messages", "file_events", "skill_uses"},
+    "board.search_hits.kql": {"tool_invocations", "session_messages", "file_events"},
+    "board.sources.kql": {"requests"},
+    "checkpoints.files.kql": {"session_config_events"},
+    "files.loaded.kql": {"session_loaded_files"},
+    "files.recorded.kql": {"file_events"},
+    "health.totals.kql": {"requests", "tool_invocations", "file_events"},
+    "investigate.inputs.kql": {
+        "requests", "tool_invocations", "session_messages", "file_events", "skill_uses",
+        "compactions_and_rollovers", "cache_diagnostics", "session_commits",
+        "session_loaded_files", "session_config_events",
+    },
+    "investigate.summary.kql": {"tool_invocations", "file_events", "session_commits"},
+    "investigate.turns.kql": {"session_commits"},
+    "prompts.agent_title.kql": {"session_messages"},
+    "prompts.titles.kql": {"session_messages"},
+    "requests.live_owner.kql": {"requests"},
+    "sequence.flow_bounds.kql": {
+        "requests", "tool_invocations", "tool_io_text", "session_messages",
+        "session_timeline", "compactions_and_rollovers", "session_config_events",
+    },
+    "sessions.first_activities.kql": {"requests", "tool_invocations", "session_messages"},
+    "sessions.first_activity.kql": {"requests", "tool_invocations", "session_messages"},
+    "sessions.search.kql": {"file_events"},
+}
+
+
+def test_all_kql_queries_deduplicate_append_once_fact_tables():
+    """Every KQL view reading an append-once fact table must invoke its canonical dedup_* helper unless explicitly idempotent."""
+    qdir = Path(__file__).resolve().parents[1] / "src" / "aictl" / "stores" / "kusto" / "queries"
+    actual: dict[str, set[str]] = {}
+    for path in sorted(qdir.glob("*.kql")):
+        code = "\n".join(line.split("//", 1)[0] for line in path.read_text(encoding="utf-8").splitlines())
+        missing = {
+            table
+            for table, fn in FACT_FUNCTIONS.items()
+            if re.search(rf"(?:^|[(=\s]){re.escape(table)}\s*(?:\n\s*\||\s*\|)", code, re.M)
+            and fn not in code
+            and not (table == "file_events" and "distinct_file_edits" in code)
+        }
+        if missing:
+            actual[path.name] = missing
+    assert actual == _IDEMPOTENT_OR_PHYSICAL_FACT_READS
+
+
+def test_find_loops_coalesces_same_timestamp_runs_for_board_entities():
+    """Parallel failing runs sharing one timestamp and pattern must not duplicate live board 'loops' identity."""
+    calls = [
+        _Call(100.0, "powershell", "npx vitest run", 0, 1, "sig-a"),
+        _Call(100.0, "powershell", "npx vitest run", 0, 1, "sig-a"),
+        _Call(100.0, "powershell", "npx vitest run", 0, 1, "sig-a"),
+        _Call(100.0, "powershell", "npx vitest run", 0, 1, "sig-b"),
+        _Call(100.0, "powershell", "npx vitest run", 0, 1, "sig-b"),
+        _Call(100.0, "powershell", "npx vitest run", 0, 1, "sig-b"),
+    ]
+    loops = find_loops(calls)
+    assert len(loops) == 1
+    assert loops[0]["repeats"] == 6 and loops[0]["since_ts"] == 100.0 and loops[0]["at_end"] is True
+    payload = {
+        "loops": [
+            {
+                "agent_id": "sess-1",
+                "title": "Test",
+                "status": "ended",
+                "pattern": loop["pattern"],
+                "repeats": loop["repeats"],
+                "tokens": None,
+                "cost_usd": None,
+                "since_ts": loop["since_ts"],
+                "at_end": loop["at_end"],
+            }
+            for loop in loops
+        ]
+    }
+    entities = [data for topic, _, data, _ in board_entities("scope", payload) if topic == "history.board" and data.get("key")]
+    assert len(entities) == 1 and entities[0]["value"]["repeats"] == 6
 
 
 @pytest.mark.skipif(not os.environ.get("AICTL_PARITY_CLUSTER"), reason="requires an explicitly selected live cluster")

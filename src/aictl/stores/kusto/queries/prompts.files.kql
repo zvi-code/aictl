@@ -12,6 +12,7 @@ session_messages
 | where not(restrict_sessions) or session_id in (key_sessions(session_keys))
 | where not(restrict_sessions) or strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
 | invoke rows_around(since, until)
+| invoke dedup_messages()
 | extend prompt_file=tostring(prompt_files[0])
 | where isnotempty(prompt_file) and not(prompt_file endswith 'SKILL.md')
 | lookup kind=leftouter session_projects on node_id, session_id

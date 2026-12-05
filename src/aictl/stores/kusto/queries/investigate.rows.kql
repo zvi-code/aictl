@@ -22,6 +22,7 @@ let requests_rows = requests
     | where all_nodes or node_id == requested_node
     | where (isnull(read_start) or ts >= read_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke dedup_requests()
     | project node_id, ts, key=tostring(pack_array(node_id, request_key)), agent_id, model,
               tokens=coalesce(input_tokens, long(0)) + coalesce(output_tokens, long(0)) + coalesce(cache_read_tokens, long(0))
                   + coalesce(cache_creation_tokens, long(0)),
@@ -33,6 +34,7 @@ let call_rows = tool_invocations
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
     | where (isnull(read_start) or ts >= read_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke dedup_tools()
     | invoke call_detail()
     | where isempty(key_tool) or (tool_name == key_tool and detail == key_detail)
     | invoke call_category()

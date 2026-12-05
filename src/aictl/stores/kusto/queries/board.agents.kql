@@ -28,6 +28,7 @@ let calls = materialize(tool_invocations
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where not(tool_name startswith_cs 'permission:')
     | invoke rows_around(lives_first, real(null))
+    | invoke dedup_tools()
     | project node_id, session_id, agent_id, tool_call_id, tool_name, ts, target, completed_at, output_bytes, duration_ms, is_error);
 let last_calls = calls
     | where isnotempty(agent_id)
@@ -44,6 +45,7 @@ let texts = tool_io_text
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where tool_call_id in ((spawn_calls | project tool_call_id))
     | invoke rows_around(lives_first, real(null))
+    | invoke dedup_tool_io()
     | project node_id, session_id, tool_call_id, input;
 let spawns = spawn_calls
     | join kind=inner texts on node_id, session_id, tool_call_id

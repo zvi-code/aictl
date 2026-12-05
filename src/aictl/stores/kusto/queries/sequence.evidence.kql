@@ -6,12 +6,14 @@ let epoch = datetime(1970-01-01);
 let messages = materialize(session_messages
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since,until)
+    | invoke dedup_messages()
     | where (ts - epoch) / 1s >= since and (ts - epoch) / 1s < until
     | project node_id, session_id, ts, tool, agent_id, interaction_id, role, message_key, message_id, source,
         phase, request_key, api_call_id, text, text_bytes, blob_hash);
 let timeline_rows = materialize(session_timeline
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | invoke rows_around(since,until)
+    | invoke dedup_timeline()
     | where (ts - epoch) / 1s >= since and (ts - epoch) / 1s < until
     | extend message_role=case(event_type == 'user.message','user',event_type == 'assistant.message','assistant',
         event_type == 'system.message','system',''));
@@ -29,12 +31,15 @@ let projects = sessions_current
     | project node_id, project_path;
 let request_facts = requests
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_requests()
     | project node_id, referenced_request=request_key, service_request_id, input_tokens, output_tokens, tool_tokens;
 let tool_facts = tool_invocations
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_tools()
     | project node_id, tool_call_id, exit_code, tool_request_key=request_key;
 let compaction_facts = compactions_and_rollovers
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
+    | invoke dedup_compactions()
     | project node_id, referenced_compaction=event_id, before_tokens, after_tokens, system_tokens, conversation_tokens,
         compact_tool_tokens=tool_tokens;
 let steps = union

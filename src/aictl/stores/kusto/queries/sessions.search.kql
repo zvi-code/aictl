@@ -58,6 +58,7 @@ let fact_keys = union (candidates | project node_id,session_id), (unread | proje
 let req = materialize(requests
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
+    | invoke dedup_requests()
     | extend cost_usd=coalesce(billed_cost_usd,estimated_list_usd)
     // A <synthetic> row is Claude Code's placeholder reply (no model was called): an error, never a call.
     | summarize calls=countif(model != '<synthetic>'), i=sum(coalesce(input_tokens,long(0))), o=sum(coalesce(output_tokens,long(0))),
@@ -82,6 +83,7 @@ let req = materialize(requests
 let calls = materialize(tool_invocations
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi fact_keys on node_id,session_id
+    | invoke dedup_tools()
     | summarize t_calls=count(), t_errors=countif(is_error), t_last=max(ts) by node_id,session_id
     | extend t_last=(t_last - datetime(1970-01-01)) / 1s);
 let usage = materialize(candidates
@@ -93,6 +95,7 @@ let usage = materialize(candidates
 let prompt_rows = materialize(session_messages
     | where role == 'user' and (all_nodes or node_id == requested_node)
     | join kind=leftsemi fact_keys on node_id,session_id
+    | invoke dedup_messages()
     | project node_id,session_id,agent_id,text,key=message_key,ts=(ts - datetime(1970-01-01)) / 1s);
 let prompt_stats = prompt_rows
     | summarize p_count=countif(isempty(agent_id) or agent_id == session_id), p_last=max(ts) by node_id,session_id;
@@ -233,6 +236,7 @@ let titles = prompt_rows | where (isempty(agent_id) or agent_id == session_id) a
 let commit_counts = session_commits
     | where all_nodes or node_id == requested_node
     | join kind=leftsemi page_ids on node_id,session_id
+    | invoke dedup_commits()
     | summarize commits=count() by node_id,session_id;
 let members = found
     | join kind=leftsemi page_ids on node_id,session_id

@@ -14,12 +14,14 @@ let cursor_row = after_row;
 let prompt_rows = session_messages
     | where session_id == requested_session and role == 'user'
     | where (all_nodes or node_id == requested_node) and isempty(agent_id)
+    | invoke dedup_messages()
     | extend key=tostring(pack_array(node_id, message_key))
     | extend row_type='prompt', row_key=strcat('a:', key),
              d=bag_pack('ts', (ts - datetime(1970-01-01)) / 1s, 'prompt_id', coalesce(message_id, message_key), 'key', key);
 let call_rows = tool_invocations
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
     | invoke call_detail()
     | invoke call_category()
     | extend row_type='call', row_key=strcat('b:', tostring(pack_array(node_id, tool_call_id))),
@@ -30,12 +32,14 @@ let call_rows = tool_invocations
 let write_rows = file_events
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and actor != 'outside_session' and action != 'read' and isnotempty(path)
+    | invoke dedup_file_events()
     | extend row_type='write', row_key=strcat('c:', tostring(pack_array(node_id, file_event_key))),
              d=bag_pack('ts', (ts - datetime(1970-01-01)) / 1s, 'agent_id', agent_id, 'path', path, 'tool_name', tool_name,
                 'lines_added', coalesce(lines_added, long(0)), 'lines_removed', coalesce(lines_removed, long(0)));
 let model_rows = requests
     | where session_id == requested_session
     | where (all_nodes or node_id == requested_node) and model != '<synthetic>'
+    | invoke dedup_requests()
     | extend cost_usd=coalesce(billed_cost_usd, estimated_list_usd)
     | summarize requests=count(), cost_usd=sumif(cost_usd, cost_usd > 0) by agent_id, model
     | extend row_type='model', row_key=strcat('d:', agent_id, ':', model),

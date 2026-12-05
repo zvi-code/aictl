@@ -9,6 +9,7 @@ let last_calls = tool_invocations
     | where session_id in (session_ids)
     | where strcat(strlen(node_id), ':', node_id, session_id) in (session_keys)
     | where isnotempty(agent_id) and not(tool_name startswith_cs 'permission:')
+    | invoke dedup_tools()
     | summarize arg_max(ts, tool_name, completed_at, output_bytes, duration_ms, is_error) by node_id, session_id, agent_id
     | project node_id, session_id, agent_id, last_call_ts=(ts - datetime(1970-01-01)) / 1s, last_call_name=tool_name,
         last_call_open=isnull(completed_at) and isnull(output_bytes) and coalesce(duration_ms, 0.0) <= 0

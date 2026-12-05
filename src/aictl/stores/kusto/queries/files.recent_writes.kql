@@ -3,6 +3,7 @@ file_events
 | invoke rows_around(since, until)
 | where all_nodes or node_id == requested_node
 | where action !in~ ('read','rewind_snapshot','editing_snapshot') and actor != 'outside_session'
+| invoke dedup_file_events()
 | order by ts desc,node_id asc,file_event_key asc,session_id asc
 | take row_limit
 | project ts=(ts - datetime(1970-01-01)) / 1s, session_id, tool, tool_name, path

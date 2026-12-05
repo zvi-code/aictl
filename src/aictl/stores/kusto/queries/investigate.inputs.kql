@@ -21,14 +21,14 @@ let writes_input = strcat('file_', 'write_events');
 let context_input = strcat('context_', 'events');
 let prompt_rows = materialize(session_messages
     | where session_id == requested_session and (all_nodes or node_id == requested_node) and role == 'user'
-    | project table_name=prompts_input, ts, revision=coalesce(ingestion_time(), ts), main_prompt=isempty(agent_id));
+    | project node_id, message_key, table_name=prompts_input, ts, revision=coalesce(ingestion_time(), ts), main_prompt=isempty(agent_id));
 let session_row = materialize(sessions_current
     | where session_id == requested_session and (all_nodes or node_id == requested_node)
     | where not(coalesce(_deleted, false))
     | top 1 by _v desc
     | project tool, project_path, started_at, ended_at);
 let stored = materialize(union
-    prompt_rows,
+    (prompt_rows | project table_name, ts, revision),
     (requests | where session_id == requested_session
         | where all_nodes or node_id == requested_node | project table_name='requests', ts, revision=coalesce(ingestion_time(), ts)),
     (tool_invocations | where session_id == requested_session
@@ -58,8 +58,8 @@ let stored = materialize(union
 );
 let newest = toscalar(stored | where table_name in ('requests', 'tool_invocations', prompts_input) | summarize max(ts));
 let anchor = toscalar(prompt_rows | where main_prompt and ts <= newest - settle | summarize max(ts));
-let anchor_turns = toscalar(prompt_rows | where main_prompt and ts < anchor | count);
-let main_prompts = toscalar(prompt_rows | where main_prompt | count);
+let anchor_turns = toscalar(prompt_rows | where main_prompt and ts < anchor | distinct node_id, message_key | count);
+let main_prompts = toscalar(prompt_rows | where main_prompt | distinct node_id, message_key | count);
 union
     (stored
     | summarize versions=count(), max_ts=max(ts), max_v=max(revision),

@@ -17,6 +17,7 @@ let snapshots = session_config_events
 union versions,
     (file_events
         | where action == 'rewind_snapshot' and session_id == requested_session and (all_nodes or node_id == requested_node)
+        | invoke dedup_file_events()
         | extend snapshot_id=tostring(detail.snapshot_id)
         | where isnotempty(snapshot_id)
         | join kind=leftsemi snapshots on node_id,snapshot_id

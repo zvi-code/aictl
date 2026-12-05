@@ -10,6 +10,7 @@ let bounds = materialize(
 requests
 | where all_nodes or node_id == requested_node
 | where session_id in ((bounds | project session_id))
+| invoke dedup_requests()
 | extend ts = (ts - datetime(1970-01-01)) / 1s, cost_usd = coalesce(billed_cost_usd, estimated_list_usd)
 | join kind=inner bounds on session_id
 | where (isempty(span_node) or node_id == span_node) and (isempty(span_agent) or agent_id == span_agent)

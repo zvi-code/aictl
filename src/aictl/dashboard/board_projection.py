@@ -295,18 +295,29 @@ def find_loops(calls: list[_Call]) -> list[dict]:
     """
     last = len(calls) - 1
     found: list[dict] = []
+    by_key: dict[tuple[str, float], dict] = {}
 
     def close(first: int, end: int, repeats: int, pattern: str) -> None:
         if repeats >= 3:
-            found.append(
-                {
-                    "pattern": pattern,
-                    "repeats": repeats,
-                    "since_ts": calls[first].ts,
-                    "until_ts": calls[end].ts,
-                    "at_end": end == last,
-                }
-            )
+            since_ts = calls[first].ts
+            until_ts = calls[end].ts
+            at_end = end == last
+            key = (pattern, since_ts)
+            existing = by_key.get(key)
+            if existing is not None:
+                existing["repeats"] += repeats
+                existing["until_ts"] = max(existing["until_ts"], until_ts)
+                existing["at_end"] = existing["at_end"] or at_end
+                return
+            entry = {
+                "pattern": pattern,
+                "repeats": repeats,
+                "since_ts": since_ts,
+                "until_ts": until_ts,
+                "at_end": at_end,
+            }
+            by_key[key] = entry
+            found.append(entry)
 
     def is_test(call: _Call) -> bool:
         return is_command_tool(call.name) and is_test_command(call.target)

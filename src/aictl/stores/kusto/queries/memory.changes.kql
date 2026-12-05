@@ -12,6 +12,7 @@ file_events
     and (isempty(requested_project) or node_id in (project_nodes))
     and (isempty(requested_agent) or agent_id == requested_agent)
 | where action !in~ ('read','rewind_snapshot','editing_snapshot')
+| invoke dedup_file_events()
 // Some producers record the edit without classifying the memory path.
 | extend normalized=tolower(replace_string(path,'\\','/'))
 | extend mechanism=case(

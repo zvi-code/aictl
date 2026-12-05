@@ -27,6 +27,7 @@ let scoped = materialize(tool_invocations
     | where (all_nodes or node_id == requested_node) and not(tool_name startswith_cs 'permission:')
     | where (isnull(range_start) or ts >= range_start) and (isnull(range_end) or ts < range_end)
     | where agent_scope == '' or (agent_scope == 'main' and isempty(agent_id)) or (agent_scope == 'agent' and agent_id == wanted_agent)
+    | invoke dedup_tools()
     | invoke call_detail()
     | project ts, key=tostring(pack_array(node_id, tool_call_id)), agent_id, tool_name, detail_kind, detail, target_kind, program=command_name, sub=command_sub,
               chain=command_chain, target, cut=tobool(ext.target_truncated), exit_code, duration_ms,
