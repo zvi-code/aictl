@@ -622,12 +622,17 @@ class WatchdogFileCollector(BaseCollector):
 
         config = self.config
         tracker = RepoChangeTracker(config.repo_state_path)
-        root_top = tree_walk.git_root(config.root)
-        if root_top is not None:
-            # Started in a subfolder of a repository: only that subfolder is watched.
-            tracker.add_repo(root_top, watch=None if path_key(str(root_top)) == path_key(str(config.root)) else config.root)
+        primary: set[str] = set()
+        for configured_root in config.roots:
+            root_top = tree_walk.git_root(configured_root)
+            if root_top is not None:
+                # Started in a subfolder of a repository: only that subfolder is watched.
+                tracker.add_repo(
+                    root_top,
+                    watch=None if path_key(str(root_top)) == path_key(str(configured_root)) else configured_root,
+                )
+                primary.add(path_key(str(root_top)))
         static = [path for path in config.state_paths if path.exists()]
-        primary: set[str] = {path_key(str(root_top))} if root_top is not None else set()
 
         loop = asyncio.get_running_loop()
         queue: asyncio.Queue[dict] = asyncio.Queue()
@@ -681,9 +686,10 @@ class WatchdogFileCollector(BaseCollector):
                     primary.add(path_key(str(top)))
                     tracker.add_repo(top)
             if scan_root:
-                for top in tree_walk.repositories(config.root):
-                    if not tree_walk._under(str(config.root), str(top)):  # a repository that holds the root is added above
-                        tracker.add_repo(top)
+                for configured_root in config.roots:
+                    for top in tree_walk.repositories(configured_root):
+                        if not tree_walk._under(str(configured_root), str(top)):  # a repository that holds the root is added above
+                            tracker.add_repo(top)
 
         async def discover_loop() -> None:
             next_scan = 0.0

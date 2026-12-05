@@ -44,7 +44,10 @@ REPORTING_INTERVAL_S = 30.0
 
 
 @click.command()
-@click.option("-r", "--root", "root_dir", default=".", help="Root directory")
+@click.option(
+    "-r", "--root", "root_dirs", multiple=True,
+    help="Workspace root directory to scan (repeatable; defaults to [monitor] roots in config.toml, else '.')",
+)
 @click.option("--port", type=int, default=None, help="Port to listen on")
 @click.option("--host", default=None, help="Host to bind to")
 @click.option("--interval", type=float, default=None, help="Refresh interval in seconds")
@@ -92,7 +95,7 @@ REPORTING_INTERVAL_S = 30.0
     help="Take update requests from the dashboard or 'aictl update --fleet' (default on; [serve] remote_update)",
 )
 def serve(
-    root_dir,
+    root_dirs,
     port,
     host,
     interval,
@@ -182,10 +185,13 @@ def serve(
     # explicit yes here, or by the command the message names.
     _check_store_layout(cfg, interactive=not headless and sys.stdin is not None and sys.stdin.isatty())
 
+    roots = cfg.effective_roots(root_dirs)
+    root_arg: str | tuple[str, ...] = str(roots[0]) if len(roots) == 1 else tuple(str(r) for r in roots)
+
     if not os.environ.get(DAEMON_PID_ENV):
         # A daemon started on Windows runs this again, detached: its parent wrote the record.
         _write_start_record(
-            pid_file, start_env, daemon_mode=daemon_mode, root_dir=root_dir, port=port, host=host,
+            pid_file, start_env, daemon_mode=daemon_mode, root_dir=roots, port=port, host=host,
             interval=interval, monitor=include_live_monitor, headless=headless, receiver=receiver, capture=capture,
             kusto_cluster=kusto_cluster, kusto_database=kusto_database, kusto_ingestion=kusto_ingestion,
             kusto_table_ingestion=kusto_table_ingestion, remote_update=remote_update,
@@ -193,7 +199,7 @@ def serve(
 
     if daemon_mode:
         _start_daemon(
-            root_dir,
+            root_arg,
             host,
             port,
             interval,
@@ -206,7 +212,7 @@ def serve(
         return
 
     # Foreground mode
-    root = Path(root_dir).resolve()
+    root = roots[0]
     own_pid_file = os.environ.pop(DAEMON_PID_ENV, "")
     if own_pid_file:
         Path(own_pid_file).write_text(str(os.getpid()), encoding="utf-8")
@@ -219,6 +225,7 @@ def serve(
 
             start_collector(
                 root,
+                roots=roots,
                 interval=interval,
                 include_live_monitor=include_live_monitor,
                 receive_at=(host, port) if receiver else None,
@@ -226,6 +233,7 @@ def serve(
         else:
             start_server(
                 root,
+                roots=roots,
                 host=host,
                 port=port,
                 interval=interval,
@@ -245,8 +253,10 @@ def _write_start_record(pid_file: Path, start_env, *, daemon_mode, root_dir, por
     """What ``aictl daemon restart`` and ``aictl update`` start again: the effective options and the environment."""
     from ..daemon_control import write_record
 
+    raw_roots = (root_dir,) if isinstance(root_dir, (str, Path)) else tuple(root_dir)
+    resolved_roots = [str(Path(r).resolve()) for r in raw_roots] or [str(Path(".").resolve())]
     args = {
-        "root": str(Path(root_dir).resolve()), "port": port, "host": host, "interval": interval,
+        "root": resolved_roots[0], "roots": resolved_roots, "port": port, "host": host, "interval": interval,
         "monitor": bool(monitor), "headless": bool(headless), "receiver": bool(receiver), "capture": capture,
         "kusto_cluster": kusto_cluster, "kusto_database": kusto_database, "kusto_ingestion": kusto_ingestion,
         "kusto_table_ingestion": list(kusto_table_ingestion or ()), "remote_update": remote_update,
@@ -365,7 +375,10 @@ def _start_daemon_windows(
 
     spawn = spawn or spawn_detached_windows
 
-    argv = [sys.executable, "-m", "aictl.cli", "daemon", "serve", "--root", str(Path(root_dir).resolve())]
+    raw_roots = (root_dir,) if isinstance(root_dir, (str, Path)) else tuple(root_dir)
+    argv = [sys.executable, "-m", "aictl.cli", "daemon", "serve"]
+    for item in raw_roots:
+        argv += ["--root", str(Path(item).resolve())]
     argv += ["--port", str(port), "--host", host, "--interval", str(interval), "--no-open"]
     argv.append("--monitor" if include_live_monitor else "--no-monitor")
     if headless:
@@ -457,7 +470,7 @@ def monitor():
 
 
 @monitor.command("live")
-@click.option("-r", "--root", "root_dir", default=".", help="Workspace root")
+@click.option("-r", "--root", "root_dirs", multiple=True, help="Workspace root (repeatable; defaults to [monitor] roots or '.')")
 @click.option("--interval", type=float, default=1.0, help="Refresh interval in seconds")
 @click.option("--duration", type=float, default=None, help="Optional total runtime in seconds")
 @click.option("--once", is_flag=True, help="Capture briefly and print a single snapshot")
@@ -465,14 +478,15 @@ def monitor():
 @click.option("--no-files", is_flag=True, help="Disable filesystem activity monitoring")
 @click.option("--no-telemetry", is_flag=True, help="Disable structured telemetry scanning")
 @click.option("--debug-network", is_flag=True, help="Log nettop samples and PID resolution for debugging")
-def live(root_dir, interval, duration, once, as_json, no_files, no_telemetry, debug_network):
+def live(root_dirs, interval, duration, once, as_json, no_files, no_telemetry, debug_network):
     """Run the live monitor."""
 
     if debug_network:
         logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
 
-    config = MonitorConfig.for_root(
-        Path(root_dir).resolve(),
+    roots = load_config().effective_roots(root_dirs)
+    config = MonitorConfig.for_roots(
+        roots,
         sample_interval=interval,
         refresh_interval=interval,
         process_interval=interval,
@@ -493,14 +507,15 @@ def live(root_dir, interval, duration, once, as_json, no_files, no_telemetry, de
 
 
 @monitor.command("doctor")
-@click.option("-r", "--root", "root_dir", default=".", help="Workspace root")
+@click.option("-r", "--root", "root_dirs", multiple=True, help="Workspace root (repeatable; defaults to [monitor] roots or '.')")
 @click.option("--json", "as_json", is_flag=True, help="Emit JSON instead of human output")
 @click.option("--sample-seconds", type=float, default=2.0, help="How long to warm up collectors")
-def doctor(root_dir, as_json, sample_seconds):
+def doctor(root_dirs, as_json, sample_seconds):
     """Show platform adapters, paths, and a short sample snapshot."""
 
-    config = MonitorConfig.for_root(
-        Path(root_dir).resolve(),
+    roots = load_config().effective_roots(root_dirs)
+    config = MonitorConfig.for_roots(
+        roots,
         sample_interval=1.0,
         refresh_interval=1.0,
         process_interval=1.0,

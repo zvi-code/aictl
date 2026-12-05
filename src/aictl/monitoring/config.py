@@ -43,6 +43,11 @@ def _is_home(path: Path) -> bool:
 
 def default_state_paths(root: Path) -> tuple[Path, ...]:
     """Global state roots relevant to live AI-tool monitoring."""
+    return default_state_paths_for_roots((root,))
+
+
+def default_state_paths_for_roots(roots: tuple[Path, ...] | list[Path]) -> tuple[Path, ...]:
+    """Global state roots plus project-local AI tool folders for each non-filesystem-root workspace."""
 
     paths = [
         platforms.claude_global_dir(),
@@ -58,7 +63,12 @@ def default_state_paths(root: Path) -> tuple[Path, ...]:
 
     paths += [h.path for h in tool_homes.homes() if h.found_by != "default"]
 
-    project_paths = [root / Path(*d.split("/")) for d in PROJECT_STATE_DIRS]
+    project_paths: list[Path] = []
+    for root in roots:
+        resolved = root.expanduser().resolve()
+        if resolved.parent == resolved or _is_home(resolved):
+            continue
+        project_paths.extend(resolved / Path(*d.split("/")) for d in PROJECT_STATE_DIRS)
 
     return _existing_paths(paths + project_paths)
 
@@ -70,6 +80,7 @@ class MonitorConfig:
     root: Path
     workspace_paths: tuple[Path, ...]
     state_paths: tuple[Path, ...]
+    roots: tuple[Path, ...] = ()
     sample_interval: float = 1.0
     refresh_interval: float = 1.0
     process_interval: float = 1.0
@@ -105,14 +116,27 @@ class MonitorConfig:
     _project_state_roots: frozenset[str] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        self.root = self.root.expanduser().resolve()
+        self.roots = tree_walk.normalize_roots(self.roots or (self.root,))
+        self.root = self.roots[0]
         self.workspace_paths = tuple(path.expanduser().resolve() for path in self.workspace_paths)
         self.state_paths = tuple(path.expanduser().resolve() for path in self.state_paths)
         self._state_roots = tuple(str(path) for path in self.state_paths)
-        self._project_state_roots = (
-            frozenset()
-            if _is_home(self.root)
-            else frozenset(str((self.root / Path(*d.split("/"))).resolve()) for d in PROJECT_STATE_DIRS)
+        project_state_roots: set[str] = set()
+        for r in self.roots:
+            if not _is_home(r) and r.parent != r:
+                project_state_roots.update(str((r / Path(*d.split("/"))).resolve()) for d in PROJECT_STATE_DIRS)
+        self._project_state_roots = frozenset(project_state_roots)
+
+    @classmethod
+    def for_roots(cls, roots: tuple[Path, ...] | list[Path], **kwargs) -> MonitorConfig:
+        """Construct a MonitorConfig spanning one or more workspace roots."""
+        resolved_roots = tree_walk.normalize_roots(roots)
+        return cls(
+            root=resolved_roots[0],
+            roots=resolved_roots,
+            workspace_paths=tuple(r for r in resolved_roots if tree_walk.git_root(r) is not None),
+            state_paths=default_state_paths_for_roots(resolved_roots),
+            **kwargs,
         )
 
     @classmethod
@@ -129,13 +153,7 @@ class MonitorConfig:
         duration_seconds, debug_network, ignored_dir_names, repo_state_path)
         may be passed as keyword arguments; defaults come from field defaults.
         """
-        resolved_root = root.expanduser().resolve()
-        return cls(
-            root=resolved_root,
-            workspace_paths=(resolved_root,) if tree_walk.git_root(resolved_root) is not None else (),
-            state_paths=default_state_paths(resolved_root),
-            **kwargs,
-        )
+        return cls.for_roots((root,), **kwargs)
 
     def state_root_for_path(self, path: str | Path | None) -> str | None:
         if path is None:

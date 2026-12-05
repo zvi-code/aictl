@@ -1109,38 +1109,44 @@ def discover_all(
     root: Path,
     include_processes: bool = False,
     tools: list[str] | None = None,
+    *,
+    roots: tuple[Path, ...] | list[Path] | None = None,
 ) -> list[ToolResources]:
     """Discover resources for all known tools using CSV-driven resolution."""
+    from . import tree_walk
+
+    effective_roots = tree_walk.normalize_roots(roots or (root,))
     registry = get_registry()
     results_by_tool: dict[str, ToolResources] = {}
 
-    # Phase 1: CSV-driven file discovery via batch resolution
+    # Phase 1: CSV-driven file discovery via batch resolution across all roots
     specs = [s for s in registry.path_specs(tools=tools) if not s.path_template.endswith(("/", "\\"))]
-    resolved = batch_resolve_paths(specs, root)
-
-    for spec, paths in resolved:
-        tool_name = spec.ai_tool
-        tr = results_by_tool.setdefault(
-            tool_name,
-            ToolResources(
-                tool=tool_name,
-                label=TOOL_LABELS.get(tool_name, tool_name),
-            ),
-        )
-        for path in paths:
-            rf = _file_resource(path, spec.category)
-            if rf:
-                rf.tool = tool_name
-                rf.scope = spec.scope
-                rf.sent_to_llm = spec.sent_to_llm
-                rf.loaded_when = spec.loaded_when
-                rf.cacheable = spec.cacheable
-                rf.survives_compaction = spec.survives_compaction
-                tr.files.append(rf)
+    for scan_root in effective_roots:
+        resolved = batch_resolve_paths(specs, scan_root)
+        for spec, paths in resolved:
+            tool_name = spec.ai_tool
+            tr = results_by_tool.setdefault(
+                tool_name,
+                ToolResources(
+                    tool=tool_name,
+                    label=TOOL_LABELS.get(tool_name, tool_name),
+                ),
+            )
+            for path in paths:
+                rf = _file_resource(path, spec.category)
+                if rf:
+                    rf.tool = tool_name
+                    rf.scope = spec.scope
+                    rf.sent_to_llm = spec.sent_to_llm
+                    rf.loaded_when = spec.loaded_when
+                    rf.cacheable = spec.cacheable
+                    rf.survives_compaction = spec.survives_compaction
+                    tr.files.append(rf)
 
     # Phase 2: Special-case enrichments
     _enrich_mcp_servers(results_by_tool)
-    _enrich_claude_memory(root, results_by_tool)
+    for scan_root in effective_roots:
+        _enrich_claude_memory(scan_root, results_by_tool)
 
     # Phase 3: Dedup files within each tool
     for tr in results_by_tool.values():
@@ -1152,20 +1158,27 @@ def discover_all(
 
     # Phase 5: discover_project_env (dynamic hidden dir scan — not CSV-driven)
     if tools is None or "project-env" in expand_tool_filter(tools or []):
-        env_res = _discover_project_env(root)
-        if env_res.files:
-            existing = results_by_tool.get("project-env")
-            if existing:
-                existing.files.extend(env_res.files)
-                existing.files = _dedup_files(existing.files)
-            else:
-                results_by_tool["project-env"] = env_res
+        for scan_root in effective_roots:
+            env_res = _discover_project_env(scan_root)
+            if env_res.files:
+                existing = results_by_tool.get("project-env")
+                if existing:
+                    existing.files.extend(env_res.files)
+                    existing.files = _dedup_files(existing.files)
+                else:
+                    results_by_tool["project-env"] = env_res
 
     # Phase 6: discover_aictl (uses .aictx scanner — separate system)
     if tools is None or "aictl" in expand_tool_filter(tools or []):
-        aictl_res = _discover_aictl(root)
-        if aictl_res.files:
-            results_by_tool.setdefault("aictl", aictl_res)
+        for scan_root in effective_roots:
+            aictl_res = _discover_aictl(scan_root)
+            if aictl_res.files:
+                existing = results_by_tool.get("aictl")
+                if existing:
+                    existing.files.extend(aictl_res.files)
+                    existing.files = _dedup_files(existing.files)
+                else:
+                    results_by_tool["aictl"] = aictl_res
 
     return list(results_by_tool.values())
 

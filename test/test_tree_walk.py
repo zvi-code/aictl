@@ -440,3 +440,41 @@ def test_the_daemon_start_turns_on_lazy_discovery(tmp_path, monkeypatch):
     assert seen == [True]
     service.stop()
     assert tree_walk.is_lazy() is False
+
+
+def test_pruned_outside_skips_os_dirs_at_filesystem_root_and_recycle_bin(tmp_path):
+    drive_root = Path(tmp_path.anchor)
+    assert tree_walk._pruned_outside(tmp_path, "$Recycle.Bin") is True
+    assert tree_walk._pruned_outside(tmp_path, "System Volume Information") is True
+    if drive_root.drive:
+        assert tree_walk._pruned_outside(drive_root, "Windows") is True
+        assert tree_walk._pruned_outside(drive_root, "Program Files") is True
+        assert tree_walk._pruned_outside(drive_root, "ProgramData") is True
+        # A user project directory named "Windows" under a non-root workspace is not pruned.
+        assert tree_walk._pruned_outside(tmp_path, "Windows") is False
+    else:
+        assert tree_walk._pruned_outside(drive_root, "proc") is True
+        assert tree_walk._pruned_outside(drive_root, "usr") is True
+        assert tree_walk._pruned_outside(tmp_path, "usr") is False
+
+
+def test_multi_root_discovery_scans_each_configured_root_and_deduplicates(tmp_path):
+    dir_a = tmp_path / "oss"
+    dir_b = tmp_path / "projects"
+    dir_ignored = tmp_path / "other"
+    repo_a = _repo(dir_a / "repo-a")
+    repo_b = _repo(dir_b / "repo-b")
+    repo_ignored = _repo(dir_ignored / "repo-c")
+    _touch(repo_a / ".github" / "copilot-instructions.md")
+    _touch(repo_b / ".github" / "copilot-instructions.md")
+    _touch(repo_ignored / ".github" / "copilot-instructions.md")
+
+    discovered = tools.discover_all(dir_a, tools=["copilot"], roots=(dir_a, dir_b, dir_a))
+    raw_paths = [Path(f.path).resolve() for tr in discovered for f in tr.files]
+    assert len(raw_paths) == len(set(raw_paths))  # duplicate root is deduplicated
+    found_paths = set(raw_paths)
+    assert (repo_a / ".github" / "copilot-instructions.md").resolve() in found_paths
+    assert (repo_b / ".github" / "copilot-instructions.md").resolve() in found_paths
+    assert (repo_ignored / ".github" / "copilot-instructions.md").resolve() not in found_paths
+    repos = tree_walk.repositories_in((dir_a, dir_b))
+    assert repos == sorted([repo_a.resolve(), repo_b.resolve()], key=lambda p: tree_walk._key(p))

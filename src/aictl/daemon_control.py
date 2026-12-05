@@ -87,9 +87,14 @@ def read_record(pid_file: Path) -> dict | None:
 
 def serve_argv(args: dict) -> list[str]:
     """The ``aictl daemon serve --daemon`` options that give a daemon these start arguments."""
-    argv = ["--daemon", "--root", str(args["root"]), "--port", str(args["port"]), "--host", str(args["host"]),
-            "--interval", repr(float(args["interval"])), "--no-open",
-            "--monitor" if args.get("monitor") else "--no-monitor"]
+    raw_roots = [str(r) for r in (args.get("roots") or ()) if r]
+    roots = raw_roots or [str(args["root"])]
+    argv = ["--daemon"]
+    for root in roots:
+        argv += ["--root", root]
+    argv += ["--port", str(args["port"]), "--host", str(args["host"]),
+             "--interval", repr(float(args["interval"])), "--no-open",
+             "--monitor" if args.get("monitor") else "--no-monitor"]
     if args.get("headless"):
         argv.append("--headless")
     argv.append("--receiver" if args.get("receiver", True) else "--no-receiver")
@@ -280,10 +285,11 @@ def parse_serve_argv(argv: list[str], cwd: str) -> dict:
     from .platforms import load_config
 
     cfg = load_config()
-    args: dict = {"root": ".", "port": cfg.serve_port, "host": cfg.serve_host, "interval": None, "monitor": None,
-                  "headless": False, "receiver": True, "capture": None, "kusto_cluster": None, "kusto_database": None,
-                  "kusto_ingestion": None, "kusto_table_ingestion": [], "remote_update": None}
-    names = {"-r": "root", "--root": "root", "--port": "port", "--host": "host", "--interval": "interval",
+    cli_roots: list[str] = []
+    args: dict = {"root": ".", "roots": [], "port": cfg.serve_port, "host": cfg.serve_host, "interval": None,
+                  "monitor": None, "headless": False, "receiver": True, "capture": None, "kusto_cluster": None,
+                  "kusto_database": None, "kusto_ingestion": None, "kusto_table_ingestion": [], "remote_update": None}
+    names = {"--port": "port", "--host": "host", "--interval": "interval",
              "--capture": "capture", "--kusto-cluster": "kusto_cluster", "--kusto-database": "kusto_database",
              "--kusto-ingestion": "kusto_ingestion"}
     flags = {"--monitor": ("monitor", True), "--no-monitor": ("monitor", False), "--headless": ("headless", True),
@@ -293,18 +299,27 @@ def parse_serve_argv(argv: list[str], cwd: str) -> dict:
     while i < len(argv):
         part = argv[i]
         name, _, inline = part.partition("=")
-        if name in names or name == "--kusto-table-ingestion":
+        if name in names or name in ("-r", "--root", "--kusto-table-ingestion"):
             value = inline if inline else (argv[i + 1] if i + 1 < len(argv) else "")
             i += 0 if inline else 1
             if name == "--kusto-table-ingestion":
                 args["kusto_table_ingestion"].append(value)
+            elif name in ("-r", "--root"):
+                if value:
+                    cli_roots.append(value)
             else:
                 args[names[name]] = value
         elif part in flags:
             key, value = flags[part]
             args[key] = value
         i += 1
-    args["root"] = str((Path(cwd) / args["root"]).resolve())
+    if cli_roots:
+        resolved = [str((Path(cwd) / r).expanduser().resolve()) for r in cli_roots]
+    else:
+        resolved = [str(p) for p in cfg.effective_roots(cwd=Path(cwd))]
+    deduped = list(dict.fromkeys(resolved))
+    args["root"] = deduped[0]
+    args["roots"] = deduped
     args["port"] = int(args["port"])
     if args["interval"] is None:
         args["interval"] = max(cfg.serve_interval, 30.0) if args["headless"] else cfg.serve_interval

@@ -48,6 +48,7 @@ class DiscoveryCollector(BaseCollector):
         self._interval = interval
         self._include_processes = include_processes
         self._root = config.root
+        self._roots = config.roots
         self._latest: list | None = None
 
     @property
@@ -59,15 +60,22 @@ class DiscoveryCollector(BaseCollector):
         from ..data.schema import metric_name as _M
         from ..tools import discover_all
 
+        detail = (
+            f"Scanning {self._roots[0]} every {self._interval}s"
+            if len(self._roots) == 1
+            else f"Scanning {len(self._roots)} roots every {self._interval}s ({', '.join(str(r) for r in self._roots)})"
+        )
         await self.report_status(
             status="active",
             mode="csv-scan",
-            detail=f"Scanning {self._root} every {self._interval}s",
+            detail=detail,
         )
 
         emit = self.sink_emit_if_changed
         while True:
-            discovered = await asyncio.to_thread(discover_all, self._root, include_processes=self._include_processes)
+            discovered = await asyncio.to_thread(
+                discover_all, self._root, include_processes=self._include_processes, roots=self._roots
+            )
             self._latest = discovered
             for tool_res in discovered:
                 tool = tool_res.tool

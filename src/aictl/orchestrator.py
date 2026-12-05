@@ -59,11 +59,14 @@ class PersistentMonitor:
     diffs accumulate across snapshot cycles.
     """
 
-    def __init__(self, root: Path, sink=None, live_sources=None) -> None:
+    def __init__(self, root: Path, sink=None, live_sources=None, *, roots: tuple[Path, ...] | list[Path] | None = None) -> None:
+        from . import tree_walk
+
         self._runtime = None
         self._loop = None
         self._thread = None
-        self._root = root
+        self._roots = tree_walk.normalize_roots(roots or (root,))
+        self._root = self._roots[0]
         self._sink = sink  # SampleSink passed to MonitorRuntime
         self._live_sources = live_sources
         self._ready = threading.Event()
@@ -81,8 +84,8 @@ class PersistentMonitor:
         from .platforms import config_dir, load_config
 
         cfg = load_config()
-        config = MonitorConfig.for_root(
-            self._root,
+        config = MonitorConfig.for_roots(
+            self._roots,
             sample_interval=cfg.sample_interval,
             refresh_interval=cfg.refresh_interval,
             process_interval=cfg.process_interval,
@@ -177,9 +180,14 @@ class RefreshLoop(threading.Thread):
         allowed: AllowedPaths,
         include_live_monitor: bool,
         monitor: PersistentMonitor | None = None,
+        *,
+        roots: tuple[Path, ...] | list[Path] | None = None,
     ) -> None:
+        from . import tree_walk
+
         super().__init__(daemon=True)
-        self._root = root
+        self._roots = tree_walk.normalize_roots(roots or (root,))
+        self._root = self._roots[0]
         self._interval = interval
         self._store = store
         self._allowed = allowed
@@ -227,6 +235,7 @@ class RefreshLoop(threading.Thread):
 
                 snap = collect(
                     self._root,
+                    roots=self._roots,
                     include_processes=True,
                     _live_monitor_override=live_monitor,
                     _discovered_override=discovered_cache,
@@ -345,6 +354,7 @@ def collect(
     root: Path,
     include_processes: bool = True,
     *,
+    roots: tuple[Path, ...] | list[Path] | None = None,
     _live_monitor_override: dict | None = None,
     _discovered_override: list | None = None,
     _sink=None,
@@ -357,8 +367,13 @@ def collect(
     it's used directly. If *_discovered_override* is provided (from
     DiscoveryCollector cache), it skips redundant scanning.
     """
-    root_path = root.resolve()
-    discovered = _discovered_override or discover_all(root_path, include_processes=include_processes)
+    from . import tree_walk
+
+    effective_roots = tree_walk.normalize_roots(roots or (root,))
+    root_path = effective_roots[0]
+    discovered = _discovered_override or discover_all(
+        root_path, include_processes=include_processes, roots=effective_roots
+    )
     streaming = getattr(_sink, "streams_observations", False) is True
     samples = []
 
@@ -469,6 +484,7 @@ def collect(
     return DashboardSnapshot(
         timestamp=time.time(),
         root=str(root_path),
+        roots=tuple(str(r) for r in effective_roots),
         tools=tools,
         agent_memory=agent_memory,
         mcp_detail=mcp_detail,
@@ -668,11 +684,15 @@ class CollectionService:
         self,
         root: Path,
         *,
+        roots: tuple[Path, ...] | list[Path] | None = None,
         interval: float = 5.0,
         include_live_monitor: bool = True,
         reporting_only: bool = False,
     ) -> None:
-        self.root = root
+        from . import tree_walk
+
+        self.roots = tree_walk.normalize_roots(roots or (root,))
+        self.root = self.roots[0]
         self.interval = interval
         self.include_live_monitor = include_live_monitor
         # A reporting node writes to the store and serves nothing: it does not
@@ -822,9 +842,12 @@ class CollectionService:
                 print(msg, file=sys.stderr)
 
         # Initial collection so consumers see data immediately without competing with monitor threads
+        if len(self.roots) > 1:
+            _say(f"  workspace roots ({len(self.roots)}): {', '.join(str(r) for r in self.roots)}")
         _say("  collecting initial snapshot ...")
         snap = collect(
             self.root,
+            roots=self.roots,
             include_processes=True,
             _live_monitor_override={},
             _sink=self.sink,
@@ -836,7 +859,9 @@ class CollectionService:
         # Persistent live monitor (runs continuously, accumulates state)
         if self.include_live_monitor:
             _say("  starting persistent live monitor ...")
-            self._monitor = PersistentMonitor(self.root, sink=self.sink, live_sources=self.store.live_sources)
+            self._monitor = PersistentMonitor(
+                self.root, roots=self.roots, sink=self.sink, live_sources=self.store.live_sources
+            )
             self._monitor.start()
 
         # Background refresh (uses the persistent monitor for live data)
@@ -847,6 +872,7 @@ class CollectionService:
             self.allowed,
             self.include_live_monitor,
             monitor=self._monitor,
+            roots=self.roots,
         )
         self._refresh.start()
 
@@ -886,6 +912,7 @@ class CollectionService:
 def start_collector(
     root: Path,
     *,
+    roots: tuple[Path, ...] | list[Path] | None = None,
     interval: float = 5.0,
     include_live_monitor: bool = True,
     receive_at: tuple[str, int] | None = None,
@@ -899,6 +926,7 @@ def start_collector(
     """
     service = CollectionService(
         root,
+        roots=roots,
         interval=interval,
         include_live_monitor=include_live_monitor,
         reporting_only=True,
@@ -974,6 +1002,8 @@ def start_server(
     interval: float = 5.0,
     open_browser: bool = True,
     include_live_monitor: bool = True,
+    *,
+    roots: tuple[Path, ...] | list[Path] | None = None,
 ) -> None:
     """Start the dashboard HTTP server. Blocks until Ctrl-C.
 
@@ -986,6 +1016,7 @@ def start_server(
     # Start the collection engine (UI-independent)
     service = CollectionService(
         root,
+        roots=roots,
         interval=interval,
         include_live_monitor=include_live_monitor,
     )
@@ -1579,26 +1610,29 @@ class AllowedPaths:
         # added by the loops above. Walk the project root and include them so
         # the dashboard (and `aictl ctx` inspection UIs) can preview the canonical
         # context source via /api/file.
-        root = getattr(snap, "root", None)
-        if root:
+        snap_roots = tuple(getattr(snap, "roots", ()) or ())
+        if not snap_roots and (root := getattr(snap, "root", None)):
+            snap_roots = (root,)
+        if snap_roots:
             try:
                 from .context import AICTX_FILENAME, _walk
 
-                for aictx in _walk(Path(root)):
-                    try:
-                        paths.add(_os.path.realpath(aictx))
-                    except (OSError, ValueError):
-                        pass
-                # Also allow a bare root-level .context.toml that may have been
-                # created after the last walk filter (defensive — _walk already
-                # yields it when present, but a freshly-touched file with an
-                # iterdir race is cheap to cover explicitly).
-                root_aictx = Path(root) / AICTX_FILENAME
-                if root_aictx.is_file():
-                    try:
-                        paths.add(_os.path.realpath(root_aictx))
-                    except (OSError, ValueError):
-                        pass
+                for root in snap_roots:
+                    for aictx in _walk(Path(root)):
+                        try:
+                            paths.add(_os.path.realpath(aictx))
+                        except (OSError, ValueError):
+                            pass
+                    # Also allow a bare root-level .context.toml that may have been
+                    # created after the last walk filter (defensive — _walk already
+                    # yields it when present, but a freshly-touched file with an
+                    # iterdir race is cheap to cover explicitly).
+                    root_aictx = Path(root) / AICTX_FILENAME
+                    if root_aictx.is_file():
+                        try:
+                            paths.add(_os.path.realpath(root_aictx))
+                        except (OSError, ValueError):
+                            pass
             except (OSError, ValueError, ImportError):
                 # Defensive: never let allowlist construction crash the
                 # snapshot pipeline. A missing or unreadable root simply

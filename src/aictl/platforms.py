@@ -733,6 +733,9 @@ monitor = true
 # telemetry_interval = 30.0
 filesystem_enabled = true
 telemetry_enabled = true
+# Optional workspace roots to scan for git repositories and project tool configs.
+# Empty = use --root (default: current working directory).
+# roots = ["C:/OSS", "C:/Projects"]
 
 [monitor.ignored_dirs]
 # Directories to skip when scanning workspace
@@ -802,6 +805,7 @@ class AictlConfig:
     telemetry_interval: float = 30.0
     filesystem_enabled: bool = True
     telemetry_enabled: bool = True
+    roots: list[str] = field(default_factory=list)
     ignored_dirs: list[str] = field(
         default_factory=lambda: [
             ".git",
@@ -857,6 +861,30 @@ class AictlConfig:
         if self.log_file:
             return Path(self.log_file)
         return config_dir() / "aictl.log"
+
+    def effective_roots(
+        self,
+        cli_roots: tuple[str | Path, ...] | list[str | Path] = (),
+        *,
+        cwd: Path | None = None,
+    ) -> tuple[Path, ...]:
+        """Workspace roots in precedence order: explicit CLI --root, [monitor] roots, else cwd."""
+        base = cwd if cwd is not None else Path(".")
+        chosen = [r for r in cli_roots if str(r).strip()]
+        if not chosen:
+            chosen = [r for r in self.roots if str(r).strip()]
+        if not chosen:
+            return (base.resolve(),)
+        seen: set[str] = set()
+        out: list[Path] = []
+        for raw in chosen:
+            p = Path(raw).expanduser()
+            resolved = (base / p).resolve() if not p.is_absolute() else p.resolve()
+            key = os.path.normcase(os.path.normpath(str(resolved)))
+            if key not in seen:
+                seen.add(key)
+                out.append(resolved)
+        return tuple(out)
 
 
 # Declarative map: TOML section → list of (toml_key, cfg_attr, coerce_fn)
@@ -1016,6 +1044,12 @@ def _load_config_file() -> AictlConfig:
             if key in sec:
                 setattr(cfg, attr, coerce(sec[key]))
 
+    roots = data.get("monitor", {}).get("roots")
+    if roots is not None:
+        if not isinstance(roots, list) or not all(isinstance(r, str) and r.strip() for r in roots):
+            raise ValueError("[monitor] roots must be a list of nonempty directory paths")
+        cfg.roots = [r.strip() for r in roots]
+
     names = data.get("monitor", {}).get("ignored_dirs", {}).get("names")
     if names:
         cfg.ignored_dirs = list(names)
@@ -1094,6 +1128,7 @@ def show_config() -> str:
         f"  sample_interval = {cfg.sample_interval}",
         f"  filesystem      = {cfg.filesystem_enabled}",
         f"  telemetry       = {cfg.telemetry_enabled}",
+        f"  roots           = {cfg.roots or '(cwd / --root)'}",
         f"  ignored_dirs    = {cfg.ignored_dirs}",
         "",
         "[daemon]",

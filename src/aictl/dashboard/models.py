@@ -103,6 +103,7 @@ class DashboardSnapshot:
     timestamp: float
     root: str
     tools: list[DashboardTool]
+    roots: tuple[str, ...] = ()
 
     # ── Enriched data ─────────────────────────────────────────────
     agent_memory: list = field(default_factory=list)

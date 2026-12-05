@@ -93,6 +93,78 @@ PRUNE_DIRS = frozenset(
     }
 )
 
+# OS/system folders never entered when walking outside git from a filesystem root (e.g. C:\ or /).
+# Only pruned at a drive/filesystem root so a user project folder named e.g. C:\Projects\Windows still scans.
+_ALWAYS_PRUNE_OUTSIDE_LOWER = frozenset({"$recycle.bin", "system volume information"})
+_WINDOWS_ROOT_PRUNE_LOWER = frozenset(
+    {
+        "$recycle.bin",
+        "$windows.~bt",
+        "$windows.~ws",
+        "boot",
+        "config.msi",
+        "documents and settings",
+        "efi",
+        "msocache",
+        "onedrivetemp",
+        "perflogs",
+        "program files",
+        "program files (x86)",
+        "programdata",
+        "recovery",
+        "system volume information",
+        "windows",
+        "windows.old",
+    }
+)
+_POSIX_ROOT_PRUNE = frozenset(
+    {
+        "Applications",
+        "Library",
+        "System",
+        "boot",
+        "cores",
+        "dev",
+        "etc",
+        "lib",
+        "lib64",
+        "private",
+        "proc",
+        "run",
+        "sbin",
+        "sys",
+        "tmp",
+        "usr",
+        "var",
+    }
+)
+
+
+def _pruned_outside(folder: Path, name: str) -> bool:
+    """Whether child folder *name* of *folder* should be skipped during an outside-git walk."""
+    if name in PRUNE_DIRS:
+        return True
+    low = name.lower()
+    if low in _ALWAYS_PRUNE_OUTSIDE_LOWER:
+        return True
+    if folder.parent == folder:
+        return low in _WINDOWS_ROOT_PRUNE_LOWER if (IS_WINDOWS or folder.drive) else name in _POSIX_ROOT_PRUNE
+    return False
+
+
+def normalize_roots(roots: Path | str | Iterable[Path | str]) -> tuple[Path, ...]:
+    """Resolve and deduplicate one or more workspace root paths while preserving order."""
+    items = (roots,) if isinstance(roots, (Path, str)) else tuple(roots)
+    seen: set[str] = set()
+    out: list[Path] = []
+    for item in items:
+        resolved = Path(item).expanduser().resolve()
+        key = _key(resolved)
+        if key not in seen:
+            seen.add(key)
+            out.append(resolved)
+    return tuple(out) if out else (Path(".").resolve(),)
+
 # Tool folders that a repository often ignores on purpose and that discovery must still read.
 TOOL_DIRS = frozenset(
     {
@@ -520,7 +592,7 @@ def _walk_outside(root: Path, names: Names, old: _Outside | None) -> _Outside:
         rel = "" if folder == root else folder.relative_to(root).as_posix()
         files.extend(folder / f for f in names_here if _wanted(_join(rel, f), names))
         for d in reversed(dirs):
-            if d in PRUNE_DIRS:
+            if _pruned_outside(folder, d):
                 continue
             child = folder / d
             if d in names[1]:
@@ -845,6 +917,28 @@ def repositories(root: str | Path) -> list[Path]:
             for p in o.repos:
                 add(p)
     return sorted(tops.values(), key=lambda p: _key(p))
+
+
+def repositories_in(roots: Path | str | Iterable[Path | str]) -> list[Path]:
+    """The work tree tops found across all *roots*, deduplicated and sorted."""
+    tops: dict[str, Path] = {}
+    for root in normalize_roots(roots):
+        for p in repositories(root):
+            tops.setdefault(_key(p), p)
+    return sorted(tops.values(), key=lambda p: _key(p))
+
+
+def state_all(roots: Path | str | Iterable[Path | str]) -> dict:
+    """Combined discovery state across one or more roots."""
+    resolved = normalize_roots(roots)
+    if len(resolved) == 1:
+        return state(resolved[0])
+    states = [state(r) for r in resolved]
+    return {
+        "partial": any(s["partial"] for s in states),
+        "repositories": sum(s["repositories"] for s in states),
+        "pending": sum(s["pending"] for s in states),
+    }
 
 
 # ── Sessions and files ───────────────────────────────────────────────

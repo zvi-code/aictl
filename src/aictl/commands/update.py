@@ -212,7 +212,8 @@ def find_record(pid_file: Path) -> dict | None:
 
 def restart_from(record: dict, pid_file: Path, *, expect_commit: str | None = None) -> bool:
     args = record["args"]
-    click.echo(f"→ Restarting the daemon on port {args['port']} as it was started ({args['root']})")
+    roots_label = ", ".join(str(r) for r in (args.get("roots") or ())) or str(args["root"])
+    click.echo(f"→ Restarting the daemon on port {args['port']} as it was started ({roots_label})")
     ok = dc.restart(record, pid_file, expect_commit=expect_commit, echo=click.echo)
     if ok:
         click.secho(f"✅ Daemon running: {dc.url_of(args)}" if not args.get("headless")

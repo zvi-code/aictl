@@ -237,3 +237,48 @@ def test_a_posix_daemon_is_a_new_interpreter_not_a_fork(tmp_path, monkeypatch):
     parsed = daemon.serve.make_context("serve", seen["argv"][5:]).params
     assert (parsed["port"], parsed["headless"], parsed["receiver"], parsed["include_live_monitor"]) == (
         18995, True, False, False)
+
+
+def test_multiple_roots_survive_serve_record_and_restart_round_trip(home, monkeypatch):
+    root_a = home / "oss"
+    root_b = home / "projects"
+    root_a.mkdir()
+    root_b.mkdir()
+    first = _serve(["--root", str(root_a), "--root", str(root_b)], {}, monkeypatch)
+    record = dc.read_record(first["pid_file"])
+    assert record["args"]["root"] == str(root_a.resolve())
+    assert record["args"]["roots"] == [str(root_a.resolve()), str(root_b.resolve())]
+
+    argv = dc.serve_argv(record["args"])
+    assert argv.count("--root") == 2
+    parsed = dc.parse_serve_argv(argv, str(home))
+    assert parsed["args"]["roots"] == [str(root_a.resolve()), str(root_b.resolve())]
+    again = _serve(argv[1:], {}, monkeypatch)
+    assert again["root"] == first["root"]
+
+
+def test_monitor_roots_config_default_and_cli_override(home, monkeypatch):
+    from aictl.platforms import config_path, load_config
+
+    root_a = home / "oss"
+    root_b = home / "projects"
+    root_cli = home / "explicit"
+    for p in (root_a, root_b, root_cli):
+        p.mkdir()
+    cfg_file = config_path()
+    cfg_file.parent.mkdir(parents=True, exist_ok=True)
+    cfg_file.write_text(
+        f'[monitor]\nroots = ["{root_a.as_posix()}", "{root_b.as_posix()}"]\n',
+        encoding="utf-8",
+    )
+    cfg = load_config()
+    assert cfg.effective_roots() == (root_a.resolve(), root_b.resolve())
+    assert cfg.effective_roots((str(root_cli),)) == (root_cli.resolve(),)
+
+    seen = _serve([], {}, monkeypatch)
+    record = dc.read_record(seen["pid_file"])
+    assert record["args"]["roots"] == [str(root_a.resolve()), str(root_b.resolve())]
+
+    cfg_file.write_text('[monitor]\nroots = "not-a-list"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"\[monitor\] roots"):
+        load_config()
