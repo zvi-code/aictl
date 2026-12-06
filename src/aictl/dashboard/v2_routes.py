@@ -37,10 +37,12 @@ V2_ROUTE_MAP: dict[str, str] = {
     "/api/v2/insights/tool-quadrant": "analytics.tool_quadrant",
     "/api/v2/insights/orchestration": "analytics.orchestration",
     "/api/v2/insights/delivery": "analytics.delivery",
+    "/api/v2/insights/process": "analytics.process",
     "/api/v2/repo-activity": "ops.repo_activity",
     "/api/v2/session/thinking": "session.thinking_trace",
     "/api/v2/sessions": "sessions.list",
     "/api/v2/session/detail": "sessions.detail",
+    "/api/v2/session/process": "session.process",
     "/api/v2/session/waterfall": "session.waterfall",
     "/api/v2/session/turns": "session.turns",
     "/api/v2/session/timeline": "session.timeline",
@@ -214,7 +216,7 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
     if "sid" in param_names:
         sid = _one("session_id") or _one("sid")
         if view_name in {
-            "sessions.detail", "session.waterfall", "session.turns", "session.timeline",
+            "sessions.detail", "session.process", "session.waterfall", "session.turns", "session.timeline",
             "session.workflow_dag", "session.cache_timeline", "session.files",
             "session.fusion", "session.hooks", "session.thinking_trace",
         } and not sid:
@@ -235,6 +237,10 @@ def handle_v2_get(path: str, query: str, reader: KustoV2Reader | None, *, keep_t
         rows = reader.query_view(view_name, params)
     except (UnknownViewError, StoreError) as exc:
         return 500, _json_bytes({"error": str(exc)})
+    if view_name == "session.process":
+        from .process_view import build_session_process
+
+        rows = build_session_process(rows, keep_text=keep_text)
     if view_name == "session.thinking_trace":
         for row in rows:
             for field in ("text", "block_title"):

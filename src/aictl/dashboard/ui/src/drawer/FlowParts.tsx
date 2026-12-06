@@ -21,6 +21,7 @@ import { VirtualList } from './VirtualList'
 import { ChangeChips, Highlight, Outcomes, ThinkingStripe, useFlowReading } from './FlowEvidence'
 import { basename, changesOf, diffText, droppedText, failureText, hasDrops } from './flowEvidenceModel'
 import { blockVisibility } from './thinkingModel'
+import { formatTodoToolCall } from './todoToolFormat'
 import styles from './flow.module.css'
 
 type HoverState = { source: HTMLElement; content: () => JSX.Element }
@@ -251,11 +252,13 @@ export const previewTones: Record<EventKind, CardTone> = {
 
 export function ToolPreview(p: { tool: FlowEvent }) {
   const metrics = createMemo(() => toolMetrics(p.tool))
+  const todo = createMemo(() => formatTodoToolCall(p.tool))
   const bytes = () => metrics().filter(m => m.key === 'payloadIn' || m.key === 'payloadOut')
     .map(m => `${m.key === 'payloadOut' ? '↑' : '↓'} ${m.text}`).join(' · ')
   return <div class={styles.hoverTool}>
     <div class={styles.hoverBadges}>
-      <strong><InfoBadge tone="accent">{toolName(p.tool)}</InfoBadge></strong>
+      <strong><InfoBadge tone={todo()?.tone ?? 'accent'}>{todo()?.label ?? toolName(p.tool)}</InfoBadge></strong>
+      <Show when={todo()}><InfoBadge>{toolName(p.tool)}</InfoBadge></Show>
       <Show when={p.tool.duration_ms != null}><InfoBadge label={`Duration ${fmtMs(p.tool.duration_ms)}`}>{fmtMs(p.tool.duration_ms)}</InfoBadge></Show>
       <Show when={p.tool.exit_code != null}><InfoBadge tone={p.tool.exit_code === 0 ? 'ok' : 'bad'}>exit {p.tool.exit_code}</InfoBadge></Show>
       <Show when={bytes()}>{text => <InfoBadge>{text()}</InfoBadge>}</Show>

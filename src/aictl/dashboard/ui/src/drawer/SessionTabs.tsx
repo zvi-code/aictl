@@ -9,7 +9,7 @@ export type SessionTab = Tab & {
   count?: () => number | undefined; counted?: boolean; unavailable?: () => string | undefined
 }
 
-const primary = ['flow', 'thinking', 'changes', 'errors', 'context', 'instructions', 'v2']
+const primary = ['flow', 'process', 'thinking', 'changes', 'errors', 'context', 'instructions', 'v2']
 const rank = (id: string, selected: string) => primary.includes(id) ? primary.indexOf(id) : id === selected ? primary.length : primary.length + 2
 const groups = [
   ['Conversation & Turns', ['overview', 'transcript', 'timeline', 'turns']],

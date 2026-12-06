@@ -4,6 +4,7 @@ import type { Glyph } from '../ui/glyphs'
 import { failedEvent, skillPhase, type PlacedEvent } from './flowModel'
 import { commandText, isShellTool, programLabel, programOf } from './shellCommand'
 import { promptPreview } from './promptText'
+import { formatTodoToolCall } from './todoToolFormat'
 
 /**
  * Steps of a session flow: one model round with the tool calls it issued, or one prompt, subagent task,
@@ -520,11 +521,15 @@ export function toolMetrics(tool: FlowEvent): Metric[] {
 
 export const shortAgent = (id: string) => id.slice(0, 8)
 
-/** The tool and what it worked on: a file path, a command or an MCP server and tool. */
+/** The tool and what it worked on: a file path, a command, a todo update or an MCP server and tool. */
 export function toolTarget(tool: FlowEvent) {
+  const todo = formatTodoToolCall(tool)
+  if (todo) return todo.summary
   return tool.target || ''
 }
 export function toolSnippet(tool: FlowEvent) {
+  const todo = formatTodoToolCall(tool)
+  if (todo) return todo.summary
   return (isShellTool(toolKey(tool)) ? commandText(tool.params, tool.target) : toolTarget(tool)) || tool.input_preview || ''
 }
 export const toolName = (tool: FlowEvent) => toolDisplayName(tool.to || tool.name || NO_TOOL)
@@ -544,10 +549,12 @@ export function skillOfCall(tool: FlowEvent) {
 }
 
 /**
- * The title of one tool call: for a shell tool the program its command ran ("git", "git +2"), else
- * the tool name. When the program cannot be read from the command, the tool name stays.
+ * The title of one tool call: for a shell tool the program its command ran ("git", "git +2"),
+ * for a todo/plan status update its humanized label ("Todos", "Task complete"), else the tool name.
  */
 export function callTitle(tool: FlowEvent) {
+  const todo = formatTodoToolCall(tool)
+  if (todo) return todo.label
   const name = tool.to || tool.name
   if (isShellTool(name)) {
     const program = programOf(commandText(tool.params, tool.target))

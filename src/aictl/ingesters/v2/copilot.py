@@ -32,7 +32,7 @@ from typing import Any
 
 from ...tool_targets import describe_call, split_mcp
 from .. import context_items, loaded_files
-from .._common import decode_file_uri, open_readonly, project_key, project_root
+from .._common import decode_file_uri, open_readonly, open_readonly_snapshot, project_key, project_root
 from ..call_facts import (
     absolute_path,
     apply_patch_files,
@@ -51,6 +51,7 @@ from .models import (
     unpack_copilot_reasoning,
 )
 from .observer import SchemaObserver, bound_ext_value, stable_key, sweep_keys
+from .process_tracking import TodoProcessTracker
 from .sink import (
     INLINE_RESULT_PREVIEW_MAX,
     INLINE_TEXT_PREVIEW_MAX,
@@ -595,6 +596,7 @@ class CopilotEventsReader:
         self.changed_files: set[str] = set()
         self.todos_total: int | None = None
         self.todos_completed: int | None = None
+        self.todo_tracker = TodoProcessTracker()
         self.workflow_run_count: int = 0
         self.workflow_failed_count: int = 0
         self.pr_refs: set[str] = set()
@@ -1310,10 +1312,11 @@ class CopilotEventsReader:
             content_blob_hash=blob_hash,
             detail=detail if isinstance(detail, dict) else None,
         )
-        if etype in ("system.notification", "session.warning", "session.autopilot_objective_changed", "session.schedule_created"):
+        if etype in ("system.notification", "session.warning", "session.autopilot_objective_changed",
+                     "session.schedule_created", "session.plan_changed"):
             self._emit_timeline(
                 ts=ts, event_id=event_id, parent_event_id=parent_id,
-                event_type=etype, kind="notice", agent_id=agent_id,
+                event_type=etype, kind="plan" if etype == "session.plan_changed" else "notice", agent_id=agent_id,
                 name=clean_str(d.get("warningType") or d.get("kind") or d.get("operation")),
                 entity_table="session_config_events", entity_key=event_id,
                 preview=clean_str(d.get("message") or (content if isinstance(content, str) else None)),
@@ -2239,6 +2242,26 @@ class CopilotEventsReader:
             entity_table="tool_invocations", entity_key=p.tool_call_id,
             name=p.tool_name, status="error" if is_error else "ok", duration_ms=dur_ms,
         )
+
+        if not is_error and args:
+            if tr := self.todo_tracker.record_tool_call(
+                p.tool_name,
+                args,
+                ts=completed_ts or start_ts,
+                tool_call_id=p.tool_call_id,
+                agent_id=p.agent_id,
+                turn_index=p.turn_index,
+                keep_text=self.sink.keep_text,
+            ):
+                self._emit_timeline(
+                    ts=completed_ts or start_ts, event_id=f"{event_id}:todo", parent_event_id=parent_id,
+                    event_type="todo.update", kind="todo", agent_id=p.agent_id,
+                    interaction_id=p.interaction_id, turn_index=p.turn_index,
+                    api_call_id=p.api_call_id, tool_call_id=p.tool_call_id,
+                    entity_table="session_digests", entity_key="todos",
+                    name=tr["summary"], status=tr.get("status"),
+                    preview=tr["summary"],
+                )
 
     def _record_tool_file_events(
         self, p: _PendingTool, args: Mapping[str, Any], d: Mapping[str, Any], ts: float, is_error: bool
@@ -3421,6 +3444,15 @@ class CopilotEventsReader:
                 "ext": ag.ext or None,
             })
 
+        if self.todo_tracker.has_data:
+            todo_ts = self.last_activity_at or self.started_at or time.time()
+            if emitted := self.todo_tracker.emit_digest(
+                self.sink, session_id=self.session_id, tool=self.tool, ts=todo_ts,
+            ):
+                self.todos_total, self.todos_completed = emitted
+            if ext_todos := self.todo_tracker.build_session_ext():
+                self.session_ext["todos"] = ext_todos
+
         # 5. Compute session-level cost quality & capabilities, then emit mutable sessions row.
         token_acct = (
             "exact" if self.has_usage_records
@@ -3653,78 +3685,64 @@ class CopilotSessionReader:
         and inventory agent-created custom SQLite tables."""
         if not db_path.is_file():
             return []
-        conn = open_readonly(db_path, "copilot-v2-session-db")
-        if conn is None:
-            return []
-        reader.observed_sources.add("session.db")
         custom_tables: list[dict[str, Any]] = []
-        try:
-            tables = {
-                str(r[0])
-                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
-            }
+        with open_readonly_snapshot(db_path, "copilot-v2-session-db") as conn:
+            if conn is None:
+                return []
+            reader.observed_sources.add("session.db")
+            try:
+                tables = {
+                    str(r[0])
+                    for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+                }
 
-            # 1. Todos + todo_deps
-            if "todos" in tables:
-                rows = conn.execute("SELECT id, title, description, status, created_at, updated_at FROM todos").fetchall()
-                deps: list[tuple[str, str]] = []
-                if "todo_deps" in tables:
-                    deps = [(str(r[0]), str(r[1])) for r in conn.execute("SELECT todo_id, depends_on FROM todo_deps")]
-                total = len(rows)
-                completed = sum(1 for r in rows if str(r[3] or "").lower() == "done")
-                reader.todos_total = total
-                reader.todos_completed = completed
-                if rows:
-                    when = reader.last_activity_at or reader.started_at or time.time()
-                    todo_items = [
-                        {"id": str(r[0]), "title": str(r[1] or ""), "status": str(r[3] or ""), "created_at": r[4], "updated_at": r[5]}
-                        for r in rows
-                    ]
-                    self.sink.emit("session_digests", {
-                        "session_id": reader.session_id,
-                        "agent_id": "",
-                        "kind": "todos",
-                        "seq": 0,
-                        "ts": when,
-                        "tool": reader.tool,
-                        "title": f"Todos ({completed}/{total} done)",
-                        "structured": {"total": total, "completed": completed, "items": todo_items, "deps": deps},
-                    })
+                # 1. Todos + todo_deps (merged with SQL-derived transition timings; emitted in reader.finalize())
+                if "todos" in tables:
+                    rows = conn.execute(
+                        "SELECT id, title, description, status, created_at, updated_at FROM todos ORDER BY created_at, id"
+                    ).fetchall()
+                    deps: list[tuple[str, str]] = []
+                    if "todo_deps" in tables:
+                        deps = [(str(r[0]), str(r[1])) for r in conn.execute("SELECT todo_id, depends_on FROM todo_deps")]
+                    total = len(rows)
+                    completed = sum(1 for r in rows if str(r[3] or "").lower() in ("done", "completed"))
+                    reader.todos_total = total
+                    reader.todos_completed = completed
+                    if rows:
+                        reader.todo_tracker.merge_sqlite_snapshot(rows, deps, keep_text=self.sink.keep_text)
 
-            # 2. Legacy inbox_entries
-            if "inbox_entries" in tables:
-                cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(inbox_entries)")}
-                sel = [c for c in ("id", "sender_id", "sender_name", "sender_type", "interaction_id", "summary", "sent_at") if c in cols]
-                if sel:
-                    inbox_rows = conn.execute(f"SELECT {', '.join(sel)} FROM inbox_entries").fetchall()  # noqa: S608
-                    if inbox_rows:
-                        when = reader.last_activity_at or reader.started_at or time.time()
-                        self.sink.emit("session_digests", {
-                            "session_id": reader.session_id,
-                            "agent_id": "",
-                            "kind": "inbox",
-                            "seq": 0,
-                            "ts": when,
-                            "tool": reader.tool,
-                            "title": f"Inbox ({len(inbox_rows)} entries)",
-                            "structured": {"count": len(inbox_rows)},
-                        })
+                # 2. Legacy inbox_entries
+                if "inbox_entries" in tables:
+                    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(inbox_entries)")}
+                    sel = [c for c in ("id", "sender_id", "sender_name", "sender_type", "interaction_id", "summary", "sent_at") if c in cols]
+                    if sel:
+                        inbox_rows = conn.execute(f"SELECT {', '.join(sel)} FROM inbox_entries").fetchall()  # noqa: S608
+                        if inbox_rows:
+                            when = reader.last_activity_at or reader.started_at or time.time()
+                            self.sink.emit("session_digests", {
+                                "session_id": reader.session_id,
+                                "agent_id": "",
+                                "kind": "inbox",
+                                "seq": 0,
+                                "ts": when,
+                                "tool": reader.tool,
+                                "title": f"Inbox ({len(inbox_rows)} entries)",
+                                "structured": {"count": len(inbox_rows)},
+                            })
 
-            # 3. Workflow tables ONLY (explicitly ignore factory_* trigger mirrors to prevent double-counting!)
-            if "workflow_runs" in tables:
-                self._read_workflow_tables(conn, tables, reader, fallback_ts)
+                # 3. Workflow tables ONLY (explicitly ignore factory_* trigger mirrors to prevent double-counting!)
+                if "workflow_runs" in tables:
+                    self._read_workflow_tables(conn, tables, reader, fallback_ts)
 
-            # 4. Inventory agent-created custom tables (names + row counts only; never dump private cell values)
-            for tname in sorted(tables - _SYSTEM_SESSION_DB_TABLES):
-                try:
-                    cnt = int(conn.execute(f'SELECT COUNT(*) FROM "{tname.replace(chr(34), chr(34)*2)}"').fetchone()[0])  # noqa: S608
-                except Exception:  # noqa: BLE001
-                    cnt = -1
-                custom_tables.append({"table": tname, "rows": cnt})
-        except Exception as exc:  # noqa: BLE001
-            log.debug("copilot-v2: session.db read error for %s: %s", reader.session_id, exc)
-        finally:
-            conn.close()
+                # 4. Inventory agent-created custom tables (names + row counts only; never dump private cell values)
+                for tname in sorted(tables - _SYSTEM_SESSION_DB_TABLES):
+                    try:
+                        cnt = int(conn.execute(f'SELECT COUNT(*) FROM "{tname.replace(chr(34), chr(34)*2)}"').fetchone()[0])  # noqa: S608
+                    except Exception:  # noqa: BLE001
+                        cnt = -1
+                    custom_tables.append({"table": tname, "rows": cnt})
+            except Exception as exc:  # noqa: BLE001
+                log.debug("copilot-v2: session.db read error for %s: %s", reader.session_id, exc)
         return custom_tables
 
     def _read_workflow_tables(self, conn: Any, tables: set[str], reader: CopilotEventsReader, fallback_ts: float | None) -> None:

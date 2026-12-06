@@ -255,9 +255,33 @@ export type DeliveryRow = Usage & {
   credits_per_commit: Measurement; last_ts: Measurement; tools: string[]; top_models: string[]
   top_sessions: (InsightIdentity & { title: string; credits: Measurement; commits: number })[]
 }
+export type ProcessSummaryRow = {
+  row_type: 'summary'
+  sessions: number; sessions_with_todos: number; sessions_open_todos: number; sessions_blocked_todos: number
+  sessions_active_todos: number; sessions_with_plan: number; sessions_task_complete: number
+  sessions_with_checkpoints: number; sessions_with_objectives: number
+  todos_total: number; todos_done: number; todos_in_progress: number; todos_blocked: number; todos_pending: number
+  deps_total: number; completion_pct: Measurement
+}
+export type ProcessProjectRow = {
+  row_type: 'by_project'
+  repository: string; sessions: number; sessions_with_todos: number; sessions_open_todos: number
+  sessions_blocked_todos: number; sessions_with_plan: number; sessions_task_complete: number
+  todos_total: number; todos_done: number; todos_in_progress: number; todos_blocked: number; todos_pending: number
+  completion_pct: Measurement
+  top_sessions: (InsightIdentity & { title: string; todos_total: number; todos_done: number; todos_blocked: number })[]
+}
+export type ProcessSessionRow = InsightIdentity & {
+  row_type: 'session'
+  tool: string; title: string; repository: string; started_at: Measurement; last_activity_at: Measurement
+  todos_total: number; todos_done: number; todos_in_progress: number; todos_blocked: number; todos_pending: number
+  deps_count: number; current_todo: string; blocked_todo: string
+  has_plan: boolean; task_complete: boolean; checkpoints: number; objectives: number
+}
+export type ProcessInsightRow = ProcessSummaryRow | ProcessProjectRow | ProcessSessionRow
 export interface InsightEndpoints {
   rhythm: RhythmRow; frontier: FrontierRow; 'cache-expiry': CacheExpiryRow; compaction: CompactionRow
-  'tool-quadrant': ToolQuadrantRow; orchestration: OrchestrationRow; delivery: DeliveryRow
+  'tool-quadrant': ToolQuadrantRow; orchestration: OrchestrationRow; delivery: DeliveryRow; process: ProcessInsightRow
 }
 
 export interface V2NodeOverviewRow {
@@ -475,7 +499,136 @@ export function qualifySessionId(sessionId: string, nodeId?: string): string {
   return node ? JSON.stringify([node, identity.sessionId]) : sessionId
 }
 
-const sessionParts = ['detail', 'reasoning', 'workflows', 'fusion', 'cache', 'compactions', 'permissions',
+export interface V2TodoItem {
+  id: string
+  title: string
+  description?: string | null
+  status: string
+  created_at?: number | null
+  updated_at?: number | null
+  started_at?: number | null
+  completed_at?: number | null
+  active_ms?: number | null
+  depends_on?: string[]
+  blocks?: string[]
+  depth?: number
+}
+
+export interface V2TodoTransition {
+  ts: number | null
+  source: string
+  op: string
+  summary: string
+  status?: string | null
+  todo_ids?: string[]
+  tool_call_id?: string | null
+  agent_id?: string | null
+  turn_index?: number | null
+  counts?: { total: number; done: number; in_progress: number; blocked: number; pending: number }
+}
+
+export interface V2TodoState {
+  source: string
+  total: number
+  completed: number
+  in_progress: number
+  pending: number
+  blocked: number
+  cancelled: number
+  by_status: Record<string, number>
+  current: Array<{ id: string; title: string }>
+  blocked_items: Array<{ id: string; title: string; description?: string }>
+  updated_at?: number | null
+  items: V2TodoItem[]
+  deps: Array<[string, string]>
+  transitions: V2TodoTransition[]
+}
+
+export interface V2PlanDoc {
+  ts: number | null
+  title: string
+  size_bytes?: number | null
+  preview?: string | null
+  content?: string | null
+}
+
+export interface V2TaskCompletion {
+  seq?: number | null
+  ts: number | null
+  agent_id?: string | null
+  title: string
+  success?: boolean | null
+  preview?: string | null
+  content?: string | null
+}
+
+export interface V2CheckpointDoc {
+  kind: string
+  seq?: number | null
+  ts: number | null
+  agent_id?: string | null
+  title: string
+  size_bytes?: number | null
+  preview?: string | null
+  content?: string | null
+}
+
+export interface V2ObjectiveDoc {
+  objective_id?: number | null
+  status: string
+  autopilot_origin?: string | null
+  turn_count?: number | null
+  continuation_count?: number | null
+  resume_count?: number | null
+  token_count?: number | null
+  credit_count_nano_aiu?: number | null
+  pause_reason?: string | null
+  created_at?: number | null
+  updated_at?: number | null
+  preview?: string | null
+  completion_summary?: string | null
+}
+
+export interface V2ProcessMilestone {
+  ts: number | null
+  kind: string
+  event_type: string
+  name: string
+  status?: string | null
+  agent_id?: string | null
+  turn_index?: number | null
+  tool_call_id?: string | null
+  counts?: { total: number; done: number; in_progress: number; blocked: number; pending: number }
+  todo_ids?: string[]
+  preview?: string | null
+}
+
+export interface V2SessionProcess {
+  node_id: string
+  session_id: string
+  tool: string
+  title: string
+  repository: string
+  project_path: string
+  started_at?: number | null
+  ended_at?: number | null
+  last_activity_at?: number | null
+  end_reason?: string | null
+  last_mode?: string | null
+  task_complete: boolean
+  todos_total: number
+  todos_completed: number
+  todos_ext?: Record<string, unknown> | null
+  todos: V2TodoState | null
+  plan: V2PlanDoc | null
+  task_completions: V2TaskCompletion[]
+  checkpoints: V2CheckpointDoc[]
+  objectives: V2ObjectiveDoc[]
+  inbox_count: number
+  milestones: V2ProcessMilestone[]
+}
+
+const sessionParts = ['detail', 'process', 'reasoning', 'workflows', 'fusion', 'cache', 'compactions', 'permissions',
   'hooks', 'aliases', 'waterfall', 'thinking'] as const
 export type V2SessionPart = typeof sessionParts[number]
 

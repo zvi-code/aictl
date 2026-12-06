@@ -224,8 +224,14 @@ def _paths(kind: str, root: Path, opts: BackfillOptions) -> Iterator[tuple[str, 
 
 def _mtime(kind: str, path: Path) -> float:
     mtime = path.stat().st_mtime
-    if kind == "copilot" and (events := path / "events.jsonl").is_file():
-        mtime = max(mtime, events.stat().st_mtime)
+    if kind == "copilot":
+        for child in ("events.jsonl", "session.db", "session.db-wal", "plan.md", "autopilot-objective.json"):
+            candidate = path / child
+            if candidate.is_file():
+                try:
+                    mtime = max(mtime, candidate.stat().st_mtime)
+                except OSError:
+                    pass
     return mtime
 
 

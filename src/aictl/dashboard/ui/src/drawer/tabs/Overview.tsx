@@ -78,7 +78,7 @@ export default function Overview(props: TabProps) {
           { label: 'Last activity', value: span().end == null ? undefined : stamp(span().end, true) },
         ]} />
         <div class={styles.bar}><For each={[
-          ['procs', 'Processes'], ['evidence', 'Execution evidence'], ['context', 'Context'], ['tools', 'Tool calls'],
+          ['process', 'Plan & Todos'], ['procs', 'Processes'], ['evidence', 'Execution evidence'], ['context', 'Context'], ['tools', 'Tool calls'],
           ['instructions', 'Instructions'], ['team', 'Team'], ['otel', 'OTel'], ['errors', 'Failures and loops'],
         ]}>{([tab, label]) => <button type="button" class={styles.button} onClick={() => props.shell.changeTab(tab)}>{label}</button>}</For></div>
       </Section>

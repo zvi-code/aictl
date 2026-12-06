@@ -200,7 +200,7 @@
 .work { min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-4); }
 .work h1 { margin: 0 0 var(--space-5); font-size: var(--text-2xl); }
 .overview h1 { margin: 0; }
-.canvas { min-inline-size: 0; display: grid; align-content: start; gap: var(--space-4); }
+.canvas { min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: var(--space-4); }
 @media (min-width: 64rem) {
   .work[data-rail] { grid-template-columns: minmax(var(--panel-sm), 13rem) minmax(0, 1fr); column-gap: var(--space-6); }
   .work[data-rail] > .sections {

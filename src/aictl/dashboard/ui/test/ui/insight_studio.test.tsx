@@ -277,4 +277,52 @@ describe('Insights studio', () => {
     await new Promise(resolve => setTimeout(resolve, 0)); flush()
     expect(h.host.textContent).not.toContain('old selection')
   })
+  it('renders ordered effort legend, direct outlier labels, takeaways, and early-decay / quadrant callouts', async () => {
+    const h = harness('frontier', { rows: {
+      'insights/frontier': [
+        { ...frontier, model: 'alpha', effort: 'max', calls: 12, ttft_p50_ms: 14000, itl_p50_ms: 900 },
+        { ...frontier, model: 'beta', effort: 'low', calls: 40, ttft_p50_ms: 1200, itl_p50_ms: 15 },
+        { ...frontier, model: 'gamma', effort: 'medium', calls: 80, ttft_p50_ms: 2100, itl_p50_ms: 18 },
+      ],
+    } })
+    await wait(() => expect(h.host.querySelectorAll('circle[role=button]')).toHaveLength(3))
+    expect(h.host.textContent).toContain('Primary workhorse')
+    expect(h.host.textContent).toContain('High vs low/med effort TTFT')
+    const legendLabels = [...h.host.querySelectorAll('div[class*="key"] span')].map(el => el.textContent?.trim())
+    expect(legendLabels.indexOf('low')).toBeLessThan(legendLabels.indexOf('medium'))
+    expect(legendLabels.indexOf('medium')).toBeLessThan(legendLabels.indexOf('max'))
+    expect(h.host.querySelectorAll('svg text[class*="bubbleLabel"]').length).toBeGreaterThan(0)
+    expect(h.host.querySelector('svg')?.textContent).toContain('Faster start & streaming')
+
+    const c = harness('cache', { rows: { 'insights/cache-expiry': [
+      { ...bucket, ttl_group: '5m', row_type: 'by_ratio', ratio_order: 0, ttl_ratio_bucket: '<0.25x', cache_hit_pct: 99, requests: 200, list_usd: 10 },
+      { ...bucket, ttl_group: '5m', row_type: 'by_ratio', ratio_order: 3, ttl_ratio_bucket: '0.85-1x', cache_hit_pct: 99, requests: 100, list_usd: 5 },
+      { ...bucket, ttl_group: '5m', row_type: 'by_ratio', ratio_order: 4, ttl_ratio_bucket: '1-1.5x', cache_hit_pct: 15, requests: 80, list_usd: 12 },
+      { ...bucket, ttl_group: '30m', row_type: 'by_ratio', ratio_order: 0, ttl_ratio_bucket: '<0.25x', cache_hit_pct: 95, requests: 150, list_usd: 8 },
+      { ...bucket, ttl_group: '30m', row_type: 'by_ratio', ratio_order: 3, ttl_ratio_bucket: '0.85-1x', cache_hit_pct: 46, requests: 90, list_usd: 9 },
+      { ...bucket, ttl_group: '30m', row_type: 'by_ratio', ratio_order: 4, ttl_ratio_bucket: '1-1.5x', cache_hit_pct: 18, requests: 60, list_usd: 11 },
+    ] } })
+    await wait(() => expect(c.host.textContent).toContain('Early decay before expiry'))
+    expect(c.host.textContent).toContain('30m drops to 46%')
+    expect(c.host.textContent).toContain('By TTL tier')
+    expect(c.host.querySelectorAll('svg rect[class*="volumeBar"]').length).toBeGreaterThan(0)
+
+    const f = harness('friction', { rows: { 'insights/tool-quadrant': [
+      { row_type: 'tool', tool_name: 'powershell', category: 'shell', calls: 500, errors: 5, error_pct: 1.0, p50_output_bytes: 4096, total_output_bytes: 2048000, p95_duration_ms: 800, top_sessions: [session] },
+      { row_type: 'tool', tool_name: 'mcp_slow', category: 'mcp', calls: 20, errors: 6, error_pct: 30.0, p50_output_bytes: 8192, total_output_bytes: 163840, p95_duration_ms: 5000, top_sessions: [session] },
+      { row_type: 'tool', tool_name: 'view', category: 'read', calls: 300, errors: 0, error_pct: 0, p50_output_bytes: 1200, total_output_bytes: 360000, p95_duration_ms: 40, top_sessions: [session] },
+      { row_type: 'tool', tool_name: 'grep', category: 'search', calls: 200, errors: 0, error_pct: 0, p50_output_bytes: 600, total_output_bytes: 120000, p95_duration_ms: 35, top_sessions: [session] },
+    ] } })
+    await wait(() => expect(f.host.textContent).toContain('Highest error rate'))
+    expect(f.host.textContent).toContain('mcp_slow')
+    expect(f.host.textContent).toContain('Zero-error tools')
+    expect(f.host.querySelector('svg')?.textContent).toContain('Heavy & flaky')
+    // read + search collapse into one collision-free 'read & search' legend group
+    const fLegend = [...f.host.querySelectorAll('div[class*="key"] span')].map(el => el.textContent?.trim())
+    expect(fLegend).toEqual(['shell', 'read & search', 'mcp'])
+    // log X floor avoids 0 B dead space when all outputs are >= 16 B
+    const xTicks = [...f.host.querySelectorAll('svg > text')].map(el => el.textContent?.trim())
+    expect(xTicks).not.toContain('0 B')
+    expect(xTicks).toContain('100 B')
+  })
 })

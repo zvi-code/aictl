@@ -36,6 +36,7 @@ from .models import (
     estimate_request_cost,
 )
 from .observer import SchemaObserver, stable_key
+from .process_tracking import TodoProcessTracker
 from .sink import (
     INLINE_RESULT_PREVIEW_MAX,
     INLINE_TEXT_PREVIEW_MAX,
@@ -180,6 +181,7 @@ class CodexSessionReader:
         current_turn_id = ""
         current_turn_idx = 0
         turns: dict[str, dict[str, Any]] = {}
+        todo_tracker = TodoProcessTracker()
 
         def _touch(ts: float | None) -> None:
             nonlocal started_at, last_activity_at
@@ -529,6 +531,22 @@ class CodexSessionReader:
                         "entity_table": "tool_invocations", "entity_key": cid,
                         "name": tname, "status": "ok", "duration_ms": dur_ms,
                     })
+                    if tr := todo_tracker.record_tool_call(
+                        tname, args, ts=when, tool_call_id=cid,
+                        agent_id=agent_id, turn_index=current_turn_idx or None,
+                        keep_text=self.sink.keep_text,
+                    ):
+                        timeline_seq += 1
+                        self.sink.emit("session_timeline", {
+                            "session_id": sid, "seq": timeline_seq, "ts": when,
+                            "event_type": "todo.update", "kind": "todo", "tool": self.tool,
+                            "agent_id": agent_id or None, "tool_call_id": cid,
+                            "interaction_id": current_turn_id or None,
+                            "turn_index": current_turn_idx or None,
+                            "entity_table": "session_digests", "entity_key": "todos",
+                            "name": tr["summary"], "status": tr.get("status"),
+                            "preview": tr["summary"],
+                        })
                 elif rtype == "reasoning":
                     summary = payload.get("summary")
                     enc = payload.get("encrypted_content")
@@ -597,6 +615,16 @@ class CodexSessionReader:
         if is_subagent:
             return None
 
+        todos_total: int | None = None
+        todos_completed: int | None = None
+        session_ext: dict[str, Any] = {}
+        if todo_tracker.has_data:
+            todo_ts = last_activity_at or started_at or file_mtime or time.time()
+            if emitted := todo_tracker.emit_digest(self.sink, session_id=sid, tool=self.tool, ts=todo_ts):
+                todos_total, todos_completed = emitted
+            if ext_todos := todo_tracker.build_session_ext():
+                session_ext["todos"] = ext_todos
+
         proj = (project_root(cwd) or cwd) if cwd else None
         cost_quality = cost_quality_for_session(
             priced_requests=priced_reqs, unpriced_requests=unpriced_reqs,
@@ -640,8 +668,11 @@ class CodexSessionReader:
             "lines_added": lines_added,
             "lines_removed": lines_removed,
             "files_changed": len(changed_files),
+            "todos_total": todos_total,
+            "todos_completed": todos_completed,
             "models_summary": models_summary or None,
             "observed_sources": ["codex-rollout"],
+            "ext": session_ext or None,
             "capabilities": build_capabilities(
                 token_accounting="delta" if request_count > 0 else "none",
                 cache_split=request_count > 0,

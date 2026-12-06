@@ -444,7 +444,7 @@ function Controls(p: { permissions: Part; hooks: Part; groups: Record<Lane, Step
   </Module>
 }
 
-function Hero(p: { record: Part; requests: Part; reasoning: Part; id: string; thinking: () => void }) {
+function Hero(p: { record: Part; requests: Part; reasoning: Part; id: string; thinking: () => void; process: () => void }) {
   const record = () => p.record.rows()[0] ?? {}
   const cache = () => cacheAmounts(record())
   const models = createMemo(() => [...new Set([record().initial_model, record().model, record().final_model, ...p.requests.rows().map(r => r.model)].filter(nonempty).map(str))])
@@ -469,7 +469,10 @@ function Hero(p: { record: Part; requests: Part; reasoning: Part; id: string; th
     return [...groups.values()].sort((a, b) => b.blocks - a.blocks)
   })
   return <Module seq="01" title="Session telemetry" subtitle="Billing, token economics and transport diagnostics for this session."
-    action={<button type="button" class={s.v2Button} style={{ 'border-color': color.blue }} onClick={p.thinking}>Open Thinking Trace →</button>}>
+    action={<div class={s.pills}>
+      <button type="button" class={s.v2Button} onClick={p.process}>Plan &amp; Todos →</button>
+      <button type="button" class={s.v2Button} style={{ 'border-color': color.blue }} onClick={p.thinking}>Open Thinking Trace →</button>
+    </div>}>
     <div class={s.pills}><span class={s.v2KeyChip}>Session · {parseDrawerSessionIdentity(p.id).sessionId}</span>
       <Show when={record().node_id || parseDrawerSessionIdentity(p.id).nodeId}>{v => <span class={s.pill}>Node · {str(v())}</span>}</Show>
       <Show when={record().surface || record().client_name || record().tool}>{v => <span class={s.pill}>Surface · {str(v())}</span>}</Show>
@@ -521,7 +524,8 @@ function XRay(p: { tab: TabProps; id: string }) {
     pin: (step, source) => select({ step, source }), clear: () => select(null), open,
   }
   return <div class={s.wrap}>
-    <Hero id={p.id} record={record} requests={parts.waterfall} reasoning={reasoning} thinking={() => p.tab.shell.changeTab('thinking')} />
+    <Hero id={p.id} record={record} requests={parts.waterfall} reasoning={reasoning}
+      thinking={() => p.tab.shell.changeTab('thinking')} process={() => p.tab.shell.changeTab('process')} />
     <Waterfall parts={parts} groups={groups()} detail={record.rows()[0]} interactions={interactions} />
     <Cache cache={cache} calls={calls()} requestsPart={parts.waterfall} compactions={groups().compactions} eventsPart={parts.compactions}
       resolve={resolve()} interactions={interactions} />

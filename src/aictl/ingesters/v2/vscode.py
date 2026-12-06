@@ -42,6 +42,7 @@ from .models import (
     estimate_request_cost,
 )
 from .observer import SchemaObserver, bound_ext_value, stable_key, sweep_keys
+from .process_tracking import TodoProcessTracker
 from .sink import (
     INLINE_RESULT_PREVIEW_MAX,
     INLINE_TEXT_PREVIEW_MAX,
@@ -291,6 +292,7 @@ class VSCodeSessionReader:
         final_model_raw: str | None = None
         modes: set[str] = set()
         last_mode: str | None = None
+        todo_tracker = TodoProcessTracker()
 
         # Selected model from inputState if present
         input_state = state.get("inputState") if isinstance(state.get("inputState"), Mapping) else {}
@@ -503,6 +505,8 @@ class VSCodeSessionReader:
                         args_map["command"] = cmd_line["original"]
                     elif isinstance(cmd_line, str):
                         args_map["command"] = cmd_line
+                    if isinstance(tsd.get("todoList"), list):
+                        args_map["todoList"] = tsd["todoList"]
                     desc = describe_call(tool_id, args_map, keep_text=self.sink.keep_text, server_hint=mcp_srv)
                     is_test, test_lbl = detect_test_command(args_map.get("command"))
 
@@ -562,6 +566,19 @@ class VSCodeSessionReader:
                         "confirm": confirm_str,
                         "ext": {"source_type": src_type, "source_label": src_label} if (src_type or src_label) else None,
                     })
+                    if not is_t_err and args_map:
+                        if tr := todo_tracker.record_tool_call(
+                            tool_id, args_map, ts=completed_ts or ts, tool_call_id=tcid,
+                            agent_id=sub_id, turn_index=turn_count, keep_text=self.sink.keep_text,
+                        ):
+                            timeline_seq += 1
+                            self.sink.emit("session_timeline", {
+                                "session_id": sid, "seq": timeline_seq, "ts": completed_ts or ts,
+                                "event_type": "todo.update", "kind": "todo", "tool": self.tool,
+                                "agent_id": sub_id, "interaction_id": req_id, "turn_index": turn_count,
+                                "tool_call_id": tcid, "entity_table": "session_digests", "entity_key": "todos",
+                                "name": tr["summary"], "status": tr.get("status"), "preview": tr["summary"],
+                            })
                     if self.sink.keep_text and (args_map or res_det):
                         has_tool_io = True
                         r_txt = json.dumps(res_det, ensure_ascii=False, default=str) if res_det else ""
@@ -819,6 +836,18 @@ class VSCodeSessionReader:
         for ag in agents_seen.values():
             self.sink.emit("agents", ag)
 
+        todos_total: int | None = None
+        todos_completed: int | None = None
+        session_ext: dict[str, Any] = {}
+        if initial_location:
+            session_ext["initial_location"] = initial_location
+        if todo_tracker.has_data:
+            todo_ts = last_ts or created_ts or file_mtime or time.time()
+            if emitted := todo_tracker.emit_digest(self.sink, session_id=sid, tool=self.tool, ts=todo_ts):
+                todos_total, todos_completed = emitted
+            if ext_todos := todo_tracker.build_session_ext():
+                session_ext["todos"] = ext_todos
+
         token_acct = "exact" if has_cache_split else ("estimate" if (total_in or total_out) else "none")
         cost_quality = cost_quality_for_session(
             priced_requests=priced_reqs,
@@ -865,6 +894,8 @@ class VSCodeSessionReader:
             "cost_quality": cost_quality,
             "unpriced_models": sorted(unpriced_models) or None,
             "files_changed": len(changed_files),
+            "todos_total": todos_total,
+            "todos_completed": todos_completed,
             "models_summary": models_summary or None,
             "observed_sources": ["vscode-chat-session"],
             "capabilities": build_capabilities(
@@ -880,7 +911,7 @@ class VSCodeSessionReader:
                 timings=has_timings,
                 extra={"initial_location": initial_location} if initial_location else None,
             ),
-            "ext": {"initial_location": initial_location} if initial_location else None,
+            "ext": session_ext or None,
         }
         self.sink.emit("sessions", session_row)
         self.sink.emit("session_sources", {

@@ -9,10 +9,14 @@ arguments.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import re
+import shutil
 import sys
+import tempfile
+from collections.abc import Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -43,6 +47,69 @@ def open_readonly(db_path: Path, log_prefix: str) -> sqlite3.Connection | None:
     except sqlite3.Error as exc:
         log.warning("%s: failed to open %s read-only: %s", log_prefix, db_path, exc)
         return None
+
+
+@contextlib.contextmanager
+def open_readonly_snapshot(db_path: Path, log_prefix: str) -> Iterator[sqlite3.Connection | None]:
+    """Read another tool's SQLite file including uncommitted ``-wal`` frames without writing beside it.
+
+    When a non-empty ``<db_path>-wal`` exists, copies ``db`` + ``-wal`` (+ ``-shm`` if present)
+    into an isolated temp directory so SQLite replays the WAL locally without touching or
+    locking the live directory. Falls back to zero-copy ``open_readonly`` when no WAL is active.
+    """
+    if not db_path.exists():
+        yield None
+        return
+
+    wal_path = Path(f"{db_path}-wal")
+    use_snapshot = False
+    try:
+        use_snapshot = wal_path.is_file() and wal_path.stat().st_size > 0
+    except OSError:
+        use_snapshot = False
+
+    if not use_snapshot:
+        conn = open_readonly(db_path, log_prefix)
+        try:
+            yield conn
+        finally:
+            if conn is not None:
+                conn.close()
+        return
+
+    import sqlite3
+
+    tmp_dir: str | None = None
+    conn: sqlite3.Connection | None = None
+    try:
+        tmp_dir = tempfile.mkdtemp(prefix="aictl-sqlite-")
+        dst = Path(tmp_dir) / db_path.name
+        shutil.copy2(db_path, dst)
+        shutil.copy2(wal_path, Path(f"{dst}-wal"))
+        shm_path = Path(f"{db_path}-shm")
+        if shm_path.is_file():
+            try:
+                shutil.copy2(shm_path, Path(f"{dst}-shm"))
+            except OSError:
+                pass
+        conn = sqlite3.connect(str(dst), timeout=1.0)
+    except (OSError, sqlite3.Error) as exc:
+        log.debug("%s: WAL snapshot fallback to immutable open for %s: %s", log_prefix, db_path, exc)
+        if conn is not None:
+            conn.close()
+            conn = None
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            tmp_dir = None
+        conn = open_readonly(db_path, log_prefix)
+
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            conn.close()
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def record_quality(

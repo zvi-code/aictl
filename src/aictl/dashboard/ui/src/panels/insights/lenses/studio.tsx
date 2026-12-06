@@ -22,16 +22,20 @@ export function categoryColor(key: string) {
   const hash = [...key].reduce((n, ch) => (Math.imul(n, 31) + ch.charCodeAt(0)) >>> 0, 0)
   return color(Object.hasOwn(slots, key.toLowerCase()) ? slots[key.toLowerCase()] : hash % 8)
 }
-/** Keep axis type legible inside narrow panels rather than shrinking an entire desktop SVG to phone width. */
+/** Keep SVG user units matched 1:1 with CSS pixels across phones, desktops, and ultrawide monitors. */
 export function createPlotWidth() {
   const [width, setWidth] = createSignal(720)
   const observe = (el: HTMLElement) => {
-    const resize = () => { if (el.clientWidth > 0) setWidth(Math.min(850, el.clientWidth)) }
+    const resize = () => { if (el.clientWidth > 0) setWidth(Math.max(320, Math.min(2400, Math.round(el.clientWidth)))) }
     resize()
     const observer = new ResizeObserver(resize)
     observer.observe(el); onCleanup(() => observer.disconnect())
   }
   return { width, observe }
+}
+export function Takeaway(p: { label: string; value: string; detail: string; tone?: 'warning' | 'danger' | 'success' }) {
+  return <div class={s.takeaway} data-tone={p.tone}><span class={s.takeawayLabel}>{p.label}</span>
+    <strong class={s.takeawayValue}>{p.value}</strong><span class={s.takeawayDetail}>{p.detail}</span></div>
 }
 export type LensProps = CardProps & { node?: string }
 export function scopeParams(since: number, until: number, node: string | undefined, filters: ReturnType<LensProps['ctx']['filters']>, tools: string[] | null): V2QueryParams {
@@ -149,7 +153,7 @@ export function Mark(p: { detail: () => Detail; run?: () => void; label: string;
   return <button type="button" class={p.class ?? s.row} style={p.style} aria-label={p.label} tabindex={p.tabIndex} {...events}
     onKeyDown={e => { if (!p.move?.(e)) events.onKeyDown(e) }}>{p.children}</button>
 }
-export function Dot(p: { detail: () => Detail; run?: () => void; label: string; x: number; y: number; r: number; ink: string }) {
+export function Dot(p: { detail: () => Detail; run?: () => void; label: string; x: number; y: number; r: number; ink: string; muted?: boolean }) {
   const events = useMark(() => p.detail(), () => p.run?.())
-  return <circle role="button" tabindex={0} aria-label={p.label} cx={p.x} cy={p.y} r={p.r} fill={p.ink} class={s.dot} {...events} />
+  return <circle role="button" tabindex={0} aria-label={p.label} cx={p.x} cy={p.y} r={p.r} fill={p.ink} class={s.dot} data-muted={p.muted ? '' : undefined} {...events} />
 }

@@ -5,7 +5,7 @@ import type { CardId } from './insightsModel'
 
 /** The analyses of the Insights screen: each is a view of its own, opened from the list at the left
     (`screen=insights&view=<id>`). The title is written once here; the list and the view's heading read it. */
-export const lenses = ['pulse', 'frontier', 'cache', 'friction', 'orchestration', 'delivery'] as const
+export const lenses = ['pulse', 'frontier', 'cache', 'friction', 'orchestration', 'delivery', 'process'] as const
 export type LensId = typeof lenses[number]
 export type InsightView = { id: CardId | LensId; title: string; group: string; subtitle?: string }
 export const isLens = (id: InsightView['id']): id is LensId => lenses.some(lens => id === lens)
@@ -17,6 +17,7 @@ export const INSIGHT_VIEWS: readonly InsightView[] = [
   { id: 'friction', title: 'Tools, Hooks & Permissions', group: studio },
   { id: 'orchestration', title: 'Agents, Workflows & Lineage', group: studio },
   { id: 'delivery', title: 'Projects & Delivery', group: studio },
+  { id: 'process', title: 'Process, Plans & Todos', group: studio },
   { id: 'pause', title: 'Cost after idle gaps', group: 'Cost and context' },
   { id: 'carry', title: 'Context carry', group: 'Cost and context' },
   { id: 'context', title: 'Context weight', group: 'Cost and context' },

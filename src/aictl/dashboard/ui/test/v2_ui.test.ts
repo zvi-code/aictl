@@ -213,7 +213,7 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
     expect(parseDrawerSessionIdentity(raw)).toEqual({ nodeId: 'host & 1', sessionId: 'session/2' })
     expect(parseDrawerSessionIdentity('[not JSON')).toEqual({ sessionId: '[not JSON' })
     const reads = v2SessionReads(raw, 'wrong-node')
-    expect(reads.map(r => r.part)).toEqual(['detail', 'reasoning', 'workflows', 'fusion', 'cache', 'compactions',
+    expect(reads.map(r => r.part)).toEqual(['detail', 'process', 'reasoning', 'workflows', 'fusion', 'cache', 'compactions',
       'permissions', 'hooks', 'aliases', 'waterfall', 'thinking'])
     for (const { part, url } of reads) {
       const request = new URL(url, 'http://test.invalid')
@@ -330,8 +330,9 @@ describe('Layout 15 v2 UI helpers and panel wiring', () => {
     expect(result.tabs.every(tab => tab.complete)).toBe(true)
     expect(asked).not.toContain(answerKey(cache))
     const keys = Object.keys(kept).filter(key => key.startsWith('/api/v2/'))
-    expect(keys).toHaveLength(13)
+    expect(keys).toHaveLength(14)
     expect(keys).toContain(answerKey(cache))
+    expect(keys).toContain(answerKey('/api/v2/session/process?session_id=s&node=node+a'))
     expect(keys).toContain(answerKey('/api/v2/graph/lineage?session_id=s&node=node+a'))
     const page = '/api/v2/session/thinking?session_id=s&node=node+a&include_text=true&limit=120'
     expect(keys).toContain(answerKey(page))

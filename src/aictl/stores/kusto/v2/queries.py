@@ -525,6 +525,17 @@ INSIGHT_ROW_FIELDS = {
                        "nano_aiu ai_credits ts").split(),
         "autopilot": "node_id session_id title objective_id status updated_at".split(),
     },
+    "analytics.process": {
+        "summary": ("sessions sessions_with_todos sessions_open_todos sessions_blocked_todos sessions_active_todos "
+                    "sessions_with_plan sessions_task_complete sessions_with_checkpoints sessions_with_objectives "
+                    "todos_total todos_done todos_in_progress todos_blocked todos_pending deps_total completion_pct").split(),
+        "by_project": ("repository sessions sessions_with_todos sessions_open_todos sessions_blocked_todos "
+                       "sessions_with_plan sessions_task_complete todos_total todos_done todos_in_progress "
+                       "todos_blocked todos_pending completion_pct top_sessions").split(),
+        "session": ("node_id session_id tool title repository started_at last_activity_at todos_total todos_done "
+                    "todos_in_progress todos_blocked todos_pending deps_count current_todo blocked_todo "
+                    "has_plan task_complete checkpoints objectives").split(),
+    },
 }
 
 
@@ -870,10 +881,116 @@ cohort | lookup kind=leftouter loads on node_id,session_id | lookup kind=leftout
     "permissionMode","authority","lifetime","instructionUpdatePersisted","servers","surface","copilotVersion"])"""), 40)
 
 
+_PROCESS = _window_view("analytics.process", "Fleet-wide todo progress, blockers, plans, checkpoints, and task completions", """
+let W = materialize(scoped_sessions
+    | extend last_ts = coalesce(last_activity_at, ended_at, started_at)
+    | where last_ts >= since and coalesce(started_at, last_ts) < until
+    | project node_id, session_id, tool, ['title'],
+        repository = coalesce(iff(isnotempty(repository), repository, ''), iff(isnotempty(git_root), git_root, ''), iff(isnotempty(project_path), project_path, ''), '(unassigned)'),
+        started_at, last_activity_at = last_ts, task_complete = coalesce(task_complete, false),
+        s_todos_total = coalesce(todos_total, long(0)), s_todos_done = coalesce(todos_completed, long(0)));
+let Keys = W | project session_key(node_id, session_id);
+let Digests = materialize(session_digests_current
+    | where ['kind'] in ('todos', 'plan', 'task_complete', 'checkpoint', 'recovery_checkpoint')
+    | where session_key(node_id, session_id) in (Keys));
+let TodoDigests = Digests
+    | where ['kind'] == 'todos'
+    | extend dep_count = coalesce(array_length(structured.deps), 0)
+    | mv-apply item = structured.items on (
+        extend st = tolower(tostring(item.status)), tt = tostring(item['title'])
+        | summarize
+            d_total = count(),
+            d_done = countif(st in ('done', 'completed', 'complete')),
+            d_in_progress = countif(st in ('in_progress', 'in-progress', 'in progress', 'active', 'running')),
+            d_blocked = countif(st in ('blocked', 'stuck', 'waiting', 'failed')),
+            d_pending = countif(st in ('pending', 'todo', 'open', 'not_started', 'not-started', '')),
+            current_todo = take_anyif(tt, st in ('in_progress', 'in-progress', 'in progress', 'active', 'running')),
+            blocked_todo = take_anyif(tt, st in ('blocked', 'stuck', 'waiting', 'failed'))
+    )
+    | project node_id, session_id, d_total, d_done, d_in_progress, d_blocked, d_pending, dep_count, current_todo, blocked_todo;
+let OtherDigests = Digests
+    | where ['kind'] in ('plan', 'task_complete', 'checkpoint', 'recovery_checkpoint')
+    | summarize
+        has_plan = countif(['kind'] == 'plan') > 0,
+        has_tc = countif(['kind'] == 'task_complete') > 0,
+        checkpoints = countif(['kind'] in ('checkpoint', 'recovery_checkpoint'))
+        by node_id, session_id;
+let ObjCounts = autopilot_objectives_current
+    | where session_key(node_id, session_id) in (Keys)
+    | summarize objectives = count() by node_id, session_id;
+let Enriched = materialize(W
+    | lookup kind=leftouter TodoDigests on node_id, session_id
+    | lookup kind=leftouter OtherDigests on node_id, session_id
+    | lookup kind=leftouter ObjCounts on node_id, session_id
+    | extend
+        todos_total = max_of(s_todos_total, coalesce(d_total, long(0))),
+        todos_done = max_of(s_todos_done, coalesce(d_done, long(0))),
+        todos_in_progress = coalesce(d_in_progress, long(0)),
+        todos_blocked = coalesce(d_blocked, long(0)),
+        deps_count = coalesce(dep_count, long(0)),
+        has_plan = coalesce(has_plan, false),
+        task_complete = task_complete or coalesce(has_tc, false),
+        checkpoints = coalesce(checkpoints, long(0)),
+        objectives = coalesce(objectives, long(0)),
+        current_todo = coalesce(current_todo, ''),
+        blocked_todo = coalesce(blocked_todo, '')
+    | extend todos_pending = coalesce(d_pending, max_of(long(0), todos_total - todos_done - todos_in_progress - todos_blocked)));
+let Summary = Enriched
+    | summarize
+        sessions = count(),
+        sessions_with_todos = countif(todos_total > 0),
+        sessions_open_todos = countif(todos_total > 0 and todos_done < todos_total),
+        sessions_blocked_todos = countif(todos_blocked > 0),
+        sessions_active_todos = countif(todos_in_progress > 0),
+        sessions_with_plan = countif(has_plan),
+        sessions_task_complete = countif(task_complete),
+        sessions_with_checkpoints = countif(checkpoints > 0),
+        sessions_with_objectives = countif(objectives > 0),
+        todos_total = sum(todos_total),
+        todos_done = sum(todos_done),
+        todos_in_progress = sum(todos_in_progress),
+        todos_blocked = sum(todos_blocked),
+        todos_pending = sum(todos_pending),
+        deps_total = sum(deps_count)
+    | extend completion_pct = iff(todos_total > 0, round(100.0 * todos_done / todos_total, 1), real(null));
+let ProjTop = Enriched
+    | where todos_total > 0 or has_plan or task_complete or objectives > 0
+    | order by (todos_blocked > 0) desc, (todos_in_progress > 0) desc, (todos_total > todos_done) desc, last_activity_at desc, node_id asc, session_id asc
+    | summarize top_sessions = make_list(bag_pack(
+        'node_id', node_id, 'session_id', session_id, 'title', ['title'],
+        'todos_total', todos_total, 'todos_done', todos_done, 'todos_blocked', todos_blocked
+    ), 5) by repository;
+let ByProject = Enriched
+    | where todos_total > 0 or has_plan or task_complete or checkpoints > 0 or objectives > 0
+    | summarize
+        sessions = count(),
+        sessions_with_todos = countif(todos_total > 0),
+        sessions_open_todos = countif(todos_total > 0 and todos_done < todos_total),
+        sessions_blocked_todos = countif(todos_blocked > 0),
+        sessions_with_plan = countif(has_plan),
+        sessions_task_complete = countif(task_complete),
+        todos_total = sum(todos_total),
+        todos_done = sum(todos_done),
+        todos_in_progress = sum(todos_in_progress),
+        todos_blocked = sum(todos_blocked),
+        todos_pending = sum(todos_pending)
+        by repository
+    | extend completion_pct = iff(todos_total > 0, round(100.0 * todos_done / todos_total, 1), real(null))
+    | lookup kind=leftouter ProjTop on repository
+    | order by sessions_with_todos desc, todos_total desc, sessions_task_complete desc, repository asc
+    | take 40;
+let Sessions = Enriched
+    | where todos_total > 0 or has_plan or objectives > 0 or checkpoints > 0
+    | order by (todos_blocked > 0) desc, (todos_in_progress > 0) desc, (todos_total > 0 and todos_done < todos_total) desc,
+        (todos_total > 0) desc, last_activity_at desc, node_id asc, session_id asc
+    | take limit_rows;
+""" + _insight_union("analytics.process", summary="Summary", by_project="ByProject", session="Sessions"), limit=100)
+
+
 _SPECS: tuple[QuerySpecV2, ...] = (
     _GOV_TOOLS, _GOV_FILES, _GOV_STACK, _GOV_AGENTS,
     _NODES, _GRAPH, _PATTERNS, _LATENCY, _REPO, _TRACE,
-    _RHYTHM, _FRONTIER, _CACHE_EXPIRY, _COMPACTION, _TOOL_QUADRANT, _ORCHESTRATION, _DELIVERY,
+    _RHYTHM, _FRONTIER, _CACHE_EXPIRY, _COMPACTION, _TOOL_QUADRANT, _ORCHESTRATION, _DELIVERY, _PROCESS,
     _KPIS, _MODELS, _TOOLS,
     _window_view("sessions.list", "Session list from sessions_current with capabilities and provenance", """
 scoped_sessions
@@ -1170,6 +1287,72 @@ session_aliases
 | project node_id, session_id, alias_type, alias_id, tool, first_seen_at, detail
 | order by first_seen_at desc
 | take limit_rows
+""".strip(),
+    ),
+    QuerySpecV2(
+        name="session.process",
+        description="Session todos, dependency graph, status transitions, plan.md, task_complete summaries, checkpoints, and autopilot objectives",
+        params=(("sid", "string"), ("node_filter", "string")),
+        native_dynamic=True,
+        kql="""
+declare query_parameters(sid:string, node_filter:string = "");
+let S = sessions_current
+    | where session_id == sid and not(coalesce(_deleted, false)) and (isempty(node_filter) or node_id == node_filter)
+    | project row_type='summary', node_id, session_id, tool, ['title'], repository, project_path,
+        started_at, ended_at, last_activity_at, end_reason, last_mode, task_complete,
+        todos_total, todos_completed, structured=ext.todos;
+let D_raw = materialize(session_digests_current
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
+    | where ['kind'] in ('todos', 'plan', 'task_complete', 'checkpoint', 'recovery_checkpoint', 'inbox'));
+let O_raw = materialize(autopilot_objectives_current
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter));
+let hashes = toscalar(union
+    (D_raw | where ['kind'] in ('plan', 'task_complete', 'checkpoint', 'recovery_checkpoint') and isnotempty(blob_hash) | project blob_hash),
+    (O_raw | where isnotempty(completion_summary_blob_hash) | project blob_hash=completion_summary_blob_hash)
+    | summarize make_set(blob_hash));
+let blobs = materialize(blob_texts(hashes) | project blob_hash, content);
+let D = D_raw
+    | join kind=leftouter blobs on blob_hash
+    | project row_type='digest', node_id, session_id, agent_id, ['kind'], seq, ts, tool, ['title'],
+        preview, content, blob_hash, size_bytes, event_id, structured;
+let O = O_raw
+    | join kind=leftouter blobs on $left.completion_summary_blob_hash == $right.blob_hash
+    | project row_type='objective', node_id, session_id, objective_id, status, autopilot_origin,
+        turn_count, continuation_count, resume_count, token_count, credit_count_nano_aiu,
+        pause_reason, created_at, updated_at, preview=objective_preview, content;
+let TL = session_timeline
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
+    | where ['kind'] in ('todo', 'plan') or event_type in (
+        'todo.update', 'session.task_complete', 'session.plan_changed',
+        'session.mode_changed', 'session.autopilot_objective_changed')
+    | invoke dedup_timeline()
+    | order by seq asc
+    | take 400
+    | project row_type='milestone', node_id, session_id, seq, ts, event_type, ['kind'],
+        agent_id, turn_index, tool_call_id, name, status, preview;
+let TodoCalls = materialize(tool_invocations
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
+    | where tool_name in~ ('sql', 'update_todo', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'update_plan', 'manage_todo_list')
+    | invoke dedup_tools()
+    | where tool_name !~ 'sql'
+        or command_sub has 'todos' or command_sub has 'todo_deps'
+        or target has 'todos' or target has 'todo_deps'
+    | order by ts asc
+    | take 300);
+let TodoIO = materialize(tool_io_text
+    | where session_id == sid and (isempty(node_filter) or node_id == node_filter)
+    | where tool_call_id in (TodoCalls | project tool_call_id)
+    | invoke dedup_tool_io()
+    | project node_id, session_id, tool_call_id, input, result_preview, input_blob_hash);
+let InputHashes = toscalar(TodoIO | where isnotempty(input_blob_hash) | summarize make_set(input_blob_hash));
+let InputBlobs = blob_texts(InputHashes) | project input_blob_hash=blob_hash, input_blob=content;
+let TC = TodoCalls
+    | join kind=leftouter TodoIO on node_id, session_id, tool_call_id
+    | join kind=leftouter InputBlobs on input_blob_hash
+    | project row_type='todo_call', node_id, session_id, ts, completed_at, agent_id, turn_index,
+        tool_call_id, tool_name, is_error, target, command_name, command_sub,
+        input, result_preview, input_blob;
+union S, D, O, TL, TC
 """.strip(),
     ),
     QuerySpecV2(

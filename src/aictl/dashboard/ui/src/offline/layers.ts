@@ -54,8 +54,8 @@ export const CONTENT_READS = 300
 export const LAYERS: readonly Layer[] = [
   { id: 'flow', label: 'Flow', required: true, checked: true, tabs: ['flow'], bytes: counts => PER.event * flowEvents(counts) + 20_000 },
   { id: 'thinking', label: 'Thinking text', checked: true, tabs: ['thinking'], bytes: counts => PER.thinking * n(counts.replies) },
-  { id: 'forensics', label: 'Forensics (v2)', tabs: ['v2'],
-    description: 'Request waterfall, cache, fusion, hooks, permissions, workflows and lineage',
+  { id: 'forensics', label: 'Forensics (v2)', tabs: ['v2', 'process'],
+    description: 'Plan & Todos, request waterfall, cache, fusion, hooks, permissions, workflows and lineage',
     bytes: counts => 12_000 + PER.call * n(counts.replies) },
   { id: 'evidence', label: 'Source evidence', tabs: ['evidence'], bytes: counts => PER.evidence * flowEvents(counts) },
   { id: 'memory', label: 'Memory and rewind points', tabs: [], cap: CONTENT_READS,

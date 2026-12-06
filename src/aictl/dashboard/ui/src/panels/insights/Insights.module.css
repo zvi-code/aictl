@@ -1,4 +1,4 @@
-.screen { display: grid; gap: var(--space-6); padding: var(--space-6); min-inline-size: 0; }
+.screen { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); padding: 0; min-inline-size: 0; }
 :global(#insight-views) a { white-space: normal; overflow-wrap: anywhere; }
 :global(#insight-views) summary { cursor: pointer; }
 @media (min-width: 64rem) {

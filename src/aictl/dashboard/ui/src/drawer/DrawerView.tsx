@@ -29,6 +29,7 @@ import { SaveOffline, SaveOfflineDialog } from '../offline/SaveOffline'
 const OtherDetail = lazy(() => import('./OtherDetail'))
 const items = [
   ['flow', 'Flow', lazy(() => import('./tabs/Flow'))],
+  ['process', 'Plan & Todos', lazy(() => import('./tabs/Process'))],
   ['thinking', 'Thinking', lazy(() => import('./tabs/Thinking'))],
   ['context', 'Context', lazy(() => import('./tabs/Context'))],
   ['overview', 'Overview', lazy(() => import('./tabs/Overview'))],
@@ -56,7 +57,7 @@ const items = [
 type TabId = typeof items[number][0]
 
 const glyphs: Record<TabId, Glyph> = {
-  flow: 'flow', thinking: 'spark', context: 'context', overview: 'detail', instructions: 'book', transcript: 'prompts', timeline: 'clock',
+  flow: 'flow', process: 'check', thinking: 'spark', context: 'context', overview: 'detail', instructions: 'book', transcript: 'prompts', timeline: 'clock',
   turns: 'table', tools: 'tools', errors: 'warn', convergence: 'refresh', investigation: 'search', changes: 'changes', artifacts: 'file', commits: 'commit',
   events: 'events', team: 'agents', procs: 'resources', integrations: 'sources', evidence: 'check', v2: 'search', otel: 'effect',
   native: 'terminal', kql: 'command',
@@ -199,7 +200,7 @@ function AgentDrawer(props: { shell: DrawerProps; entry: AgentEntry }) {
       : <Loading fallback={pending()}>
       <div class={styles.body}><SessionReading value={reading}>
         <Tab shell={props.shell} entry={props.entry} detail={detail} agent={agent} runtime={runtime}
-          session={id === 'v2' || id === 'thinking' ? forensicSession : session} ended={ended} counts={counts}
+          session={id === 'v2' || id === 'thinking' || id === 'process' ? forensicSession : session} ended={ended} counts={counts}
           onAnswer={() => setAnswered(true)} />
       </SessionReading></div>
     </Loading>,
