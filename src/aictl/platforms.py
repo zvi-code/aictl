@@ -1099,6 +1099,60 @@ def set_retention_setting(cls: str, period: str | int, path: Path | None = None)
     return path
 
 
+def update_config_settings(updates: dict[tuple[str, str], Any], path: Path | None = None) -> Path:
+    """Persist ``{(section, key): value}`` entries into ``config.toml``, preserving comments and layout.
+
+    Creates ``config.toml`` from ``_DEFAULT_TOML`` first when absent. Replaces either active
+    or commented-out ``# key = ...`` lines within the target ``[section]`` and validates that
+    the resulting file parses as valid TOML before writing.
+    """
+    import re
+
+    import tomli_w
+
+    target = path or config_path()
+    if target.is_file():
+        text = target.read_text(encoding="utf-8")
+    else:
+        text = _DEFAULT_TOML
+    lines = text.splitlines()
+
+    for (section, key), value in updates.items():
+        if value is None:
+            continue
+        rendered = tomli_w.dumps({key: value}).strip()
+        header = f"[{section}]"
+        start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
+        if start is None:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.extend([header, rendered])
+            continue
+        end = next(
+            (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
+            len(lines),
+        )
+        active_pat = re.compile(rf"^\s*{re.escape(key)}\s*=")
+        commented_pat = re.compile(rf"^\s*#\s*{re.escape(key)}\s*=")
+        found = next((i for i in range(start + 1, end) if active_pat.match(lines[i])), None)
+        if found is None:
+            found = next((i for i in range(start + 1, end) if commented_pat.match(lines[i])), None)
+        if found is None:
+            insert_at = end
+            while insert_at > start + 1 and not lines[insert_at - 1].strip():
+                insert_at -= 1
+            lines.insert(insert_at, rendered)
+        else:
+            lines[found] = rendered
+
+    out_text = "\n".join(lines).strip("\n") + "\n"
+    if _TOML_AVAILABLE:
+        tomllib.loads(out_text)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(out_text, encoding="utf-8")
+    return target
+
+
 def write_default_config() -> Path:
     """Write default config.toml if it doesn't exist. Returns path."""
     path = config_path()

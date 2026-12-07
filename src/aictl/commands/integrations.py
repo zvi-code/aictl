@@ -2412,6 +2412,32 @@ def _leave_removal_script(actions: list[str]) -> None:
         actions.append(f"Removal script not written: {exc}")
 
 
+def enable_all_integrations(
+    scope: str,
+    port: int,
+    *,
+    force: bool = False,
+    replace_disabled: bool = False,
+) -> list[str]:
+    """Enable hooks, OTel (user scope), VS Code agent settings, and removal script. Returns action lines."""
+    renamed = hook_removal.disabled_by_rename(_vscode_hook_settings_path(scope).parent)
+    if renamed and not replace_disabled:
+        names = ", ".join(str(p) for p in renamed)
+        raise click.ClickException(
+            f"Copilot hooks were disabled by renaming: {names}. Nothing was changed. "
+            "To turn them back on: aictl enable --replace-disabled. To remove them: aictl disable."
+        )
+    actions: list[str] = []
+    _install_hooks(scope, port, actions, force=force)
+    if scope == "user":
+        _enable_otel(port, actions, force=force)
+    else:
+        actions.append("OTel not touched: it is machine-wide, enable it with `aictl otel enable`")
+    _enable_vscode(scope, port, actions, force=force)
+    _leave_removal_script(actions)
+    return actions
+
+
 @click.command("enable")
 @click.option(
     "--scope",
@@ -2500,15 +2526,7 @@ def enable(scope: str, port: int | None, dry_run: bool, force: bool, replace_dis
         click.echo(f"  [vscode] {vscode_path} ({len(_VSCODE_AGENT_SETTINGS)} agent/hooks/context keys)")
         return
 
-    actions: list[str] = []
-
-    _install_hooks(scope, port, actions, force=force)
-    if scope == "user":
-        _enable_otel(port, actions, force=force)
-    else:
-        actions.append("OTel not touched: it is machine-wide, enable it with `aictl otel enable`")
-    _enable_vscode(scope, port, actions, force=force)
-    _leave_removal_script(actions)
+    actions = enable_all_integrations(scope, port, force=force, replace_disabled=replace_disabled)
 
     failures = [a for a in actions if "FAILED" in a]
     click.secho("\naictl integrations enabled:", fg="green", bold=True)
@@ -2521,7 +2539,7 @@ def enable(scope: str, port: int | None, dry_run: bool, force: bool, replace_dis
     click.echo(f"  Scope: {scope}")
     click.echo()
     click.secho("Next steps:", bold=True)
-    click.echo("  1. Start aictl:    aictl serve")
+    click.echo("  1. Start aictl:    aictl daemon serve")
     click.echo("  2. Reload VS Code: Ctrl+Shift+P → 'Developer: Reload Window'")
     if not IS_WINDOWS:
         click.echo("  3. Reload shell:   source ~/.zshrc  (or open a new terminal)")

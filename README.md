@@ -18,7 +18,7 @@ changes and testing, the machine, settings in effect, data sources and
 context; a drawer for every agent, file, skill and prompt; a Settings screen
 for every knob of every tool.*
 
-> For step-by-step tasks, see **[HOWTO.md](HOWTO.md)**.
+> For step-by-step tasks, see **[HOWTO.md](HOWTO.md)**. To onboard a new machine or colleague in one command, see **[docs/onboarding.md](docs/onboarding.md)**.
 
 ## Two problems, one tool
 

@@ -78,6 +78,7 @@ main = LazyGroup(
         "hooks": ".commands.integrations:hooks",
         "otel": ".commands.integrations:otel",
         "enable": ".commands.integrations:enable",
+        "onboard": ".commands.onboard:onboard",
         "config": ".commands.admin:config",
         "catalog": ".commands.admin:catalog",
         "db": ".commands.admin:db",
