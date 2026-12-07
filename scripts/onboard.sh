@@ -2,7 +2,7 @@
 # One-command install and onboarding for aictl on macOS and Linux.
 #
 # Example:
-#   export AICTL_KUSTO_CLUSTER="https://<cluster>.<region>.kusto.windows.net"
+#   export AICTL_KUSTO_CLUSTER="<kusto-cluster-url>"   # ADX, Fabric Eventhouse, Synapse, or http://localhost:8080
 #   export AICTL_KUSTO_DATABASE="<the-db-name>"
 #   ./scripts/onboard.sh --root ~/src
 set -euo pipefail

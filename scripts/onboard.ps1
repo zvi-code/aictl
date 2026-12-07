@@ -8,11 +8,11 @@
     creates the Kusto database if missing (when permitted), provisions Layout 16 tables/views,
     and starts the background daemon.
 .EXAMPLE
-    $env:AICTL_KUSTO_CLUSTER  = "https://<cluster>.<region>.kusto.windows.net"
+    $env:AICTL_KUSTO_CLUSTER  = "<kusto-cluster-url>"   # ADX, Fabric Eventhouse, Synapse, or http://localhost:8080
     $env:AICTL_KUSTO_DATABASE = "<the-db-name>"
     .\onboard.ps1 -Root C:\Projects
 .EXAMPLE
-    .\onboard.ps1 -KustoCluster https://<cluster>.<region>.kusto.windows.net -KustoDatabase <the-db-name> -CloneDir C:\OSS\aictl
+    .\onboard.ps1 -KustoCluster "<kusto-cluster-url>" -KustoDatabase "<the-db-name>" -CloneDir C:\OSS\aictl
 .EXAMPLE
     .\onboard.ps1 -KustoCluster http://localhost:8080 -KustoDatabase aictl
 #>

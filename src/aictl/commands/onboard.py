@@ -163,8 +163,8 @@ def onboard(
 
     \b
     Examples:
-        aictl onboard --kusto-cluster https://<cluster>.<region>.kusto.windows.net --kusto-database <the-db-name>
-        AICTL_KUSTO_CLUSTER=https://<cluster>.<region>.kusto.windows.net AICTL_KUSTO_DATABASE=<the-db-name> aictl onboard -r C:\\Projects
+        aictl onboard --kusto-cluster <kusto-cluster-url> --kusto-database <the-db-name>
+        AICTL_KUSTO_CLUSTER=<kusto-cluster-url> AICTL_KUSTO_DATABASE=<the-db-name> aictl onboard -r C:\\Projects
         aictl onboard --kusto-cluster http://localhost:8080 --kusto-database aictl
         aictl onboard --dry-run
     """
