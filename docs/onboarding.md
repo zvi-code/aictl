@@ -2,39 +2,52 @@
 
 The built web UI ships inside the Python package (`aictl.dashboard/dist/`), so onboarding a new machine requires **Python 3.10+** (no Node.js and no git clone required).
 
-## Option 1: One-command install + onboard (no clone needed)
+## Option 1: One-command install + onboard using env vars (no clone needed)
+
+Set `AICTL_KUSTO_CLUSTER` and `AICTL_KUSTO_DATABASE` once (plus `PIP_INDEX_URL` / `UV_DEFAULT_INDEX` if your organization uses a PyPI proxy). Both the bootstrap scripts and `aictl onboard` read these environment variables automatically.
 
 ### Windows (PowerShell)
 
+Using `pip` in a dedicated venv (no `pipx` required):
+
 ```powershell
-# Install directly from Git (branch aictl_v2), enable hooks/OTel/VS Code, ensure Kusto DB + schema, and start daemon
-.\scripts\onboard.ps1 `
-  -KustoCluster https://<cluster>.<region>.kusto.windows.net `
-  -KustoDatabase aictl_v2 `
-  -Root C:\Projects, C:\OSS
+$env:AICTL_KUSTO_CLUSTER  = 'https://<cluster>.<region>.kusto.windows.net'
+$env:AICTL_KUSTO_DATABASE = '<the-db-name>'
+# Optional: private PyPI proxy
+# $env:PIP_INDEX_URL      = 'https://<your-pypi-proxy>/simple/'
+
+python -m venv "$HOME\.aictl-venv"
+& "$HOME\.aictl-venv\Scripts\pip" install "aictl[all] @ git+https://github.com/zvi-code/aictl.git@aictl_v2"
+& "$HOME\.aictl-venv\Scripts\aictl" onboard -r C:\Projects
 ```
 
-Or without downloading the script first:
+Or using `scripts/onboard.ps1` (auto-uses `uv` or bootstraps `pipx`):
 
 ```powershell
-pipx install "aictl[all] @ git+https://github.com/zvi-code/aictl.git@aictl_v2"
-aictl onboard --kusto-cluster https://<cluster>.<region>.kusto.windows.net --kusto-database aictl_v2 -r C:\Projects
+$env:AICTL_KUSTO_CLUSTER  = 'https://<cluster>.<region>.kusto.windows.net'
+$env:AICTL_KUSTO_DATABASE = '<the-db-name>'
+# Optional: $env:PIP_INDEX_URL = 'https://<your-pypi-proxy>/simple/'
+.\scripts\onboard.ps1 -Root C:\Projects
 ```
 
 ### macOS / Linux (bash/zsh)
 
 ```bash
-./scripts/onboard.sh \
-  --kusto-cluster https://<cluster>.<region>.kusto.windows.net \
-  --kusto-database aictl_v2 \
-  --root ~/src
+export AICTL_KUSTO_CLUSTER='https://<cluster>.<region>.kusto.windows.net'
+export AICTL_KUSTO_DATABASE='<the-db-name>'
+# Optional: export PIP_INDEX_URL='https://<your-pypi-proxy>/simple/'
+
+python3 -m venv ~/.aictl-venv
+~/.aictl-venv/bin/pip install "aictl[all] @ git+https://github.com/zvi-code/aictl.git@aictl_v2"
+~/.aictl-venv/bin/aictl onboard -r ~/src
 ```
 
-Or directly:
+Or using `scripts/onboard.sh`:
 
 ```bash
-pipx install "aictl[all] @ git+https://github.com/zvi-code/aictl.git@aictl_v2"
-aictl onboard --kusto-cluster https://<cluster>.<region>.kusto.windows.net --kusto-database aictl_v2 -r ~/src
+export AICTL_KUSTO_CLUSTER='https://<cluster>.<region>.kusto.windows.net'
+export AICTL_KUSTO_DATABASE='<the-db-name>'
+./scripts/onboard.sh --root ~/src
 ```
 
 ## Option 2: Editable clone (enables `aictl update --fleet`)
@@ -43,14 +56,18 @@ If the machine should take automatic fleet updates (`aictl update --fleet`):
 
 ```powershell
 # Windows
-.\scripts\onboard.ps1 -KustoCluster https://<cluster>.<region>.kusto.windows.net -KustoDatabase aictl_v2 -CloneDir C:\OSS\aictl -Root C:\Projects
+$env:AICTL_KUSTO_CLUSTER  = 'https://<cluster>.<region>.kusto.windows.net'
+$env:AICTL_KUSTO_DATABASE = '<the-db-name>'
+.\scripts\onboard.ps1 -CloneDir C:\OSS\aictl -Root C:\Projects
 ```
 
 ```bash
 # macOS / Linux
+export AICTL_KUSTO_CLUSTER='https://<cluster>.<region>.kusto.windows.net'
+export AICTL_KUSTO_DATABASE='<the-db-name>'
 git clone -b aictl_v2 https://github.com/zvi-code/aictl.git && cd aictl
 pipx install -e ".[all]"
-aictl onboard --kusto-cluster https://<cluster>.<region>.kusto.windows.net --kusto-database aictl_v2 -r ~/src
+aictl onboard -r ~/src
 ```
 
 ## Option 3: Share a single wheel (no Git access required)
@@ -65,7 +82,9 @@ python -m build --wheel
 On the colleague's machine:
 
 ```powershell
-.\scripts\onboard.ps1 -Wheel .\aictl-0.4.0-py3-none-any.whl -KustoCluster https://<cluster>.<region>.kusto.windows.net -KustoDatabase aictl_alice
+$env:AICTL_KUSTO_CLUSTER  = 'https://<cluster>.<region>.kusto.windows.net'
+$env:AICTL_KUSTO_DATABASE = '<the-db-name>'
+.\scripts\onboard.ps1 -Wheel .\aictl-0.4.0-py3-none-any.whl
 ```
 
 ---
@@ -84,13 +103,13 @@ On the colleague's machine:
 Preview everything safely without making changes:
 
 ```bash
-aictl onboard --kusto-cluster https://<cluster>.<region>.kusto.windows.net --kusto-database aictl_v2 --dry-run
+aictl onboard --dry-run
 ```
 
 ## Shared DB vs personal DB for a colleague
 
-- **Shared database (e.g. `aictl_v2`):** Each machine reports under its own `node_id` automatically. Grant the colleague Database Admin once on the existing DB:
+- **Shared database:** Each machine reports under its own `node_id` automatically. Grant the colleague Database Admin once on the existing DB:
   ```kql
-  .add database ['aictl_v2'] admins ('aaduser=colleague@company.com')
+  .add database ['<the-db-name>'] admins ('aaduser=colleague@company.com')
   ```
-- **Personal isolated database (e.g. `aictl_alice`):** Pass `--kusto-database aictl_alice`. If they have Azure Contributor/Owner on the cluster, `aictl onboard` creates the database automatically; otherwise run the two commands `aictl onboard` prints.
+- **Personal isolated database:** Set `AICTL_KUSTO_DATABASE` (or `--kusto-database`) to a dedicated database name. If they have Azure Contributor/Owner on the cluster, `aictl onboard` creates the database automatically; otherwise run the two commands `aictl onboard` prints.

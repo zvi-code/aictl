@@ -8,18 +8,19 @@
     creates the Kusto database if missing (when permitted), provisions Layout 16 tables/views,
     and starts the background daemon.
 .EXAMPLE
-    .\onboard.ps1 -KustoCluster https://mycluster.westeurope.kusto.windows.net -KustoDatabase aictl_v2 -Root C:\Projects
+    $env:AICTL_KUSTO_CLUSTER  = "https://<cluster>.<region>.kusto.windows.net"
+    $env:AICTL_KUSTO_DATABASE = "<the-db-name>"
+    .\onboard.ps1 -Root C:\Projects
 .EXAMPLE
-    .\onboard.ps1 -KustoCluster https://mycluster.westeurope.kusto.windows.net -KustoDatabase aictl_alice -CloneDir C:\OSS\aictl
+    .\onboard.ps1 -KustoCluster https://<cluster>.<region>.kusto.windows.net -KustoDatabase <the-db-name> -CloneDir C:\OSS\aictl
 .EXAMPLE
     .\onboard.ps1 -KustoCluster http://localhost:8080 -KustoDatabase aictl
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$KustoCluster,
+    [string]$KustoCluster = $env:AICTL_KUSTO_CLUSTER,
 
-    [string]$KustoDatabase = "aictl_v2",
+    [string]$KustoDatabase = $(if ($env:AICTL_KUSTO_DATABASE) { $env:AICTL_KUSTO_DATABASE } else { "aictl" }),
 
     [string[]]$Root = @(),
 
@@ -30,7 +31,7 @@ param(
     [string]$RepoUrl = "https://github.com/zvi-code/aictl.git",
     [string]$CloneDir = "",
     [string]$Wheel = "",
-    [string]$IndexUrl = "",
+    [string]$IndexUrl = $(if ($env:AICTL_INDEX_URL) { $env:AICTL_INDEX_URL } elseif ($env:PIP_INDEX_URL) { $env:PIP_INDEX_URL } else { "" }),
     [int]$Port = 0,
     [switch]$Headless,
     [switch]$NoCreateDb,
@@ -42,6 +43,10 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if (-not $KustoCluster) {
+    throw "Kusto cluster URL is required. Set `$env:AICTL_KUSTO_CLUSTER or pass -KustoCluster <url>."
+}
 
 function Write-Step([string]$Msg) {
     Write-Host "`n==> $Msg" -ForegroundColor Cyan

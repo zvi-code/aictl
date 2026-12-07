@@ -2,11 +2,13 @@
 # One-command install and onboarding for aictl on macOS and Linux.
 #
 # Example:
-#   ./scripts/onboard.sh --kusto-cluster https://mycluster.westeurope.kusto.windows.net --kusto-database aictl_v2 --root ~/src
+#   export AICTL_KUSTO_CLUSTER="https://<cluster>.<region>.kusto.windows.net"
+#   export AICTL_KUSTO_DATABASE="<the-db-name>"
+#   ./scripts/onboard.sh --root ~/src
 set -euo pipefail
 
-KUSTO_CLUSTER=""
-KUSTO_DATABASE="aictl_v2"
+KUSTO_CLUSTER="${AICTL_KUSTO_CLUSTER:-}"
+KUSTO_DATABASE="${AICTL_KUSTO_DATABASE:-aictl}"
 ROOTS=()
 RESOURCE_GROUP=""
 SUBSCRIPTION=""
@@ -15,7 +17,7 @@ BRANCH="aictl_v2"
 REPO_URL="https://github.com/zvi-code/aictl.git"
 CLONE_DIR=""
 WHEEL=""
-INDEX_URL=""
+INDEX_URL="${AICTL_INDEX_URL:-${PIP_INDEX_URL:-}}"
 PORT=""
 HEADLESS=0
 NO_CREATE_DB=0
@@ -26,11 +28,11 @@ SKIP_INSTALL=0
 
 usage() {
   cat <<'EOF'
-Usage: onboard.sh --kusto-cluster URL [options]
+Usage: onboard.sh [--kusto-cluster URL] [options]
 
 Options:
-  --kusto-cluster URL      Kusto cluster engine or ingest- URL (required)
-  --kusto-database NAME    Kusto database name (default: aictl_v2)
+  --kusto-cluster URL      Kusto cluster engine or ingest- URL (or set AICTL_KUSTO_CLUSTER)
+  --kusto-database NAME    Kusto database name (or set AICTL_KUSTO_DATABASE; default: aictl)
   -r, --root DIR           Workspace root to scan (repeatable)
   --resource-group RG      Azure resource group hint for ADX DB creation
   --subscription SUB       Azure subscription hint for ADX DB creation

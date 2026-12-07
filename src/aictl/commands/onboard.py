@@ -163,10 +163,10 @@ def onboard(
 
     \b
     Examples:
-        aictl onboard --kusto-cluster https://mycluster.westeurope.kusto.windows.net --kusto-database aictl_v2
-        aictl onboard --kusto-cluster https://mycluster.westeurope.kusto.windows.net --kusto-database aictl_alice -r C:\\Projects
+        aictl onboard --kusto-cluster https://<cluster>.<region>.kusto.windows.net --kusto-database <the-db-name>
+        AICTL_KUSTO_CLUSTER=https://<cluster>.<region>.kusto.windows.net AICTL_KUSTO_DATABASE=<the-db-name> aictl onboard -r C:\\Projects
         aictl onboard --kusto-cluster http://localhost:8080 --kusto-database aictl
-        aictl onboard --kusto-cluster https://mycluster.westeurope.kusto.windows.net --dry-run
+        aictl onboard --dry-run
     """
     cfg = load_config()
     eff_port = port if port is not None else (cfg.serve_port or _default_port())
